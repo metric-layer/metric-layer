@@ -1,0 +1,33 @@
+{
+  "name": "@metric-layer/react",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Metric Layer framework: file-based pages, provider, components, hooks, and a Vite plugin. Consumed by a project that authors only pages/, app.config.ts, styles.css and sources/.",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./vite": {
+      "types": "./src/vite.ts",
+      "import": "./src/vite.ts"
+    }
+  },
+  "peerDependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "dependencies": {
+    "@radix-ui/react-checkbox": "^1.1.2",
+    "@radix-ui/react-popover": "^1.1.2",
+    "echarts": "^5.5.1",
+    "react-router-dom": "^6.28.0"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11"
+  }
+}

@@ -141,3 +141,26 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+
+# --- Python (packages/server) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Secrets and local config ---
+.env
+.env.*
+!.env.example
+sources/**/.env
+
+# --- dbt ---
+target/
+dbt_packages/
+logs/

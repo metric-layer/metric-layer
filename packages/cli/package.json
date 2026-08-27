@@ -1,0 +1,17 @@
+{
+  "name": "create-metric-layer",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Scaffold a Metric Layer project, then run it: create-metric-layer to init, metric-layer for dev/build/link.",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "create-metric-layer": "./bin/create.js",
+    "metric-layer": "./bin/metric-layer.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

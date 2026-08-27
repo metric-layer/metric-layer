@@ -1,0 +1,15 @@
+{
+  "name": "metric-layer-monorepo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Monorepo for @metric-layer/react, metric-layer-server and create-metric-layer.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/react",
+    "packages/cli"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
