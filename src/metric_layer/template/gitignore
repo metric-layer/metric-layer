@@ -3,3 +3,4 @@ data/
 pipeline/target/
 pipeline/logs/
 __pycache__/
+pipeline/models/predictions/

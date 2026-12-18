@@ -6,5 +6,5 @@ warehouse:
   path: data/warehouse.duckdb
 
 pipeline: ./pipeline
-ml: ./ml
+predictions: ./predictions
 dashboards: ./dashboards

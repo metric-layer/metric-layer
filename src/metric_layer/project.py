@@ -23,7 +23,7 @@ class Project:
     root: Path
     name: str
     pipeline: Path
-    ml: Path
+    predictions: Path
     dashboards: Path
     warehouse: Path
 
@@ -62,7 +62,7 @@ def load_project(root: Path) -> Project:
         root=root,
         name=str(config.get("name") or root.name),
         pipeline=root / config.get("pipeline", "pipeline"),
-        ml=root / config.get("ml", "ml"),
+        predictions=root / config.get("predictions", "predictions"),
         dashboards=root / config.get("dashboards", "dashboards"),
         warehouse=root / warehouse.get("path", "data/warehouse.duckdb"),
     )

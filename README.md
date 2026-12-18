@@ -1,6 +1,6 @@
 # ml
 
-One local data project: a dbt pipeline, metrics, ML models that read those metrics, and dashboards written as short files. Everything runs on your machine on DuckDB. Open source, Apache 2.0.
+One local data project: a dbt pipeline, metrics, predictions made from those metrics, and dashboards written as short files. Everything runs on your machine on DuckDB. Open source, Apache 2.0.
 
 > **Status: early MVP.** It works end to end on sample data. Nothing is published to PyPI yet, so install it from GitHub. The plan and what's left are in [docs/mvp.md](docs/mvp.md).
 
@@ -14,14 +14,13 @@ ml build
 ml dev                       # http://localhost:4000
 ```
 
-`ml setup` creates a project with sample marketing data for five brands. `ml build` runs it in four steps:
+`ml setup` creates a project with sample marketing data for five brands. `ml build` runs it in three steps:
 
-1. **dbt models**: the sample data, models and metrics in `pipeline/`.
-2. **ML models**: each `ml/<name>/model.py` reads metrics and returns a table.
-3. **dbt models that read ML output**: the forecast becomes a metric too.
-4. **Check**: every metric runs and every dashboard names real metrics.
+1. **Pipeline**: the sample data, models and metrics in `pipeline/`.
+2. **Predictions**: each prediction in `predictions/predictions.yml` reads its metric, stores what it predicts and becomes a metric too.
+3. **Check**: every metric runs and every dashboard names real metrics.
 
-It builds into a new DuckDB file and moves it into place only if every step passes, so `ml dev` can keep running during a build.
+It builds into a new DuckDB file and moves it into place only if every step passes, so `ml dev` can keep running during a build. `ml build --bundle DIR` then copies what another machine needs to serve the project into `DIR`: the warehouse, the metrics, the dashboards and a `bundle.json` listing them.
 
 ```bash
 ml query gross_adds spend cpa --by brand__name
@@ -35,22 +34,30 @@ ml query cpa --by channel__group_name --sql      # show the SQL instead
 my-project/
   ml.yml          the warehouse, and where each part lives
   pipeline/       the dbt project; metrics are in models/metrics.yml
-  ml/forecast/    a model: reads metrics, writes ml.gross_adds_forecast
+  predictions/    predictions.yml: metrics to predict
   dashboards/     one YAML file per dashboard
   data/           the DuckDB warehouse ml build makes; not committed
 ```
 
-Everything asks for metrics by name through one engine (MetricFlow, compiled in process), so a dashboard, a forecast and `ml query` always agree. A model looks like this:
+Everything asks for metrics by name through one engine (MetricFlow, compiled in process), so a dashboard, a forecast and `ml query` always agree.
 
-```python
-from metric_layer import model, query
+A prediction is one entry, and it becomes a metric like any other:
 
-@model(output="gross_adds_forecast")
-def forecast():
-    actuals = query("gross_adds", group_by=["metric_time__day", "brand__name"])
-    ...
-    return predictions   # a pandas DataFrame
+```yaml
+version: 1
+predictions:
+  predicted_gross_adds:
+    metric: gross_adds       # read through the semantic layer
+    by: [brand]              # one series per brand
+    grain: day
+    horizon: 14              # days ahead
+    holdout: 14              # recent days also predicted, to show accuracy
+    method: weekday_average  # or recent_average, or your own file: my_forecast.py
 ```
+
+`ml build` writes the dbt files for it, reads `gross_adds` per brand and day, runs the method, stores the result and builds the metric `predicted_gross_adds`. It is joined to `brand`, so every brand dimension applies to it, and it adds up to weeks and months like the actuals. Your own method is a file in `predictions/` with `def predict(history, periods)` that returns a pandas DataFrame. Predictions are stored in the warehouse schema `predictions`, and the generated dbt model `fct_predicted_gross_adds` puts each one on the semantic layer.
+
+For anything that isn't a prediction, a function marked `@model(output="name")` in `predictions/<folder>/model.py` can read metrics with `query()` and return any table. It is stored next to the predictions, and dbt models read it as `source('predictions', 'name')` without declaring that source.
 
 A dashboard looks like this:
 
@@ -68,6 +75,16 @@ blocks:
 
 Blocks are `stat`, `line`, `table` and `bar`. Filters are dimensions people pick values from, never free text.
 
+## Dashboards from AI
+
+`ml mcp` lets an AI client read your metrics and save dashboards, through the same engine and checks as everything else. For Claude Code, run this in the project folder:
+
+```bash
+claude mcp add ml -- ml mcp        # add --scope project to share it with your team in .mcp.json
+```
+
+Then ask for something like "a dashboard of spend and CPA by channel group". The server has six tools: `list_metrics`, `list_dimensions`, `query_metrics`, `list_dashboards`, `get_dashboard` and `save_dashboard`. The AI asks for metrics by name and picks filter values that exist in the data; it never writes SQL. `save_dashboard` checks a dashboard before writing it to `dashboards/`, and a mistake comes back with its line, so the AI can fix it.
+
 ## Working on ml
 
 ```bash
@@ -79,11 +96,16 @@ uv run pytest        # builds the sample project and checks it end to end
 |---|---|
 | `cli.py` | the `ml` command |
 | `scaffold.py` | `ml setup`, from `template/` |
-| `build.py` | `ml build`: dbt, ML, dbt, checks, then the file swap |
+| `build.py` | `ml build`: the pipeline, the predictions, the checks, then the file swap |
 | `dbt.py` | runs the dbt installed with ml, in its own process |
-| `engine.py` | compiles metrics with MetricFlow and runs them on DuckDB |
+| `engine.py` | compiles metrics with MetricFlow and runs them on DuckDB; locked, it reads no files |
+| `predictions.py` | `predictions/predictions.yml`: the dbt files, the run, the held-out error |
+| `methods.py` | the built-in prediction methods |
 | `models.py` | `@model`, `query()`, and running models during a build |
 | `dashboards.py` | reads and checks dashboard files, with line numbers |
 | `server.py` + `web/` | `ml dev`: a small local server and one page, no Node |
+| `tools.py` | the six AI tools as plain functions, the dashboard store, and the filter checks `ml dev` shares |
+| `mcp_server.py` | `ml mcp`: the tools as an MCP server over stdio |
+| `bundle.py` | `ml build --bundle`: the built files in one folder, for a server elsewhere |
 
-Needs Python 3.11 to 3.14. Uses dbt Core 1.12, dbt-duckdb, MetricFlow and DuckDB.
+Needs Python 3.11 to 3.14. Uses dbt Core 1.12, dbt-duckdb, MetricFlow, DuckDB and the MCP Python SDK.

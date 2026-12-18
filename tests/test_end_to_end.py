@@ -22,16 +22,6 @@ from metric_layer.scaffold import create_project
 from metric_layer.server import App
 
 
-@pytest.fixture(scope="module")
-def project(tmp_path_factory):
-    root = create_project(tmp_path_factory.mktemp("projects") / "demo")
-    loaded = load_project(root)
-    lines: list[str] = []
-    build(loaded, say=lines.append)
-    assert len(lines) == 4 and all("✓" in line for line in lines)
-    return loaded
-
-
 def raw(project, sql):
     with duckdb.connect(str(project.warehouse), read_only=True) as connection:
         return connection.execute(sql).fetchall()
@@ -57,15 +47,107 @@ def test_engine_totals_match_raw_tables(project):
     assert len(by_brand) == 5
 
 
-def test_forecast_is_written_and_becomes_a_metric(project):
-    [(rows, first, last)] = raw(project, "select count(*), min(date), max(date) from ml.gross_adds_forecast")
+def test_prediction_is_written_and_becomes_a_metric(project):
+    [(rows, first, last)] = raw(project, "select count(*), min(period), max(period) from predictions.predicted_gross_adds")
     assert rows == 5 * 28
     assert (last - first).days == 27
     engine = Engine(project.manifest, project.warehouse)
+    info = engine.metrics["predicted_gross_adds"]
+    assert info.predicted and info.predicts == "gross_adds"
+    assert info.label == "Predicted gross adds" and info.format == "count"
     both = engine.query(["gross_adds", "predicted_gross_adds"], ["metric_time__day"])
     overlap = both.dropna()
     assert 10 <= len(overlap) <= 14  # the held-out days have actuals and predictions
-    assert engine.metrics["predicted_gross_adds"].predicted
+
+
+def test_prediction_takes_every_dimension_of_its_entity_and_any_grain(project):
+    engine = Engine(project.manifest, project.warehouse)
+    by_brand = engine.query(["predicted_gross_adds"], ["brand__name"])
+    by_week = engine.query(["predicted_gross_adds"], ["metric_time__week"])
+    total = engine.query(["predicted_gross_adds"])
+    assert len(by_brand) == 5
+    assert by_brand["predicted_gross_adds"].sum() == pytest.approx(total["predicted_gross_adds"].sum())
+    assert by_week["predicted_gross_adds"].sum() == pytest.approx(total["predicted_gross_adds"].sum())
+    assert "channel__name" not in engine.dimensions("predicted_gross_adds")
+
+
+def test_prediction_files_point_at_the_line_and_a_fix(project, tmp_path):
+    from metric_layer.predictions import check_prediction, load_predictions
+
+    engine = Engine(project.manifest, project.warehouse)
+    copy = load_project(project.root)
+    path = project.predictions / "predictions.yml"
+    original = path.read_text()
+    try:
+        path.write_text(original.replace("by: [brand]", "by: [brand__name]"))
+        [prediction] = load_predictions(copy)
+        with pytest.raises(ProjectError, match=r"line 8\n.*use brand"):
+            check_prediction(prediction, engine)
+        path.write_text(original.replace("metric: gross_adds", "metric: cpa"))
+        [prediction] = load_predictions(copy)
+        with pytest.raises(ProjectError, match="Only sum and count metrics"):
+            check_prediction(prediction, engine)
+        path.write_text(original.replace("grain: day", "grain: hour"))
+        with pytest.raises(ProjectError, match=r"line 9\n.*grain must be one of"):
+            load_predictions(copy)
+        path.write_text(original.replace("horizon:", "horizn:"))
+        with pytest.raises(ProjectError, match="Did you mean horizon"):
+            load_predictions(copy)
+    finally:
+        path.write_text(original)
+
+
+def test_a_custom_method_and_removing_predictions(tmp_path):
+    from metric_layer.predictions import write_dbt_files, load_predictions
+
+    root = create_project(tmp_path / "custom")
+    loaded = load_project(root)
+    (root / "predictions" / "flat.py").write_text(
+        "import pandas as pd\n"
+        "def predict(history, periods):\n"
+        "    keys = history.groupby('brand', as_index=False)['value'].mean()\n"
+        "    return pd.concat([keys.assign(period=p) for p in periods])\n"
+    )
+    path = root / "predictions" / "predictions.yml"
+    path.write_text(path.read_text().replace("method: weekday_average", "method: flat.py"))
+    build(loaded, say=lambda line: None)
+    engine = Engine(loaded.manifest, loaded.warehouse)
+    by_day = engine.query(["predicted_gross_adds"], ["metric_time__day", "brand"])
+    assert by_day.groupby("brand")["predicted_gross_adds"].nunique().max() == 1  # flat per brand
+
+    folder = loaded.pipeline / "models" / "predictions"
+    assert folder.exists()
+    path.unlink()
+    write_dbt_files(loaded, load_predictions(loaded))
+    assert not folder.exists()
+
+
+def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
+    root = create_project(tmp_path / "models")
+    folder = root / "predictions" / "brand_totals"
+    folder.mkdir()
+    (folder / "model.py").write_text(
+        "from metric_layer import model, query\n"
+        "@model(output='brand_totals')\n"
+        "def totals():\n"
+        "    return query(['gross_adds'], ['brand'])\n"
+    )
+    # A pipeline model reads it as a source without declaring one.
+    (root / "pipeline" / "models" / "brand_count.sql").write_text(
+        "select count(*) as brands from {{ source('predictions', 'brand_totals') }}\n"
+    )
+    loaded = load_project(root)
+    lines: list[str] = []
+    build(loaded, say=lines.append)
+    assert "brand_totals (5 rows), 1 pipeline model built on them" in lines[1]
+    with duckdb.connect(str(loaded.warehouse), read_only=True) as connection:
+        assert connection.execute("select brands from brand_count").fetchall() == [(5,)]
+        schemas = {row[0] for row in connection.sql("select distinct table_schema from information_schema.tables").fetchall()}
+    assert "predictions" in schemas and "ml" not in schemas
+
+    (folder / "model.py").write_text((folder / "model.py").read_text().replace("brand_totals", "predicted_gross_adds"))
+    with pytest.raises(ProjectError, match=r"both make the table predictions\.predicted_gross_adds"):
+        build(loaded, say=lambda line: None)
 
 
 def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):

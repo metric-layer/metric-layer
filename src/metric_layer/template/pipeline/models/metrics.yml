@@ -1,5 +1,5 @@
 # Metrics, in dbt's current format: each model says what its columns mean, and
-# lists the metrics built on it. Every dashboard and ML model asks for metrics by
+# lists the metrics built on it. Every dashboard and prediction asks for metrics by
 # these names. "format" tells dashboards and ml query how to show the numbers.
 version: 2
 models:
@@ -43,25 +43,6 @@ models:
         numerator: spend
         denominator: gross_adds
         config: {meta: {format: currency}}
-
-  - name: fct_forecast
-    semantic_model: {enabled: true, name: forecast}
-    agg_time_dimension: date
-    columns:
-      - name: forecast_id
-        entity: {type: primary, name: forecast}
-      - name: brand_name
-        entity: {type: foreign, name: brand}
-      - name: date
-        granularity: day
-        dimension: {type: time}
-    metrics:
-      - name: predicted_gross_adds
-        label: Predicted gross adds
-        type: simple
-        agg: sum
-        expr: predicted
-        config: {meta: {format: count, predicted: true}}
 
   - name: dim_brands
     semantic_model: {enabled: true, name: brands}

@@ -1,5 +1,5 @@
-"""ml: one local data project with a dbt pipeline, metrics, ML on those metrics,
-and dashboards as files.
+"""ml: one local data project with a dbt pipeline, metrics, predictions made from
+those metrics, and dashboards as files.
 
 Model code imports from here:
 

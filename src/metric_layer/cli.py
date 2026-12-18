@@ -1,4 +1,4 @@
-"""The ml command: setup, build, query and dev.
+"""The ml command: setup, build, query, dev and mcp.
 
 Problems the user can fix (ProjectError) print as plain messages. Anything else
 is a bug in ml and keeps its traceback.
@@ -21,18 +21,26 @@ def _setup(args: argparse.Namespace) -> None:
     root = create_project(Path(args.name))
     print(f"\n  New ml project in {root.name}/")
     print("    ml.yml        the warehouse, and where each part lives")
-    print("    pipeline/     dbt: 2 sample tables, 5 models, 4 metrics")
-    print("    ml/forecast/  a forecast of gross_adds")
+    print("    pipeline/     dbt: 2 sample tables, 4 models, 3 metrics")
+    print("    predictions/  predictions.yml: a forecast of gross_adds")
     print("    dashboards/   growth.yml")
     print(f"\n  Next: cd {args.name} && ml build\n")
 
 
 def _build(args: argparse.Namespace) -> None:
     from .build import build
+    from .bundle import check_target, write_bundle
 
     project = find_project()
+    if args.bundle:
+        check_target(project, Path(args.bundle))  # before the build, not after it
     print(f"\n  Building {project.name}\n")
     build(project)
+    if args.bundle:
+        info = write_bundle(project, Path(args.bundle))
+        metrics, dashboards = len(info["metrics"]), len(info["dashboards"])
+        print(f"\n  Bundle in {args.bundle}: {metrics} metric{'s' * (metrics != 1)}, "
+              f"{dashboards} dashboard{'s' * (dashboards != 1)}.")
     print("\n  Ready. Run ml dev to see it.\n")
 
 
@@ -79,8 +87,14 @@ def _dev(args: argparse.Namespace) -> None:
     serve(find_project(), port=args.port)
 
 
+def _mcp(args: argparse.Namespace) -> None:
+    from .mcp_server import find_for_mcp, serve
+
+    serve(find_for_mcp())
+
+
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="ml", description="A local data project: pipeline, metrics, ML, dashboards.")
+    root = argparse.ArgumentParser(prog="ml", description="A local data project: pipeline, metrics, predictions, dashboards.")
     root.add_argument("--version", action="version", version=f"ml {__version__}")
     commands = root.add_subparsers(dest="command", required=True)
 
@@ -88,7 +102,8 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("name", help="folder to create")
     setup.set_defaults(run=_setup)
 
-    build = commands.add_parser("build", help="run dbt, the ML models, then check everything")
+    build = commands.add_parser("build", help="run the pipeline and the predictions, then check everything")
+    build.add_argument("--bundle", metavar="DIR", help="then copy the warehouse, metrics and dashboards to DIR")
     build.set_defaults(run=_build)
 
     query = commands.add_parser("query", help="read metrics through the metric engine")
@@ -103,6 +118,9 @@ def parser() -> argparse.ArgumentParser:
     dev = commands.add_parser("dev", help="serve the dashboards locally")
     dev.add_argument("--port", type=int, default=4000)
     dev.set_defaults(run=_dev)
+
+    mcp = commands.add_parser("mcp", help="let an AI client read metrics and save dashboards")
+    mcp.set_defaults(run=_mcp)
     return root
 
 

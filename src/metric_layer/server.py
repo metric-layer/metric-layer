@@ -3,7 +3,8 @@
 The page asks for one block at a time, by dashboard name and block number, with
 the filter values people picked. The server reads the block from the file itself,
 so the browser never sends metric names or SQL. It only picks values, and each
-value must be one the warehouse actually holds.
+value must be one the warehouse actually holds: the checks are the same ones the
+AI tools use, in tools.py.
 
 Dashboard files are read on every request, so saving a file and refreshing the
 page shows the change. The metrics reload when `ml build` writes new ones.
@@ -17,52 +18,30 @@ from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
 
-from .dashboards import DATE_PRESETS, Dashboard, check_dashboard, date_range, load_all
+from .dashboards import DATE_PRESETS, Dashboard, date_range
 from .engine import Engine
 from .project import Project, ProjectError
+from .tools import Workspace
 
 WEB = Path(__file__).parent / "web"
 STATIC = {"/": "index.html", "/app.js": "app.js", "/app.css": "app.css"}
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
-UNSAFE = ("{", "}", "%")  # template syntax MetricFlow would evaluate in a filter
 
 
 class App:
     def __init__(self, project: Project):
         self.project = project
-        self._lock = Lock()
-        self._engine: Engine | None = None
-        self._loaded_at = 0.0
-        self._values: dict[str, list[str]] = {}
+        self.workspace = Workspace.for_project(project)
 
     def engine(self) -> Engine:
-        with self._lock:
-            stamp = self.project.manifest.stat().st_mtime if self.project.manifest.exists() else 0.0
-            if self._engine is None or stamp != self._loaded_at:
-                self._engine = Engine(self.project.manifest, self.project.warehouse)
-                self._loaded_at = stamp
-                self._values = {}
-            return self._engine
+        return self.workspace.engine()
 
     def dashboard(self, name: str) -> Dashboard:
-        for dashboard in load_all(self.project):
-            if dashboard.name == name:
-                check_dashboard(dashboard, self.engine())
-                return dashboard
-        raise ProjectError(f"No dashboard named {name}.")
-
-    def values(self, dashboard: Dashboard, dimension: str) -> list[str]:
-        engine = self.engine()
-        if dimension not in self._values:
-            metric = next(m for b in dashboard.blocks for m in b.metrics if dimension in engine.dimensions(m))
-            frame = engine.query(metric, [dimension])
-            self._values[dimension] = sorted(str(v) for v in frame[dimension].dropna())
-        return self._values[dimension]
+        return self.workspace.dashboard(name)
 
     def listing(self) -> list[dict]:
-        return [{"name": d.name, "title": d.title} for d in load_all(self.project)]
+        return [{"name": d.name, "title": d.title} for d in self.workspace.dashboards()]
 
     def describe(self, name: str) -> dict:
         dashboard, engine = self.dashboard(name), self.engine()
@@ -76,7 +55,7 @@ class App:
             "datePresets": [p for p in DATE_PRESETS if p != "next_14_days"],
             "today": date.today().isoformat(),
             "filters": [
-                {"name": f, "label": engine.dimension_label(f), "values": self.values(dashboard, f)}
+                {"name": f, "label": engine.dimension_label(f), "values": self.workspace.values(f)}
                 for f in dashboard.filters
             ],
             "blocks": [
@@ -102,17 +81,15 @@ class App:
 
         merged, notes = None, []
         for metric in block.metrics:
-            where = []
+            filters = {}
             for dimension, value in (picked or {}).items():
                 if dimension not in dashboard.filters or value in (None, ""):
                     continue
                 if dimension not in engine.dimensions(metric):
                     notes.append(f"{engine.dimension_label(dimension)} doesn't apply to {engine.metrics[metric].label}.")
                     continue
-                value = str(value)
-                if value not in self.values(dashboard, dimension) or any(c in value for c in UNSAFE):
-                    raise ProjectError(f"{value!r} isn't a value of {dimension}.")
-                where.append("{{ Dimension('%s') }} = '%s'" % (dimension, value.replace("'", "''")))
+                filters[dimension] = [value]
+            where = self.workspace.where(metric, filters)
             frame = engine.query(metric, group_by, start=start, end=end, where=where)
             merged = frame if merged is None else (
                 merged.merge(frame, on=group_by, how="outer") if group_by else merged.join(frame)

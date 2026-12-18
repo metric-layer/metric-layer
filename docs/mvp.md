@@ -31,7 +31,7 @@ imports `metric_layer`.
 my-project/
   ml.yml          the warehouse, and where each part lives
   pipeline/       dbt project: sample data, models, metrics
-  ml/forecast/    one folder per model
+  predictions/    predictions.yml, and model folders
   dashboards/     one file per dashboard
 ```
 
@@ -58,17 +58,20 @@ flowchart LR
   seed["Sample data"] --> dbt["dbt models"]
   dbt --> eng["Metric engine"]
   eng --> dash["Dashboards"]
-  eng --> ml["ML models"]
-  ml -->|"predictions table"| dbt
+  eng --> pred["Predictions"]
+  pred -->|"predictions table"| dbt
 ```
 
-The loop is the point. A model reads metrics from the engine and returns a table. dbt
-picks that table up, and its predictions become metrics like any other. Models never
+The loop is the point, and one entry in `predictions/predictions.yml` declares all of it: the
+metric to predict, the entities to predict for, the grain and the horizon. `ml build`
+reads the metric through the engine, runs the method, stores the table, and writes the
+dbt files that make the prediction a metric like any other, joined to those entities. Models never
 contain their own version of a metric, so a forecast and a dashboard cannot disagree
 about what `gross_adds` means.
 
-`ml build` runs dbt models, then ML models, then the dbt models that read ML output,
-then checks every metric and dashboard.
+`ml build` runs in three steps: **pipeline** (every dbt model that doesn't read a
+prediction), **predictions** (each prediction writes its table, then dbt builds the
+models that read it, which makes it a metric) and **check** (every metric and dashboard).
 
 ## Build steps
 
@@ -93,8 +96,8 @@ Settled before the build:
 3. **Building while dashboards are open:** `ml build` writes a new DuckDB file and swaps
    it in at the end. `ml dev` opens the file only to run each query.
 4. **No Node for users:** the dashboard page ships inside the Python package.
-5. **Order of dbt and ML:** prediction tables are dbt sources. Build runs every dbt model
-   that doesn't read them, then the ML models, then the rest.
+5. **Order of dbt and predictions:** prediction tables are dbt sources. Build runs every
+   dbt model that doesn't read them, then the predictions, then the rest.
 6. **Sample data dates:** dates run up to today. Tests compare the engine with raw SQL
    rather than with fixed figures.
 7. **Where the code lives:** one package in this repo: CLI, engine, server, page and
@@ -114,6 +117,16 @@ Settled before the build:
 15. **CI:** one job runs setup, build and query on macOS and Linux. *Not done yet.*
 16. **Names:** check the PyPI name before the first release. On research clusters, `ml`
     is often already a shortcut for loading software modules.
+17. **SQL from others** (added with the AI tools): metric and dimension definitions are
+    SQL that runs on every query. A server that runs someone else's project opens the
+    engine locked: read-only, with DuckDB's external access off, so that SQL can't read
+    files or load extensions.
+18. **`ml` means only the tool** (2026-12-18): the project folder for predictions and
+    `@model` functions is `predictions/`, not `ml/`, next to `ml.yml`, the tool's config.
+    Their tables go in the warehouse schema `predictions`, which `ml build` declares as
+    the dbt source `predictions`. The generated model for a prediction is `fct_<name>`,
+    like the template's `fct_marketing`. The PyPI name `metric-layer` was free on
+    2026-12-18 (decision 16).
 
 ## Still to do
 
@@ -133,11 +146,17 @@ Settled before the build:
 
 ## After the MVP
 
-1. **AI dashboards.** An `ml mcp` command so Claude can list metrics, run queries and
-   check dashboard files, then dashboards that AI writes and a database stores, in the
-   same format as the files.
+1. **AI dashboards.** *Done:* `ml mcp` serves six tools to Claude: list metrics and
+   their dimensions, query metrics, and list, read and save dashboards. Saving checks a
+   dashboard first and returns any mistake with its line. The tools are plain functions
+   in `tools.py` over a dashboard store that can be swapped, so a hosted version can
+   keep the dashboards AI makes in a database, in the same format as the files.
 2. **Snowflake, scheduled jobs and ingestion.** Nothing outside the warehouse setting
    assumes DuckDB, and MetricFlow already writes Snowflake SQL.
-3. **A hosted version.**
+3. **A hosted version.** *Ready in this package:* `ml build --bundle DIR` gathers what a
+   build made for upload, `Workspace.for_bundle` opens it, and the engine's locked mode
+   (decision 17) serves it. Still to do: the service itself, its login, and an AI chat
+   that uses the same tools.
 
-Not in the MVP: login, AI, Snowflake, ingestion, scheduling and hosting.
+Not in the MVP: login, Snowflake, ingestion, scheduling and hosting. The AI tools came
+right after it.

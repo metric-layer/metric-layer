@@ -24,23 +24,29 @@ GRAINS = ("day", "week", "month", "quarter", "year")
 TOP_LEVEL = ("version", "title", "filters", "dates", "blocks")
 
 
-class DashboardError(ProjectError):
+class FileError(ProjectError):
+    """A problem in a project file, with the line it is on."""
+
     def __init__(self, file: str, line: int, message: str):
         super().__init__(f"{file}, line {line}\n{message}")
+        self.file, self.line, self.message = file, line, message
 
 
-class _Loader(yaml.SafeLoader):
+DashboardError = FileError
+
+
+class LineLoader(yaml.SafeLoader):
     """Adds each mapping's line, and the line of each of its keys."""
 
 
-def _mapping_with_lines(loader: _Loader, node: yaml.MappingNode) -> dict:
+def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
     mapping = loader.construct_mapping(node, deep=True)
     mapping["__line__"] = node.start_mark.line + 1
     mapping["__lines__"] = {key.value: key.start_mark.line + 1 for key, _ in node.value}
     return mapping
 
 
-_Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_lines)
+LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_lines)
 
 
 @dataclass
@@ -82,9 +88,14 @@ def load_all(project: Project) -> list[Dashboard]:
 
 
 def load_dashboard(project: Project, path: Path) -> Dashboard:
-    file = str(path.relative_to(project.root))
+    return parse_dashboard(path.read_text(), path.stem, str(path.relative_to(project.root)))
+
+
+def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
+    """Reads one dashboard from its YAML text. `file` is what errors call it, so a
+    dashboard kept in a database rather than a file still gets line numbers."""
     try:
-        raw = yaml.load(path.read_text(), Loader=_Loader)
+        raw = yaml.load(text, Loader=LineLoader)
     except yaml.YAMLError as error:
         line = getattr(getattr(error, "problem_mark", None), "line", 0) + 1
         raise DashboardError(file, line, "This isn't valid YAML.") from error
@@ -109,9 +120,9 @@ def load_dashboard(project: Project, path: Path) -> Dashboard:
         fail("blocks", "Add at least one block under blocks:.")
 
     return Dashboard(
-        name=path.stem,
+        name=name,
         file=file,
-        title=str(raw.get("title") or path.stem),
+        title=str(raw.get("title") or name),
         dates=dates,
         filters=filters,
         blocks=[_block(item, file) for item in blocks],
@@ -121,10 +132,10 @@ def load_dashboard(project: Project, path: Path) -> Dashboard:
 
 def _check_keys(mapping: dict, allowed: tuple, fail) -> None:
     for key in mapping:
-        if key.startswith("__"):
+        if isinstance(key, str) and key.startswith("__"):
             continue
         if key not in allowed:
-            fail(key, f"Unknown setting {key}.{suggestion(key, list(allowed))}")
+            fail(key, f"Unknown setting {key}.{suggestion(str(key), list(allowed))}")
 
 
 def _block(item: object, file: str) -> Block:
@@ -149,6 +160,8 @@ def _block(item: object, file: str) -> Block:
         fail(kind, f"A {kind} block shows one metric.")
     if kind in ("table", "bar") and not item.get("by"):
         fail(kind, f"A {kind} block needs `by:`, the dimension to split by.")
+    if item.get("by") is not None and not isinstance(item["by"], str):
+        fail("by", "by is one dimension name, like brand__name.")
     grain = item.get("grain", "day")
     if grain not in GRAINS:
         fail("grain", f"grain must be one of: {', '.join(GRAINS)}.")
@@ -183,10 +196,11 @@ def check_dashboard(dashboard: Dashboard, engine: Engine) -> None:
                 raise DashboardError(dashboard.file, block.line, str(error)) from error
         used.update(block.metrics)
     for name in dashboard.filters:
+        line = dashboard.lines.get("filters", 1)
         if not any(name in engine.dimensions(metric) for metric in used):
             known = sorted({d for metric in used for d in engine.dimensions(metric)})
             raise DashboardError(
-                dashboard.file,
-                dashboard.lines.get("filters", 1),
-                f"No metric on this dashboard can be filtered by {name}.{suggestion(name, known)}",
+                dashboard.file, line, f"No metric on this dashboard can be filtered by {name}.{suggestion(name, known)}"
             )
+        if name in engine.time_dimensions:
+            raise DashboardError(dashboard.file, line, f"{name} is a date. Use `dates:` for the date range instead.")
