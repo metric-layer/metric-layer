@@ -1,0 +1,16 @@
+# The dbt project. ml build runs it; you can also run dbt here yourself.
+name: pipeline
+version: "1.0.0"
+profile: ml
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  pipeline:
+    +materialized: table

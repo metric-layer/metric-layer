@@ -1,52 +1,89 @@
-# Metric Layer
+# ml
 
-Beautiful dashboards that live in your repo and get every number from your dbt semantic layer. Open source, local-first, cloud optional.
+One local data project: a dbt pipeline, metrics, ML models that read those metrics, and dashboards written as short files. Everything runs on your machine on DuckDB. Open source, Apache 2.0.
 
-> **Status: scaffold.** This repo holds the package layout and nothing else yet. The working code currently lives in a private lab repo and moves here in Phase 1. Neither package is published, so there is nothing to install today.
+> **Status: early MVP.** It works end to end on sample data. Nothing is published to PyPI yet, so install it from GitHub. The plan and what's left are in [docs/mvp.md](docs/mvp.md).
 
-## The shape of it
+## Try it
 
-Two executables with one artifact between them:
-
-| Executable | Does |
-| --- | --- |
-| `metric-layer-build` | runs dbt for a source, then snapshots its artifacts immutably |
-| `metric-layer-server` | reads that snapshot, compiles metrics to warehouse SQL in-process with MetricFlow, executes it, serves HTTP |
-
-Everything else is a consumer of that HTTP surface — the React dashboard, the Catalog, MCP, a Python script — rather than another tier of the system. The server compiles metrics **in-process**, so there is no dbt subprocess and no round trip to a hosted semantic layer.
-
-## Packages
-
-| Package | Registry | What it is |
-| --- | --- | --- |
-| [`packages/react`](packages/react) | `@metric-layer/react` | file-based router over `pages/**/*.tsx`, shell, widgets, Catalog, Vite plugin |
-| [`packages/server`](packages/server) | `metric-layer-server` | FastAPI query server, the in-process MetricFlow compiler, warehouse execution, and the `metric-layer-build` snapshot step |
-| [`packages/cli`](packages/cli) | `create-metric-layer` | `npx create-metric-layer` to scaffold, then `metric-layer dev` / `build` / `link` |
-
-They share a repo because they version in lockstep against one HTTP contract.
-
-## What a consuming project writes
-
-Four things. Everything else is a dependency.
-
-```
-pages/**/*.tsx                    your dashboards
-app.config.ts                     app config
-styles.css                        theme tokens
-sources/<name>/connection.yaml    your warehouse and your dbt project
+```bash
+uv tool install git+https://github.com/metric-layer/metric-layer   # installs the ml command
+ml setup my-project
+cd my-project
+ml build
+ml dev                       # http://localhost:4000
 ```
 
-Only the last one takes real thought. A source can name its dbt project as a local path, a git repo and revision, or a set of prebuilt artifacts.
+`ml setup` creates a project with sample marketing data for five brands. `ml build` runs it in four steps:
 
-## Not in this repo
+1. **dbt models**: the sample data, models and metrics in `pipeline/`.
+2. **ML models**: each `ml/<name>/model.py` reads metrics and returns a table.
+3. **dbt models that read ML output**: the forecast becomes a metric too.
+4. **Check**: every metric runs and every dashboard names real metrics.
 
-- **`metric-layer/template`** — what `create-metric-layer` clones.
-- **`metric-layer/dbt`** — the community dbt package of ingestion models and mapping macros. A separate repo because a dbt package has to sit at a repo root to be installable from hub.getdbt.com, and because its version tracks source-platform churn rather than our HTTP contract.
-- **`metric-layer/ingestion`** — a thin wrapper over an existing OSS extractor. We do not write connectors.
-- **`metric-layer/cloud`** — the hosted control plane. Private.
+It builds into a new DuckDB file and moves it into place only if every step passes, so `ml dev` can keep running during a build.
 
-The last three are created when they earn a first commit.
+```bash
+ml query gross_adds spend cpa --by brand__name
+ml query gross_adds predicted_gross_adds --grain week --last 60
+ml query cpa --by channel__group_name --sql      # show the SQL instead
+```
 
-## License
+## A project
 
-Apache 2.0.
+```
+my-project/
+  ml.yml          the warehouse, and where each part lives
+  pipeline/       the dbt project; metrics are in models/metrics.yml
+  ml/forecast/    a model: reads metrics, writes ml.gross_adds_forecast
+  dashboards/     one YAML file per dashboard
+  data/           the DuckDB warehouse ml build makes; not committed
+```
+
+Everything asks for metrics by name through one engine (MetricFlow, compiled in process), so a dashboard, a forecast and `ml query` always agree. A model looks like this:
+
+```python
+from metric_layer import model, query
+
+@model(output="gross_adds_forecast")
+def forecast():
+    actuals = query("gross_adds", group_by=["metric_time__day", "brand__name"])
+    ...
+    return predictions   # a pandas DataFrame
+```
+
+A dashboard looks like this:
+
+```yaml
+version: 1
+title: Growth overview
+filters: [brand__name, channel__group_name]
+dates: last_90_days
+blocks:
+  - stat: gross_adds
+  - line: [gross_adds, predicted_gross_adds]
+  - table: [gross_adds, spend, cpa]
+    by: brand__name
+```
+
+Blocks are `stat`, `line`, `table` and `bar`. Filters are dimensions people pick values from, never free text.
+
+## Working on ml
+
+```bash
+uv sync
+uv run pytest        # builds the sample project and checks it end to end
+```
+
+| Module | Does |
+|---|---|
+| `cli.py` | the `ml` command |
+| `scaffold.py` | `ml setup`, from `template/` |
+| `build.py` | `ml build`: dbt, ML, dbt, checks, then the file swap |
+| `dbt.py` | runs the dbt installed with ml, in its own process |
+| `engine.py` | compiles metrics with MetricFlow and runs them on DuckDB |
+| `models.py` | `@model`, `query()`, and running models during a build |
+| `dashboards.py` | reads and checks dashboard files, with line numbers |
+| `server.py` + `web/` | `ml dev`: a small local server and one page, no Node |
+
+Needs Python 3.11 to 3.14. Uses dbt Core 1.12, dbt-duckdb, MetricFlow and DuckDB.

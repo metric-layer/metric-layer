@@ -1,0 +1,9 @@
+# Where dbt writes. ml build sets ML_WAREHOUSE_PATH to the DuckDB file it is
+# building, from the warehouse path in ml.yml. DuckDB needs no password.
+ml:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('ML_WAREHOUSE_PATH') }}"
+      threads: 4

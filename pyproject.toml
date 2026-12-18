@@ -1,0 +1,31 @@
+[project]
+name = "metric-layer"
+version = "0.1.0.dev0"
+description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "dbt-core>=1.12,<1.13",
+    "dbt-duckdb>=1.12,<1.13",
+    "metricflow>=0.214,<0.215",
+    "duckdb>=1.2",
+    "pandas>=2.0",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+ml = "metric_layer.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/metric_layer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,9 @@
+# Tables written by the models in ml/. ml build runs every dbt model that reads
+# one of these after the ML step, and every other model before it.
+version: 2
+sources:
+  - name: ml
+    schema: ml
+    tables:
+      - name: gross_adds_forecast
+        description: Written by ml/forecast/model.py
