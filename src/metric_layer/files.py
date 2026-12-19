@@ -7,7 +7,10 @@ goes through `load_yaml`, so each one:
   at the right line (`__line__` and `__lines__` in every mapping);
 - refuses YAML anchors and aliases (& and *). A few hundred bytes of aliases
   expand to hundreds of megabytes when a server walks or serializes the result;
-  the security review turned a 374-byte dashboard into 52 MB of JSON.
+  the security review turned a 374-byte dashboard into 52 MB of JSON;
+- refuses explicit tags other than plain values (no !!binary, !!set or
+  !!timestamp, which JSON can't carry), keys starting with `__` (ml's own
+  bookkeeping), and nesting deeper than a person would write.
 
 This module imports nothing heavy, so every other module can use it.
 """
@@ -22,6 +25,8 @@ import yaml
 from . import __version__
 
 ALIASES_REFUSED = "YAML anchors and aliases (& and *) aren't allowed. Write the value out."
+PLAIN_TAGS = {f"tag:yaml.org,2002:{name}" for name in ("str", "int", "float", "bool", "null", "seq", "map")}
+MAX_DEPTH = 50
 
 
 class ProjectError(Exception):
@@ -52,28 +57,45 @@ class FileError(ProjectError):
         self.file, self.line, self.message = file, line, message
 
 
-class AliasRefused(yaml.YAMLError):
-    """Raised by LineLoader at the first anchor or alias; load_yaml names the file."""
+class Refused(yaml.YAMLError):
+    """Raised by LineLoader for what ml's files don't allow; load_yaml names the file."""
 
-    def __init__(self, line: int):
-        super().__init__(ALIASES_REFUSED)
-        self.line = line
+    def __init__(self, line: int, message: str):
+        super().__init__(message)
+        self.line, self.message = line, message
+
+
+AliasRefused = Refused  # its first name
 
 
 class LineLoader(yaml.SafeLoader):
-    """A safe loader that keeps line numbers and refuses anchors and aliases.
+    """A safe loader that keeps line numbers and refuses anchors, aliases, explicit
+    tags other than plain values, and deep nesting.
 
     Each mapping gets `__line__` (the line it starts on) and `__lines__` (the line
     of each of its keys). Callers skip keys that start with `__`."""
 
     def compose_node(self, parent, index):
         event = self.peek_event()
+        line = event.start_mark.line + 1
         if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
-            raise AliasRefused(event.start_mark.line + 1)
-        return super().compose_node(parent, index)
+            raise Refused(line, ALIASES_REFUSED)
+        tag = getattr(event, "tag", None)
+        if tag and tag not in ("!", *PLAIN_TAGS):
+            raise Refused(line, f"YAML tags like {tag.replace('tag:yaml.org,2002:', '!!')} aren't allowed. Write a plain value.")
+        self._depth = getattr(self, "_depth", 0) + 1
+        try:
+            if self._depth > MAX_DEPTH:
+                raise Refused(line, f"This file nests more than {MAX_DEPTH} levels deep.")
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
 
 
 def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
+    for key, _ in node.value:
+        if isinstance(key.value, str) and key.value.startswith("__"):
+            raise Refused(key.start_mark.line + 1, f"Settings can't start with __, like {key.value}.")
     mapping = loader.construct_mapping(node, deep=True)
     mapping["__line__"] = node.start_mark.line + 1
     mapping["__lines__"] = {key.value: key.start_mark.line + 1 for key, _ in node.value}
@@ -88,8 +110,10 @@ def load_yaml(text: str, file: str) -> object:
     dashboards/growth.yml, so text kept in a database still gets line numbers."""
     try:
         return yaml.load(text, Loader=LineLoader)
-    except AliasRefused as error:
-        raise FileError(file, error.line, ALIASES_REFUSED) from None
+    except Refused as error:
+        raise FileError(file, error.line, error.message) from None
+    except RecursionError:
+        raise FileError(file, 1, f"This file nests more than {MAX_DEPTH} levels deep.") from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
         line = getattr(mark, "line", 0) + 1

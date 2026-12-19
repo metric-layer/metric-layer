@@ -41,17 +41,21 @@ if TYPE_CHECKING:
 # Dimension names go inside a filter template, and in the cloud the metrics file
 # comes from a customer's build, so a name must look like one before it gets there.
 DIMENSION_NAME = re.compile(r"^[a-z_][a-z0-9_]*(__[a-z0-9_]+)*$")
-# Template syntax MetricFlow would evaluate in a filter; a backslash breaks
-# Snowflake's quoting.
-UNSAFE = ("{", "}", "%", "\\")
+# MetricFlow renders filters as Jinja templates, so a value must not open or close
+# a template tag; a backslash breaks Snowflake's quoting.
+UNSAFE = ("{{", "}}", "{%", "%}", "{#", "#}", "\\")
 METRIC_TIME = "metric_time"
+
+
+def unsafe(value: str) -> bool:
+    return any(part in str(value) for part in UNSAFE)
 
 
 def quote(value: str) -> str:
     """A value as SQL text inside a MetricFlow filter."""
     value = str(value)
-    if any(c in value for c in UNSAFE):
-        raise ProjectError(f"{value!r} can't be used as a filter value: it has {{, }}, % or \\ in it.")
+    if unsafe(value):
+        raise ProjectError(f"{value!r} can't be used as a filter value: it holds template text ({{{{, {{% or {{#) or a backslash.")
     return "'%s'" % value.replace("'", "''")
 
 
@@ -86,6 +90,11 @@ def mentions(clause: str, name: str) -> bool:
     return re.search(r"\(\s*'%s'\s*[,)]" % re.escape(name), clause) is not None
 
 
+def picks_several(clause: str) -> bool:
+    """Whether a filter ml wrote keeps more than one value (filter_clause's `in`)."""
+    return re.search(r"\}\}\s+in\s+\(", clause) is not None
+
+
 @dataclass(frozen=True)
 class Part:
     """One MetricFlow request of a plan."""
@@ -96,7 +105,8 @@ class Part:
     start: date | None  # MetricFlow's own time constraint (metric_time only)
     end: date | None
     keep_last: str | None = None  # a one-number part: keep this time column's last period, then drop it
-    keep_on: date | None = None  # that period's first day; None = the latest one found
+    keep_on: date | None = None  # that period's first day; None = the last day of the metric's data
+    keep_grain: str | None = None
     order_by: tuple[str, ...] = ()
     limit: int | None = None
 
@@ -143,6 +153,7 @@ def plan(
             if time not in engine.time_dimensions_of(name):
                 known = sorted(engine.time_dimensions_of(name))
                 raise ProjectError(f"{engine.metrics[name].label} has no time dimension {time}. It has: {', '.join(known)}.")
+    group_by = [_with_grain(engine, name, metrics) for name in group_by]
     for name in group_by:
         engine.check_dimension(name, metrics)
     constraint = (start, end) if time == METRIC_TIME else (None, None)
@@ -158,24 +169,32 @@ def plan(
     for name in metrics:
         info = engine.metrics[name]
         own = list(where.get(name, ()) if isinstance(where, Mapping) else where)
-        if info.one_of and not any(mentions(c, info.one_of["dimension"]) for c in own):
+        if info.one_of and info.one_of["dimension"] not in group_by:
+            # one value of the dimension, or split by it (2.2): else the default, with a note
             dimension, default = info.one_of["dimension"], info.one_of["default"]
-            own.append(filter_clause(dimension, [default]))
-            notes.append(f"{info.label} is shown for {engine.dimension_label(dimension)} {default}, its default.")
+            picked = [c for c in own if mentions(c, dimension)]
+            if any(picks_several(c) for c in picked):
+                label = engine.dimension_label(dimension).lower()
+                raise ProjectError(f"{info.label} can be shown for one {label} at a time. Pick one, or split by {dimension}.")
+            if not picked:
+                own.append(filter_clause(dimension, [default]))
+                notes.append(f"{info.label} is shown in {default}. Pick a {engine.dimension_label(dimension).lower()} to change it.")
         grain = engine.time_dimensions_of(name).get(time) or info.base_grain
         own += day_filter(time, grain, start, end)
-        key = (grain, info.needs_time and not timed, frozenset(own))
+        one_number = info.needs_time and not timed
+        # An open range's last day depends on each metric's data, so each gets its own part.
+        key = (grain, one_number, frozenset(own), name if one_number and end is None else None)
         groups.setdefault(key, []).append(name)
         clauses_of.setdefault(key, tuple(dict.fromkeys(own)))
 
     parts = []
     for key, names in groups.items():
-        grain, one_number, _ = key
+        grain, one_number = key[0], key[1]
         if one_number:
             column = f"{time}__{grain}"
             keep_on = period_start(end, grain) if end is not None else None
             parts.append(Part(tuple(names), (column, *group_by), clauses_of[key], *constraint,
-                              keep_last=column, keep_on=keep_on))
+                              keep_last=column, keep_on=keep_on, keep_grain=grain))
             notes += [_one_number_note(engine, metric, end) for metric in names]
         else:
             parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], *constraint))
@@ -186,8 +205,20 @@ def plan(
     return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)))
 
 
+def _with_grain(engine: Engine, name: str, metrics: Sequence[str]) -> str:
+    """A time dimension named without a grain (metric_time, fact__date) gets the
+    coarsest base grain of the metrics, so every part names the same column."""
+    if not metrics:
+        return f"{name}__day" if name == METRIC_TIME else name
+    times = [engine.time_dimensions_of(m) for m in metrics]
+    if not all(name in t for t in times):
+        return name
+    grain = max((t[name] for t in times), key=GRAINS.index)
+    return f"{name}__{grain}"
+
+
 def _one_number_note(engine: Engine, metric: str, end: date | None) -> str:
     info = engine.metrics[metric]
-    day = f"on {span(end, end)}" if end is not None else "on the last day with data"
+    day = f"on {span(end, end, always_year=True)}" if end is not None else "on the last day of the data"
     what = f" ({info.time_note})" if info.time_note else ""
-    return f"{info.label}: the value {day}{what}."
+    return f"{info.label}: value {day}{what}."

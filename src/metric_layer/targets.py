@@ -66,10 +66,17 @@ class Target:
 
     @property
     def building(self) -> Path:
-        """Where a build puts what it makes until every step has passed."""
-        if self.path is not None:
-            return self.path.parent / "building"
+        """Where a build puts the metrics, build.json and lineage.json it makes,
+        until every step has passed: next to where they go, so moving them in
+        never crosses a disk."""
         return self.folder / "building"
+
+    @property
+    def building_warehouse(self) -> Path | None:
+        """DuckDB: the file a build makes, next to the warehouse it replaces. It
+        keeps the warehouse's file name: DuckDB names the database after the file,
+        and compiled SQL refers to that name."""
+        return self.path.parent / "building" / self.path.name if self.path is not None else None
 
     @property
     def predictions_schema(self) -> str:
@@ -119,9 +126,9 @@ def resolve_target(project: Project, name: str | None = None, env: Mapping[str, 
     elif chosen == SNOWFLAKE:
         config = {"type": SNOWFLAKE}  # configured by SNOWFLAKE_* variables alone
     else:
-        known = ", ".join(sorted(configs))
+        names = sorted({*configs, SNOWFLAKE})  # snowflake always works, configured by SNOWFLAKE_* alone
         lead = f"{source} is {chosen}, but there's" if source == "ML_TARGET" else "There's"
-        raise ProjectError(f"{lead} no target named {chosen} in ml.yml. Targets: {known}.{suggestion(chosen, list(configs))}")
+        raise ProjectError(f"{lead} no target named {chosen} in ml.yml. Targets: {', '.join(names)}.{suggestion(chosen, names)}")
     if not TARGET_NAME.match(chosen):
         raise ProjectError(f"{chosen} can't be a target name. Use lowercase letters, digits, _ and -.")
 

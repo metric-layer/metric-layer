@@ -7,6 +7,7 @@ time zone, which "today" comes from.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -37,7 +38,9 @@ def create_project(target: Path, zone: str | None = None) -> Path:
             (target / stored).rename(target / real)
     for name in NAMED_FILES:
         path = target / name
-        text = path.read_text().replace("__NAME__", target.name).replace("__TIMEZONE__", zone or computer_zone())
+        # In ml.yml the name is quoted, so names YAML reads otherwise (on, null, 2026-12-18) stay names.
+        project_name = json.dumps(target.name) if name == "ml.yml" else target.name
+        text = path.read_text().replace("__NAME__", project_name).replace("__TIMEZONE__", zone or computer_zone())
         path.write_text(text)
     return target
 

@@ -26,8 +26,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -56,6 +58,38 @@ class BundleError(ProjectError):
     pass
 
 
+def _entries(folder: Path) -> list[tuple[str, os.stat_result]]:
+    """Every file, folder and link under `folder`, relative, without following links."""
+    found = []
+    for root, folders, files in os.walk(folder, followlinks=False):
+        for name in folders + files:
+            path = Path(root) / name
+            found.append((path.relative_to(folder).as_posix(), path.lstat()))
+    return found
+
+
+def _made_by_ml(folder: Path) -> str | None:
+    """None when the folder holds an earlier bundle and nothing else; otherwise the
+    first thing that isn't one."""
+    try:
+        info = json.loads((folder / FILE).read_text())
+    except (OSError, ValueError):
+        return FILE
+    if not isinstance(info, dict):
+        return FILE
+    if info.get("format") == FORMAT and isinstance(info.get("files"), dict):
+        listed = {str(name) for name in info["files"]}
+    elif isinstance(info.get("warehouse"), str):  # a bundle made by ml 0.1
+        listed = {info["warehouse"], MANIFEST} | {f"{DASHBOARDS}/{p.name}" for p in (folder / DASHBOARDS).glob("*.yml")}
+    else:
+        return FILE
+    allowed = {FILE, DASHBOARDS} | listed | {str(PurePosixPath(name).parent) for name in listed}
+    for name, info_ in _entries(folder):
+        if stat.S_ISLNK(info_.st_mode) or name not in allowed:
+            return name
+    return None
+
+
 def check_folder(project: Project, folder: Path) -> Path:
     """Refuses a folder that holds anything but an earlier bundle, before a build
     starts, because the bundle replaces the whole folder."""
@@ -64,11 +98,18 @@ def check_folder(project: Project, folder: Path) -> Path:
         raise ProjectError(f"--bundle {folder} would replace the project itself. Pick a new folder, like ./bundle.")
     if folder.is_file():
         raise ProjectError(f"--bundle {folder} is a file. Pick a folder.")
-    if folder.is_dir() and any(folder.iterdir()) and not (folder / FILE).is_file():
-        raise ProjectError(
-            f"--bundle {folder} has files in it and isn't a bundle (no {FILE}).\n"
-            "ml replaces only a folder it made itself. Pick a new or empty folder."
-        )
+    if folder.is_dir() and any(folder.iterdir()):
+        if not (folder / FILE).is_file():
+            raise ProjectError(
+                f"--bundle {folder} has files in it and isn't a bundle (no {FILE}).\n"
+                "ml replaces only a folder it made itself. Pick a new or empty folder."
+            )
+        stranger = _made_by_ml(folder)
+        if stranger is not None:
+            raise ProjectError(
+                f"--bundle {folder} holds {stranger}, which isn't part of a bundle.\n"
+                "ml replaces only a folder it made itself. Pick a new or empty folder."
+            )
     return folder
 
 
@@ -82,15 +123,19 @@ def _sha256(path: Path) -> str:
 
 def write_bundle(project: Project, folder: Path, target: Target | None = None) -> dict:
     """Copies the last build's warehouse, metrics and files into a fresh folder."""
-    from .dashboards import load_all
+    from .lock import project_lock
 
     target = target or project.target()
-    folder = check_folder(project, folder)
+    with project_lock(project, "ml bundle"):  # no build swaps files in while they're copied
+        return _write(project, check_folder(project, folder), target)
+
+
+def _write(project: Project, folder: Path, target: Target) -> dict:
     built = buildinfo.read(target.build_info)
     missing = not target.manifest.exists() or (target.type == "duckdb" and not target.path.exists())
     if built is None or missing:
         raise ProjectError(f"Nothing built yet for target {target.name}. Run ml build first.")
-    dashboards = load_all(project)
+    dashboards = _built_dashboards(project, built)
 
     partial = folder.with_name(f".{folder.name}.partial")
     if partial.exists():
@@ -99,7 +144,7 @@ def write_bundle(project: Project, folder: Path, target: Target | None = None) -
     copies: list[tuple[Path, str]] = [(target.manifest, MANIFEST)]
     if target.type == "duckdb":
         copies.append((target.path, target.path.name))
-    copies += [(project.root / d.file, f"{DASHBOARDS}/{Path(d.file).name}") for d in dashboards]
+    copies += [(project.root / d["file"], f"{DASHBOARDS}/{Path(d['file']).name}") for d in dashboards]
     if project.queries.is_dir():
         copies += [(path, f"{QUERIES}/{path.name}") for path in sorted(project.queries.glob("*.sql")) if _PART.match(path.name)]
     if project.formats_file.is_file():
@@ -118,7 +163,7 @@ def write_bundle(project: Project, folder: Path, target: Target | None = None) -
         format=FORMAT,
         ml_version=__version__,
         bundled_at=buildinfo.now(),
-        dashboards=[{"name": d.name, "title": d.title, "file": d.file} for d in dashboards],
+        dashboards=[{"name": d["name"], "title": d["title"], "file": d["file"]} for d in dashboards],
         files=files,
     )
     info = {key: info[key] for key in ORDER if key in info} | {k: v for k, v in info.items() if k not in ORDER}
@@ -127,6 +172,23 @@ def write_bundle(project: Project, folder: Path, target: Target | None = None) -
         shutil.rmtree(folder)
     partial.rename(folder)
     return info
+
+
+def _built_dashboards(project: Project, built: dict) -> list[dict]:
+    """The dashboards the build checked, as it saw them: a file changed or added
+    since then would go out unchecked."""
+    listed = built.get("dashboards") or []
+    files = {d.get("file") for d in listed}
+    for path in sorted(project.dashboards.glob("*.yml")):
+        file = buildinfo.relative(project, path)
+        if file not in files:
+            raise ProjectError(f"{file} isn't in the last build. Run ml build, then ml bundle.")
+    for dashboard in listed:
+        path = project.root / dashboard["file"]
+        digest = _sha256(path) if path.is_file() else None
+        if digest is None or (dashboard.get("sha256") and digest != dashboard["sha256"]):
+            raise ProjectError(f"{dashboard['file']} changed since the last build. Run ml build, then ml bundle.")
+    return listed
 
 
 def _plain(name: object) -> bool:
@@ -151,12 +213,13 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
         raise BundleError(f"{path} isn't valid JSON (line {error.lineno}). Make the bundle again.") from error
     if not isinstance(info, dict):
         raise BundleError(f"{path} isn't a bundle file. Make the bundle again.")
-    found = info.get("format")
-    if found != FORMAT:
-        raise BundleError(
-            f"This bundle is format {found if isinstance(found, int) else 0}; this ml reads format {FORMAT}. "
-            "Build it again with ml 0.2.0 or later."
-        )
+    _check_format(info)
+    zone = info.get("timezone")
+    if zone is not None:
+        from .project import is_zone
+
+        if not is_zone(zone):
+            raise BundleError(f"{FILE}: timezone {str(zone)[:40]!r} isn't a time zone. Make the bundle again.")
     warehouse = info.get("warehouse")
     if not isinstance(warehouse, dict) or warehouse.get("type") not in ("duckdb", "snowflake"):
         raise BundleError(f"{FILE}: warehouse must say its type, duckdb or snowflake. Make the bundle again.")
@@ -172,12 +235,26 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
     for name in needed:
         if name not in files:
             raise BundleError(f"{FILE} doesn't list {name}. Make the bundle again.")
-    root = folder.resolve()
-    for name, facts in files.items():
+    for name in files:
         if not _plain(name):
-            raise BundleError(f"{FILE}: {name} isn't a plain file name. Make the bundle again.")
+            raise BundleError(f"{FILE}: {str(name)[:80]} isn't a plain file name. Make the bundle again.")
+    # Everything in the folder must be a plain file or folder that bundle.json lists:
+    # an unlisted file could be served (a dashboard) or replayed (a .wal next to the warehouse).
+    listed = set(files) | {FILE}
+    parents = {DASHBOARDS} | {str(parent) for name in files for parent in PurePosixPath(name).parents if str(parent) != "."}
+    seen = set()
+    for name, facts in _entries(folder):
+        if stat.S_ISDIR(facts.st_mode) and name in parents:
+            continue
+        if not stat.S_ISREG(facts.st_mode) or name not in listed:
+            what = "a link" if stat.S_ISLNK(facts.st_mode) else "not listed in it"
+            raise BundleError(f"{FILE}: {name} is {what}. Make the bundle again.")
+        if facts.st_nlink > 1:
+            raise BundleError(f"{FILE}: {name} is a hard link. Make the bundle again.")
+        seen.add(name)
+    for name, facts in files.items():
         file = folder / name
-        if file.is_symlink() or not file.is_file() or root not in file.resolve().parents:
+        if name not in seen:
             raise BundleError(f"{FILE}: {name} is missing. Upload it again.")
         if not isinstance(facts, dict) or file.stat().st_size != facts.get("bytes"):
             raise BundleError(f"{FILE}: {name} doesn't match its size. Upload it again.")
@@ -186,22 +263,26 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
     return info
 
 
+def _check_format(info: dict) -> None:
+    found = info.get("format")
+    if type(found) is not int or found != FORMAT:
+        shown = found if type(found) is int else 0
+        raise BundleError(f"This bundle is format {shown}; this ml reads format {FORMAT}. Build it again with ml 0.2.0 or later.")
+
+
 def _version(text: object) -> tuple[int, int] | None:
-    match = re.match(r"^(\d+)\.(\d+)", str(text or ""))
+    match = re.match(r"^(\d{1,6})\.(\d{1,6})(?!\d)", str(text or "")[:40])
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
 def check_compatible(info: dict) -> None:
     """Refuses a bundle this ml can't serve: another format, or a newer ml."""
-    if info.get("format") != FORMAT:
-        found = info.get("format")
-        raise BundleError(
-            f"This bundle is format {found if isinstance(found, int) else 0}; this ml reads format {FORMAT}. "
-            "Build it again with ml 0.2.0 or later."
-        )
+    _check_format(info)
     made, ours = _version(info.get("ml_version")), _version(__version__)
-    if made is not None and ours is not None and made > ours:
-        raise BundleError(f"This bundle was made by ml {info.get('ml_version')}; this is ml {__version__}. Upgrade ml to serve it.")
+    if made is None:
+        raise BundleError(f"{FILE} doesn't say which ml made it. Make the bundle again.")
+    if made > ours:
+        raise BundleError(f"This bundle was made by ml {str(info.get('ml_version'))[:20]}; this is ml {__version__}. Upgrade ml to serve it.")
 
 
 def check_target(info: dict, credentials: SnowflakeSettings | None) -> None:
@@ -214,7 +295,9 @@ def check_target(info: dict, credentials: SnowflakeSettings | None) -> None:
         raise BundleError("This build is on Snowflake; serving it needs the reader's credentials.")
     built = (str(warehouse.get("account") or ""), str(warehouse.get("database") or ""), str(warehouse.get("schema") or ""))
     serves = (credentials.account, credentials.database, credentials.schema)
-    if tuple(x.upper() for x in built) != tuple(str(x).upper() for x in serves):
+    if built[0].upper() != str(serves[0]).upper():
+        raise BundleError(f"This build was made for the account {built[0]}; this environment serves {serves[0]}.")
+    if tuple(x.upper() for x in built[1:]) != tuple(str(x).upper() for x in serves[1:]):
         raise BundleError(
             f"This build was made for {built[1]}.{built[2]}; this environment serves {serves[1]}.{serves[2]}."
         )

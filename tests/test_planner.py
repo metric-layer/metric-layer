@@ -111,11 +111,30 @@ def test_a_metric_shown_in_one_currency_beside_one_without(weekly):
     frame = weekly.query(["spend", "spend_in_currency"], ["brand__name"])
     assert len(weekly.plan(["spend", "spend_in_currency"], ["brand__name"]).parts) == 2
     assert len(frame) == 5 and (frame["spend"] - frame["spend_in_currency"]).abs().max() < 1e-6  # USD's rate is 1
-    assert frame.attrs["notes"] == ["Spend in currency is shown for Currency USD, its default."]
+    assert frame.attrs["notes"] == ["Spend in currency is shown in USD. Pick a currency to change it."]
     euros = weekly.query(["spend", "spend_in_currency"], ["brand__name"],
                          where={"spend_in_currency": [filter_clause("fixture_currency__code", ["EUR"])]})
     assert (euros["spend_in_currency"] - 0.9 * euros["spend"]).abs().max() < 1e-3
     assert euros.attrs["notes"] == []
+
+
+def test_one_value_of_the_currency_or_a_split_by_it(weekly):
+    """2.2's one_of: a query keeps exactly one value of the dimension or splits by
+    it; `currency: {dimension, default}` implies it, and metrics made of it inherit it."""
+    spend = weekly.query(["spend"])["spend"].iloc[0]
+    assert weekly.metrics["spend_local"].one_of == {"dimension": "fixture_currency__code", "default": "USD"}
+    local = weekly.query(["spend_local"])
+    assert local["spend_local"].iloc[0] == pytest.approx(spend)  # USD, not three currencies added up
+    assert local.attrs["notes"] == ["Spend in local currency is shown in USD. Pick a currency to change it."]
+    split = weekly.query(["spend_in_currency"], ["fixture_currency__code"])
+    assert dict(zip(split["fixture_currency__code"], split["spend_in_currency"])) == pytest.approx(
+        {"USD": spend, "EUR": 0.9 * spend, "GBP": 0.8 * spend})
+    assert split.attrs["notes"] == []
+    with pytest.raises(ProjectError, match=r"Spend in currency can be shown for one currency at a time\. Pick one, or split by fixture_currency__code\."):
+        weekly.query(["spend_in_currency"], where=[filter_clause("fixture_currency__code", ["EUR", "GBP"])])
+    share = weekly.metrics["currency_share"]
+    assert share.kind == "ratio" and share.one_of == {"dimension": "fixture_currency__code", "default": "USD"}
+    assert weekly.query(["currency_share"])["currency_share"].iloc[0] == pytest.approx(1.0)
 
 
 def test_running_totals_and_offsets_as_one_number(weekly, weekly_project, raw):
@@ -140,6 +159,39 @@ def test_running_totals_and_offsets_as_one_number(weekly, weekly_project, raw):
     assert len(by_brand) == 5 and by_brand["gross_adds_7d"].sum() == pytest.approx(truths["gross_adds_7d"])
     line = weekly.query(["gross_adds_7d"], ["metric_time__day"], start=start, end=end)
     assert len(line) == 30 and line["gross_adds_7d"].iloc[-1] == pytest.approx(truths["gross_adds_7d"])  # lines unaffected
+
+
+def test_running_totals_on_an_open_range_end_with_the_data(weekly, weekly_project, raw):
+    """With no end date, "the last day" is the data's last day: MetricFlow's time
+    spine gives running totals and offsets values for days after it."""
+    week = total(raw, weekly_project, "gross_adds", TODAY - timedelta(days=6), TODAY)
+    assert weekly.query(["gross_adds_7d"])["gross_adds_7d"].iloc[0] == pytest.approx(week)
+    assert weekly.query(["gross_adds_7d"], start=date(2026, 12, 1))["gross_adds_7d"].iloc[0] == pytest.approx(week)
+    earlier = total(raw, weekly_project, "gross_adds", TODAY - timedelta(days=7), TODAY - timedelta(days=7))
+    assert weekly.query(["gross_adds_week_ago"])["gross_adds_week_ago"].iloc[0] == pytest.approx(earlier)
+    assert weekly.last_day("gross_adds_mtd") == TODAY and weekly.last_day("gross_adds") == TODAY
+    workspace = Workspace.for_project(weekly_project)
+    assert tools.query_metrics(workspace, "gross_adds_7d")["rows"] == [[pytest.approx(week)]]
+    workspace.close()
+    built = json.loads((weekly_project.data / "build.json").read_text())
+    assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
+
+
+def test_time_without_a_grain_takes_the_metrics_grain(weekly):
+    frame = weekly.query(["gross_adds", "predicted_gross_adds_weekly"], ["metric_time"], start=date(2026, 12, 7), end=TODAY)
+    assert list(frame.columns) == ["metric_time__week", "gross_adds", "predicted_gross_adds_weekly"] and len(frame) == 2
+
+
+def test_a_line_finer_than_a_metric_is_refused_with_its_line(weekly):
+    from metric_layer.dashboards import DashboardError, check_dashboard, parse_dashboard
+
+    dashboard = parse_dashboard("version: 1\nblocks:\n  - stat: gross_adds\n  - line: [gross_adds, predicted_gross_adds_weekly]\n",
+                                "weekly", "dashboards/weekly.yml")
+    with pytest.raises(DashboardError, match=r"^dashboards/weekly\.yml, line 4\nPredicted gross adds is stored by week, so it can't be shown by day\. Use grain: week\.$"):
+        check_dashboard(dashboard, weekly)
+    weekly_line = parse_dashboard("version: 1\nblocks:\n  - line: [gross_adds, predicted_gross_adds_weekly]\n    grain: week\n",
+                                  "weekly", "dashboards/weekly.yml")
+    check_dashboard(weekly_line, weekly)
 
 
 def test_another_time_dimension(engine, project, raw):

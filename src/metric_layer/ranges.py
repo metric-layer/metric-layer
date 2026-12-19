@@ -337,9 +337,10 @@ def grain_allowed(range: DateRange, grain: str) -> bool:  # noqa: A002
 
 
 def presets_default() -> list[str]:
-    """The quick list of the date popover when a dashboard names none."""
-    return ["last_7_days", "last_30_days", "last_90_days", "last_12_months", "this_month",
-            "previous_month", "this_quarter", "year_to_date", "all"]
+    """The quick list of the date popover when a dashboard names none (2.4.5's
+    list, in canonical form: year_to_date is this_year)."""
+    return [canonical(phrase) for phrase in ("last_7_days", "last_30_days", "last_90_days", "last_12_months",
+                                              "this_month", "previous_month", "this_quarter", "year_to_date", "all")]
 
 
 _VOCABULARY = (

@@ -37,7 +37,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from . import planner
 from .dialects import compile_client
 from .files import ProjectError, suggestion
-from .ranges import GRAINS
+from .ranges import GRAINS, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
 if TYPE_CHECKING:
@@ -108,6 +108,8 @@ class Engine:
     ):
         if connection is not None and locked:
             raise ValueError("A locked engine opens its own connections; don't pass one.")
+        if locked and isinstance(warehouse, Warehouse) and not getattr(warehouse, "locked", False):
+            raise ValueError("locked=True needs a locked warehouse; this one isn't.")
         manifest = Path(manifest)
         if not manifest.exists():
             raise ProjectError("No metrics yet. Run `ml build` first.")
@@ -154,12 +156,21 @@ class Engine:
                 base_grain=self._base_grain(metric.name),
                 decimals=decimals if isinstance(decimals, int) and not isinstance(decimals, bool) else None,
                 currency=meta.get("currency"),
-                one_of=_mapping(meta.get("one_of")),
+                # An amount in a currency named by a dimension can't be added across
+                # currencies, so `currency: {dimension, default}` implies one_of.
+                one_of=_mapping(meta.get("one_of")) or _mapping(meta.get("currency")),
                 meta=meta,
             )
         for name in self.metrics:
             needs, note = self._over_time(name, set())
-            self.metrics[name] = replace(self.metrics[name], needs_time=needs, time_note=note)
+            one_of = self.metrics[name].one_of
+            if one_of is None:
+                # Made of an amount in one currency, and splittable by it: in that currency too.
+                inherited = self._inherited_one_of(name, set())
+                if inherited and inherited["dimension"] in self.dimensions(name):
+                    one_of = inherited
+            self.metrics[name] = replace(self.metrics[name], needs_time=needs, time_note=note, one_of=one_of)
+        self._last_days: dict[str, date | None] = {}
         # A predicted metric takes its label and format from the metric it predicts,
         # unless its own definition sets them.
         for metric in parsed.metrics:
@@ -223,6 +234,56 @@ class Engine:
                 return True, note
         return False, None
 
+    def _inputs(self, name: str) -> list[str]:
+        """The metrics a ratio, derived or cumulative metric is made of."""
+        try:
+            metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        except Exception:
+            return []
+        params, kind = metric.type_params, _value(metric.type)
+        if kind == "cumulative":
+            cumulative = params.cumulative_type_params
+            return [cumulative.metric.name] if cumulative and cumulative.metric else []
+        if kind == "derived":
+            return [item.name for item in params.metrics or []]
+        if kind == "ratio":
+            return [m.name for m in (params.numerator, params.denominator) if m is not None]
+        return []
+
+    def _inherited_one_of(self, name: str, seen: set[str]) -> Mapping | None:
+        """A metric built on an amount in one currency is in that currency too."""
+        if name in seen:
+            return None
+        seen.add(name)
+        for item in self._inputs(name):
+            info = self.metrics.get(item)
+            found = (info.one_of if info else None) or self._inherited_one_of(item, seen)
+            if found:
+                return found
+        return None
+
+    def _leaves(self, name: str, seen: set[str]) -> set[str]:
+        """The simple metrics a metric is made of."""
+        if name in seen:
+            return set()
+        seen.add(name)
+        inputs = self._inputs(name)
+        if not inputs:
+            return {name}
+        found: set[str] = set()
+        for item in inputs:
+            found |= self._leaves(item, seen)
+        return found
+
+    def last_day(self, metric: str) -> date | None:
+        """The last day the data behind a metric reaches. A running total or an
+        offset has values on the time spine after that day, so "the last day"
+        of an open range is this one, not the last value MetricFlow returns."""
+        if metric not in self._last_days:
+            days = [found[1] for leaf in self._leaves(metric, set()) if (found := self.time_range(leaf))]
+            self._last_days[metric] = max(days) if days else None
+        return self._last_days[metric]
+
     def check_metric(self, name: str) -> None:
         if not self.metrics:
             raise ProjectError(NO_METRICS)
@@ -252,8 +313,8 @@ class Engine:
                         grain = getattr(getattr(item, "type_params", None), "time_granularity", None)
                         grain = _value(grain) if grain is not None else "day"
                         times[base] = grain if grain in GRAINS else "day"
+            self._times[metric] = times  # first: dimensions() is what the others check
             self._dimensions[metric] = sorted(names)
-            self._times[metric] = times
         return self._dimensions[metric]
 
     def time_dimensions_of(self, metric: str) -> dict[str, str]:
@@ -279,8 +340,8 @@ class Engine:
         if metric not in self._entities:
             with self._compiling:
                 found = self._mf.entities_for_metrics([metric])
-            self._entities[metric] = sorted({e.name for e in found})
             self._row_entities[metric] = {e.name for e in found if _value(e.type) == "primary"}
+            self._entities[metric] = sorted({e.name for e in found})
         return self._entities[metric]
 
     def row_entities(self, metric: str) -> set[str]:
@@ -364,7 +425,11 @@ class Engine:
             statements.append(sql)
             frame = self.warehouse.run(sql, part.metrics)
             if part.keep_last:
-                frame = _keep_last(frame, part)
+                keep_on = part.keep_on
+                if keep_on is None:  # an open range: the last day of the data behind it
+                    last = self.last_day(part.metrics[0])
+                    keep_on = period_start(last, part.keep_grain) if last else None
+                frame = _keep_last(frame, part, keep_on)
             frames.append(frame)
         frame = _merge(frames, list(plan.group_by)) if len(frames) > 1 else frames[0]
         columns = [*plan.group_by, *plan.metrics]
@@ -415,13 +480,12 @@ def _mf_message(metrics: Sequence[str], error: Exception) -> str:
     return f"{named}: {message}"
 
 
-def _keep_last(frame: pd.DataFrame, part: planner.Part) -> pd.DataFrame:
+def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:
     """A one-number part: the rows of the range's last period, without the time column."""
     column = part.keep_last
     if len(frame):
         days = pd.to_datetime(frame[column]).dt.date
-        keep = part.keep_on if part.keep_on is not None else days.max()
-        frame = frame[days == keep]
+        frame = frame[days == keep_on]
     frame = frame.drop(columns=[column])
     if not len(frame) and len(frame.columns) == len(part.metrics):  # one number, and no value that day
         frame = pd.DataFrame({m: [float("nan")] for m in part.metrics})

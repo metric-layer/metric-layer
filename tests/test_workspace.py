@@ -28,6 +28,30 @@ def workspace(project):
     workspace.close()
 
 
+def test_values_with_odd_characters(workspace, monkeypatch):
+    real = {"50% off", "a{b}", "Au\\rora", "{{ 7 * 7 }}", "x{%y"}
+    monkeypatch.setattr(workspace, "known", lambda name, picks: real)  # as if the warehouse held them
+    assert workspace.where("gross_adds", {"brand__name": ["50% off", "a{b}"]}) == [
+        "{{ Dimension('brand__name') }} in ('50% off', 'a{b}')"
+    ]
+    with pytest.raises(ProjectError, match="has a backslash"):
+        workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})
+    for value in ("{{ 7 * 7 }}", "x{%y"):
+        with pytest.raises(ProjectError, match=r"holds template text \(\{\{, \{% or \{#\), which can't be used in a filter"):
+            workspace.where("gross_adds", {"brand__name": [value]})
+
+
+def test_every_dashboard_file_is_listed(tmp_path):
+    folder = tmp_path / "dashboards"
+    folder.mkdir()
+    for name in ("Sales.yml", "Q4 Report.yml", "growth.yml", ".hidden.yml"):
+        (folder / name).write_text("version: 1\n")
+    store = FileStore(folder)
+    assert store.names() == ["Q4 Report", "Sales", "growth"] and store.read("Q4 Report") == "version: 1\n"
+    with pytest.raises(ProjectError, match="can't be a dashboard file name"):
+        store.write("Q4 Report", "version: 1\n")
+
+
 def test_values_are_searched_in_the_warehouse(workspace):
     assert workspace.values("brand__name") == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
     assert workspace.values("brand__name", search="o") == ["Aurora", "Bolt", "Comet"]  # case-insensitive
@@ -44,8 +68,8 @@ def test_picks_are_checked_with_one_bound_query(workspace):
     ]
     with pytest.raises(ProjectError, match="'Nobody' isn't a value of brand__name"):
         workspace.where("gross_adds", {"brand__name": ["Aurora", "Nobody"]})
-    with pytest.raises(ProjectError, match="has a backslash"):
-        workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})
+    with pytest.raises(ProjectError, match="isn't a value of"):
+        workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})  # checked against the warehouse first
     with pytest.raises(ProjectError, match="Pick at most 200 values of brand__name; 201 were picked"):
         workspace.where("gross_adds", {"brand__name": [f"b{i}" for i in range(201)]})
     with pytest.raises(ProjectError, match=r"can't be used as a filter value"):

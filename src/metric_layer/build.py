@@ -28,6 +28,7 @@ Two more things every build does:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -52,7 +53,8 @@ if TYPE_CHECKING:
 # The dbt selector for every model downstream of a prediction or an @model output:
 # both are tables in the source predictions.
 AFTER_PREDICTIONS = [f"source:{SOURCE}+"]
-SELECTOR = re.compile(r"^[A-Za-z0-9_.:+*@/,-]+$")
+# No leading "-": dbt would read it as a flag (--exclude=--empty built an empty warehouse).
+SELECTOR = re.compile(r"^[A-Za-z0-9_.:+*@/,][A-Za-z0-9_.:+*@/,-]*$")
 MAX_SELECTORS = 20
 NOTHING_CHANGED = "Nothing was changed."
 
@@ -65,7 +67,9 @@ def check_selectors(flag: str, selectors: Sequence[str]) -> list[str]:
         raise UsageError(f"{flag} takes at most {MAX_SELECTORS} selectors.")
     for selector in selectors:
         if not isinstance(selector, str) or not SELECTOR.match(selector):
-            raise UsageError(f'"{selector}" isn\'t a dbt selector. Selectors use letters, digits and _ . : + * @ / , -')
+            raise UsageError(
+                f'"{selector}" isn\'t a dbt selector. Selectors use letters, digits and _ . : + * @ / , - (not first)'
+            )
     return selectors
 
 
@@ -181,7 +185,8 @@ def _steps(project, target, context: BuildContext, select, exclude, say, env, st
         today=context.today,
         timezone=context.timezone,
         metrics=metrics,
-        dashboards=[{"name": d.name, "title": d.title, "file": d.file} for d in dashboards],
+        dashboards=[{"name": d.name, "title": d.title, "file": d.file,
+                     "sha256": hashlib.sha256((project.root / d.file).read_bytes()).hexdigest()} for d in dashboards],
         predictions=[r.info() for r in results],
         data=data,
         ingestion=ingest.build_info(project, target),
@@ -207,7 +212,8 @@ def _check(project: Project, context: BuildContext):
     metrics, first, last = [], None, None
     for name, info in engine.metrics.items():
         found = engine.time_range(name)
-        if found and not info.predicted:
+        # The data's range: running totals and offsets have values past the data's last day.
+        if found and not info.predicted and not info.needs_time:
             first = found[0] if first is None else min(first, found[0])
             last = found[1] if last is None else max(last, found[1])
         if info.one_of:
@@ -257,10 +263,11 @@ def run(args) -> None:
         check_folder(project, Path(args.bundle))  # before the build, not after it
     where = "" if target.name == "local" else f" ({target.label})"
     print(f"\n  Building {project.name}{where}\n")
-    build(project, target=target, select=args.select or (), exclude=args.exclude or ())
-    if args.bundle:
-        info = write_bundle(project, Path(args.bundle), target)
-        metrics, dashboards = len(info["metrics"]), len(info["dashboards"])
-        print(f"\n  Bundle in {args.bundle}: {metrics} metric{'s' * (metrics != 1)}, "
-              f"{dashboards} dashboard{'s' * (dashboards != 1)}.")
+    with project_lock(project, "ml build"):  # held through the bundle, so it packs this build
+        build(project, target=target, select=args.select or (), exclude=args.exclude or ())
+        if args.bundle:
+            info = write_bundle(project, Path(args.bundle), target)
+            metrics, dashboards = len(info["metrics"]), len(info["dashboards"])
+            print(f"\n  Bundle in {args.bundle}: {metrics} metric{'s' * (metrics != 1)}, "
+                  f"{dashboards} dashboard{'s' * (dashboards != 1)}.")
     print("\n  Ready. Run ml dev to see it.\n")

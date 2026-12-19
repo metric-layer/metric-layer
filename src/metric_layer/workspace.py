@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
 from .files import ProjectError, suggestion
-from .planner import DIMENSION_NAME, UNSAFE, filter_clause
+from .planner import DIMENSION_NAME, UNSAFE, filter_clause, unsafe
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_warehouse
 
 if TYPE_CHECKING:
@@ -151,7 +151,7 @@ class FileStore(DashboardStore):
     def names(self) -> list[str]:
         if not self.folder.is_dir():
             return []
-        return sorted(path.stem for path in self.folder.glob("*.yml") if NAME.match(path.stem))
+        return sorted(path.stem for path in self.folder.glob("*.yml") if not path.name.startswith("."))
 
     def read(self, name: str, version: int | None = None) -> str | None:
         # Only names already in the folder, so a name can never reach another path.
@@ -261,6 +261,8 @@ class Workspace:
     ):
         self.manifest = Path(manifest)
         if isinstance(warehouse, Warehouse):
+            if locked and not getattr(warehouse, "locked", False):
+                raise ValueError("locked=True needs a locked warehouse; this one isn't.")
             self.warehouse = warehouse
         else:
             self.warehouse = DuckDbWarehouse(Path(warehouse), timezone=timezone, limits=limits or ServingLimits(), locked=locked)
@@ -388,17 +390,23 @@ class Workspace:
         limit = MAX_VALUES if limit is None else max(1, min(int(limit), MAX_VALUES))
         key = (name, search or "", limit)
         state = self._state
-        self.engine()  # reloads the caches when a build changed them
-        if key not in state.values:
-            sql = f"select v from ({self._values_sql(name)}) d"
-            params: list[object] = []
-            if search:
-                sql += " where v ilike ? escape '\\'"
-                params.append("%" + re.sub(r"([%_\\])", r"\\\1", search) + "%")
-            sql += " order by v limit ?"
-            params.append(limit)
-            state.values[key] = [str(v) for v in self.warehouse.sql(sql, params)["v"]]
-        return list(state.values[key])
+        self.engine()  # empties the cache when a build changed the metrics or the warehouse
+        with state.lock:
+            cache = state.values  # the cache of the build this query reads
+        if key in cache:
+            return list(cache[key])
+        sql = f"select v from ({self._values_sql(name)}) d"
+        params: list[object] = []
+        if search:
+            sql += " where v ilike ? escape '\\'"
+            params.append("%" + re.sub(r"([%_\\])", r"\\\1", search) + "%")
+        sql += " order by v limit ?"
+        params.append(limit)
+        found = [str(v) for v in self.warehouse.sql(sql, params)["v"]]
+        with state.lock:
+            if state.values is cache and state.stamp == (_stamp(self.manifest), self.warehouse.stamp()):
+                cache[key] = found  # never a list from before a build into the new cache
+        return found
 
     def known(self, name: str, picks: list[str]) -> set[str]:
         """Which of the picked values the warehouse holds: one bound query."""
@@ -421,15 +429,14 @@ class Workspace:
             values = [str(v) for v in values]
             if len(values) > MAX_PICKS:
                 raise ProjectError(f"Pick at most {MAX_PICKS} values of {dimension}; {len(values)} were picked.")
-            for value in values:
-                if "\\" in value:
-                    raise ProjectError(f"{value!r} has a backslash, which can't be used in a filter.")
-                if any(c in value for c in UNSAFE):
-                    raise ProjectError(f"{value!r} isn't a value of {dimension}.")
-            found = self.known(dimension, values)
+            found = self.known(dimension, values)  # bound parameters: any text is safe here
             for value in values:
                 if value not in found:
                     raise ProjectError(f"{value!r} isn't a value of {dimension}.")
+                if "\\" in value:
+                    raise ProjectError(f"{value!r} has a backslash, which can't be used in a filter.")
+                if unsafe(value):
+                    raise ProjectError(f"{value!r} holds template text ({{{{, {{% or {{#), which can't be used in a filter.")
             if values:
                 clauses.append(filter_clause(dimension, values))
         return clauses

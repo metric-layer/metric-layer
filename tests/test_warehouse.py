@@ -57,16 +57,49 @@ def test_sixteen_queries_at_once_on_one_workspace(project):
 
 def test_a_locked_warehouse_refuses_settings_files_and_writes(project):
     warehouse = DuckDbWarehouse(project.warehouse, timezone="UTC", limits=ServingLimits(), locked=True)
-    for sql in ("SET threads=4", "SET enable_external_access=true", "select * from read_csv('/etc/hosts')",
-                "select * from read_text('/etc/hosts')", "create table stolen as select 1", "INSTALL httpfs",
-                "ATTACH '/tmp/other.duckdb' AS other", "COPY (select 1) TO '/tmp/out.csv'"):
+    for sql in ("select * from read_csv('/etc/hosts')", "select * from read_text('/etc/hosts')"):
         with pytest.raises(duckdb.Error):
+            warehouse.sql(sql)  # one SELECT, refused by DuckDB's lock
+    for sql in ("SET threads=4", "SET enable_external_access=true", "create table stolen as select 1", "INSTALL httpfs",
+                "ATTACH '/tmp/other.duckdb' AS other", "COPY (select 1) TO '/tmp/out.csv'", "DETACH warehouse",
+                "USE memory", "select 1; select 2", "select 1; DETACH warehouse"):
+        with pytest.raises(ProjectError, match="Only one SELECT statement can run here"):
             warehouse.sql(sql)
+    with warehouse.cursor() as cursor:  # below run() and sql(), DuckDB's lock still holds
+        for sql in ("SET threads=4", "select * from read_text('/etc/hosts')", "INSTALL httpfs"):
+            with pytest.raises(duckdb.Error):
+                cursor.execute(sql)
     [[memory, threads, zone]] = warehouse.sql(
         "select current_setting('memory_limit'), current_setting('threads'), current_setting('TimeZone')").values.tolist()
     assert memory.startswith("488") and threads == 2 and zone == "UTC"  # 512MB, as DuckDB shows it
     assert len(warehouse.sql("select * from fct_marketing limit 3")) == 3
     warehouse.close()
+
+
+def test_settings_are_checked_before_they_reach_sql(project, tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP SECRET")
+    injected = f"UTC'; CREATE TABLE memory.main.leak AS SELECT content FROM read_text('{secret}'); SET GLOBAL TimeZone='UTC"
+    warehouse = DuckDbWarehouse(project.warehouse, timezone=injected, limits=ServingLimits(), locked=True)
+    with pytest.raises(ProjectError, match="isn't a time zone"):
+        warehouse.sql("select 1")
+    for limits in (ServingLimits(memory_limit="1GB'; SELECT 1; --"), ServingLimits(threads="2; SELECT 1")):
+        with pytest.raises(ProjectError):
+            DuckDbWarehouse(project.warehouse, limits=limits, locked=True).sql("select 1")
+
+
+def test_locked_means_a_locked_warehouse(project):
+    from metric_layer.engine import Engine
+    from metric_layer.workspace import FileStore
+
+    unlocked = DuckDbWarehouse(project.warehouse)
+    with pytest.raises(ValueError, match="needs a locked warehouse"):
+        Workspace(project.manifest, unlocked, FileStore(project.dashboards), locked=True)
+    with pytest.raises(ValueError, match="needs a locked warehouse"):
+        Engine(project.manifest, unlocked, locked=True)
+    locked = DuckDbWarehouse(project.warehouse, locked=True)
+    assert Workspace(project.manifest, locked, FileStore(project.dashboards), locked=True).engine().locked
+    locked.close()
 
 
 def test_a_slow_query_is_stopped_and_the_connection_lives_on(project):

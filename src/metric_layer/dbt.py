@@ -14,7 +14,13 @@ Everything dbt needs comes from the build (warehouse.BuildContext):
   (and ML_TODAY fixes it in tests);
 - --profiles-dir: the project's own pipeline/profiles.yml (`profiles: pipeline`,
   the template), or one ml writes to data/dbt/ for every run (`profiles: generate`,
-  projects made by `ml init`; Snowflake targets always, track P4).
+  projects made by `ml init`; Snowflake targets always, track P4);
+- --target-path, so dbt writes where ml reads (the built metrics, run results and
+  the partial-parse file ml deletes), and --no-use-colors, so errors print plain.
+
+dbt also reads its flags from DBT_* variables. The ones that would change what
+ml builds or where dbt writes are removed from dbt's environment; every other
+variable, DBT_ENV_SECRET_* and env_var() inputs included, passes through.
 """
 
 from __future__ import annotations
@@ -37,6 +43,13 @@ if TYPE_CHECKING:
     from .warehouse import BuildContext
 
 PROFILE_NOTE = "# Written by ml build for every run, from ml.yml. Edit ml.yml, not this file.\n"
+# dbt flags ml sets itself, or that would change what a build builds.
+FLAG_VARIABLES = (
+    "DBT_TARGET", "DBT_TARGET_PATH", "DBT_PROFILES_DIR", "DBT_PROJECT_DIR", "DBT_PROFILE", "DBT_PARTIAL_PARSE",
+    "DBT_USE_COLORS", "DBT_USE_COLORS_FILE", "DBT_DEFER", "DBT_STATE", "DBT_DEFER_STATE", "DBT_FAVOR_STATE",
+    "DBT_SELECT", "DBT_EXCLUDE", "DBT_SELECTOR", "DBT_RESOURCE_TYPE", "DBT_EXCLUDE_RESOURCE_TYPE",
+    "DBT_FULL_REFRESH", "DBT_EMPTY", "DBT_VARS", "DBT_SAMPLE",
+)
 
 
 class DbtError(ProjectError):
@@ -51,7 +64,7 @@ def dbt_executable() -> Path:
 
 
 def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    env = dict(os.environ if base is None else base)
+    env = {k: v for k, v in (os.environ if base is None else base).items() if k.upper() not in FLAG_VARIABLES}
     env.update({"TZ": context.timezone, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"})
     if context.warehouse_path is not None:
         env["ML_WAREHOUSE_PATH"] = str(context.warehouse_path)
@@ -64,7 +77,7 @@ def dbt_args(context: BuildContext) -> list[str]:
     """--project-dir, --profiles-dir, --target and --vars for every dbt command."""
     project, target = context.project, context.target
     folder = str(project.pipeline)
-    args = ["--project-dir", folder]
+    args = ["--project-dir", folder, "--target-path", str(project.dbt_target), "--no-use-colors"]
     if target.type == "duckdb" and project.profiles == "pipeline":
         args += ["--profiles-dir", folder]
     else:

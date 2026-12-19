@@ -157,7 +157,7 @@ def query_metrics(
                 raise ProjectError(f"{error} Query {name} on its own, without that filter.") from error
             raise
         where += [c for c in clauses if c not in where]
-    limit = max(1, min(limit, MAX_ROWS))
+    limit = max(1, min(limit, MAX_ROWS, getattr(getattr(workspace, "limits", None), "max_rows", MAX_ROWS)))
     frame = engine.query(
         metrics,
         columns,

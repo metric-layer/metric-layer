@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,7 +84,10 @@ def test_build_json_records_the_build(project):
     assert info["paths"] == {"dashboards": "dashboards"} and info["environment"] is None
     assert info["git"] == {"repo": None, "sha": None, "branch": None, "dirty": None}
     assert [m["name"] for m in info["metrics"]] == ["gross_adds", "spend", "cpa", "predicted_gross_adds"]
-    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml"}]
+    [dashboard] = info["dashboards"]
+    assert {k: dashboard[k] for k in ("name", "title", "file")} == {"name": "growth", "title": "Growth overview",
+                                                                     "file": "dashboards/growth.yml"}
+    assert dashboard["sha256"] == sha256(project.dashboards / "growth.yml")  # what the build checked
     [prediction] = info["predictions"]
     assert prediction["name"] == "predicted_gross_adds" and prediction["grain"] == "day" and prediction["rows"] == 140
     assert (prediction["held_out_first"], prediction["ahead_first"], prediction["last"]) == ("2026-12-05", "2026-12-19", "2027-01-01")
@@ -143,9 +147,13 @@ def test_editing_a_model_twice_between_builds(project_copy):
         assert len(lines) == 3 and "4 metrics run" in lines[2]
 
 
-def test_editing_the_metrics_once_after_a_build(project_copy):
+def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
     """The package-fit review's repro: one edit to metrics.yml after one build.
-    (A copied project parses in full once, because its path changed.)"""
+    (A copied project parses in full once, because its path changed.) dbt's own
+    flag variables can't move what ml reads or turn partial parsing back on."""
+    for name, value in (("DBT_TARGET_PATH", str(project_copy.root / "elsewhere")), ("DBT_TARGET", "dev"),
+                        ("DBT_PARTIAL_PARSE", "true"), ("DBT_USE_COLORS", "true")):
+        monkeypatch.setenv(name, value)
     build(project_copy, **QUIET)
     metrics = project_copy.pipeline / "models" / "metrics.yml"
     text = metrics.read_text().replace(
@@ -176,18 +184,66 @@ def test_select_builds_part_of_the_pipeline_from_a_copy(project_copy, tmp_path):
     fresh = load_project(create_project(tmp_path / "fresh"))
     with pytest.raises(ProjectError, match=r"Nothing built yet for target local\. Run a full ml build first; --select builds part of an existing build\.\nNothing was changed\."):
         build(fresh, select=["dim_brands"], **QUIET)
-    for bad in (["fct;rm"], ["a b"], [f"m{i}" for i in range(21)]):
+    for bad in (["fct;rm"], ["a b"], ["--empty"], ["-x"], [f"m{i}" for i in range(21)]):
         with pytest.raises(UsageError):
             build(fresh, select=bad, **QUIET)
+    with pytest.raises(UsageError, match="isn't a dbt selector"):
+        build(fresh, exclude=["--full-refresh"], **QUIET)
 
 
 def test_a_failed_build_changes_nothing(project_copy):
     before = project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text()
     model = project_copy.pipeline / "models" / "dim_brands.sql"
     model.write_text("select nope from nowhere\n")
-    with pytest.raises(ProjectError, match=r"dbt failed:(.|\n)*\nNothing was changed\.$"):
+    with pytest.raises(ProjectError, match=r"dbt failed:(.|\n)*\nNothing was changed\.$") as failed:
         build(project_copy, **QUIET)
+    assert "\x1b[" not in str(failed.value)  # no colour codes
     assert (project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text()) == before
+
+
+def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
+    from metric_layer import warehouse
+
+    staged, live = tmp_path / "building", tmp_path / "data"
+    staged.mkdir()
+    live.mkdir()
+    for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
+        (staged / name).write_text(f"new {name}")
+        (live / name).write_text(f"old {name}")
+    real = os.replace
+    calls = []
+
+    def flaky(source, destination):
+        calls.append(destination)
+        if len(calls) == 3:  # build.json, after the warehouse and the metrics moved
+            raise OSError(18, "Invalid cross-device link", str(destination))
+        real(source, destination)
+
+    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    with pytest.raises(ProjectError, match=r"The new build couldn't be put in place .*The last build is still served\."):
+        warehouse.swap([(staged / n, live / n) for n in ("warehouse.duckdb", "semantic_manifest.json", "build.json")])
+    assert {p.name: p.read_text() for p in live.iterdir()} == {
+        "warehouse.duckdb": "old warehouse.duckdb", "semantic_manifest.json": "old semantic_manifest.json", "build.json": "old build.json"}
+    assert sorted(p.name for p in staged.iterdir()) == ["build.json"]  # no .previous copies left behind
+
+
+def test_one_thread_holds_the_lock(project_copy):
+    import threading
+
+    errors = []
+    with project_lock(project_copy, "ml build"):
+        other = threading.Thread(target=lambda: _try_lock(project_copy, errors))
+        other.start()
+        other.join()
+    assert len(errors) == 1 and "ml build is running in this project" in errors[0]
+
+
+def _try_lock(project, errors):
+    try:
+        with project_lock(project, "ml ingest"):
+            pass
+    except ProjectError as error:
+        errors.append(str(error))
 
 
 # ---- bundles ---------------------------------------------------------------------------------
@@ -226,6 +282,62 @@ def test_bundle_format_1(project_copy, tmp_path):
         read_bundle(folder)
 
 
+def test_a_bundle_replaces_only_a_folder_it_made(project, tmp_path):
+    victim = tmp_path / "victim"
+    (victim / "src").mkdir(parents=True)
+    (victim / "bundle.json").write_text('{"name": "my-js-app"}')
+    (victim / "src" / "notes.txt").write_text("mine")
+    with pytest.raises(ProjectError, match="isn't part of a bundle"):
+        write_bundle(project, victim)
+    assert (victim / "src" / "notes.txt").read_text() == "mine"
+    folder = tmp_path / "bundle"
+    write_bundle(project, folder)
+    write_bundle(project, folder)  # an earlier bundle is fine
+    (folder / "extra.txt").write_text("mine")
+    with pytest.raises(ProjectError, match="holds extra.txt, which isn't part of a bundle"):
+        write_bundle(project, folder)
+
+
+def test_a_bundle_packs_the_dashboards_the_build_checked(project_copy, tmp_path):
+    new = project_copy.dashboards / "unchecked.yml"
+    new.write_text("version: 1\nblocks:\n  - stat: no_such_metric\n")
+    with pytest.raises(ProjectError, match=r"dashboards/unchecked\.yml isn't in the last build\. Run ml build, then ml bundle\."):
+        write_bundle(project_copy, tmp_path / "a")
+    new.unlink()
+    growth = project_copy.dashboards / "growth.yml"
+    growth.write_text(growth.read_text() + "\n")
+    with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
+        write_bundle(project_copy, tmp_path / "b")
+
+
+def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
+    folder = tmp_path / "bundle"
+    info = write_bundle(project, folder)
+    outside = tmp_path / "outside.yml"
+    outside.write_text("version: 1\n")
+    cases = [
+        ("dashboards/stolen.yml", lambda path: path.symlink_to(outside), "dashboards/stolen.yml is a link"),
+        ("dashboards/unlisted.yml", lambda path: path.write_text("version: 1\n"), "dashboards/unlisted.yml is not listed"),
+        ("warehouse.duckdb.wal", lambda path: path.write_bytes(b"x"), "warehouse.duckdb.wal is not listed"),
+    ]
+    for name, make, message in cases:
+        make(folder / name)
+        with pytest.raises(BundleError, match=re.escape(message)):
+            read_bundle(folder)
+        (folder / name).unlink()
+    os.link(folder / "semantic_manifest.json", tmp_path / "elsewhere.json")
+    with pytest.raises(BundleError, match="semantic_manifest.json is a hard link"):
+        read_bundle(folder)
+    (tmp_path / "elsewhere.json").unlink()
+    read_bundle(folder, verify=True)
+
+    for name in [n for n in info["files"] if n.startswith("dashboards/")]:  # no dashboards at all is fine
+        (folder / name).unlink()
+        del info["files"][name]
+    (folder / "bundle.json").write_text(json.dumps(info))
+    assert read_bundle(folder, verify=True)["files"].keys() == {"semantic_manifest.json", "warehouse.duckdb"}
+
+
 def test_bundles_refuse_what_they_should(project, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder)
@@ -238,12 +350,19 @@ def test_bundles_refuse_what_they_should(project, tmp_path):
     rewrite(lambda i: i.pop("format"))
     with pytest.raises(BundleError, match=r"^This bundle is format 0; this ml reads format 1\. Build it again with ml 0\.2\.0 or later\.$"):
         read_bundle(folder)
+    for odd in (True, 1.0, "1"):
+        rewrite(lambda i: i.__setitem__("format", odd))
+        with pytest.raises(BundleError, match="this ml reads format 1"):
+            read_bundle(folder)
+    rewrite(lambda i: i.__setitem__("timezone", "UTC'; SELECT 1; --"))
+    with pytest.raises(BundleError, match="isn't a time zone"):
+        read_bundle(folder)
     rewrite(lambda i: i["files"].__setitem__("dashboards/../x.yml", {"bytes": 1, "sha256": "x"}))
     with pytest.raises(BundleError, match=r"^bundle\.json: dashboards/\.\./x\.yml isn't a plain file name\. Make the bundle again\.$"):
         read_bundle(folder)
     (folder / "dashboards" / "link.yml").symlink_to(folder / "dashboards" / "growth.yml")
     rewrite(lambda i: i["files"].__setitem__("dashboards/link.yml", {"bytes": 1, "sha256": "x"}))
-    with pytest.raises(BundleError, match="dashboards/link.yml is missing"):
+    with pytest.raises(BundleError, match="dashboards/link.yml is a link"):
         read_bundle(folder)
     rewrite(lambda i: i["files"].pop("semantic_manifest.json"))
     with pytest.raises(BundleError, match="doesn't list semantic_manifest.json"):
@@ -253,12 +372,18 @@ def test_bundles_refuse_what_they_should(project, tmp_path):
         check_compatible({**info, "ml_version": "9.1.0"})
     check_compatible({**info, "ml_version": "0.2.0"})
     check_compatible({**info, "ml_version": "0.1.9"})  # older bundles of the same format are fine
+    for odd in ("9" * 5000 + ".1", None, "latest"):
+        with pytest.raises(BundleError):
+            check_compatible({**info, "ml_version": odd})
 
     snowflake = {**info, "warehouse": {"type": "snowflake", "account": "acme", "database": "ANALYTICS", "schema": "ML_DEV"}}
     reader = SnowflakeSettings("acme", "READ", "READER", "WH", "ANALYTICS", "ML_PROD", authenticator="pat", token="t")
     with pytest.raises(BundleError, match=r"^This build was made for ANALYTICS\.ML_DEV; this environment serves ANALYTICS\.ML_PROD\.$"):
         check_target(snowflake, reader)
     check_target(snowflake, SnowflakeSettings("ACME", "READ", "READER", "WH", "analytics", "ml_dev", authenticator="pat", token="t"))
+    other = SnowflakeSettings("other", "READ", "READER", "WH", "ANALYTICS", "ML_DEV", authenticator="pat", token="t")
+    with pytest.raises(BundleError, match=r"^This build was made for the account acme; this environment serves other\.$"):
+        check_target(snowflake, other)
     with pytest.raises(BundleError, match="needs the reader's credentials"):
         check_target(snowflake, None)
     check_target(info, None)  # DuckDB needs no credentials

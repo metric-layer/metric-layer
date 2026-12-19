@@ -52,7 +52,7 @@ def _dev(args: argparse.Namespace) -> None:
     if importlib.util.find_spec(f"{__package__}.devserver") is not None:
         importlib.import_module(f"{__package__}.devserver").run(args)
         return
-    for flag, value in (("--target", args.target), ("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
+    for flag, value in (("--target", args.target not in (None, "local")), ("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
         if value:
             raise ProjectError(f"ml dev {flag} isn't built yet in this branch.")
     if len(args.projects) > 1:
@@ -93,8 +93,9 @@ def parser() -> argparse.ArgumentParser:
     build = command("build", "build:run", "run the pipeline and the predictions, then check everything")
     build.add_argument("--bundle", metavar="DIR", help="then pack the build into DIR for hosting")
     target(build)
-    build.add_argument("--select", nargs="+", metavar="SELECTOR", help="build only these dbt models (from a copy of the last build)")
-    build.add_argument("--exclude", nargs="+", metavar="SELECTOR", help="leave these dbt models out")
+    build.add_argument("--select", nargs="+", action="extend", metavar="SELECTOR",
+                       help="build only these dbt models (from a copy of the last build)")
+    build.add_argument("--exclude", nargs="+", action="extend", metavar="SELECTOR", help="leave these dbt models out")
 
     bundle = command("bundle", "bundle:run", "pack the last build into a folder for hosting, without rebuilding")
     bundle.add_argument("dir", metavar="DIR", help="folder to write")
@@ -117,7 +118,7 @@ def parser() -> argparse.ArgumentParser:
 
     query = command("query", "query_command:run", "read metrics through the metric engine")
     query.add_argument("metrics", nargs="+", metavar="METRIC", help="metric names, like gross_adds")
-    query.add_argument("--by", nargs="*", default=[], metavar="DIM", help="dimensions, like brand__name")
+    query.add_argument("--by", nargs="+", action="extend", default=[], metavar="DIM", help="dimensions, like brand__name")
     query.add_argument("--grain", choices=GRAIN_CHOICES, help="split by time")
     dates = query.add_mutually_exclusive_group()
     dates.add_argument("--dates", metavar="PHRASE", help="a date range, like last_10_weeks or this_month")
@@ -143,6 +144,7 @@ def parser() -> argparse.ArgumentParser:
 
     targets = command("targets", "targets:run", "list the targets and where each setting comes from")
     targets.add_argument("--json", action="store_true")
+    target(targets)
 
     metrics = command("metrics", "listing:metrics", "list the metrics")
     metrics.add_argument("--format", choices=["table", "json"], default="table")

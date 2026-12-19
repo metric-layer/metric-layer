@@ -1,9 +1,9 @@
 """The project lock: one command at a time changes a project's data.
 
 `ml build`, `ml ingest` and `ml run` hold data/.lock (an OS file lock, released
-when the process ends, however it ends). It is re-entrant inside one process, so
-`ml run` can hold it and call both. A second process fails fast and says who
-holds it:
+when the process ends, however it ends). It is re-entrant in the thread that
+holds it, so `ml run` can hold it and call both. Another thread or process fails
+fast and says who holds it:
 
     ml build is running in this project (since 11:42:07, pid 4123). Try again when it finishes.
 """
@@ -39,20 +39,22 @@ try:  # macOS and Linux
 except ImportError:  # Windows: the same, with msvcrt (untested until Windows CI exists)
     import msvcrt
 
+    _LOCKED_BYTE = 1 << 20  # far past the holder's note, so others can still read it
+
     def _try_lock(handle) -> bool:
         try:
-            handle.seek(0)
+            handle.seek(_LOCKED_BYTE)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             return False
         return True
 
     def _unlock(handle) -> None:
-        handle.seek(0)
+        handle.seek(_LOCKED_BYTE)
         msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-_held: dict[Path, list] = {}  # lock file -> [depth, open handle]
+_held: dict[Path, list] = {}  # lock file -> [depth, open handle, owning thread]
 _guard = threading.Lock()
 
 
@@ -87,6 +89,8 @@ def project_lock(project: Project, command: str) -> Iterator[None]:
     path = lock_path(project)  # project.root is absolute, so one project has one key
     with _guard:
         held = _held.get(path)
+        if held is not None and held[2] != threading.get_ident():
+            raise ProjectError(busy_message(path))
         if held is not None:
             held[0] += 1
         else:
@@ -100,7 +104,7 @@ def project_lock(project: Project, command: str) -> Iterator[None]:
             handle.write(json.dumps({"command": command, "pid": os.getpid(),
                                      "since": datetime.now().astimezone().isoformat(timespec="seconds")}))
             handle.flush()
-            _held[path] = held = [1, handle]
+            _held[path] = held = [1, handle, threading.get_ident()]
     try:
         yield
     finally:

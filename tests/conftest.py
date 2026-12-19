@@ -10,8 +10,9 @@ partial periods are constants and the sample data ends on that day.
 - project_copy: a copy of that built project in the test's own folder, for tests
   that change files or build again.
 - weekly_project: the template plus a weekly prediction, running totals, an
-  offset, a count of channels and a metric always shown for one currency
-  (one_of), built once per session.
+  offset, a count of channels, and amounts in three currencies: spend_in_currency
+  (one_of), spend_local (currency, which implies one_of) and currency_share (a
+  ratio of the two, which inherits it), built once per session.
 - ml_today: the fixed today, as a date.
 - free_port: a free port on 127.0.0.1 (never 4000).
 - fake_uv: a `uv` first on PATH that records each call and runs nothing.
@@ -132,6 +133,17 @@ FX_MODELS = """
             format: currency
             currency: {dimension: fixture_currency__code, default: USD}
             one_of: {dimension: fixture_currency__code, default: USD}
+      - name: spend_local
+        label: Spend in local currency
+        type: simple
+        agg: sum
+        expr: spend_converted
+        config: {meta: {format: currency, currency: {dimension: fixture_currency__code, default: USD}}}
+      - name: currency_share
+        label: Share in currency
+        type: ratio
+        numerator: spend_in_currency
+        denominator: spend_local
 """
 
 WEEKLY_PREDICTION = """\

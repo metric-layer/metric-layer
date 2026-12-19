@@ -177,7 +177,11 @@ def zone_suggestion(name: str) -> str:
     return suggestion(name, sorted(available_timezones()))
 
 
-def computer_zone(env: Mapping[str, str] | None = None) -> str:
+def computer_zone(
+    env: Mapping[str, str] | None = None,
+    localtime: Path = Path("/etc/localtime"),
+    timezone_file: Path = Path("/etc/timezone"),
+) -> str:
     """This computer's IANA zone: TZ when it names one, else /etc/localtime's
     link, else /etc/timezone, else UTC (what a server or container has)."""
     env = os.environ if env is None else env
@@ -185,7 +189,7 @@ def computer_zone(env: Mapping[str, str] | None = None) -> str:
     if is_zone(zone):
         return zone
     try:
-        link = os.readlink("/etc/localtime")
+        link = os.readlink(localtime)
     except OSError:
         link = ""
     if "zoneinfo/" in link:
@@ -193,7 +197,7 @@ def computer_zone(env: Mapping[str, str] | None = None) -> str:
         if is_zone(zone):
             return zone
     try:
-        zone = Path("/etc/timezone").read_text().strip()
+        zone = Path(timezone_file).read_text().strip()
     except OSError:
         zone = ""
     return zone if is_zone(zone) else "UTC"
@@ -228,7 +232,9 @@ def load_project(root: Path) -> Project:
     if "version" in config and config["version"] != 1:
         fail("version", "Start ml.yml with version: 1, or leave version out.")
     name = config.get("name", root.name)
-    if not isinstance(name, (str, int)) or isinstance(name, bool) or not str(name).strip():
+    if isinstance(name, bool) or name is None:
+        fail("name", 'Put the name in quotes, like name: "on". YAML reads on, off, yes, no and null as other values.')
+    if not isinstance(name, (str, int, float, date)) or not str(name).strip():
         fail("name", "name is the project's name, like my-project.")
     timezone = config.get("timezone")
     if timezone is not None and not is_zone(timezone):

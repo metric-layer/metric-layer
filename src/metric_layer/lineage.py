@@ -15,5 +15,8 @@ if TYPE_CHECKING:
 
 
 def write(project: Project, target: Target, dbt_manifest: dict) -> None:
-    """Writes lineage.json for the build being finished. Nothing yet."""
+    """Writes lineage.json for the build being finished, to
+    `target.building / "lineage.json"`; the build moves it into the target's folder
+    with the warehouse, the metrics and build.json, and only if every step passed.
+    Nothing yet."""
     return None

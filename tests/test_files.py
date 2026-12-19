@@ -4,7 +4,7 @@ which modules may import a database driver."""
 
 from __future__ import annotations
 
-import re
+import ast
 import subprocess
 import sys
 from datetime import date
@@ -45,6 +45,18 @@ def test_anchors_and_aliases_are_refused_with_their_line(alias_bomb):
         load_yaml("a: *x\n", "f.yml")  # an alias alone, even an unknown one
     with pytest.raises(FileError, match="line 3\nYAML anchors"):
         parse_dashboard("version: 1\nblocks:\n  - <<: *x\n", "x", "dashboards/x.yml")
+
+
+def test_tags_deep_nesting_and_bookkeeping_keys_are_refused():
+    with pytest.raises(FileError, match=r"line 2\nYAML tags like !!binary aren't allowed"):
+        load_yaml("a: 1\nb: !!binary aGVsbG8=\n", "f.yml")
+    with pytest.raises(FileError, match="YAML tags like !!set"):
+        load_yaml("a: !!set {x}\n", "f.yml")
+    with pytest.raises(FileError, match="nests more than 50 levels"):
+        load_yaml("[" * 3000, "f.yml")
+    with pytest.raises(FileError, match=r"line 2\nSettings can't start with __, like __line__\."):
+        load_yaml("x:\n  __line__: 3\n", "f.yml")
+    assert load_yaml("a: !!str 5\n", "f.yml")["a"] == "5"
 
 
 def test_unknown_settings_suggest_and_mention_newer_versions():
@@ -164,6 +176,7 @@ formats: number_formats.yml
         ("targets:\n  sf:\n    type: snowflake\n    authenticator: sso\n", 4, "authenticator must be one of"),
         ("targets:\n  sf:\n    type: snowflake\n    pool: many\n", 4, "pool must be a whole number"),
         ("target: prod\n", 1, "No target named prod in ml.yml. Targets: local."),
+        ("name: on\n", 1, "Put the name in quotes"),
         ("profiles: dbt\n", 1, "profiles must be pipeline"),
         ("pipeline: 3\n", 1, "pipeline is a folder"),
         ("a: &x 1\n", 1, "YAML anchors and aliases"),
@@ -182,7 +195,7 @@ def test_target_choice_and_unknown_names(tmp_path):
     assert project.target(env={}).name == "local"
     assert project.target(env={"ML_TARGET": "ci"}).name == "ci"
     assert project.target("snowflake", env={}).type == "snowflake"  # configured only by variables
-    with pytest.raises(ProjectError, match=r"There's no target named prod in ml.yml. Targets: ci, local."):
+    with pytest.raises(ProjectError, match=r"There's no target named prod in ml.yml. Targets: ci, local, snowflake."):
         project.target("prod", env={})
     with pytest.raises(ProjectError, match=r"ML_TARGET is cii, but there's no target named cii.*Did you mean ci\?"):
         project.target(env={"ML_TARGET": "cii"})
@@ -241,7 +254,17 @@ def test_today_and_the_time_zone(tmp_path):
     assert project.today({}) == datetime.now(ZoneInfo("Pacific/Kiritimati")).date()
     plain = load_project(write_ml(tmp_path / "other", ""))
     assert plain.zone({"TZ": "Asia/Tokyo"}) == "Asia/Tokyo"  # this computer's zone
-    assert computer_zone({"TZ": ""}) and computer_zone({"TZ": "Nowhere/Land"})
+
+
+def test_this_computers_zone(tmp_path):
+    link = tmp_path / "localtime"
+    link.symlink_to("/var/db/timezone/zoneinfo/Asia/Tokyo")  # macOS's form; the target needn't exist
+    missing = tmp_path / "missing"
+    assert computer_zone({}, localtime=link, timezone_file=missing) == "Asia/Tokyo"
+    assert computer_zone({"TZ": ":Europe/Paris"}, localtime=link, timezone_file=missing) == "Europe/Paris"
+    (tmp_path / "timezone").write_text("America/Chicago\n")  # Debian's form
+    assert computer_zone({}, localtime=missing, timezone_file=tmp_path / "timezone") == "America/Chicago"
+    assert computer_zone({"TZ": "Nowhere/Land"}, localtime=missing, timezone_file=missing) == "UTC"
 
 
 def test_setup_writes_the_name_and_the_time_zone(tmp_path):
@@ -249,11 +272,19 @@ def test_setup_writes_the_name_and_the_time_zone(tmp_path):
 
     root = create_project(tmp_path / "zoned", zone="America/New_York")
     text = (root / "ml.yml").read_text()
-    assert "name: zoned" in text and "timezone: America/New_York" in text and "version: 1" in text
+    assert 'name: "zoned"' in text and "timezone: America/New_York" in text and "version: 1" in text
     project = load_project(root)
     assert isinstance(project, Project) and project.timezone == "America/New_York"
     assert (root / ".gitignore").read_text().count("pipeline/models/ingestion/") == 1
     assert (root / "pipeline" / "macros" / "ml_today.sql").exists()
+    for name in ("on", "null", "2026-12-18"):  # names YAML would read as something else
+        assert load_project(create_project(tmp_path / name)).name == name
+
+
+def test_names_yaml_reads_otherwise_need_quotes(tmp_path):
+    with pytest.raises(FileError, match='Put the name in quotes, like name: "on"'):
+        load_project(write_ml(tmp_path, "name: on\n"))
+    assert load_project(write_ml(tmp_path / "x", "name: 2026\n")).name == "2026"
 
 
 # ---- imports ------------------------------------------------------------------------------
@@ -277,13 +308,30 @@ def test_importing_is_cheap():
     assert done.returncode == 0, done.stderr
 
 
+DRIVERS = ("duckdb", "snowflake")
+
+
+def imports_a_driver(source: str) -> bool:
+    """import duckdb, import os, duckdb, from snowflake import connector,
+    importlib.import_module("duckdb"), __import__("snowflake.connector")..."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(a.name.split(".")[0] in DRIVERS for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and (node.module or "").split(".")[0] in DRIVERS:
+            return True
+        if isinstance(node, ast.Call) and any(
+            isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.split(".")[0] in DRIVERS
+            for arg in node.args[:1]
+        ) and getattr(node.func, "attr", getattr(node.func, "id", "")) in ("import_module", "__import__"):
+            return True
+    return False
+
+
 def test_only_the_warehouse_modules_import_a_database_driver():
-    pattern = re.compile(r"^\s*(import|from)\s+(duckdb|snowflake\.connector|snowflake)\b", re.M)
-    found = sorted(
-        path.relative_to(SRC).as_posix()
-        for path in SRC.rglob("*.py")
-        if pattern.search(path.read_text())
-    )
+    assert imports_a_driver("import os, duckdb") and imports_a_driver("from snowflake import connector")
+    assert imports_a_driver("importlib.import_module('duckdb')") and imports_a_driver("__import__('snowflake.connector')")
+    assert not imports_a_driver("from .snowflake import x\nfrom metricflow.sql.render.duckdb_renderer import R")
+    found = sorted(path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py") if imports_a_driver(path.read_text()))
     assert set(found) <= {"warehouse.py", "rawstore.py"}, found
 
 
@@ -316,3 +364,12 @@ def test_stub_commands_say_they_are_not_built(tmp_path, monkeypatch, capsys):
     assert stopped.value.code == 2
     with pytest.raises(SystemExit):
         main(["query", "gross_adds", "--last", "3", "--dates", "last_30_days"])
+
+
+def test_repeated_flags_add_up():
+    from metric_layer.cli import parser
+
+    args = parser().parse_args(["build", "--select", "fct_marketing", "--select", "dim_brands", "--exclude", "a", "b"])
+    assert args.select == ["fct_marketing", "dim_brands"] and args.exclude == ["a", "b"]
+    assert parser().parse_args(["query", "gross_adds", "--by", "a", "--by", "b"]).by == ["a", "b"]
+    assert parser().parse_args(["query", "gross_adds"]).by == []

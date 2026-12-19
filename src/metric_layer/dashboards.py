@@ -200,6 +200,11 @@ def check_dashboard(dashboard: Dashboard, engine: Engine, workspace=None) -> Non
                 engine.check_dimension(block.by, block.metrics)
             except ProjectError as error:
                 raise DashboardError(dashboard.file, block.line, str(error)) from error
+        if block.type == "line":  # a grain finer than a metric is stored by (rule 10)
+            try:
+                engine.check_dimension(f"metric_time__{block.grain}", block.metrics)
+            except ProjectError as error:
+                raise DashboardError(dashboard.file, block.line, str(error)) from error
         used.update(block.metrics)
     for name in dashboard.filters:
         line = dashboard.lines.get("filters", 1)

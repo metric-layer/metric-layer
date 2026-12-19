@@ -23,6 +23,8 @@ DuckDB, serving (ml dev, ml query, ml mcp, the cloud's API):
   SET works afterwards.
 - A query that runs longer than the limit is interrupted (`cursor.interrupt()`
   from a timer): only that query stops, and the connection stays usable.
+- Serving runs one SELECT statement per call, so nothing can detach the
+  warehouse or change the connection for the queries that follow.
 - When a build swaps a new file in, the next query waits for the queries in
   flight, closes the connection and attaches the new file.
 
@@ -37,6 +39,7 @@ Snowflake is track P4's: it adds `SnowflakeWarehouse` and its build here.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import threading
 from abc import ABC, abstractmethod
@@ -54,6 +57,12 @@ from .files import ProjectError
 if TYPE_CHECKING:
     from .project import Project
     from .targets import SnowflakeSettings, Target
+
+# What servers catch for a query the database refused (out of memory, a missing
+# table), so they never import a driver themselves.
+DatabaseError = duckdb.Error
+MEMORY = re.compile(r"^\d{1,6}(\.\d{1,3})?\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+ZONE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}$")
 
 # The order matters: the time zone and limits first, then the lock. Putting the
 # time zone in the same connect config as enable_external_access=false fails,
@@ -202,13 +211,32 @@ class DuckDbWarehouse(Warehouse):
     # ---- opening ----------------------------------------------------------------
 
     def _settings(self) -> list[str]:
+        """The time zone and limits, checked: they come from a bundle or a setting,
+        and run before the lock."""
+        from .project import is_zone
+
         statements = []
         if self.timezone:
+            if not ZONE.match(str(self.timezone)) or not is_zone(self.timezone):
+                raise ProjectError(f"{self.timezone!r} isn't a time zone. Time zones look like Europe/London or UTC.")
             statements.append(f"SET GLOBAL TimeZone='{self.timezone}'")
         if self.limits is not None:
-            statements.append(f"SET GLOBAL memory_limit='{self.limits.memory_limit}'")
-            statements.append(f"SET GLOBAL threads={int(self.limits.threads)}")
+            memory, threads = str(self.limits.memory_limit), self.limits.threads
+            if not MEMORY.match(memory):
+                raise ProjectError(f"{memory!r} isn't a memory size. Sizes look like 512MB or 2GB.")
+            if not isinstance(threads, int) or isinstance(threads, bool) or not 1 <= threads <= 256:
+                raise ProjectError(f"threads must be a whole number from 1 to 256, not {threads!r}.")
+            statements.append(f"SET GLOBAL memory_limit='{memory}'")
+            statements.append(f"SET GLOBAL threads={threads}")
         return statements
+
+    def _one_select(self, text: str) -> None:
+        """Serving runs exactly one SELECT per call."""
+        if not self.read_only:
+            return
+        statements = duckdb.extract_statements(text)
+        if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+            raise ProjectError("Only one SELECT statement can run here.")
 
     def _open(self) -> duckdb.DuckDBPyConnection:
         if not self.path.exists():
@@ -295,10 +323,12 @@ class DuckDbWarehouse(Warehouse):
             return
 
     def run(self, sql: str, metrics: Sequence[str] = ()) -> pd.DataFrame:
+        self._one_select(sql)
         with self.cursor() as cursor:
             return cursor.execute(sql).df()
 
     def sql(self, text: str, params: Sequence[object] = ()) -> pd.DataFrame:
+        self._one_select(text)
         with self.cursor() as cursor:
             return cursor.execute(text, list(params)).df()
 
@@ -376,6 +406,12 @@ class BuildContext(ABC):
         return self.folder / "build.json"
 
     @property
+    def lineage(self) -> Path:
+        """Where lineage.write puts lineage.json for this build (the target's
+        building/ folder); finish() moves it in with the rest."""
+        return self.folder / "lineage.json"
+
+    @property
     def warehouse_path(self) -> Path | None:
         """DuckDB: the file dbt builds into (ML_WAREHOUSE_PATH)."""
         return None
@@ -410,8 +446,10 @@ class DuckDbBuild(BuildContext):
         super().__init__(project, target, today=today, timezone=timezone, partial=partial)
         self._warehouse: DuckDbWarehouse | None = None
         building = self.warehouse_path
-        self.folder.mkdir(parents=True, exist_ok=True)
-        for leftover in (building, building.with_name(building.name + ".wal"), self.manifest, self.build_info):
+        for folder in (self.folder, building.parent):
+            folder.mkdir(parents=True, exist_ok=True)
+        leftovers = [building, building.with_name(building.name + ".wal"), self.manifest, self.build_info, self.lineage]
+        for leftover in leftovers + [_previous(path) for path in leftovers]:
             leftover.unlink(missing_ok=True)
         if partial:
             if not (target.path.exists() and target.manifest.exists() and target.build_info.exists()):
@@ -424,7 +462,7 @@ class DuckDbBuild(BuildContext):
 
     @property
     def warehouse_path(self) -> Path:
-        return self.folder / self.target.path.name
+        return self.target.building_warehouse
 
     @property
     def raw_path(self) -> Path:
@@ -444,13 +482,55 @@ class DuckDbBuild(BuildContext):
         self.warehouse().write_table(schema, name, frame)
 
     def finish(self) -> None:
+        """Moves the warehouse, then the metrics, lineage.json (when the build wrote
+        one) and build.json into place. Each was made next to where it goes, so no
+        move crosses a disk; if one fails anyway, the ones already moved go back."""
         self.close()
         target = self.target
-        target.path.parent.mkdir(parents=True, exist_ok=True)
-        target.folder.mkdir(parents=True, exist_ok=True)
-        os.replace(self.warehouse_path, target.path)
-        os.replace(self.manifest, target.manifest)
-        os.replace(self.build_info, target.build_info)
+        moves = [(self.warehouse_path, target.path), (self.manifest, target.manifest)]
+        if self.lineage.exists():
+            moves.append((self.lineage, target.folder / "lineage.json"))
+        moves.append((self.build_info, target.build_info))
+        swap(moves)
+
+
+def _previous(path: Path) -> Path:
+    return path.with_name(path.name + ".previous")
+
+
+def swap(moves: list[tuple[Path, Path]]) -> None:
+    """Replaces each destination with its new file, in order. The files being
+    replaced are kept (as hard links, so serving never sees a gap) until every
+    move has worked; after a failure the ones already replaced are put back."""
+    kept: list[tuple[Path, Path]] = []  # (kept copy, destination)
+    done: list[Path] = []
+    try:
+        for source, destination in moves:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                keep = _previous(source)
+                keep.unlink(missing_ok=True)
+                try:
+                    os.link(destination, keep)
+                except OSError:
+                    shutil.copy2(destination, keep)
+                kept.append((keep, destination))
+            os.replace(source, destination)
+            done.append(destination)
+    except OSError as error:
+        for keep, destination in kept:
+            if destination in done:
+                try:
+                    os.replace(keep, destination)
+                except OSError:
+                    pass
+        raise ProjectError(
+            f"The new build couldn't be put in place ({error.strerror or error}: {getattr(error, 'filename', '')}). "
+            "The last build is still served."
+        ) from None
+    finally:
+        for keep, _ in kept:
+            keep.unlink(missing_ok=True)
 
 
 def ensure_raw_store(path: Path | None) -> None:
