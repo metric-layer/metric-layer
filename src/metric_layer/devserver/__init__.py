@@ -4,14 +4,20 @@ machine only, with uvicorn.
 It starts even before the first build: the page says to run `ml build` and
 updates when the build finishes. A busy port gets a message instead of a
 traceback, and when that port is already ml dev for the same project, it says so.
+Ctrl+C always stops it within a few seconds, even with a query still running.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import logging
+import os
 import socket
+import sys
 import threading
+import time
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -20,6 +26,7 @@ from typing import Sequence
 from ..project import Project, ProjectError, find_project
 
 HOST = "127.0.0.1"
+GRACE = 2  # seconds uvicorn gives open requests and streams when ml dev stops
 
 
 def run(args: argparse.Namespace) -> None:
@@ -32,7 +39,7 @@ def run(args: argparse.Namespace) -> None:
     projects = None if bundle else [find_project(Path(p)) for p in paths] or [find_project()]
     serve(
         projects[0] if projects and len(projects) == 1 else projects,
-        port=getattr(args, "port", None) or 4000,
+        port=4000 if getattr(args, "port", None) is None else args.port,
         target=getattr(args, "target", None),
         open_browser=bool(getattr(args, "open", False)),
         bundle=Path(bundle) if bundle else None,
@@ -43,61 +50,101 @@ def run(args: argparse.Namespace) -> None:
 def serve(project: Project | Sequence[Project] | None, port: int = 4000, target: object | None = None,
           open_browser: bool = False, bundle: Path | None = None, mcp: bool = True) -> None:
     """Runs until Ctrl+C. `project` may be several projects; with `bundle`, it is
-    None and the bundle is served locked, with no watcher and no Open the file."""
+    None and the bundle is served locked, with no watcher and no Open the file.
+    `target` is a target's name (resolved in each project) or a Target."""
     import uvicorn
 
     from ..tools import Workspace
     from .app import create_app
 
-    if target is not None:
-        raise ProjectError("ml dev --target isn't built yet in this branch.")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ProjectError(f"{port} isn't a port. Use a number from 1024 to 65535, like ml dev --port 4001.")
     if bundle is not None:
         workspaces, projects = [Workspace.for_bundle(bundle)], [None]
     else:
         projects = [project] if isinstance(project, Project) else list(project or [])
         if not projects:
             raise ProjectError("Name a project for ml dev to serve.")
-        workspaces = [Workspace.for_project(p) for p in projects]
+        workspaces = [_workspace(Workspace, p, target) for p in projects]
 
     sock = _bind(port, projects)
     try:
         app = create_app(workspaces, project=projects, port=port, mcp=mcp, watch=bundle is None)
-        _print_start(app, port, bundle)
         config = uvicorn.Config(app, host=HOST, port=port, log_level="warning", access_log=False,
-                                lifespan="on", timeout_graceful_shutdown=2)
-        server = uvicorn.Server(config)
-        if open_browser:
-            threading.Thread(target=_open_when_started, args=(server, f"http://localhost:{port}"), daemon=True).start()
-        server.run(sockets=[sock])
+                                lifespan="on", timeout_graceful_shutdown=GRACE)
+        server = _server(config)
+        stopped = threading.Event()
+        threading.Thread(target=_when_started, args=(server, stopped, app, port, bundle, open_browser),
+                         daemon=True).start()
+        logging.getLogger("uvicorn.error").addFilter(_quiet_on_stop)
+        try:
+            server.run(sockets=[sock])
+        except SystemExit:  # how newer uvicorns end a failed start
+            if server.started:
+                raise
+        finally:
+            stopped.set()
+            logging.getLogger("uvicorn.error").removeFilter(_quiet_on_stop)
+        if not server.started:
+            raise ProjectError("ml dev couldn't start. The lines above say why.")
     finally:
         sock.close()
 
 
+def _workspace(workspace_class, project: Project, target: object | None):
+    if target is None:
+        return workspace_class.for_project(project)
+    if isinstance(target, str):
+        resolve = getattr(project, "target", None)
+        if not callable(resolve):
+            raise ProjectError("ml dev --target needs a newer ml: this one has no targets yet.")
+        target = resolve(target)
+    return workspace_class.for_project(project, target)
+
+
+# ---- the port ------------------------------------------------------------------------------
+
+
 def _bind(port: int, projects: list[Project | None]) -> socket.socket:
-    """The listening socket, bound here so a busy port is a message, not a traceback."""
+    """The socket ml dev will listen on, bound here so a busy port is a message,
+    not a traceback. macOS lets 127.0.0.1 be bound while another program listens
+    on every address or on ::1, and localhost would then reach that program, so
+    first the port must not answer on either loopback address."""
+    if _answers("127.0.0.1", port) or _answers("::1", port):
+        _busy(port, projects)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind((HOST, port))
-    except OverflowError:
-        sock.close()
-        raise ProjectError(f"{port} isn't a port. Use a number from 1024 to 65535, like ml dev --port 4001.") from None
     except PermissionError:
         sock.close()
         raise ProjectError(f"Port {port} needs administrator rights. Try ml dev --port 4000.") from None
-    except OSError as error:
+    except OSError:
         sock.close()
-        running = _running_here(port, projects)
-        if running:
-            raise ProjectError(f"ml dev is already running for {running} at http://localhost:{port}.") from None
-        raise ProjectError(f"Port {port} is busy. Try ml dev --port {port + 1}.") from error
+        _busy(port, projects)
     return sock
+
+
+def _busy(port: int, projects: list[Project | None]):
+    running = _running_here(port, projects)
+    if running:
+        raise ProjectError(f"ml dev is already running for {running} at http://localhost:{port}.")
+    raise ProjectError(f"Port {port} is busy. Try ml dev --port {port + 1}.")
+
+
+def _answers(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 def _running_here(port: int, projects: list[Project | None]) -> str | None:
     """The project's name, if the busy port is ml dev serving the same project."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a proxy
     try:
-        with urllib.request.urlopen(f"http://{HOST}:{port}/api/health", timeout=1) as response:
+        with direct.open(f"http://{HOST}:{port}/api/health", timeout=1) as response:
             health = json.load(response)
     except Exception:
         return None
@@ -110,13 +157,55 @@ def _running_here(port: int, projects: list[Project | None]) -> str | None:
     return None
 
 
+# ---- starting and stopping -------------------------------------------------------------------
+
+
+def _server(config):
+    """uvicorn's server, with one addition: once Ctrl+C has asked it to stop, the
+    process ends GRACE + 1 seconds later even if a query or a tool call is still
+    running in a worker thread (they can't be cancelled, and Python waits for
+    them), with the exit code of the signal (130 for Ctrl+C)."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            if not self.should_exit:
+                threading.Thread(target=_end_after, args=(GRACE + 1, 128 + int(sig)), daemon=True).start()
+            super().handle_exit(sig, frame)
+
+    return Server(config)
+
+
+def _end_after(seconds: float, code: int) -> None:
+    time.sleep(seconds)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
+def _quiet_on_stop(record: logging.LogRecord) -> bool:
+    """Leaves out uvicorn's tracebacks for requests cut off by Ctrl+C."""
+    error = record.exc_info[1] if record.exc_info else None
+    return not isinstance(error, asyncio.CancelledError) and "timeout graceful shutdown exceeded" not in record.getMessage()
+
+
+def _when_started(server, stopped: threading.Event, app, port: int, bundle: Path | None, open_browser: bool) -> None:
+    """Prints the start-up lines once the server listens, then opens the page."""
+    while not server.started:
+        if stopped.wait(0.02) or server.should_exit:
+            return
+    _print_start(app, port, bundle)
+    if open_browser:
+        webbrowser.open(f"http://localhost:{port}")
+
+
 def _print_start(app, port: int, bundle: Path | None) -> None:
     from ..dashboard_api import is_built
 
     contexts = app.state.contexts
     url = f"http://localhost:{port}"
     names = ", ".join(ctx.name for ctx in contexts)
-    where = f"bundle {bundle}" if bundle else "local · duckdb"
+    where = f"bundle {bundle}" if bundle else _target_label(contexts[0].workspace)
     lines = ["", f"  ml dev · {names} ({where})", ""]
     if len(contexts) == 1:
         ctx = contexts[0]
@@ -138,13 +227,11 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
     print("\n".join(lines), flush=True)
 
 
-def _open_when_started(server, url: str) -> None:
-    import time
+def _target_label(workspace) -> str:
+    from ..dashboard_api import project_info
 
-    for _ in range(100):
-        if server.started:
-            webbrowser.open(url)
-            return
-        if server.should_exit:
-            return
-        time.sleep(0.1)
+    try:
+        return project_info(workspace)["target"]["label"]
+    except Exception:
+        return "local · duckdb"
+

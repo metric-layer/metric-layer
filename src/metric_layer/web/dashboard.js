@@ -1,18 +1,31 @@
 // A dashboard: its file and title, the controls (filters and dates), and a card per
 // block. Each block fetches its own rows. The server reads the block from the file,
-// so this page only sends the dates and filter values people pick.
+// so this page only sends the dates and filter values people pick. What they pick
+// lives in view.states, so the host's refresh() keeps it; moving to another page
+// starts afresh, as a reload did.
 
 import { el } from "./dom.js";
 import { filterControls } from "./controls/filters.js";
 import { dateControl } from "./controls/dates.js";
-import { blockRenderer } from "./blocks/index.js";
+import { blockType } from "./blocks/index.js";
 
 export async function showDashboard(view, name) {
   const info = await view.api.get(`/dashboards/${encodeURIComponent(name)}`);
   if (view.stale()) return;
   const page = { ...view, info, metricLabel: (metric) => info.metrics[metric].label };
   if (view.settings.chrome === "full") document.title = `${info.title} · ml`;
-  render(page, { filters: {}, dates: info.dates });
+  if (!view.states.has(name)) view.states.set(name, { filters: {}, dates: info.dates });
+  render(page, still(view.states.get(name), info));
+}
+
+// The picks that still fit the dashboard, after its file changed under a refresh.
+function still(state, info) {
+  for (const [dimension, value] of Object.entries(state.filters)) {
+    const filter = info.filters.find((f) => f.name === dimension);
+    if (!filter || (value && !filter.values.includes(value))) delete state.filters[dimension];
+  }
+  if (state.dates !== info.dates && !info.datePresets.includes(state.dates)) state.dates = info.dates;
+  return state;
 }
 
 function render(page, state) {
@@ -48,18 +61,21 @@ async function drawBlock(page, state, card, block, index) {
   const heading = () => (title ? [el("h2", {}, title)] : []);
   card.replaceChildren(...heading(), el("p", { class: "muted" }, "Loading…"));
   try {
-    const [data, draw] = await Promise.all([
+    const [data, kind] = await Promise.all([
       page.api.post(`/dashboards/${encodeURIComponent(page.info.name)}/blocks/${index}`,
         { filters: state.filters, dates: state.dates }),
-      blockRenderer(block.type),
+      blockType(block.type),
     ]);
+    if (kind.span) card.style.gridColumn = `span ${kind.span}`;
+    card.resizes = kind.resizes;
     card.redraw = () => {
       card.replaceChildren(...heading());
-      draw(card, block, data, page);
-      for (const note of data.notes) card.append(el("div", { class: "note" }, note));
+      kind.render(card, block, data, page);
+      for (const note of data.notes || []) card.append(el("div", { class: "note" }, note));
     };
     card.redraw();
   } catch (error) {
+    if (error.code === "aborted") return;
     card.replaceChildren(el("div", { class: "error" }, error.message));
   }
 }

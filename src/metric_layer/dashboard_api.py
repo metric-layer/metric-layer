@@ -24,10 +24,11 @@ import difflib
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from pathlib import Path
 from typing import Callable, Literal
 
 from . import __version__
-from .dashboards import DATE_PRESETS, Dashboard, FileError, check_dashboard, date_range, parse_dashboard
+from .dashboards import DATE_PRESETS, Block, Dashboard, FileError, check_dashboard, date_range, parse_dashboard
 from .project import ProjectError
 from .tools import Workspace
 
@@ -105,20 +106,22 @@ class Route:
 
 def project_info(ws: Workspace, features: dict | None = None) -> dict:
     """The project's name, target and build, for the top bar. `features` is what
-    the server offers; the page's mount() options win over it."""
+    the server offers; the page's mount() options win over it. What the build
+    recorded (build.json) wins over what this machine can tell."""
     built = is_built(ws)
+    info = _build_info(ws) if built else {}
     return {
         "name": ws.name,
         "mlVersion": __version__,
-        "target": {"name": "local", "type": "duckdb", "label": "local · duckdb"},
+        "target": info.get("target") or {"name": "local", "type": "duckdb", "label": "local · duckdb"},
         "built": built,
-        "builtAt": _built_at(ws) if built else None,
-        "today": date.today().isoformat(),
-        "timezone": None,
+        "builtAt": (info.get("built_at") or _built_at(ws)) if built else None,
+        "today": _today(ws).isoformat(),
+        "timezone": info.get("timezone") or getattr(ws, "timezone", None),
         "weekStart": "monday",
         "dataRange": None,
         "samples": [],
-        "git": {"repo": None, "sha": None, "branch": None},
+        "git": {"repo": None, "sha": None, "branch": None, **(info.get("git") or {})},
         "features": dict(features or {}),
     }
 
@@ -140,6 +143,8 @@ def list_dashboards(ws: Workspace) -> dict:
                 check_dashboard(dashboard, engine)
         except FileError as error:
             entry["error"] = {"message": str(error), "line": error.line}
+        except (ProjectError, OSError, ValueError) as error:
+            entry["error"] = {"message": _unreadable(where, error), "line": None}
         found.append(entry)
     return {"dashboards": found}
 
@@ -157,7 +162,7 @@ def describe(ws: Workspace, name: str, version: int | None = None) -> dict:
         "file": dashboard.file,
         "dates": dashboard.dates,
         "datePresets": [p for p in DATE_PRESETS if p != "next_14_days"],
-        "today": date.today().isoformat(),
+        "today": _today(ws).isoformat(),
         "filters": [
             {"name": f, "label": engine.dimension_label(f), "values": ws.values(f)}
             for f in dashboard.filters
@@ -175,16 +180,44 @@ def describe(ws: Workspace, name: str, version: int | None = None) -> dict:
     }
 
 
-REQUEST_KEYS = ("dates", "filters")
+# The block request of contracts.md 2.5.4. Every key is optional; a missing one
+# (or null) means the file's default.
+REQUEST_KEYS = ("dates", "grain", "compare", "filters", "asOf", "version", "refresh")
+
+
+@dataclass(frozen=True)
+class BlockRun:
+    """What a block type's run function gets: the dashboard and the block, read
+    from the file, and the request, checked. `start` and `end` are the date
+    range's first and last day (None for an open end); `filters` holds the values
+    people picked, by dimension, each already one of the dashboard's filters."""
+
+    ws: Workspace
+    dashboard: Dashboard
+    block: Block
+    index: int
+    preset: str
+    start: date | None
+    end: date | None
+    filters: dict[str, list[str]]
+
+
+RUNS: dict[str, Callable[[BlockRun], dict]] = {}
+
+
+def register_block(type: str, run: Callable[[BlockRun], dict]) -> None:
+    """Adds a block type, so a new type (track P7) plugs in without editing this
+    file. run(BlockRun) returns the block's JSON, with "notes" (a list of text)."""
+    RUNS[type] = run
 
 
 def block(ws: Workspace, name: str, index: int, request: dict | None = None) -> dict:
-    """One block's rows, for the dates and filter values in the request:
+    """One block's rows for a request like
     {"dates": "last_30_days", "filters": {"brand__name": ["Aurora", "Bolt"]}}.
-    Every key is optional; a missing one means the file's default. A filter value
-    may also be one string, and "" or [] means All."""
+    A filter value may also be one string, and "", null or [] means All. asOf
+    moves "today"; grain and compare must be ones the dashboard offers."""
     request = _request(request)
-    dashboard = _dashboard(ws, name)
+    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"))
     if not 0 <= index < len(dashboard.blocks):
         count = len(dashboard.blocks)
         raise NotFound(f"{name} has no block {index}. It has {count} block{'s' * (count != 1)}, 0 to {count - 1}.")
@@ -193,31 +226,52 @@ def block(ws: Workspace, name: str, index: int, request: dict | None = None) -> 
         close = difflib.get_close_matches(str(dates), DATE_PRESETS, n=3)
         hint = f" Did you mean {close[0]}?" if close else ""
         raise BadRequest(f"{dates!r} isn't a date range. Use one of: {', '.join(DATE_PRESETS)}.{hint}", close)
+    if request.get("grain") is not None:
+        raise BadRequest(f"{name} doesn't offer a grain switch: each block keeps the grain in its file.")
+    if request.get("compare") not in (None, "none"):
+        raise BadRequest(f"{name} doesn't offer comparisons.")
+    if request.get("refresh") not in (None, True, False):
+        raise BadRequest("refresh is true or false.")
+    today = _today(ws, _day(request.get("asOf"), "asOf"))
     picked = _picked(request.get("filters"), dashboard)
 
-    engine = ws.engine()
     block = dashboard.blocks[index]
+    run = RUNS.get(block.type)
+    if run is None:
+        raise NotImplementedYet(f"{block.type} blocks aren't built yet in this branch.")
     preset = block.dates or dates or dashboard.dates
-    start, end = date_range(preset, date.today())
-    group_by = {"stat": [], "line": [f"metric_time__{block.grain}"]}.get(block.type, [block.by])
+    start, end = date_range(preset, today)
+    return run(BlockRun(ws, dashboard, block, index, preset, start, end, picked))
 
+
+def _metric_rows(run: BlockRun) -> dict:
+    """stat, line, table and bar: the block's metrics for the date range, by time
+    (line) or by the block's dimension (table, bar). A picked filter that doesn't
+    apply to a metric is left out for that metric, with a note."""
+    ws, block = run.ws, run.block
+    engine = ws.engine()
+    group_by = {"stat": [], "line": [f"metric_time__{block.grain}"]}.get(block.type, [block.by])
     merged, notes = None, []
     for metric in block.metrics:
         filters = {}
-        for dimension, values in picked.items():
+        for dimension, values in run.filters.items():
             if dimension not in engine.dimensions(metric):
                 notes.append(f"{engine.dimension_label(dimension)} doesn't apply to {engine.metrics[metric].label}.")
                 continue
             filters[dimension] = values
         where = ws.where(metric, filters)
-        frame = engine.query(metric, group_by, start=start, end=end, where=where)
+        frame = engine.query(metric, group_by, start=run.start, end=run.end, where=where)
         merged = frame if merged is None else (
             merged.merge(frame, on=group_by, how="outer") if group_by else merged.join(frame)
         )
     if group_by:
         merged = merged.sort_values(group_by[0])
     rows = json.loads(merged.to_json(orient="records", date_format="iso"))
-    return {"preset": preset, "groupBy": group_by, "rows": rows, "notes": notes}
+    return {"preset": run.preset, "groupBy": group_by, "rows": rows, "notes": notes}
+
+
+for _type in ("stat", "line", "table", "bar"):
+    register_block(_type, _metric_rows)
 
 
 # ---- routes other tracks fill in -------------------------------------------------------
@@ -300,16 +354,73 @@ ROUTES: list[Route] = [
 
 
 def is_built(ws: Workspace) -> bool:
-    """Whether `ml build` has written the metrics and the warehouse."""
-    return ws.manifest.exists() and ws.warehouse.exists()
+    """Whether `ml build` has written the metrics and, for DuckDB, the warehouse."""
+    file = _warehouse_file(ws)
+    return ws.manifest.exists() and (file is None or file.exists())
+
+
+def _warehouse_file(ws: Workspace) -> Path | None:
+    """The DuckDB file: the workspace's path, or its Warehouse's. None for a
+    warehouse that isn't a file (Snowflake)."""
+    warehouse = ws.warehouse
+    return warehouse if isinstance(warehouse, Path) else getattr(warehouse, "path", None)
+
+
+def _build_info(ws: Workspace) -> dict:
+    """build.json of the build being served (bundle.json for a bundle), where the
+    workspace keeps one."""
+    read = getattr(ws, "build_info", None)
+    info = read() if callable(read) else None
+    return info if isinstance(info, dict) else {}
+
+
+def _today(ws: Workspace, as_of: date | None = None) -> date:
+    """Today for date ranges: as_of, else the workspace's today (ML_TODAY and the
+    project's time zone), else this computer's."""
+    if as_of is not None:
+        return as_of
+    today = getattr(ws, "today", None)
+    return today() if callable(today) else date.today()
 
 
 def _built_at(ws: Workspace) -> str | None:
+    file = _warehouse_file(ws)
     try:
-        stamp = ws.warehouse.stat().st_mtime
+        stamp = file.stat().st_mtime if file is not None else ws.manifest.stat().st_mtime
     except OSError:
         return None
     return datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def _unreadable(where: str, error: BaseException) -> str:
+    if isinstance(error, UnicodeDecodeError):
+        return f"{where} isn't UTF-8 text. Save it as UTF-8."
+    if isinstance(error, IsADirectoryError):
+        return f"{where} is a folder, not a file."
+    if isinstance(error, OSError):
+        return f"{where} can't be read: {error.strerror or error}."
+    if isinstance(error, ProjectError):
+        return str(error)
+    return f"{where} can't be read: {error}."
+
+
+def _whole(value: object, key: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise BadRequest(f"{key} must be a whole number, like 3.")
+    return value
+
+
+def _day(value: object, key: str) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise BadRequest(f"{key} must be a date like 2026-12-18, not {value!r}.")
 
 
 def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboard:
@@ -324,7 +435,10 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
         raise NotFound(f"{ws.store.where(name)} has no version {version}. Only dashboards saved in the cloud have versions.")
     if not is_built(ws):
         raise NotBuilt("Not built yet. Run ml build.")
-    return ws.dashboard(name)
+    try:
+        return ws.dashboard(name)
+    except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
+        raise FileError(ws.store.where(name), 1, _unreadable("This file", error)) from None
 
 
 def _request(request: object) -> dict:
@@ -336,7 +450,7 @@ def _request(request: object) -> dict:
     for key in request:
         if key not in REQUEST_KEYS:
             close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
-            hint = f" Did you mean {close[0]}?" if close else f" This ml understands {' and '.join(REQUEST_KEYS)}."
+            hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
             raise BadRequest(f"Unknown setting {key} in the request.{hint}", close)
     return request
 

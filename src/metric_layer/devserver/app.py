@@ -33,7 +33,8 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
-from starlette.routing import BaseRoute, Mount, Route
+from starlette.routing import BaseRoute, Match, Mount, Route
+from starlette.websockets import WebSocketClose
 
 from .. import dashboard_api, web
 from ..dashboard_api import ROUTES, error_body
@@ -111,7 +112,7 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
         lifespan=lifespan,
         # Outermost first: the request id, the guard, then the MCP page.
         middleware=[Middleware(_RequestId), Middleware(_LocalOnly, port=port), Middleware(_McpPage, contexts=contexts)],
-        exception_handlers={HTTPException: _http_error, Exception: _server_error},
+        exception_handlers={HTTPException: _http_error, ProjectError: _project_error, Exception: _server_error},
     )
     app.state.contexts = contexts
     return app
@@ -217,7 +218,13 @@ async def _http_error(request: Request, error: HTTPException) -> Response:
         return PlainTextResponse(text, status_code=error.status_code, headers=headers)
     path, method = request.url.path, request.method
     if error.status_code == 405:
-        allowed = headers.get("Allow", "")
+        # Every route at this path, not only the first one Starlette found.
+        methods = set()
+        for route in request.app.routes:
+            if isinstance(route, Route) and route.matches(request.scope)[0] != Match.NONE:
+                methods |= set(route.methods or ())
+        allowed = ", ".join(sorted(methods - {"HEAD"})) or headers.get("Allow", "")
+        headers["Allow"] = ", ".join(sorted(methods)) or headers.get("Allow", "")
         body = {"error": f"{method} isn't allowed on {path}. Use {allowed}.", "code": "method_not_allowed"}
     elif error.status_code == 404:
         body = {"error": f"Nothing at {method} {path}.", "code": "not_found"}
@@ -226,6 +233,12 @@ async def _http_error(request: Request, error: HTTPException) -> Response:
     body["requestId"] = request_id(request)
     headers["Cache-Control"] = "no-store"
     return JSONResponse(body, status_code=error.status_code, headers=headers)
+
+
+async def _project_error(request: Request, error: ProjectError) -> Response:
+    """A ProjectError a module's route lets out (a 404 from P1's or P2's code):
+    the error table's answer, without a traceback in the terminal."""
+    return error_response(request, error)
 
 
 async def _server_error(request: Request, error: Exception) -> Response:
@@ -278,12 +291,20 @@ class _LocalOnly:
         self.port = port
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
         hosts = headers.getlist("host")
-        if len(hosts) != 1 or hosts[0].lower() not in self.hosts:
+        host_ok = len(hosts) == 1 and hosts[0].lower() in self.hosts
+        if scope["type"] == "websocket":  # nothing is served over WebSockets yet; the same rules when it is
+            origin = headers.get("origin")
+            if not host_ok or (origin is not None and origin.lower() not in self.origins):
+                await WebSocketClose(code=1008)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
+        if not host_ok:
             response = _json_response(421, {"error": f"ml dev only answers requests for localhost:{self.port}.",
                                             "code": "wrong_host"}, scope)
             await response(scope, receive, send)

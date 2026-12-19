@@ -28,11 +28,14 @@ import pytest
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+import metric_layer
 
 from metric_layer import dashboard_api, web
 from metric_layer.bundle import write_bundle
 from metric_layer.dashboard_api import ROUTES
-from metric_layer.devserver import serve
+from metric_layer.devserver import _bind, serve
 from metric_layer.devserver import events as events_module
 from metric_layer.devserver import mcp as mcp_module
 from metric_layer.devserver.app import create_app
@@ -201,7 +204,13 @@ def test_400_for_requests_the_page_never_sends(client):
         (b"[1, 2]", "The request must be a JSON object"),
         (b'{"dates": "last_30_dayz"}', "'last_30_dayz' isn't a date range"),
         (b'{"dates": 30}', "30 isn't a date range"),
-        (b'{"grain": "week"}', "Unknown setting grain in the request."),
+        (b'{"sort": "x"}', "Unknown setting sort in the request."),
+        (b'{"grain": "week"}', "growth doesn't offer a grain switch"),
+        (b'{"compare": "previous_period"}', "growth doesn't offer comparisons."),
+        (b'{"asOf": "18 Dec"}', "asOf must be a date like 2026-12-18"),
+        (b'{"refresh": "yes"}', "refresh is true or false."),
+        (b'{"version": "3"}', "version must be a whole number"),
+        (b"[" * 100_000 + b"]" * 100_000, "The body is nested too deeply."),
         (b'{"filters": "Aurora"}', "filters maps dimension names to values"),
         (b'{"filters": {"channel__name": "Facebook"}}', "growth has no filter channel__name. Its filters: brand__name, channel__group_name."),
         (b'{"filters": {"brand__name": 5}}', "The values of brand__name must be text"),
@@ -215,6 +224,45 @@ def test_400_for_requests_the_page_never_sends(client):
     close = client.post(url, json={"dates": "last_30_dayz"}).json()
     assert close["suggestions"][0] == "last_30_days" and "Did you mean last_30_days?" in close["error"]
     assert client.get("/api/dashboards/growth?version=two").json()["code"] == "bad_request"
+
+
+def test_the_contracts_request_is_accepted(client, project):
+    """Every key of 2.5.4's block request, at its default, is fine; asOf moves today."""
+    full = {"dates": "last_30_days", "grain": None, "compare": "none", "filters": {"brand__name": ["Aurora"]},
+            "asOf": None, "version": None, "refresh": False}
+    assert client.post("/api/dashboards/growth/blocks/0", json=full).status_code == 200
+    assert client.post("/api/dashboards/growth/blocks/0", json={**full, "refresh": True}).status_code == 200
+
+    from datetime import date, timedelta
+
+    from metric_layer.engine import Engine
+
+    as_of = date.today() - timedelta(days=40)
+    moved = client.post("/api/dashboards/growth/blocks/0", json={"dates": "last_30_days", "asOf": as_of.isoformat()})
+    engine = Engine(project.manifest, project.warehouse)
+    expected = engine.query(["gross_adds"], [], start=as_of - timedelta(days=29))["gross_adds"].sum()
+    assert moved.json()["rows"][0]["gross_adds"] == expected
+    version = client.post("/api/dashboards/growth/blocks/0", json={"version": 2})
+    assert version.status_code == 404 and "has no version 2" in version.json()["error"]
+
+
+def test_a_block_type_runs_through_the_registry(client, monkeypatch):
+    seen = []
+
+    def run(block_run):
+        seen.append(block_run)
+        return {"type": "custom", "notes": []}
+
+    monkeypatch.setitem(dashboard_api.RUNS, "stat", run)
+    answer = client.post("/api/dashboards/growth/blocks/0", json={"dates": "all", "filters": {"brand__name": "Aurora"}})
+    assert answer.json() == {"type": "custom", "notes": []}
+    [block_run] = seen
+    assert (block_run.dashboard.name, block_run.index, block_run.block.type) == ("growth", 0, "stat")
+    assert (block_run.preset, block_run.start, block_run.end) == ("all", None, None)
+    assert block_run.filters == {"brand__name": ["Aurora"]}
+    monkeypatch.delitem(dashboard_api.RUNS, "stat")
+    missing = client.post("/api/dashboards/growth/blocks/0", json={})
+    assert missing.status_code == 501 and missing.json()["error"] == "stat blocks aren't built yet in this branch."
 
 
 def test_404_with_did_you_mean(client):
@@ -242,6 +290,10 @@ def test_405_says_which_method(client):
     assert wrong.headers["allow"] == "POST"
     assert client.post("/api/dashboards", json={}).status_code == 405
     assert client.delete("/api/dashboards/growth").status_code == 405
+    # A path served for two methods names both.
+    both = client.put("/api/mcp/log", json={})
+    assert both.status_code == 405 and both.headers["allow"] == "DELETE, GET, HEAD"
+    assert both.json()["error"] == "PUT isn't allowed on /api/mcp/log. Use DELETE, GET."
 
 
 def test_409_before_the_first_build(fresh):
@@ -264,6 +316,8 @@ def test_422_for_values_and_files(project, tmp_path):
     shutil.copy(project.dashboards / "growth.yml", folder)
     (folder / "old.yml").write_text("version: 1\ntitle: Old\nblocks:\n  - stat: revenue\n")
     (folder / "broken.yml").write_text("version: 1\ntitle: [unclosed\n")
+    (folder / "latin.yml").write_bytes("version: 1\ntitle: Caf\u00e9\nblocks:\n  - stat: spend\n".encode("latin-1"))
+    (folder / "folder.yml").mkdir()
     ws = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards"), project.name)
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         listing = {d["name"]: d for d in client.get("/api/dashboards").json()["dashboards"]}
@@ -271,6 +325,12 @@ def test_422_for_values_and_files(project, tmp_path):
         assert listing["old"]["error"] == {"message": "dashboards/old.yml, line 4\nNo metric named revenue.", "line": 4}
         assert listing["broken"]["title"] == "broken"
         assert listing["broken"]["error"]["message"].startswith("dashboards/broken.yml, line ")
+        # A file that can't be read is listed with its problem; it never blanks the list.
+        assert listing["latin"]["error"] == {"message": "dashboards/latin.yml isn't UTF-8 text. Save it as UTF-8.", "line": None}
+        assert listing["folder"]["error"] == {"message": "dashboards/folder.yml is a folder, not a file.", "line": None}
+        for name in ("latin", "folder"):
+            unreadable = client.get(f"/api/dashboards/{name}")
+            assert unreadable.status_code == 422 and unreadable.json()["code"] == "file_error", name
 
         bad = client.get("/api/dashboards/old")
         assert bad.status_code == 422
@@ -353,6 +413,12 @@ def test_the_app_serves_exactly_the_route_table(project):
         assert client.get("/api/project").json()["features"] == {"openFile": False, "events": False, "mcp": False,
                                                                  "logs": False}
         assert client.get("/api/events").status_code == 404
+    # Rows with a function are served by it, not by a stub.
+    app = create_app(ws, project=project, port=4000)
+    endpoints = {(m, r.path): r.endpoint.__name__ for r in app.routes if isinstance(r, Route) for m in r.methods}
+    for row in ROUTES:
+        if row.function is not None:
+            assert endpoints[(row.method, "/api" + row.path)] == row.function.__name__, row
     # Every function row has the workspace first and the contract's arguments.
     for row in ROUTES:
         assert row.method in ("GET", "POST", "DELETE") and row.path.startswith("/")
@@ -393,6 +459,45 @@ def test_a_module_that_serves_a_row_replaces_its_stub(project, monkeypatch):
         assert client.get("/api/mcp/tools").status_code == 501
         assert client.get("/api/project").json()["features"]["mcp"] is False
     assert seen == [("start", project.name), ("stop", project.name)]  # events still run without --no-mcp's switch
+
+
+def test_errors_from_a_modules_routes(project, monkeypatch, capfd):
+    def routes(ctx):
+        async def missing(request):
+            raise dashboard_api.NotFound("No tool named nope.")
+
+        async def crash(request):
+            raise RuntimeError("the tool fell over")
+
+        return [Route(ctx.api + "/mcp/tools", missing, methods=["GET"]),
+                Route(ctx.api + "/mcp/call", crash, methods=["POST"])]
+
+    monkeypatch.setattr(mcp_module, "routes", routes)
+    app = create_app(Workspace.for_project(project), project=project, port=4000)
+    with TestClient(app, base_url=BASE, raise_server_exceptions=False) as client:
+        missing = client.get("/api/mcp/tools")
+        assert missing.status_code == 404
+        assert missing.json() == {"error": "No tool named nope.", "code": "not_found",
+                                  "requestId": missing.headers["x-request-id"]}
+        assert "Traceback" not in capfd.readouterr().err  # a problem the user can fix prints no traceback
+        crash = client.post("/api/mcp/call", json={})
+        assert crash.status_code == 500 and crash.json()["code"] == "internal"
+        assert crash.json()["requestId"] == crash.headers["x-request-id"]
+        assert "the tool fell over" in capfd.readouterr().err
+
+
+def test_websockets_pass_the_same_guard(client):
+    local = "127.0.0.1:4000"
+    for headers in ({"Host": "evil.example:4000"}, {"Host": local, "Origin": "http://evil.example"}):
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with client.websocket_connect("/api/anything", headers=headers):
+                pass
+        assert refused.value.code == 1008, headers
+    for headers in ({"Host": local}, {"Host": local, "Origin": f"http://{local}"}):
+        with pytest.raises(WebSocketDisconnect) as no_route:  # let through, then there's no such route
+            with client.websocket_connect("/api/anything", headers=headers):
+                pass
+        assert no_route.value.code != 1008, headers
 
 
 def test_several_projects(project, tmp_path):
@@ -455,7 +560,7 @@ def test_every_module_the_page_imports_exists():
                  "sql.js", "events.js", "mcp.js", "blocks/index.js", "controls/filters.js", "controls/dates.js"):
         assert (web.FOLDER / name).is_file(), name
     assert "export function mount(root, options" in (web.FOLDER / "ml.js").read_text()
-    assert "export function registerBlock(type, render)" in (web.FOLDER / "blocks/index.js").read_text()
+    assert "export function registerBlock(type, render" in (web.FOLDER / "blocks/index.js").read_text()
     assert "export function renderMcpPage(root, ctx)" in (web.FOLDER / "mcp.js").read_text()
 
 
@@ -530,15 +635,98 @@ def test_ml_dev_starts_before_the_first_build_and_stops_on_ctrl_c(fresh, project
             process.kill()
 
 
-def test_a_port_another_program_holds_is_busy(project):
-    with socket.socket() as other:
-        other.bind(("127.0.0.1", 0))
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0", "::", "::1"])
+def test_a_port_another_program_holds_is_busy(project, address):
+    """macOS lets ml dev bind 127.0.0.1 while another program listens on every
+    address or on ::1, and localhost would reach that program: still busy."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    try:
+        other = socket.socket(family, socket.SOCK_STREAM)
+        other.bind((address, 0))
+    except OSError:
+        pytest.skip(f"this machine can't listen on {address}")
+    with other:
         other.listen()
         port = other.getsockname()[1]
         with pytest.raises(ProjectError, match=rf"^Port {port} is busy\. Try ml dev --port {port + 1}\.$"):
+            _bind(port, [project]).close()  # bound after all: pytest.raises fails
+
+
+def test_ports_that_arent(project):
+    for port in (0, -1, 70000):
+        with pytest.raises(ProjectError, match=rf"^{port} isn't a port\."):
             serve(project, port=port)
-    with pytest.raises(ProjectError, match="isn't a port"):
-        serve(project, port=70000)
+
+
+def test_ctrl_c_doesnt_wait_for_a_running_query(project):
+    port = free_port()
+    code = textwrap.dedent(f"""
+        import argparse, sys, time
+        from metric_layer import tools
+        def slow(self):
+            time.sleep(30)
+            return []
+        tools.FileStore.names = slow
+        from metric_layer.devserver import run
+        try:
+            run(argparse.Namespace(projects=[{str(project.root)!r}], port={port}))
+        except KeyboardInterrupt:
+            sys.exit(130)
+    """)
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(port, process)
+        import threading
+
+        def ask():
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/dashboards", timeout=60)
+            except Exception:
+                pass  # cut off by Ctrl+C, as it should be
+
+        threading.Thread(target=ask, daemon=True).start()
+        time.sleep(0.5)
+        began = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=15) == 130
+        assert time.monotonic() - began < 6
+        assert "Traceback" not in process.communicate()[1]
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def test_the_server_py_bridge_goes_when_cli_no_longer_needs_it():
+    """server.py only bridges this branch's cli.py to devserver; once cli.py calls
+    devserver.run(args), the bridge must go (contracts.md 5.2 item 22)."""
+    package = Path(metric_layer.__file__).parent
+    if "from .server import" not in (package / "cli.py").read_text():
+        assert not (package / "server.py").exists(), "cli.py no longer uses server.py: delete it"
+
+
+def test_a_part_that_fails_to_start_is_a_message(project, monkeypatch):
+    @asynccontextmanager
+    async def broken(ctx):
+        raise RuntimeError("the watcher couldn't start")
+        yield
+
+    monkeypatch.setattr(events_module, "lifespan", broken)
+    outcome = []
+
+    def start():  # in a thread, so a start that doesn't fail can't hang the tests
+        try:
+            serve(project, port=free_port())
+        except BaseException as error:
+            outcome.append(error)
+
+    import threading
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "ml dev started although a part of it failed"
+    [error] = outcome
+    assert isinstance(error, ProjectError) and str(error) == "ml dev couldn't start. The lines above say why."
 
 
 def test_run_reads_the_command_line(fresh, monkeypatch):

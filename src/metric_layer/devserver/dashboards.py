@@ -84,6 +84,8 @@ async def _json_body(request: Request) -> object:
         return json.loads(raw)
     except ValueError:
         raise BadRequest("The body isn't JSON.") from None
+    except RecursionError:
+        raise BadRequest("The body is nested too deeply.") from None
 
 
 def _number(name: str, value: str, error: type[Exception]) -> int:

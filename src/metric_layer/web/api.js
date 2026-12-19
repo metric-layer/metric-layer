@@ -1,6 +1,8 @@
 // Calls the page's API under apiBase: /api in ml dev, /api/t/<tenant>/<env> in
 // the cloud. Errors come back as ApiError with the server's message, code and
-// request id (contracts.md 2.5.4), and go to the host's onError too.
+// request id (contracts.md 2.5.4), and go to the host's onError too. Each page
+// makes its calls with its own signal: once the page is gone (another page, or
+// unmount), its calls end quietly as code "aborted", without onError.
 
 export class ApiError extends Error {
   constructor(status, body = {}) {
@@ -14,6 +16,9 @@ export class ApiError extends Error {
   }
 }
 
+const ABORTED = { error: "Stopped: the page changed.", code: "aborted" };
+
+// createApi(settings)(signal) -> {get(path), post(path, body)}
 export function createApi({ apiBase, headers, credentials, onError, unreachable }) {
   function report(error) {
     if (onError) {
@@ -22,24 +27,34 @@ export function createApi({ apiBase, headers, credentials, onError, unreachable 
     return error;
   }
 
-  async function call(method, path, body) {
+  async function call(method, path, body, signal) {
     const extra = typeof headers === "function" ? headers() : headers || {};
-    const init = { method, credentials, headers: { Accept: "application/json", ...extra } };
+    const init = { method, credentials, signal, headers: { Accept: "application/json", ...extra } };
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
     let response;
+    let data = null;
     try {
       response = await fetch(apiBase + path, init);
+      if ((response.headers.get("Content-Type") || "").includes("json")) data = await response.json().catch(() => null);
     } catch (_) {
+      if (signal && signal.aborted) throw new ApiError(0, ABORTED);
       throw report(new ApiError(0, { error: unreachable, code: "unreachable" }));
     }
-    const json = (response.headers.get("Content-Type") || "").includes("json");
-    const data = json ? await response.json().catch(() => null) : null;
+    if (signal && signal.aborted) throw new ApiError(0, ABORTED);
     if (!response.ok) throw report(new ApiError(response.status, data || { error: response.statusText || undefined }));
+    if (data === null) {
+      throw report(new ApiError(response.status, {
+        error: "The server's answer wasn't JSON. Reload the page to try again.", code: "bad_response",
+      }));
+    }
     return data;
   }
 
-  return { get: (path) => call("GET", path), post: (path, body = {}) => call("POST", path, body) };
+  return (signal) => ({
+    get: (path) => call("GET", path, undefined, signal),
+    post: (path, body = {}) => call("POST", path, body, signal),
+  });
 }

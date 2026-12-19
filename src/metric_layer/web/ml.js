@@ -20,22 +20,29 @@ const DEFAULTS = {
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
   chrome: "full", // "full": ml's own top bar; "embedded": the host draws the app bar
   features: {}, // openFile, mcp, events, metrics, sql, logs: what the host sets wins over /project's
-  theme: "system", // "system" | "light" | "dark"; a dark variant of the tokens comes later
+  theme: "system", // "system" | "light" | "dark", as data-theme; a dark variant of the tokens comes later
   headers: () => ({}), // a function or an object, sent with every request: {"X-CSRF-Token": "..."}
   credentials: "same-origin",
   onNavigate: null, // (fullPath, {replace}) => void: the host's router owns the URL
   onError: null, // ({status, code, message}) => void: for example 401 -> sign in
   actions: null, // (dashboard) => [{label, onClick}]: buttons in the dashboard's header
 };
-const FEATURES = { openFile: true, mcp: true, events: true, metrics: true, sql: true, logs: true };
+// The server says which of its parts it serves (/project's features); until it
+// has said, none. The page's own parts are on unless the host turns them off.
+const SERVED = { openFile: false, events: false, mcp: false, logs: false };
+const PAGE = { metrics: true, sql: true };
 const NOT_BUILT = "Not built yet. Run ml build in another terminal; this page updates when it finishes.";
 
 // The page's own fonts, once it ships some: {family: "ml-Inter", file: "fonts/inter.woff2", weight: "400 700"}.
 // @font-face inside a shadow root is ignored by some browsers, so they go in the host's head.
 const FONTS = [];
 
+const MOUNTS = new WeakMap(); // element -> its handle: one page per element
+
 export function mount(root, options = {}) {
+  MOUNTS.get(root)?.unmount();
   const settings = { ...DEFAULTS, ...options };
+  settings.apiBase = (settings.apiBase || "").replace(/\/+$/, "");
   settings.basePath = (settings.basePath || "").replace(/\/+$/, "");
   addFonts();
 
@@ -46,35 +53,52 @@ export function mount(root, options = {}) {
     stylesheet.addEventListener("load", resolve);
     stylesheet.addEventListener("error", resolve);
   });
-  shadow.replaceChildren(stylesheet, wrapper);
+  shadow.replaceChildren(stylesheet); // the page goes in once its styles have loaded, never unstyled
 
   const unreachable = settings.chrome === "full"
     ? "Can't reach ml dev. Is it still running?"
     : "Can't reach the server. Check your connection and try again.";
-  const api = createApi({ ...settings, unreachable });
+  const client = createApi({ ...settings, unreachable });
   const shell = createShell(wrapper, { chrome: settings.chrome, basePath: settings.basePath, go });
 
   let shown = null; // the full path on screen
   let showing = 0; // counts calls to show(), so an older one stops drawing
-  let stop = () => {}; // ends the current page's timers
+  let started = false;
+  let controller = null; // aborts the shown page's requests
+  let stop = () => {}; // ends the shown page's timers
+  let states = new Map(); // what people picked on each dashboard; refresh() keeps it
+  let label = null; // the warehouse chip, kept when /project can't be read
   let unmounted = false;
 
   function go(fullPath, { replace = false } = {}) {
+    const again = fullPath === shown; // the link to the page on screen adds no history
     if (settings.onNavigate) {
-      settings.onNavigate(fullPath, { replace });
+      settings.onNavigate(fullPath, { replace: replace || again });
       return;
     }
-    history[replace ? "replaceState" : "pushState"](null, "", fullPath);
+    history[replace || again ? "replaceState" : "pushState"](null, "", fullPath);
     show(fullPath);
   }
 
-  async function show(fullPath) {
+  async function show(fullPath, { keep = false } = {}) {
     if (unmounted) return;
+    started = true;
     stop();
     stop = () => {};
+    controller?.abort();
+    controller = new AbortController();
+    const api = client(controller.signal);
+    if (!keep) states = new Map();
     shown = fullPath;
     const call = ++showing;
     const stale = () => unmounted || call !== showing;
+    await styled;
+    if (stale()) return;
+    const main = shell.main;
+    if (!keep) {
+      main.replaceChildren(el("p", { class: "muted" }, "Loading…"));
+      if (settings.chrome === "full") document.title = "ml";
+    }
     const route = parse(fullPath, settings.basePath);
     if (route.page === "dashboard" && route.old) {
       go(href(settings.basePath, route), { replace: true });
@@ -84,67 +108,101 @@ export function mount(root, options = {}) {
     const [project, listing] = await Promise.allSettled([api.get("/project"), api.get("/dashboards")]);
     if (stale()) return;
     const info = project.status === "fulfilled" ? project.value : null;
-    const dashboards = listing.status === "fulfilled" ? listing.value.dashboards : [];
-    const features = { ...FEATURES, ...(info ? info.features : {}), ...(settings.features || {}) };
-    const current = route.page === "dashboard" ? route.name : route.page === "home" && dashboards.length ? dashboards[0].name : null;
-    shell.draw({ project: info, dashboards, route, current, features });
-    const main = shell.main;
-    const view = { api, settings, features, project: info, dashboards, main, go, stale };
+    if (info && info.target && info.target.label) label = info.target.label;
+    const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
+    const dashboards = Array.isArray(list) ? list : [];
+    const features = { ...PAGE, ...SERVED, ...((info && info.features) || {}), ...(settings.features || {}) };
+    const current = route.page === "dashboard" ? route.name
+      : route.page === "home" && dashboards.length ? dashboards[0].name : null;
+    shell.draw({ project: info, label, dashboards, route, current, features });
+    const view = { api, settings, features, project: info, dashboards, states, main, go, stale };
 
     try {
       if (project.status === "rejected") throw project.reason;
       if (info.built === false) {
-        main.replaceChildren(el("p", { class: "muted" }, NOT_BUILT));
-        const timer = setInterval(async () => {
-          try {
-            if ((await api.get("/project")).built && !stale()) show(shown);
-          } catch (_) {
-            // still down or still building; try again
-          }
-        }, 2000);
-        stop = () => clearInterval(timer);
+        notBuilt(view);
         return;
       }
       if (listing.status === "rejected") throw listing.reason;
+      if (!Array.isArray(list)) throw new Error("The server's answer has no list of dashboards. Reload the page to try again.");
       if (current !== null) await showDashboard(view, current);
       else if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) renderMetricsPage(main, view, route.name);
       else main.replaceChildren(el("p", { class: "muted" }, "Nothing here. Pick a dashboard above."));
     } catch (error) {
-      if (stale()) return;
+      if (stale() || error.code === "aborted") return;
       const state = error.code === "not_built" ? el("p", { class: "muted" }, error.message) : el("div", { class: "error" }, error.message);
       main.replaceChildren(state);
     }
   }
 
-  const onPopState = () => show(location.pathname + location.search);
+  // Before the first build. ml dev's page waits for it; a host's says only that.
+  function notBuilt(view) {
+    if (settings.chrome !== "full") {
+      view.main.replaceChildren(el("p", { class: "muted" }, "Not built yet."));
+      return;
+    }
+    view.main.replaceChildren(el("p", { class: "muted" }, NOT_BUILT));
+    const timer = setInterval(async () => {
+      try {
+        if ((await view.api.get("/project")).built && !view.stale()) show(shown);
+      } catch (_) {
+        // still building, or ml dev is restarting; try again
+      }
+    }, 2000);
+    stop = () => clearInterval(timer);
+  }
+
+  // Charts are drawn to their card's width, so they are drawn again when the page's
+  // width changes: the window, or the host's layout around the element.
+  let width = null;
   let resizing;
-  const onResize = () => {
+  const observer = new ResizeObserver((entries) => {
+    const now = entries[entries.length - 1].contentRect.width;
+    if (now === width) return;
+    const first = width === null;
+    width = now;
+    if (first) return;
     clearTimeout(resizing);
-    resizing = setTimeout(() => shadow.querySelectorAll(".line").forEach((card) => card.redraw?.()), 150);
-  };
+    resizing = setTimeout(() => {
+      for (const card of wrapper.querySelectorAll(".card")) if (card.resizes && card.redraw) card.redraw();
+    }, 150);
+  });
+
+  const onPopState = () => show(location.pathname + location.search);
   if (!settings.onNavigate) window.addEventListener("popstate", onPopState);
-  window.addEventListener("resize", onResize);
 
-  styled.then(() => show(location.pathname + location.search));
+  styled.then(() => {
+    if (unmounted) return;
+    shadow.append(wrapper);
+    observer.observe(wrapper);
+    if (!started) show(location.pathname + location.search);
+  });
 
-  return {
+  const handle = {
     navigate(fullPath) {
       show(fullPath);
     },
+    // Runs every block again, keeping what people picked.
     refresh() {
-      if (shown !== null) show(shown);
+      if (shown !== null) show(shown, { keep: true });
     },
     unmount() {
+      if (unmounted) return;
       unmounted = true;
       stop();
+      controller?.abort();
       clearTimeout(resizing);
+      observer.disconnect();
       window.removeEventListener("popstate", onPopState);
-      window.removeEventListener("resize", onResize);
-      shadow.replaceChildren();
+      stylesheet.remove();
+      wrapper.remove();
+      if (MOUNTS.get(root) === handle) MOUNTS.delete(root);
     },
   };
+  MOUNTS.set(root, handle);
+  return handle;
 }
 
 function addFonts() {
