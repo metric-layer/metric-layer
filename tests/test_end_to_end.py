@@ -20,7 +20,7 @@ from metric_layer.dashboards import DashboardError, check_dashboard, load_all
 from metric_layer.engine import Engine
 from metric_layer.project import ProjectError, load_project
 from metric_layer.scaffold import create_project
-from metric_layer.tools import Workspace
+from metric_layer.workspace import Workspace
 
 
 def raw(project, sql):

@@ -32,7 +32,7 @@ from typing import Callable, Literal
 from . import __version__
 from .dashboards import DATE_PRESETS, Block, Dashboard, FileError, check_dashboard, date_range, parse_dashboard
 from .project import ProjectError
-from .tools import Workspace
+from .workspace import Workspace, read_text
 
 INTERNAL = "Something went wrong in ml. The terminal running ml dev has the details."
 MAX_DEPTH = 64  # how deeply a request's JSON may nest; the page's nests 3 deep
@@ -119,8 +119,8 @@ def project_info(ws: Workspace, features: dict | None = None) -> dict:
         "target": info.get("target") or {"name": "local", "type": "duckdb", "label": "local · duckdb"},
         "built": built,
         "builtAt": (info.get("built_at") or _built_at(ws)) if built else None,
-        "today": _today(ws).isoformat(),
-        "timezone": info.get("timezone") or getattr(ws, "timezone", None),
+        "today": ws.today().isoformat(),
+        "timezone": info.get("timezone") or ws.timezone,
         "weekStart": "monday",
         "dataRange": None,
         "samples": [],
@@ -143,8 +143,9 @@ def list_dashboards(ws: Workspace) -> dict:
     found = []
     for name in ws.store.names():
         where = ws.store.where(name)
-        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": True,
-                 "version": None, "error": None}
+        about = ws.store.info(name)
+        entry = {"name": name, "title": name, "file": where, "origin": about.origin, "editable": about.editable,
+                 "version": about.version.version if about.version else None, "error": None}
         try:
             dashboard = _parse(ws.store.read(name) or "", name, where)
             entry["title"] = dashboard.title
@@ -174,7 +175,7 @@ def describe(ws: Workspace, name: str, version: int | None = None) -> dict:
         "file": dashboard.file,
         "dates": dashboard.dates,
         "datePresets": [p for p in DATE_PRESETS if p != "next_14_days"],
-        "today": _today(ws).isoformat(),
+        "today": ws.today().isoformat(),
         "filters": [
             {"name": f, "label": engine.dimension_label(f), "values": ws.values(f)}
             for f in dashboard.filters
@@ -244,7 +245,7 @@ def block(ws: Workspace, name: str, index: int, request: dict | None = None) -> 
         raise BadRequest(f"{name} doesn't offer comparisons.")
     if request.get("refresh") not in (None, True, False):
         raise BadRequest("refresh is true or false.")
-    today = _today(ws, _day(request.get("asOf"), "asOf"))
+    today = ws.today(_day(request.get("asOf"), "asOf"))
     picked = _picked(request.get("filters"), dashboard)
 
     block = dashboard.blocks[index]
@@ -372,27 +373,14 @@ def is_built(ws: Workspace) -> bool:
 
 
 def _warehouse_file(ws: Workspace) -> Path | None:
-    """The DuckDB file: the workspace's path, or its Warehouse's. None for a
-    warehouse that isn't a file (Snowflake)."""
-    warehouse = ws.warehouse
-    return warehouse if isinstance(warehouse, Path) else getattr(warehouse, "path", None)
+    """The DuckDB file; None for a warehouse that isn't a file (Snowflake)."""
+    return getattr(ws.warehouse, "path", None)
 
 
 def _build_info(ws: Workspace) -> dict:
-    """build.json of the build being served (bundle.json for a bundle), where the
-    workspace keeps one."""
-    read = getattr(ws, "build_info", None)
-    info = read() if callable(read) else None
+    """build.json of the build being served (bundle.json for a bundle), or {}."""
+    info = ws.build_info()
     return info if isinstance(info, dict) else {}
-
-
-def _today(ws: Workspace, as_of: date | None = None) -> date:
-    """Today for date ranges: as_of, else the workspace's today (ML_TODAY and the
-    project's time zone), else this computer's."""
-    if as_of is not None:
-        return as_of
-    today = getattr(ws, "today", None)
-    return today() if callable(today) else date.today()
 
 
 def _built_at(ws: Workspace) -> str | None:
@@ -525,12 +513,15 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
         hint = f" Did you mean {close[0]}?" if close else ""
         raise NotFound(f"No dashboard named {clip(name)}.{hint}", close)
     if version is not None:
-        raise NotFound(f"{ws.store.where(name)} has no version {version}. Only dashboards saved in the cloud have versions.")
+        saved = [v.version for v in ws.store.versions(name)]
+        if version not in saved:
+            why = f" Its newest is version {max(saved)}." if saved else " Only dashboards saved in the cloud have versions."
+            raise NotFound(f"{ws.store.where(name)} has no version {version}.{why}")
     if not is_built(ws):
         raise NotBuilt("Not built yet. Run ml build.")
     where = ws.store.where(name)
     try:
-        text = ws.store.read(name)
+        text = read_text(ws.store, name, version)
     except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
         raise _unreadable(where, error) from None
     if text is None:  # removed since the names were read

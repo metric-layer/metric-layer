@@ -46,7 +46,7 @@ from starlette.websockets import WebSocketClose
 from .. import dashboard_api, web
 from ..dashboard_api import ROUTES, clip, error_body
 from ..project import Project, ProjectError
-from ..tools import Workspace
+from ..workspace import Workspace
 from . import dashboards, events, mcp
 
 MODULES = (dashboards, events, mcp)

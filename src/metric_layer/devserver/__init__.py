@@ -66,7 +66,7 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
     and leaves the process and its signal handlers alone."""
     import uvicorn
 
-    from ..tools import Workspace
+    from ..workspace import Workspace
     from .app import create_app
 
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:

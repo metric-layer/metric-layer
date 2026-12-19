@@ -42,7 +42,7 @@ from metric_layer.devserver import mcp as mcp_module
 from metric_layer.devserver.app import create_app
 from metric_layer.project import ProjectError, load_project
 from metric_layer.scaffold import create_project
-from metric_layer.tools import FileStore, Workspace
+from metric_layer.workspace import FileStore, Workspace
 
 BASE = "http://127.0.0.1:4000"
 BLOCKS = 7  # the template's growth.yml
@@ -323,6 +323,46 @@ def test_405_says_which_method(client):
     both = client.put("/api/mcp/log", json={})
     assert both.status_code == 405 and both.headers["allow"] == "DELETE, GET, HEAD"
     assert both.json()["error"] == "PUT isn't allowed on /api/mcp/log. Use DELETE, GET."
+
+
+def test_versions_come_from_the_store(project):
+    """A store with history (the cloud's) says each dashboard's origin and newest
+    version, and ?version reads a saved one; a version it doesn't have is 404."""
+    from metric_layer.workspace import DashboardInfo, DashboardVersion
+
+    class Versioned(FileStore):
+        def __init__(self, folder):
+            super().__init__(folder, "dashboards")
+            text = (folder / "growth.yml").read_text()
+            self.saved = {1: text, 2: text.replace("title: Growth overview", "title: Growth, take two")}
+
+        def read(self, name, version=None):
+            return self.saved.get(version) if version is not None else super().read(name)
+
+        def versions(self, name):
+            made = "2026-12-18T10:00:00+00:00"
+            return [DashboardVersion(v, made, "ana@acme.com", "ai", None) for v in (2, 1)] if name == "growth" else []
+
+        def info(self, name):
+            newest = self.versions(name)
+            return DashboardInfo(name, "cloud", True, newest[0] if newest else None)
+
+    ws = Workspace(project.manifest, project.warehouse, Versioned(project.dashboards), project.name)
+    with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
+        [growth] = [d for d in client.get("/api/dashboards").json()["dashboards"] if d["name"] == "growth"]
+        assert (growth["origin"], growth["editable"], growth["version"]) == ("cloud", True, 2)
+        assert client.get("/api/dashboards/growth?version=2").json()["title"] == "Growth, take two"
+        assert client.get("/api/dashboards/growth?version=1").json()["title"] == "Growth overview"
+        assert client.post("/api/dashboards/growth/blocks/0", json={"version": 2}).status_code == 200
+        missing = client.get("/api/dashboards/growth?version=9")
+        assert missing.status_code == 404
+        assert missing.json()["error"] == "dashboards/growth.yml has no version 9. Its newest is version 2."
+    plain = Workspace.for_project(project)  # files have no versions
+    with TestClient(create_app(plain, port=4000), base_url=BASE) as client:
+        [growth] = [d for d in client.get("/api/dashboards").json()["dashboards"] if d["name"] == "growth"]
+        assert (growth["origin"], growth["editable"], growth["version"]) == ("file", True, None)
+        assert client.get("/api/dashboards/growth?version=1").json()["error"].endswith(
+            "Only dashboards saved in the cloud have versions.")
 
 
 def test_409_before_the_first_build(fresh):
@@ -737,11 +777,11 @@ def start_slow_ml_dev(project, port: int) -> subprocess.Popen:
     """ml dev whose dashboards list takes 30 seconds, like a long query."""
     code = textwrap.dedent(f"""
         import argparse, sys, time
-        from metric_layer import tools
+        from metric_layer import workspace
         def slow(self):
             time.sleep(30)
             return []
-        tools.FileStore.names = slow
+        workspace.FileStore.names = slow
         from metric_layer.devserver import run
         try:
             run(argparse.Namespace(projects=[{str(project.root)!r}], port={port}))
@@ -822,11 +862,11 @@ def test_the_ml_dev_command_stops_on_ctrl_c(project):
     port = free_port()
     code = textwrap.dedent(f"""
         import sys, time
-        from metric_layer import tools
+        from metric_layer import workspace
         def slow(self):
             time.sleep(30)
             return []
-        tools.FileStore.names = slow
+        workspace.FileStore.names = slow
         from metric_layer.cli import main
         sys.exit(main(["dev", "--port", "{port}"]))
     """)
@@ -911,12 +951,16 @@ def test_a_bug_prints_one_traceback(project):
             process.kill()
 
 
-def test_the_server_py_bridge_goes_when_cli_no_longer_needs_it():
-    """server.py only bridges this branch's cli.py to devserver; once cli.py calls
-    devserver.run(args), the bridge must go (contracts.md 5.2 item 22)."""
-    package = Path(metric_layer.__file__).parent
-    if "from .server import" not in (package / "cli.py").read_text():
-        assert not (package / "server.py").exists(), "cli.py no longer uses server.py: delete it"
+def test_ml_dev_runs_the_devserver(monkeypatch):
+    """server.py is gone (contracts.md 5.2 item 22): `ml dev` is devserver.run(args)."""
+    assert not (Path(metric_layer.__file__).parent / "server.py").exists()
+    calls = []
+    monkeypatch.setattr("metric_layer.devserver.run", calls.append)
+    from metric_layer.cli import main
+
+    main(["dev", "--port", "4123", "--no-mcp"])
+    [args] = calls
+    assert args.port == 4123 and args.no_mcp is True
 
 
 def failing(*errors: BaseException, group: bool = False):
