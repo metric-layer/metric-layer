@@ -34,23 +34,29 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Callable
 
-import duckdb
+from typing import TYPE_CHECKING
+
 import pandas as pd
 import yaml
 
-from .dashboards import FileError, LineLoader
-from .engine import Engine, suggestion
+from .files import FileError, load_yaml, suggestion, unknown_setting
 from .methods import BUILT_IN
 from .project import Project, ProjectError
+
+if TYPE_CHECKING:
+    from .engine import Engine
+    from .targets import Target
+    from .warehouse import BuildContext
 
 FILE = "predictions.yml"
 GENERATED = Path("models") / "predictions"
 NOTE = "Written by ml build from predictions/predictions.yml. Edit that file, not this one.\n"
 HEADERS = {".yml": "# " + NOTE, ".sql": "-- " + NOTE}
-# Predictions and @model output are stored in this schema, and dbt models read them
-# as source('predictions', '<table>'): ml build declares that source.
+# Predictions and @model output are stored in the target's predictions schema
+# (`predictions` on DuckDB, <SCHEMA>_PREDICTIONS on Snowflake), and dbt models read
+# them as source('predictions', '<table>'): ml build declares that source.
 SOURCE = "predictions"
-SCHEMA = "predictions"
+SCHEMA = "predictions"  # the DuckDB schema
 GRAINS = ("day", "week", "month")
 KEYS = ("metric", "by", "grain", "horizon", "holdout", "method", "label", "description")
 _NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -76,9 +82,34 @@ class Prediction:
 
 @dataclass(frozen=True)
 class Result:
+    """What one prediction made. build.json and bundle.json record every field
+    (2.4.9), so the shape is fixed here; the two fits are track P1's."""
+
     prediction: Prediction
     rows: int
-    error: float | None  # held-out error of each period's total, as a fraction
+    held_out_error: float | None  # mean error of each held-out period's total, as a fraction
+    held_out_total_error: float | None = None  # the held-out total against the actual total
+    held_out_trained_through: date | None = None  # the last day the held-out fit learned from
+    trained_through: date | None = None  # the last day the fit for the days ahead learned from
+    held_out_first: date | None = None  # the first held-out period
+    ahead_first: date | None = None  # the first period after the actuals
+    last: date | None = None  # the last predicted period
+
+    @property
+    def error(self) -> float | None:
+        return self.held_out_error
+
+    def info(self) -> dict:
+        """The prediction as build.json records it."""
+        p = self.prediction
+        day = lambda value: value.isoformat() if value else None  # noqa: E731
+        return {
+            "name": p.name, "metric": p.metric, "by": list(p.by), "grain": p.grain, "horizon": p.horizon,
+            "holdout": p.holdout, "method": p.method, "rows": self.rows,
+            "held_out_error": self.held_out_error, "held_out_total_error": self.held_out_total_error,
+            "held_out_trained_through": day(self.held_out_trained_through), "trained_through": day(self.trained_through),
+            "held_out_first": day(self.held_out_first), "ahead_first": day(self.ahead_first), "last": day(self.last),
+        }
 
 
 def load_predictions(project: Project) -> list[Prediction]:
@@ -86,11 +117,7 @@ def load_predictions(project: Project) -> list[Prediction]:
     if not path.exists():
         return []
     file = str(path.relative_to(project.root))
-    try:
-        raw = yaml.load(path.read_text(), Loader=LineLoader)
-    except yaml.YAMLError as error:
-        line = getattr(getattr(error, "problem_mark", None), "line", 0) + 1
-        raise FileError(file, line, "This isn't valid YAML.") from error
+    raw = load_yaml(path.read_text(), file)
     if raw is None:
         return []
     if not isinstance(raw, dict):
@@ -98,7 +125,7 @@ def load_predictions(project: Project) -> list[Prediction]:
     lines = raw["__lines__"]
     for key in raw:
         if not key.startswith("__") and key not in ("version", "predictions"):
-            raise FileError(file, lines[key], f"Unknown setting {key}.{suggestion(key, ['version', 'predictions'])}")
+            raise FileError(file, lines[key], unknown_setting(key, ["version", "predictions"]))
     if raw.get("version") != 1:
         raise FileError(file, lines.get("version", 1), "Start the file with `version: 1`.")
     entries = raw.get("predictions") or {}
@@ -125,7 +152,7 @@ def _prediction(name: str, entry: dict, file: str) -> Prediction:
 
     for key in entry:
         if not key.startswith("__") and key not in KEYS:
-            fail(key, f"Unknown setting {key}.{suggestion(key, list(KEYS))}")
+            fail(key, unknown_setting(key, KEYS))
     metric = entry.get("metric")
     if not isinstance(metric, str) or not metric:
         fail("metric", f"Name the metric that {name} predicts, like `metric: gross_adds`.")
@@ -166,11 +193,13 @@ def _prediction(name: str, entry: dict, file: str) -> Prediction:
 # ---- 1. dbt files, written before dbt runs --------------------------------------
 
 
-def write_dbt_files(project: Project, predictions: list[Prediction], outputs: list[str] = ()) -> None:
+def write_dbt_files(
+    project: Project, predictions: list[Prediction], outputs: list[str] = (), target: Target | None = None
+) -> None:
     """Writes pipeline/models/predictions/, or removes it if there is nothing in it.
 
     The source lists every prediction and every @model output (`outputs`); each
-    prediction also gets a model and a metric.
+    prediction also gets a model and a metric. The source's schema is the target's.
     """
     folder = project.pipeline / GENERATED
     if folder.exists():
@@ -207,7 +236,8 @@ def write_dbt_files(project: Project, predictions: list[Prediction], outputs: li
         )
     document = {
         "version": 2,
-        "sources": [{"name": SOURCE, "schema": SCHEMA, "tables": [{"name": n} for n in [p.name for p in predictions] + list(outputs)]}],
+        "sources": [{"name": SOURCE, "schema": target.predictions_source_schema if target else SCHEMA,
+                     "tables": [{"name": n} for n in [p.name for p in predictions] + list(outputs)]}],
     }
     if models:
         document["models"] = models
@@ -246,9 +276,10 @@ def _joinable(engine: Engine, metric: str) -> set[str]:
 
 
 def run_predictions(
-    project: Project, predictions: list[Prediction], engine: Engine, connection: duckdb.DuckDBPyConnection
+    project: Project, predictions: list[Prediction], engine: Engine, context: BuildContext
 ) -> list[Result]:
-    connection.execute(f"create schema if not exists {SCHEMA}")
+    """Runs each prediction against the build's warehouse and stores its table
+    through the build (BuildContext.write_table)."""
     results = []
     for p in predictions:
         check_prediction(p, engine)
@@ -266,9 +297,27 @@ def run_predictions(
         except Exception as error:
             p.fail("method", f"{p.method} failed: {type(error).__name__}: {error}")
         predicted = _clean(p, predicted, periods)
-        _store(connection, p, predicted)
-        results.append(Result(p, len(predicted), _held_out_error(p, history, predicted, periods)))
+        _store(context, p, predicted)
+        first_trained = training["period"].max()
+        results.append(
+            Result(
+                p,
+                len(predicted),
+                _held_out_error(p, history, predicted, periods),
+                held_out_total_error=_held_out_total_error(p, history, predicted, periods),
+                held_out_trained_through=_period_end(first_trained, p.grain),
+                trained_through=_period_end(first_trained, p.grain),
+                held_out_first=periods[0] if p.holdout else None,
+                ahead_first=periods[p.holdout] if p.horizon else None,
+                last=periods[-1],
+            )
+        )
     return results
+
+
+def _period_end(start: date, grain: str) -> date:
+    """The last day of the period starting on `start`."""
+    return _shift(start, grain, 1) - timedelta(days=1)
 
 
 def _shown(project: Project, path: Path) -> str:
@@ -338,16 +387,24 @@ def _clean(p: Prediction, frame: object, periods: list[date]) -> pd.DataFrame:
     return frame.reset_index(drop=True)
 
 
-def _store(connection: duckdb.DuckDBPyConnection, p: Prediction, frame: pd.DataFrame) -> None:
+def _store(context: BuildContext, p: Prediction, frame: pd.DataFrame) -> None:
     parts = [frame[e].astype(str) for e in p.by] + [frame["period"].astype(str)]
     row_id = parts[0].str.cat(parts[1:], sep="|") if len(parts) > 1 else parts[0]
     table = pd.DataFrame({"row_id": row_id, "period": frame["period"]})
     for e in p.by:
         table[e] = frame[e]
     table["predicted"] = frame["value"]
-    connection.register("prediction_output", table)
-    connection.execute(f'create or replace table {SCHEMA}."{p.name}" as select * from prediction_output')
-    connection.unregister("prediction_output")
+    context.write_table(context.target.predictions_schema, p.name, table)
+
+
+def _held_out_total_error(p: Prediction, history: pd.DataFrame, predicted: pd.DataFrame, periods: list[date]) -> float | None:
+    """How far the held-out total was from the actual total, as a fraction."""
+    if not p.holdout:
+        return None
+    held_out = set(periods[: p.holdout])
+    actual = float(history.loc[history["period"].isin(held_out), "value"].sum())
+    guess = float(predicted.loc[predicted["period"].isin(held_out), "value"].sum())
+    return abs(guess - actual) / actual if actual > 0 else None
 
 
 def _held_out_error(p: Prediction, history: pd.DataFrame, predicted: pd.DataFrame, periods: list[date]) -> float | None:

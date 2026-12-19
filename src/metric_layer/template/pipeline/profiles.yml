@@ -1,9 +1,14 @@
 # Where dbt writes. ml build sets ML_WAREHOUSE_PATH to the DuckDB file it is
-# building, from the warehouse path in ml.yml. DuckDB needs no password.
+# building, and ML_RAW_PATH to the ingested data, attached read-only as `raw`.
+# The defaults let plain `dbt` work from this folder. DuckDB needs no password.
 ml:
   target: local
   outputs:
     local:
       type: duckdb
-      path: "{{ env_var('ML_WAREHOUSE_PATH') }}"
+      path: "{{ env_var('ML_WAREHOUSE_PATH', '../data/warehouse.duckdb') }}"
       threads: 4
+      attach:
+        - path: "{{ env_var('ML_RAW_PATH', '../data/raw.duckdb') }}"
+          alias: raw
+          read_only: true

@@ -18,24 +18,32 @@ from __future__ import annotations
 
 import inspect
 import json
-import re
-from abc import ABC, abstractmethod
 from datetime import date
-from pathlib import Path
-from threading import Lock
 
 import pandas as pd
 
-from .bundle import DASHBOARDS, MANIFEST, read_bundle
-from .dashboards import GRAINS, Dashboard, FileError, check_dashboard, parse_dashboard
-from .engine import Engine, suggestion
-from .project import Project, ProjectError
+from .dashboards import GRAINS, FileError, check_dashboard, parse_dashboard
+from .files import ProjectError, suggestion
+from .planner import DIMENSION_NAME, UNSAFE
+from .workspace import (  # moved to workspace.py; kept importable from here
+    NAME,
+    DashboardInfo,
+    DashboardStore,
+    DashboardVersion,
+    FileStore,
+    LayeredStore,
+    SaveContext,
+    VersionConflict,
+    Workspace,
+    write_text,
+)
 
-NAME = re.compile(r"^[a-z0-9_-]+$")  # dashboard names: safe as file names and in URLs
-UNSAFE = ("{", "}", "%")  # template syntax MetricFlow would evaluate in a filter
-# Dimension names go inside a filter template, and in the cloud the metrics file comes
-# from a customer's build, so a name must look like one before it gets there.
-DIMENSION_NAME = re.compile(r"^[a-z_][a-z0-9_]*(__[a-z0-9_]+)*$")
+__all__ = [
+    "GUIDE", "TOOLS", "MAX_ROWS", "MAX_YAML", "NAME", "DIMENSION_NAME", "UNSAFE", "DashboardInfo", "DashboardStore",
+    "DashboardVersion", "FileStore", "LayeredStore", "SaveContext", "VersionConflict", "Workspace", "description",
+    "get_dashboard", "list_dashboards", "list_dimensions", "list_metrics", "query_metrics", "save_dashboard",
+]
+
 MAX_ROWS = 1000
 MAX_YAML = 100_000  # characters in one dashboard file
 
@@ -56,146 +64,6 @@ A predicted metric (predicted: true) forecasts the metric named in `predicts`. S
 line block next to that metric, and use `dates: next_14_days` on a block to show only the
 days ahead.
 """
-
-
-# ---- where dashboards live ------------------------------------------------------
-
-
-class DashboardStore(ABC):
-    """Where dashboards are read and saved, by name, as YAML text. The default
-    is a folder of files; the hosted service implements this over its database."""
-
-    @abstractmethod
-    def names(self) -> list[str]:
-        """Every dashboard's name, sorted."""
-
-    @abstractmethod
-    def read(self, name: str) -> str | None:
-        """The dashboard's YAML text, or None if there is no such dashboard."""
-
-    @abstractmethod
-    def write(self, name: str, text: str) -> None:
-        """Saves a dashboard that has passed the checks, replacing one of that name."""
-
-    def where(self, name: str) -> str:
-        """What error messages call the dashboard, so they can say which line."""
-        return name
-
-
-class FileStore(DashboardStore):
-    """dashboards/*.yml: one file per dashboard, named after the dashboard."""
-
-    def __init__(self, folder: Path, label: str | None = None):
-        self.folder = folder
-        self.label = label or folder.name
-
-    def names(self) -> list[str]:
-        return sorted(path.stem for path in self.folder.glob("*.yml")) if self.folder.is_dir() else []
-
-    def read(self, name: str) -> str | None:
-        # Only names already in the folder, so a name can never reach another path.
-        return (self.folder / f"{name}.yml").read_text() if name in self.names() else None
-
-    def write(self, name: str, text: str) -> None:
-        if not NAME.match(name):
-            raise ProjectError(f"{name!r} can't be a dashboard file name.")
-        self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / f"{name}.yml").write_text(text)
-
-    def where(self, name: str) -> str:
-        return f"{self.label}/{name}.yml"
-
-
-# ---- the workspace ---------------------------------------------------------------
-
-
-class Workspace:
-    """The metrics, the warehouse and the dashboards the tools work on.
-
-    The engine reloads when the metrics file changes, so a long-running `ml mcp`
-    or `ml dev` sees each new build without a restart.
-    """
-
-    def __init__(self, manifest: Path, warehouse: Path, store: DashboardStore, name: str = "", locked: bool = False):
-        self.manifest = manifest
-        self.warehouse = warehouse
-        self.store = store
-        self.name = name
-        self.locked = locked
-        self._lock = Lock()
-        self._engine: Engine | None = None
-        self._loaded_at = 0.0
-        self._values: dict[str, list[str]] = {}
-
-    @classmethod
-    def for_project(cls, project: Project, locked: bool = False) -> Workspace:
-        try:
-            label = str(project.dashboards.relative_to(project.root))
-        except ValueError:
-            label = str(project.dashboards)
-        return cls(project.manifest, project.warehouse, FileStore(project.dashboards, label), project.name, locked)
-
-    @classmethod
-    def for_bundle(cls, folder: Path, store: DashboardStore | None = None, locked: bool = True) -> Workspace:
-        """A folder made by `ml build --bundle`. Locked unless asked otherwise,
-        because a bundle holds someone else's SQL."""
-        info = read_bundle(folder)
-        store = store or FileStore(folder / DASHBOARDS)
-        return cls(folder / MANIFEST, folder / info["warehouse"], store, str(info.get("project") or ""), locked)
-
-    def engine(self) -> Engine:
-        with self._lock:
-            stamp = self.manifest.stat().st_mtime if self.manifest.exists() else 0.0
-            if self._engine is None or stamp != self._loaded_at:
-                self._engine = Engine(self.manifest, self.warehouse, locked=self.locked)
-                self._loaded_at = stamp
-                self._values = {}
-            return self._engine
-
-    def values(self, dimension: str) -> list[str]:
-        """Every value of a dimension in the warehouse. Check the name first: it
-        is asked for without a metric, so the engine can't check it."""
-        engine = self.engine()
-        if dimension not in self._values:
-            frame = engine.query([], [dimension])
-            self._values[dimension] = sorted({str(v) for v in frame[dimension].dropna()})
-        return self._values[dimension]
-
-    def where(self, metric: str, filters: dict[str, list[str]]) -> list[str]:
-        """Filter clauses for one metric: each dimension must apply to it and each
-        value must be one the warehouse holds, so no text from outside reaches
-        MetricFlow's templates."""
-        engine = self.engine()
-        clauses = []
-        for dimension, values in filters.items():
-            usable = [d for d in engine.dimensions(metric) if d not in engine.time_dimensions]
-            if dimension not in usable or not DIMENSION_NAME.match(dimension):
-                raise ProjectError(f"{metric} can't be filtered by {dimension}.{suggestion(str(dimension), usable)}")
-            known = self.values(dimension)
-            quoted = []
-            for value in values:
-                value = str(value)
-                if value not in known or any(c in value for c in UNSAFE):
-                    raise ProjectError(f"{value!r} isn't a value of {dimension}.")
-                quoted.append("'%s'" % value.replace("'", "''"))
-            if len(quoted) == 1:
-                clauses.append("{{ Dimension('%s') }} = %s" % (dimension, quoted[0]))
-            elif quoted:
-                clauses.append("{{ Dimension('%s') }} in (%s)" % (dimension, ", ".join(quoted)))
-        return clauses
-
-    def dashboard(self, name: str) -> Dashboard:
-        """One dashboard, read and checked against the metrics."""
-        text = self.store.read(name)
-        if text is None:
-            raise ProjectError(f"No dashboard named {name}.{suggestion(str(name), self.store.names())}")
-        dashboard = parse_dashboard(text, name, self.store.where(name))
-        check_dashboard(dashboard, self.engine())
-        return dashboard
-
-    def dashboards(self) -> list[Dashboard]:
-        """Every dashboard, read but not checked. A broken file raises its error."""
-        return [parse_dashboard(self.store.read(n) or "", n, self.store.where(n)) for n in self.store.names()]
 
 
 # ---- the six tools ---------------------------------------------------------------
@@ -378,7 +246,7 @@ def save_dashboard(workspace: Workspace, name: str, yaml: str) -> dict:
     except FileError as error:
         return {"saved": False, "name": name, "error": str(error), "line": error.line}
     replaced = workspace.store.read(name) is not None
-    workspace.store.write(name, yaml if yaml.endswith("\n") else yaml + "\n")
+    write_text(workspace.store, name, yaml if yaml.endswith("\n") else yaml + "\n")
     return {"saved": True, "name": name, "where": where, "title": dashboard.title, "replaced": replaced}
 
 

@@ -140,9 +140,8 @@ def test_filters_are_values_from_the_warehouse_never_text(workspace):
         tools.query_metrics(workspace, [["gross_adds"]])
 
 
-def test_filter_values_are_quoted(workspace):
-    workspace.engine()
-    workspace._values["brand__name"] = ["O'Brien", "Aurora"]  # as if the warehouse held it
+def test_filter_values_are_quoted(workspace, monkeypatch):
+    monkeypatch.setattr(workspace, "known", lambda name, picks: {"O'Brien", "Aurora"})  # as if the warehouse held it
     [clause] = workspace.where("gross_adds", {"brand__name": ["O'Brien"]})
     assert clause == "{{ Dimension('brand__name') }} = 'O''Brien'"
     [clause] = workspace.where("gross_adds", {"brand__name": ["O'Brien", "Aurora"]})
@@ -259,8 +258,9 @@ def test_bundle_holds_what_a_server_needs(project, tmp_path):
     assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "semantic_manifest.json", "warehouse.duckdb"]
     assert [p.name for p in (folder / "dashboards").iterdir()] == ["growth.yml"]
     assert read_bundle(folder) == info
-    assert info["warehouse"] == "warehouse.duckdb" and info["dashboards"] == ["growth"]
-    assert "predicted_gross_adds" in info["metrics"] and info["built_at"].endswith("+00:00")
+    assert info["format"] == 1 and info["warehouse"] == {"type": "duckdb", "file": "warehouse.duckdb"}
+    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml"}]
+    assert "predicted_gross_adds" in [m["name"] for m in info["metrics"]] and info["built_at"].endswith("+00:00")
 
     workspace = Workspace.for_bundle(folder)
     assert workspace.locked and workspace.name == "demo"
@@ -283,8 +283,8 @@ def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):
 
     forged = tmp_path / "forged"
     forged.mkdir()
-    (forged / FILE).write_text(json.dumps({"warehouse": "../../elsewhere.duckdb"}))
-    with pytest.raises(ProjectError, match="warehouse must be a file name"):
+    (forged / FILE).write_text(json.dumps({"format": 1, "warehouse": {"type": "duckdb", "file": "../../elsewhere.duckdb"}, "files": {}}))
+    with pytest.raises(ProjectError, match="isn't a plain file name"):
         Workspace.for_bundle(forged)
 
 

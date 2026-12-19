@@ -4,31 +4,69 @@
 2. predictions: each prediction in predictions/predictions.yml (and each @model function)
    writes its table, then dbt builds the models that read those tables, which is
    what makes each prediction a metric.
-3. check: every metric runs and every dashboard names real metrics.
+3. check: every metric runs at its base grain, every dashboard names real metrics,
+   and every default a metric or a dashboard names is in the data.
 
 Everything is built into a new DuckDB file in data/building/ and moved into place
-only when every step has passed. DuckDB allows one writer at a time, so this lets
-`ml dev` keep serving the previous file meanwhile, and a failed build changes
-nothing.
+only when every step has passed, then the built metrics and build.json after it.
+DuckDB allows one writer at a time, so this lets `ml dev` keep serving the
+previous build meanwhile, and a failed build changes nothing.
+
+`--select` and `--exclude` build part of the pipeline: from a copy of the current
+build, dbt builds only the selected models, then the predictions and the checks
+run in full, because predictions read metrics, which may span models.
+
+Two more things every build does:
+
+- It holds the project lock, so `ml ingest` and another build can't run at the
+  same time.
+- It deletes dbt's partial_parse.msgpack before its first dbt command. With
+  metrics defined under models, dbt's partial parsing can count a metric twice
+  after an edit ("dbt found two metrics with the name cpa"); the first command
+  then parses in full and the second reuses that fresh parse.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Callable
+import re
+import shutil
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
-import duckdb
-
+from . import buildinfo, ingest, lineage
 from .dashboards import check_dashboard, load_all
 from .dbt import run_dbt
-from .engine import Engine
+from .files import ProjectError, UsageError
+from .lock import project_lock
 from .models import discover, run_models
 from .predictions import SOURCE, load_predictions, run_predictions, write_dbt_files
-from .project import Project, ProjectError
+from .project import Project
+from .warehouse import BuildContext, begin_build
+
+if TYPE_CHECKING:
+    from .targets import Target
 
 # The dbt selector for every model downstream of a prediction or an @model output:
 # both are tables in the source predictions.
 AFTER_PREDICTIONS = [f"source:{SOURCE}+"]
+SELECTOR = re.compile(r"^[A-Za-z0-9_.:+*@/,-]+$")
+MAX_SELECTORS = 20
+NOTHING_CHANGED = "Nothing was changed."
+
+
+def check_selectors(flag: str, selectors: Sequence[str]) -> list[str]:
+    """dbt node selectors from the command line or jobs.yml. They reach dbt as
+    separate arguments, never through a shell."""
+    selectors = list(selectors or [])
+    if len(selectors) > MAX_SELECTORS:
+        raise UsageError(f"{flag} takes at most {MAX_SELECTORS} selectors.")
+    for selector in selectors:
+        if not isinstance(selector, str) or not SELECTOR.match(selector):
+            raise UsageError(f'"{selector}" isn\'t a dbt selector. Selectors use letters, digits and _ . : + * @ / , -')
+    return selectors
 
 
 def _counts(counts) -> str:
@@ -36,15 +74,54 @@ def _counts(counts) -> str:
     return ", ".join(f"{n} {word}{'' if n == 1 else 's'}" for n, word in parts if n)
 
 
-def build(project: Project, say: Callable[[str], None] = print) -> None:
-    target = project.building_warehouse
-    target.parent.mkdir(parents=True, exist_ok=True)
-    for leftover in (target, target.with_name(target.name + ".wal")):
-        leftover.unlink(missing_ok=True)
+def build(
+    project: Project,
+    say: Callable[[str], None] = print,
+    *,
+    target: Target | None = None,
+    select: Sequence[str] = (),
+    exclude: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
+) -> dict:
+    """Builds the project for a target and returns what build.json records."""
+    env = os.environ if env is None else env
+    select, exclude = check_selectors("--select", select), check_selectors("--exclude", exclude)
+    target = target or project.target(env=env)
+    started = time.monotonic()
+    finished = False
+    try:
+        with project_lock(project, "ml build"):
+            context = begin_build(
+                project, target, today=project.today(env), timezone=project.zone(env), partial=bool(select or exclude)
+            )
+            try:
+                info = _steps(project, target, context, select, exclude, say, env, started)
+                context.finish()
+                finished = True
+                return info
+            finally:
+                if not finished:
+                    _close(context)
+    except ProjectError as error:
+        if not finished and NOTHING_CHANGED not in str(error):
+            error.args = (f"{error}\n{NOTHING_CHANGED}",)
+        raise
+
+
+def _close(context: BuildContext) -> None:
+    close = getattr(context, "close", None)
+    if close is not None:
+        close()
+
+
+def _steps(project, target, context: BuildContext, select, exclude, say, env, started) -> dict:
+    steps: list[dict] = []
 
     def step(number: int, name: str, detail: str) -> None:
+        steps.append({"name": name, "detail": detail})
         say(f"  ✓ {number}/3  {name:<12} {detail}")
 
+    ingest.prepare_for_build(project, target, say)
     predictions = load_predictions(project)
     models = discover(project)
     tables = [p.name for p in predictions] + [m.output for m in models]
@@ -54,39 +131,136 @@ def build(project: Project, say: Callable[[str], None] = print) -> None:
             f"Two predictions or @model functions both make the table {SOURCE}.{twice[0]}. "
             "Rename one of them."
         )
-    write_dbt_files(project, predictions, [m.output for m in models])
+    write_dbt_files(project, predictions, [m.output for m in models], target)
 
-    counts = run_dbt(project, ["build", "--exclude", *AFTER_PREDICTIONS], target)
-    step(1, "pipeline", _counts(counts))
+    # 1. pipeline
+    (project.dbt_target / "partial_parse.msgpack").unlink(missing_ok=True)
+    selection = ["--select", *select] if select else []
+    counts = run_dbt(context, ["build", *selection, "--exclude", *AFTER_PREDICTIONS, *exclude])
+    dbt_manifest = _read_json(project.dbt_target / "manifest.json")
+    ingest.check_pipeline(project, target, dbt_manifest)
+    if select or exclude:
+        flags = " ".join([*(["--select", *select] if select else []), *(["--exclude", *exclude] if exclude else [])])
+        step(1, "pipeline", f"{counts.get('model', 0)} of {_model_total(dbt_manifest)} models ({flags})")
+    else:
+        step(1, "pipeline", _counts(counts))
 
-    written = []
+    # 2. predictions
+    from .engine import Engine
+
+    written, results = [], []
     if predictions or models:
-        with duckdb.connect(str(target)) as connection:
-            if predictions:
-                engine = Engine(project.manifest, target, connection=connection)
-                for result in run_predictions(project, predictions, engine, connection):
-                    error = f", held-out error {result.error:.1%}" if result.error is not None else ""
-                    written.append(f"{result.prediction.name} ({result.rows:,} rows{error})")
-            if models:
-                written += [f"{m.output} ({rows:,} rows)" for m, rows in run_models(project, models, connection)]
+        warehouse = context.warehouse()
+        if predictions:
+            engine = Engine(project.dbt_manifest, warehouse)
+            for result in run_predictions(project, predictions, engine, context):
+                error = f", held-out error {result.error:.1%}" if result.error is not None else ""
+                written.append(f"{result.prediction.name} ({result.rows:,} rows{error})")
+                results.append(result)
+        if models:
+            written += [f"{m.output} ({rows:,} rows)" for m, rows in run_models(project, models, context)]
+        _close(context)  # dbt needs the file to itself
     # The models that read predictions belong to this step: one per prediction is
     # generated (it makes the prediction a metric), and any others are the project's own.
-    counts = run_dbt(project, ["build", "--select", *AFTER_PREDICTIONS], target)
+    counts = run_dbt(context, ["build", "--select", *AFTER_PREDICTIONS])
     own = counts.get("model", 0) - len(predictions)
     if own > 0:
         written.append(f"{own} pipeline model{'' if own == 1 else 's'} built on them")
     step(2, "predictions", ", ".join(written) or "none in predictions/")
 
-    engine = Engine(project.manifest, target)
-    with duckdb.connect(str(target), read_only=True) as connection:
-        checker = Engine(project.manifest, target, connection=connection)
-        for name in engine.metrics:
-            checker.query(name, limit=1)
+    # 3. check
+    metrics, data, dashboards = _check(project, context)
+    plural = "" if len(dashboards) == 1 else "s"
+    step(3, "check", f"{len(metrics)} metrics run, {len(dashboards)} dashboard{plural} valid")
+    _close(context)
+
+    lineage.write(project, target, dbt_manifest)
+    info = buildinfo.collect(
+        project,
+        target,
+        today=context.today,
+        timezone=context.timezone,
+        metrics=metrics,
+        dashboards=[{"name": d.name, "title": d.title, "file": d.file} for d in dashboards],
+        predictions=[r.info() for r in results],
+        data=data,
+        ingestion=ingest.build_info(project, target),
+        steps=steps,
+        seconds=time.monotonic() - started,
+        env=env,
+    )
+    buildinfo.write(context.build_info, info)
+    shutil.copy2(project.dbt_manifest, context.manifest)
+    return info
+
+
+def _check(project: Project, context: BuildContext):
+    """Step 3: every metric runs at its base grain (which also finds the data's
+    first and last day), every default is in the data, every dashboard is valid."""
+    from .engine import Engine
+    from .workspace import FileStore, Workspace
+
+    warehouse = context.warehouse()
+    engine = Engine(project.dbt_manifest, warehouse)
+    workspace = Workspace(project.dbt_manifest, warehouse, FileStore(project.dashboards), project.name,
+                          timezone=context.timezone)
+    metrics, first, last = [], None, None
+    for name, info in engine.metrics.items():
+        found = engine.time_range(name)
+        if found and not info.predicted:
+            first = found[0] if first is None else min(first, found[0])
+            last = found[1] if last is None else max(last, found[1])
+        if info.one_of:
+            dimension, default = info.one_of["dimension"], info.one_of["default"]
+            if dimension not in engine.dimensions(name):
+                raise ProjectError(f"{name}: one_of names {dimension}, which isn't a dimension of {name}.")
+            if default not in workspace.known(dimension, [default]):
+                raise ProjectError(f"{name}: the one_of default {default} isn't a value of {dimension}.")
+        metrics.append({"name": name, "label": info.label, "format": info.format, "predicted": info.predicted})
     dashboards = load_all(project)
     for dashboard in dashboards:
-        check_dashboard(dashboard, engine)
-    plural = "" if len(dashboards) == 1 else "s"
-    step(3, "check", f"{len(engine.metrics)} metrics run, {len(dashboards)} dashboard{plural} valid")
+        check_dashboard(dashboard, engine, workspace=workspace)
+    data = {"first": first.isoformat(), "last": last.isoformat()} if first else None
+    return metrics, data, dashboards
 
-    project.warehouse.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(target, project.warehouse)
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _model_total(dbt_manifest: dict) -> int:
+    """Models the pipeline step builds in a full build: all but those downstream of
+    a prediction."""
+    children = dbt_manifest.get("child_map", {})
+    queue = [key for key in dbt_manifest.get("sources", {}) if key.split(".")[2:3] == [SOURCE]]
+    after: set[str] = set()
+    while queue:
+        for child in children.get(queue.pop(), []):
+            if child not in after:
+                after.add(child)
+                queue.append(child)
+    nodes = dbt_manifest.get("nodes", {})
+    return sum(1 for key, node in nodes.items() if node.get("resource_type") == "model" and key not in after)
+
+
+def run(args) -> None:
+    """`ml build [--bundle DIR] [--target NAME] [--select SELECTOR ...] [--exclude SELECTOR ...]`"""
+    from .bundle import check_folder, write_bundle
+    from .project import find_project
+
+    project = find_project()
+    target = project.target(args.target)
+    if args.bundle:
+        check_folder(project, Path(args.bundle))  # before the build, not after it
+    where = "" if target.name == "local" else f" ({target.label})"
+    print(f"\n  Building {project.name}{where}\n")
+    build(project, target=target, select=args.select or (), exclude=args.exclude or ())
+    if args.bundle:
+        info = write_bundle(project, Path(args.bundle), target)
+        metrics, dashboards = len(info["metrics"]), len(info["dashboards"])
+        print(f"\n  Bundle in {args.bundle}: {metrics} metric{'s' * (metrics != 1)}, "
+              f"{dashboards} dashboard{'s' * (dashboards != 1)}.")
+    print("\n  Ready. Run ml dev to see it.\n")

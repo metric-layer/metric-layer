@@ -1,0 +1,147 @@
+"""Reading a project's YAML files, and the errors ml prints.
+
+Every file ml parses (ml.yml, jobs.yml, predictions.yml, dashboards, formats.yml)
+goes through `load_yaml`, so each one:
+
+- keeps the line of every mapping and of each of its keys, so an error can point
+  at the right line (`__line__` and `__lines__` in every mapping);
+- refuses YAML anchors and aliases (& and *). A few hundred bytes of aliases
+  expand to hundreds of megabytes when a server walks or serializes the result;
+  the security review turned a 374-byte dashboard into 52 MB of JSON.
+
+This module imports nothing heavy, so every other module can use it.
+"""
+
+from __future__ import annotations
+
+import difflib
+from typing import Callable, Sequence
+
+import yaml
+
+from . import __version__
+
+ALIASES_REFUSED = "YAML anchors and aliases (& and *) aren't allowed. Write the value out."
+
+
+class ProjectError(Exception):
+    """A problem the user can fix: printed as is, without a traceback, exit code 1."""
+
+    exit_code = 1
+
+
+class UsageError(ProjectError):
+    """A bad command line: exit code 2.
+
+    `ml run` also raises it for an unknown job, an invalid jobs.yml or job file, or
+    a --from-step out of range, so the cloud's runner can tell "this commit can't
+    run this job" from "a step failed" (rule 8 of the contract's 2.0)."""
+
+    exit_code = 2
+
+
+class FileError(ProjectError):
+    """A problem inside a project file, printed with the file and the line:
+
+        jobs.yml, line 7
+        Unknown setting shedule. Did you mean schedule?
+    """
+
+    def __init__(self, file: str, line: int, message: str):
+        super().__init__(f"{file}, line {line}\n{message}")
+        self.file, self.line, self.message = file, line, message
+
+
+class AliasRefused(yaml.YAMLError):
+    """Raised by LineLoader at the first anchor or alias; load_yaml names the file."""
+
+    def __init__(self, line: int):
+        super().__init__(ALIASES_REFUSED)
+        self.line = line
+
+
+class LineLoader(yaml.SafeLoader):
+    """A safe loader that keeps line numbers and refuses anchors and aliases.
+
+    Each mapping gets `__line__` (the line it starts on) and `__lines__` (the line
+    of each of its keys). Callers skip keys that start with `__`."""
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
+            raise AliasRefused(event.start_mark.line + 1)
+        return super().compose_node(parent, index)
+
+
+def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
+    mapping = loader.construct_mapping(node, deep=True)
+    mapping["__line__"] = node.start_mark.line + 1
+    mapping["__lines__"] = {key.value: key.start_mark.line + 1 for key, _ in node.value}
+    return mapping
+
+
+LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_lines)
+
+
+def load_yaml(text: str, file: str) -> object:
+    """Parses one file's text. `file` is what errors call it, such as ml.yml or
+    dashboards/growth.yml, so text kept in a database still gets line numbers."""
+    try:
+        return yaml.load(text, Loader=LineLoader)
+    except AliasRefused as error:
+        raise FileError(file, error.line, ALIASES_REFUSED) from None
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+        line = getattr(mark, "line", 0) + 1
+        raise FileError(file, line, "This isn't valid YAML.") from error
+
+
+def lines_of(mapping: object) -> dict:
+    """The key lines of a mapping load_yaml made, or {} for anything else."""
+    return mapping.get("__lines__", {}) if isinstance(mapping, dict) else {}
+
+
+def line_of(mapping: object, key: str | None = None, default: int = 1) -> int:
+    """The line of `key` in a mapping load_yaml made, else the mapping's own line."""
+    if not isinstance(mapping, dict):
+        return default
+    if key is not None and key in mapping.get("__lines__", {}):
+        return mapping["__lines__"][key]
+    return mapping.get("__line__", default)
+
+
+def items(mapping: dict) -> list[tuple[object, object]]:
+    """The mapping's own keys and values, without the line bookkeeping."""
+    return [(k, v) for k, v in mapping.items() if not (isinstance(k, str) and k.startswith("__"))]
+
+
+def plain(value: object) -> object:
+    """A loaded value without the line bookkeeping, for storing or printing."""
+    if isinstance(value, dict):
+        return {k: plain(v) for k, v in items(value)}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
+    return value
+
+
+def suggestion(name: str, known: Sequence[str]) -> str:
+    """' Did you mean X?' for the closest known name, or ''."""
+    close = difflib.get_close_matches(str(name), [str(k) for k in known], n=1)
+    return f" Did you mean {close[0]}?" if close else ""
+
+
+def newer_ml_note() -> str:
+    """Added to every unknown-setting error, so a file written for a newer ml
+    explains itself."""
+    return f"(If this is a new setting, it may need a newer ml; you have {__version__}.)"
+
+
+def unknown_setting(key: object, allowed: Sequence[str]) -> str:
+    return f"Unknown setting {key}.{suggestion(str(key), list(allowed))}\n{newer_ml_note()}"
+
+
+def check_keys(mapping: dict, allowed: Sequence[str], fail: Callable[[str, str], None]) -> None:
+    """Calls fail(key, message) for the first key that isn't allowed."""
+    for key, _ in items(mapping):
+        if key not in allowed:
+            fail(key, unknown_setting(key, allowed))

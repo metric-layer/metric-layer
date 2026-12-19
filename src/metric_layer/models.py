@@ -14,14 +14,15 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
-import duckdb
 import pandas as pd
 
-from .engine import Engine
-from .predictions import SCHEMA as OUTPUT_SCHEMA
 from .project import Project, ProjectError
+
+if TYPE_CHECKING:
+    from .engine import Engine
+    from .warehouse import BuildContext
 
 _NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -72,11 +73,13 @@ def discover(project: Project) -> list[Model]:
     return list(_registered)
 
 
-def run_models(project: Project, models: list[Model], connection: duckdb.DuckDBPyConnection) -> list[tuple[Model, int]]:
-    """Runs each model against the warehouse being built and stores its output."""
+def run_models(project: Project, models: list[Model], context: BuildContext) -> list[tuple[Model, int]]:
+    """Runs each model against the warehouse being built and stores its output
+    in the target's predictions schema, through the build."""
     global _engine
-    _engine = Engine(project.manifest, project.building_warehouse, connection=connection)
-    connection.execute(f"create schema if not exists {OUTPUT_SCHEMA}")
+    from .engine import Engine
+
+    _engine = Engine(project.dbt_manifest, context.warehouse())
     done = []
     try:
         for item in models:
@@ -89,11 +92,7 @@ def run_models(project: Project, models: list[Model], connection: duckdb.DuckDBP
                 raise ProjectError(f"{where}: {type(error).__name__}: {error}") from error
             if not isinstance(frame, pd.DataFrame):
                 raise ProjectError(f"{where}: the model must return a pandas DataFrame.")
-            connection.register("model_output", frame)
-            connection.execute(
-                f'create or replace table {OUTPUT_SCHEMA}."{item.output}" as select * from model_output'
-            )
-            connection.unregister("model_output")
+            context.write_table(context.target.predictions_schema, item.output, frame)
             done.append((item, len(frame)))
     finally:
         _engine = None
