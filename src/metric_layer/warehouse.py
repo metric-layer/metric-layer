@@ -61,7 +61,8 @@ if TYPE_CHECKING:
 # What servers catch for a query the database refused (out of memory, a missing
 # table), so they never import a driver themselves.
 DatabaseError = duckdb.Error
-MEMORY = re.compile(r"^\d{1,6}(\.\d{1,3})?\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+# A size DuckDB takes for memory_limit (512MB, 2G, 4GiB, 80%, -1 or none), with no quote in it.
+MEMORY = re.compile(r"^(\d{1,9}(\.\d{1,3})?\s*(B|K|M|G|T|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?|\d{1,3}(\.\d{1,3})?%|-1|none)$", re.IGNORECASE)
 ZONE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}$")
 
 # The order matters: the time zone and limits first, then the lock. Putting the
@@ -248,7 +249,8 @@ class DuckDbWarehouse(Warehouse):
                 for statement in self._settings():
                     connection.execute(statement)
                 path = str(self.path).replace("'", "''")
-                connection.execute(f"ATTACH '{path}' AS {_quote(self.catalog)} (READ_ONLY)")
+                # TYPE duckdb: any other file type would load an extension before the lock.
+                connection.execute(f"ATTACH '{path}' AS {_quote(self.catalog)} (TYPE duckdb, READ_ONLY)")
                 connection.execute(f"USE {_quote(self.catalog)}")
                 if self.locked:
                     for statement in LOCK_STATEMENTS:
@@ -501,9 +503,10 @@ def _previous(path: Path) -> Path:
 def swap(moves: list[tuple[Path, Path]]) -> None:
     """Replaces each destination with its new file, in order. The files being
     replaced are kept (as hard links, so serving never sees a gap) until every
-    move has worked; after a failure the ones already replaced are put back."""
-    kept: list[tuple[Path, Path]] = []  # (kept copy, destination)
-    done: list[Path] = []
+    move has worked. After any failure, Ctrl+C included, every file goes back:
+    the old ones into place, the new ones back to where they were made."""
+    kept: dict[Path, Path] = {}  # destination -> kept copy of what it held
+    done: list[tuple[Path, Path]] = []  # (source, destination) already moved
     try:
         for source, destination in moves:
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -514,23 +517,27 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
                     os.link(destination, keep)
                 except OSError:
                     shutil.copy2(destination, keep)
-                kept.append((keep, destination))
+                kept[destination] = keep
             os.replace(source, destination)
-            done.append(destination)
-    except OSError as error:
-        for keep, destination in kept:
-            if destination in done:
-                try:
-                    os.replace(keep, destination)
-                except OSError:
-                    pass
-        raise ProjectError(
-            f"The new build couldn't be put in place ({error.strerror or error}: {getattr(error, 'filename', '')}). "
-            "The last build is still served."
-        ) from None
-    finally:
-        for keep, _ in kept:
+            done.append((source, destination))
+    except BaseException as error:
+        for source, destination in reversed(done):
+            try:
+                os.replace(destination, source)  # the new file back where it was made
+                if destination in kept:
+                    os.replace(kept.pop(destination), destination)  # and the old one back in place
+            except OSError:
+                kept.pop(destination, None)  # its copy stays where it is, for whoever recovers it
+        for keep in kept.values():  # copies of files that were never replaced
             keep.unlink(missing_ok=True)
+        if isinstance(error, OSError):
+            raise ProjectError(
+                f"The new build couldn't be put in place ({error.strerror or error}: {getattr(error, 'filename', '')}). "
+                "Everything was put back as it was."
+            ) from None
+        raise
+    for keep in kept.values():
+        keep.unlink(missing_ok=True)
 
 
 def ensure_raw_store(path: Path | None) -> None:

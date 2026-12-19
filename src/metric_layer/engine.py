@@ -138,6 +138,7 @@ class Engine:
         self._entities: dict[str, list[str]] = {}
         self._row_entities: dict[str, set[str]] = {}
         self.metrics: dict[str, MetricInfo] = {}
+        self._mixed: dict[str, tuple[str, str, str]] = {}  # filled once every metric is read
         metas = {}
         for metric in parsed.metrics:
             meta = dict((metric.config.meta if metric.config else None) or {})
@@ -171,6 +172,8 @@ class Engine:
                     one_of = inherited
             self.metrics[name] = replace(self.metrics[name], needs_time=needs, time_note=note, one_of=one_of)
         self._last_days: dict[str, date | None] = {}
+        # Ratio and derived metrics that would add an input's currencies together.
+        self._mixed = {name: found for name in self.metrics if (found := self._mixes(name, set()))}
         # A predicted metric takes its label and format from the metric it predicts,
         # unless its own definition sets them.
         for metric in parsed.metrics:
@@ -216,8 +219,8 @@ class Engine:
                 return True, f"a {window.count}-{window.granularity} running total"
             if to_date:
                 return True, f"{to_date} to date"
-            if cumulative and cumulative.metric:
-                inputs = [cumulative.metric.name]
+            # All-time: still a running total, whose one number is its value on a day.
+            return True, "a running total"
         elif kind == "derived":
             for item in params.metrics or []:
                 if item.offset_window:
@@ -249,6 +252,40 @@ class Engine:
         if kind == "ratio":
             return [m.name for m in (params.numerator, params.denominator) if m is not None]
         return []
+
+    def _input_refs(self, name: str) -> list:
+        try:
+            metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        except Exception:
+            return []
+        params, kind = metric.type_params, _value(metric.type)
+        if kind == "cumulative":
+            cumulative = params.cumulative_type_params
+            return [cumulative.metric] if cumulative and cumulative.metric else []
+        if kind == "derived":
+            return list(params.metrics or [])
+        if kind == "ratio":
+            return [m for m in (params.numerator, params.denominator) if m is not None]
+        return []
+
+    def _mixes(self, name: str, seen: set[str]) -> tuple[str, str, str] | None:
+        """(input, dimension, default) when a metric made of an amount in one currency
+        at a time can't be filtered to one, so it would add the currencies up."""
+        if name in seen or self.metrics[name].one_of is not None:
+            return None
+        seen.add(name)
+        for ref in self._input_refs(name):
+            info = self.metrics.get(ref.name)
+            if info is None:
+                continue
+            if info.one_of is not None:
+                dimension = info.one_of["dimension"]
+                templates = [f.where_sql_template for f in getattr(ref.filter, "where_filters", None) or []]
+                if not any(planner.mentions(t, dimension) for t in templates):
+                    return ref.name, dimension, info.one_of["default"]
+            elif found := self._mixes(ref.name, seen):
+                return found
+        return None
 
     def _inherited_one_of(self, name: str, seen: set[str]) -> Mapping | None:
         """A metric built on an amount in one currency is in that currency too."""
@@ -289,6 +326,13 @@ class Engine:
             raise ProjectError(NO_METRICS)
         if name not in self.metrics:
             raise ProjectError(f"No metric named {name}.{suggestion(name, list(self.metrics))}")
+        if name in self._mixed:
+            item, dimension, default = self._mixed[name]
+            raise ProjectError(
+                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be split or "
+                f"filtered by {dimension}, so it would add them together. In {name}'s definition, give {item} a "
+                f"filter, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\"."
+            )
 
     def min_grain(self, metric: str) -> str:
         """The finest grain a metric can be shown by: its base grain."""
@@ -430,6 +474,11 @@ class Engine:
                     last = self.last_day(part.metrics[0])
                     keep_on = period_start(last, part.keep_grain) if last else None
                 frame = _keep_last(frame, part, keep_on)
+            elif part.clip and len(frame):  # a running total over an open range stops with its data
+                column, grain = part.clip
+                last = self.last_day(part.metrics[0])
+                if last is not None and column in frame.columns:
+                    frame = frame[pd.to_datetime(frame[column]).dt.date <= period_start(last, grain)]
             frames.append(frame)
         frame = _merge(frames, list(plan.group_by)) if len(frames) > 1 else frames[0]
         columns = [*plan.group_by, *plan.metrics]

@@ -86,6 +86,18 @@ def test_settings_are_checked_before_they_reach_sql(project, tmp_path):
     for limits in (ServingLimits(memory_limit="1GB'; SELECT 1; --"), ServingLimits(threads="2; SELECT 1")):
         with pytest.raises(ProjectError):
             DuckDbWarehouse(project.warehouse, limits=limits, locked=True).sql("select 1")
+    for size in ("2G", "512M", "4GiB", "80%"):  # sizes DuckDB takes
+        DuckDbWarehouse(project.warehouse, limits=ServingLimits(memory_limit=size), locked=True).sql("select 1")
+
+
+def test_only_duckdb_files_are_attached(tmp_path):
+    import sqlite3
+
+    fake = tmp_path / "warehouse.duckdb"
+    with sqlite3.connect(fake) as connection:  # another kind of file would load an extension
+        connection.execute("create table t (x)")
+    with pytest.raises(duckdb.Error):
+        DuckDbWarehouse(fake, locked=True).sql("select 1")
 
 
 def test_locked_means_a_locked_warehouse(project):

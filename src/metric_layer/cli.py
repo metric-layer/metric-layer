@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 import importlib.util
 import sys
 from pathlib import Path
@@ -52,9 +53,11 @@ def _dev(args: argparse.Namespace) -> None:
     if importlib.util.find_spec(f"{__package__}.devserver") is not None:
         importlib.import_module(f"{__package__}.devserver").run(args)
         return
-    for flag, value in (("--target", args.target not in (None, "local")), ("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
+    for flag, value in (("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
         if value:
             raise ProjectError(f"ml dev {flag} isn't built yet in this branch.")
+    if args.target:
+        os.environ["ML_TARGET"] = args.target  # today's server takes its target from the environment
     if len(args.projects) > 1:
         raise ProjectError("Serving several projects isn't built yet in this branch.")
     from .project import find_project

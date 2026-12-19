@@ -94,6 +94,8 @@ class LineLoader(yaml.SafeLoader):
 
 def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
     for key, _ in node.value:
+        if key.tag == "tag:yaml.org,2002:merge" or key.value == "<<":
+            raise Refused(key.start_mark.line + 1, "YAML merge keys (<<) aren't allowed. Write the settings out.")
         if isinstance(key.value, str) and key.value.startswith("__"):
             raise Refused(key.start_mark.line + 1, f"Settings can't start with __, like {key.value}.")
     mapping = loader.construct_mapping(node, deep=True)

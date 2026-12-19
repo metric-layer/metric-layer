@@ -9,8 +9,8 @@ partial periods are constants and the sample data ends on that day.
   `ml setup` made it.
 - project_copy: a copy of that built project in the test's own folder, for tests
   that change files or build again.
-- weekly_project: the template plus a weekly prediction, running totals, an
-  offset, a count of channels, and amounts in three currencies: spend_in_currency
+- weekly_project: the template plus a weekly prediction, running totals (7-day,
+  month to date, all time), an offset, a count of channels, and amounts in three currencies: spend_in_currency
   (one_of), spend_local (currency, which implies one_of) and currency_share (a
   ratio of the two, which inherits it), built once per session.
 - ml_today: the fixed today, as a date.
@@ -95,6 +95,10 @@ WEEKLY_METRICS = """\
         type: simple
         agg: count_distinct
         expr: channel_name
+      - name: gross_adds_total
+        label: Gross adds, all time
+        type: cumulative
+        input_metric: gross_adds
 """
 
 # A spend in three currencies, always shown for one of them (one_of). Its names

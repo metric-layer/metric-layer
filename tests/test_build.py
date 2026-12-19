@@ -152,7 +152,8 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
     (A copied project parses in full once, because its path changed.) dbt's own
     flag variables can't move what ml reads or turn partial parsing back on."""
     for name, value in (("DBT_TARGET_PATH", str(project_copy.root / "elsewhere")), ("DBT_TARGET", "dev"),
-                        ("DBT_PARTIAL_PARSE", "true"), ("DBT_USE_COLORS", "true")):
+                        ("DBT_PARTIAL_PARSE", "true"), ("DBT_USE_COLORS", "true"), ("DBT_EXCLUDE_RESOURCE_TYPES", "model"),
+                        ("DBT_ENGINE_PARTIAL_PARSE_FILE_PATH", str(project_copy.root / "old.msgpack"))):
         monkeypatch.setenv(name, value)
     build(project_copy, **QUIET)
     metrics = project_copy.pipeline / "models" / "metrics.yml"
@@ -165,7 +166,28 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
     metrics.write_text(text)
     lines: list[str] = []
     build(project_copy, say=lines.append)
-    assert "5 metrics run" in lines[2]
+    assert "5 metrics run" in lines[2] and lines[0].startswith("  ✓ 1/3  pipeline     4 models")
+
+
+def test_every_dbt_flag_variable_is_kept_from_dbt():
+    """A dbt upgrade that reads a new DBT_* flag variable fails here first."""
+    from dbt.cli.main import cli
+
+    from metric_layer.dbt import FLAG_VARIABLES, is_flag_variable
+
+    names = set()
+
+    def walk(command):
+        for param in getattr(command, "params", []):
+            if getattr(param, "envvar", None):
+                names.update([param.envvar] if isinstance(param.envvar, str) else param.envvar)
+        for sub in getattr(command, "commands", {}).values():
+            walk(sub)
+
+    walk(cli)
+    assert names and all(is_flag_variable(name) for name in names), sorted(n for n in names if not is_flag_variable(n))
+    assert not is_flag_variable("DBT_ENV_SECRET_PASSWORD") and not is_flag_variable("DBT_SCHEMA")
+    assert "DBT_TARGET_PATH" in FLAG_VARIABLES
 
 
 # ---- partial builds -------------------------------------------------------------------------
@@ -219,12 +241,33 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
             raise OSError(18, "Invalid cross-device link", str(destination))
         real(source, destination)
 
+    names = ("warehouse.duckdb", "semantic_manifest.json", "build.json")
     monkeypatch.setattr(warehouse.os, "replace", flaky)
-    with pytest.raises(ProjectError, match=r"The new build couldn't be put in place .*The last build is still served\."):
-        warehouse.swap([(staged / n, live / n) for n in ("warehouse.duckdb", "semantic_manifest.json", "build.json")])
-    assert {p.name: p.read_text() for p in live.iterdir()} == {
-        "warehouse.duckdb": "old warehouse.duckdb", "semantic_manifest.json": "old semantic_manifest.json", "build.json": "old build.json"}
-    assert sorted(p.name for p in staged.iterdir()) == ["build.json"]  # no .previous copies left behind
+    with pytest.raises(ProjectError, match=r"The new build couldn't be put in place .*Everything was put back as it was\."):
+        warehouse.swap([(staged / n, live / n) for n in names])
+    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
+    assert {p.name: p.read_text() for p in staged.iterdir()} == {n: f"new {n}" for n in names}  # nothing left over
+
+    calls.clear()
+
+    def stopped(source, destination):  # Ctrl+C between two moves
+        calls.append(destination)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(source, destination)
+
+    monkeypatch.setattr(warehouse.os, "replace", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        warehouse.swap([(staged / n, live / n) for n in names])
+    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
+
+    first = tmp_path / "first"  # a first build: nothing to keep, so the new files go back
+    first.mkdir()
+    calls.clear()
+    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    with pytest.raises(ProjectError, match="Everything was put back as it was"):
+        warehouse.swap([(staged / n, first / n) for n in names])
+    assert list(first.iterdir()) == [] and len(list(staged.iterdir())) == 3
 
 
 def test_one_thread_holds_the_lock(project_copy):
@@ -305,9 +348,18 @@ def test_a_bundle_packs_the_dashboards_the_build_checked(project_copy, tmp_path)
         write_bundle(project_copy, tmp_path / "a")
     new.unlink()
     growth = project_copy.dashboards / "growth.yml"
-    growth.write_text(growth.read_text() + "\n")
+    text = growth.read_text()
+    growth.write_text(text + "\n")
     with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
         write_bundle(project_copy, tmp_path / "b")
+    growth.write_text(text)
+    built = json.loads(project_copy.build_info_path.read_text()) if hasattr(project_copy, "build_info_path") else None
+    info_file = project_copy.data / "build.json"
+    info = json.loads(info_file.read_text())
+    del info["dashboards"][0]["sha256"]  # a build.json from before dashboards had hashes
+    info_file.write_text(json.dumps(info))
+    with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
+        write_bundle(project_copy, tmp_path / "c")
 
 
 def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
@@ -331,6 +383,9 @@ def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
     (tmp_path / "elsewhere.json").unlink()
     read_bundle(folder, verify=True)
 
+    (folder / ".DS_Store").write_bytes(b"finder")  # what Finder leaves behind is ignored
+    (folder / "dashboards" / ".DS_Store").write_bytes(b"finder")
+    read_bundle(folder)
     for name in [n for n in info["files"] if n.startswith("dashboards/")]:  # no dashboards at all is fine
         (folder / name).unlink()
         del info["files"][name]
@@ -367,6 +422,11 @@ def test_bundles_refuse_what_they_should(project, tmp_path):
     rewrite(lambda i: i["files"].pop("semantic_manifest.json"))
     with pytest.raises(BundleError, match="doesn't list semantic_manifest.json"):
         read_bundle(folder)
+    (folder / "warehouse.duckdb.wal").write_bytes(b"x")  # listed, with its size: still never served
+    rewrite(lambda i: i["files"].__setitem__("warehouse.duckdb.wal", {"bytes": 1, "sha256": sha256(folder / "warehouse.duckdb.wal")}))
+    with pytest.raises(BundleError, match=r"warehouse\.duckdb\.wal isn't a file a bundle holds"):
+        read_bundle(folder)
+    (folder / "warehouse.duckdb.wal").unlink()
 
     with pytest.raises(BundleError, match=rf"^This bundle was made by ml 9\.1\.0; this is ml {__version__}\. Upgrade ml to serve it\.$"):
         check_compatible({**info, "ml_version": "9.1.0"})

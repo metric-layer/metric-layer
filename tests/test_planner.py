@@ -177,6 +177,46 @@ def test_running_totals_on_an_open_range_end_with_the_data(weekly, weekly_projec
     assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
 
 
+def test_all_time_running_totals(weekly, weekly_project, raw):
+    """A cumulative metric with no window is a running total too: one number is
+    its value on the range's last day, and an open line stops with the data."""
+    assert weekly.metrics["gross_adds_total"].needs_time
+    [(everything,)] = raw(weekly_project.warehouse, "select sum(gross_adds) from main.fct_marketing")
+    assert weekly.query(["gross_adds_total"])["gross_adds_total"].iloc[0] == pytest.approx(everything)
+    start, end = TODAY - timedelta(days=29), TODAY
+    assert weekly.query(["gross_adds_total"], start=start, end=end)["gross_adds_total"].iloc[0] == pytest.approx(everything)
+    early = weekly.query(["gross_adds_total"], start=date(2026, 9, 1), end=date(2026, 9, 30))["gross_adds_total"].iloc[0]
+    assert early == pytest.approx(total(raw, weekly_project, "gross_adds", date(2026, 8, 1), date(2026, 9, 30)))
+    line = weekly.query(["gross_adds_total"], ["metric_time__day"], start=start)
+    assert pd.to_datetime(line["metric_time__day"]).dt.date.max() == TODAY and len(line) == 30
+    built = json.loads((weekly_project.data / "build.json").read_text())
+    assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
+
+
+def test_a_metric_that_would_add_currencies_together_is_refused(tmp_path):
+    from conftest import FX_MODELS, WEEKLY_METRICS  # noqa: F401  (the fixture's model files)
+    from metric_layer.build import build
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+
+    root = create_project(tmp_path / "mixed")
+    metrics = root / "pipeline" / "models" / "metrics.yml"
+    mixed = FX_MODELS + """      - name: spend_local_per_add
+        label: Spend in local currency per add
+        type: ratio
+        numerator: spend_local
+        denominator: gross_adds
+"""
+    metrics.write_text(metrics.read_text() + mixed)
+    (root / "pipeline" / "seeds" / "fixture_fx_rates.csv").write_text("currency_code,rate\nUSD,1.0\nEUR,0.9\n")
+    (root / "pipeline" / "models" / "dim_fixture_currencies.sql").write_text("select currency_code from {{ ref('fixture_fx_rates') }}\n")
+    (root / "pipeline" / "models" / "fct_fixture_spend_fx.sql").write_text(
+        "select row_number() over () as fx_id, m.date, m.brand_name, r.currency_code, m.ad_spend * r.rate as spend_converted\n"
+        "from {{ ref('fct_marketing') }} m cross join {{ ref('fixture_fx_rates') }} r\n")
+    with pytest.raises(ProjectError, match=r"spend_local_per_add is made of spend_local, which is in one fixture_currency__code at a time.*give spend_local a filter"):
+        build(load_project(root), say=lambda line: None)
+
+
 def test_time_without_a_grain_takes_the_metrics_grain(weekly):
     frame = weekly.query(["gross_adds", "predicted_gross_adds_weekly"], ["metric_time"], start=date(2026, 12, 7), end=TODAY)
     assert list(frame.columns) == ["metric_time__week", "gross_adds", "predicted_gross_adds_weekly"] and len(frame) == 2

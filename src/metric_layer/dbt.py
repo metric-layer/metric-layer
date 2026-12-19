@@ -43,13 +43,27 @@ if TYPE_CHECKING:
     from .warehouse import BuildContext
 
 PROFILE_NOTE = "# Written by ml build for every run, from ml.yml. Edit ml.yml, not this file.\n"
-# dbt flags ml sets itself, or that would change what a build builds.
-FLAG_VARIABLES = (
-    "DBT_TARGET", "DBT_TARGET_PATH", "DBT_PROFILES_DIR", "DBT_PROJECT_DIR", "DBT_PROFILE", "DBT_PARTIAL_PARSE",
-    "DBT_USE_COLORS", "DBT_USE_COLORS_FILE", "DBT_DEFER", "DBT_STATE", "DBT_DEFER_STATE", "DBT_FAVOR_STATE",
-    "DBT_SELECT", "DBT_EXCLUDE", "DBT_SELECTOR", "DBT_RESOURCE_TYPE", "DBT_EXCLUDE_RESOURCE_TYPE",
-    "DBT_FULL_REFRESH", "DBT_EMPTY", "DBT_VARS", "DBT_SAMPLE",
-)
+# Every variable dbt 1.12 reads as a command-line flag (DBT_ENGINE_<NAME> too),
+# from dbt's own click commands; a test keeps the list complete. ml sets the flags
+# that matter itself, and the rest would change what a build builds or where it
+# writes (DBT_EXCLUDE_RESOURCE_TYPES=model built nothing and still said "Ready").
+FLAG_VARIABLES = frozenset(f"DBT_{name}" for name in (
+    "ARTIFACT_STATE_PATH CACHE_SELECTED_ONLY CLEAN_PROJECT_FILES_ONLY DEBUG DEFER DEFER_STATE DEFER_TO_STATE EMPTY "
+    "EVENT_TIME_END EVENT_TIME_START EXCLUDE_RESOURCE_TYPES EXPORT_SAVED_QUERIES FAIL_FAST FAVOR_STATE "
+    "FAVOR_STATE_MODE FULL_REFRESH HINTS_ENABLED HOST INCLUDE_SAVED_QUERY INDIRECT_SELECTION INTROSPECT "
+    "LOG_CACHE_EVENTS LOG_FILE_MAX_BYTES LOG_FORMAT LOG_FORMAT_FILE LOG_LEVEL LOG_LEVEL_FILE LOG_PATH "
+    "MACRO_DEBUGGING MAXIMUM_SEED_SIZE_MIB NO_PRINT PARTIAL_PARSE PARTIAL_PARSE_FILE_DIFF PARTIAL_PARSE_FILE_PATH "
+    "POPULATE_CACHE PRINT PRINTER_WIDTH PROFILE PROFILES_DIR PROJECT_DIR QUIET RESOURCE_TYPES SAMPLE "
+    "SEND_ANONYMOUS_USAGE_STATS SHOW_RESOURCE_REPORT SINGLE_THREADED SNOWFLAKE_PROJECTS_OTEL SQLPARSE STATE "
+    "STATIC_PARSER STORE_FAILURES TARGET TARGET_PATH UPLOAD_TO_ARTIFACTS_INGEST_API USE_COLORS USE_COLORS_FILE "
+    "USE_EXPERIMENTAL_PARSER USE_FAST_TEST_EDGES USE_V2_PARSER V2_PARSER VERSION_CHECK WARN_ERROR "
+    "WARN_ERROR_OPTIONS WRITE_JSON"
+).split())
+
+
+def is_flag_variable(name: str) -> bool:
+    name = name.upper()
+    return name in FLAG_VARIABLES or name.startswith("DBT_ENGINE_")
 
 
 class DbtError(ProjectError):
@@ -64,7 +78,7 @@ def dbt_executable() -> Path:
 
 
 def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in (os.environ if base is None else base).items() if k.upper() not in FLAG_VARIABLES}
+    env = {k: v for k, v in (os.environ if base is None else base).items() if not is_flag_variable(k)}
     env.update({"TZ": context.timezone, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"})
     if context.warehouse_path is not None:
         env["ML_WAREHOUSE_PATH"] = str(context.warehouse_path)

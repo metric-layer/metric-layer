@@ -58,14 +58,30 @@ class BundleError(ProjectError):
     pass
 
 
+IGNORED = (".DS_Store",)  # what Finder leaves in a folder someone opened
+
+
 def _entries(folder: Path) -> list[tuple[str, os.stat_result]]:
     """Every file, folder and link under `folder`, relative, without following links."""
     found = []
     for root, folders, files in os.walk(folder, followlinks=False):
         for name in folders + files:
+            if name in IGNORED:
+                continue
             path = Path(root) / name
             found.append((path.relative_to(folder).as_posix(), path.lstat()))
     return found
+
+
+def bundle_file(name: str, warehouse_file: str | None) -> bool:
+    """Whether `name` is a file `ml bundle` writes: nothing else may be listed (a
+    listed .wal next to the warehouse would be replayed into it)."""
+    path = PurePosixPath(name)
+    if name in (MANIFEST, FORMATS, LINEAGE) or (warehouse_file is not None and name == warehouse_file):
+        return True
+    if len(path.parts) == 2 and path.parts[0] == DASHBOARDS and path.suffix == ".yml":
+        return True
+    return len(path.parts) == 2 and path.parts[0] == QUERIES and path.suffix == ".sql"
 
 
 def _made_by_ml(folder: Path) -> str | None:
@@ -78,7 +94,8 @@ def _made_by_ml(folder: Path) -> str | None:
     if not isinstance(info, dict):
         return FILE
     if info.get("format") == FORMAT and isinstance(info.get("files"), dict):
-        listed = {str(name) for name in info["files"]}
+        warehouse = info.get("warehouse") if isinstance(info.get("warehouse"), dict) else {}
+        listed = {str(name) for name in info["files"] if bundle_file(str(name), warehouse.get("file"))}
     elif isinstance(info.get("warehouse"), str):  # a bundle made by ml 0.1
         listed = {info["warehouse"], MANIFEST} | {f"{DASHBOARDS}/{p.name}" for p in (folder / DASHBOARDS).glob("*.yml")}
     else:
@@ -186,7 +203,7 @@ def _built_dashboards(project: Project, built: dict) -> list[dict]:
     for dashboard in listed:
         path = project.root / dashboard["file"]
         digest = _sha256(path) if path.is_file() else None
-        if digest is None or (dashboard.get("sha256") and digest != dashboard["sha256"]):
+        if digest is None or digest != dashboard.get("sha256"):  # a build without hashes counts as changed
             raise ProjectError(f"{dashboard['file']} changed since the last build. Run ml build, then ml bundle.")
     return listed
 
@@ -238,6 +255,8 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
     for name in files:
         if not _plain(name):
             raise BundleError(f"{FILE}: {str(name)[:80]} isn't a plain file name. Make the bundle again.")
+        if not bundle_file(name, warehouse.get("file") if warehouse["type"] == "duckdb" else None):
+            raise BundleError(f"{FILE}: {str(name)[:80]} isn't a file a bundle holds. Make the bundle again.")
     # Everything in the folder must be a plain file or folder that bundle.json lists:
     # an unlisted file could be served (a dashboard) or replayed (a .wal next to the warehouse).
     listed = set(files) | {FILE}

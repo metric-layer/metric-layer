@@ -57,6 +57,8 @@ def test_tags_deep_nesting_and_bookkeeping_keys_are_refused():
     with pytest.raises(FileError, match=r"line 2\nSettings can't start with __, like __line__\."):
         load_yaml("x:\n  __line__: 3\n", "f.yml")
     assert load_yaml("a: !!str 5\n", "f.yml")["a"] == "5"
+    with pytest.raises(FileError, match=r"line 2\nYAML merge keys \(<<\) aren't allowed"):
+        load_yaml("a:\n  <<: {__x: 1}\n", "f.yml")
 
 
 def test_unknown_settings_suggest_and_mention_newer_versions():

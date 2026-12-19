@@ -28,7 +28,7 @@ names, and quoted values that the workspace has checked exist (rule 3 of 2.0).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Mapping, Sequence
 
@@ -107,6 +107,7 @@ class Part:
     keep_last: str | None = None  # a one-number part: keep this time column's last period, then drop it
     keep_on: date | None = None  # that period's first day; None = the last day of the metric's data
     keep_grain: str | None = None
+    clip: tuple[str, str] | None = None  # (time column, grain): rows after the metric's data are dropped
     order_by: tuple[str, ...] = ()
     limit: int | None = None
 
@@ -124,7 +125,7 @@ class Plan:
     def merged(self) -> bool:
         """Whether ml joins, sorts and cuts the rows itself (more than one part, or
         a one-number part)."""
-        return len(self.parts) > 1 or any(p.keep_last for p in self.parts)
+        return len(self.parts) > 1 or any(p.keep_last or p.clip for p in self.parts)
 
 
 def plan(
@@ -183,7 +184,7 @@ def plan(
         own += day_filter(time, grain, start, end)
         one_number = info.needs_time and not timed
         # An open range's last day depends on each metric's data, so each gets its own part.
-        key = (grain, one_number, frozenset(own), name if one_number and end is None else None)
+        key = (grain, one_number, frozenset(own), name if info.needs_time and end is None else None)
         groups.setdefault(key, []).append(name)
         clauses_of.setdefault(key, tuple(dict.fromkeys(own)))
 
@@ -197,11 +198,14 @@ def plan(
                               keep_last=column, keep_on=keep_on, keep_grain=grain))
             notes += [_one_number_note(engine, metric, end) for metric in names]
         else:
-            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], *constraint))
-    if len(parts) == 1 and not parts[0].keep_last:  # one request: MetricFlow sorts and limits
-        only = parts[0]
-        parts[0] = Part(only.metrics, only.group_by, only.where, only.start, only.end,
-                        order_by=tuple(order_by), limit=limit)
+            clip = None
+            if key[3] is not None:  # a running total over an open range: its rows stop with its data
+                column = next((c for c in group_by if engine.is_time_column(c, names) and "__" in c), None)
+                if column is not None and column.rpartition("__")[2] in GRAINS:
+                    clip = (column, column.rpartition("__")[2])
+            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], *constraint, clip=clip))
+    if len(parts) == 1 and not parts[0].keep_last and not parts[0].clip:  # one request: MetricFlow sorts and limits
+        parts[0] = replace(parts[0], order_by=tuple(order_by), limit=limit)
     return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)))
 
 

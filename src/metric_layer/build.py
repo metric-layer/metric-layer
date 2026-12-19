@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
 from . import buildinfo, ingest, lineage
-from .dashboards import check_dashboard, load_all
+from .dashboards import check_dashboard, parse_dashboard
 from .dbt import run_dbt
 from .files import ProjectError, UsageError
 from .lock import project_lock
@@ -185,8 +185,7 @@ def _steps(project, target, context: BuildContext, select, exclude, say, env, st
         today=context.today,
         timezone=context.timezone,
         metrics=metrics,
-        dashboards=[{"name": d.name, "title": d.title, "file": d.file,
-                     "sha256": hashlib.sha256((project.root / d.file).read_bytes()).hexdigest()} for d in dashboards],
+        dashboards=[{"name": d.name, "title": d.title, "file": d.file, "sha256": digest} for d, digest in dashboards],
         predictions=[r.info() for r in results],
         data=data,
         ingestion=ingest.build_info(project, target),
@@ -223,9 +222,12 @@ def _check(project: Project, context: BuildContext):
             if default not in workspace.known(dimension, [default]):
                 raise ProjectError(f"{name}: the one_of default {default} isn't a value of {dimension}.")
         metrics.append({"name": name, "label": info.label, "format": info.format, "predicted": info.predicted})
-    dashboards = load_all(project)
-    for dashboard in dashboards:
+    dashboards = []
+    for path in sorted(project.dashboards.glob("*.yml")):
+        text = path.read_text()  # read once: what is checked is what build.json's hash names
+        dashboard = parse_dashboard(text, path.stem, buildinfo.relative(project, path))
         check_dashboard(dashboard, engine, workspace=workspace)
+        dashboards.append((dashboard, hashlib.sha256(text.encode()).hexdigest()))
     data = {"first": first.isoformat(), "last": last.isoformat()} if first else None
     return metrics, data, dashboards
 
