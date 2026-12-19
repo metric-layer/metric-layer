@@ -224,10 +224,10 @@ def _check(project: Project, context: BuildContext):
         metrics.append({"name": name, "label": info.label, "format": info.format, "predicted": info.predicted})
     dashboards = []
     for path in sorted(project.dashboards.glob("*.yml")):
-        text = path.read_text()  # read once: what is checked is what build.json's hash names
-        dashboard = parse_dashboard(text, path.stem, buildinfo.relative(project, path))
+        raw = path.read_bytes()  # read once: what is checked is what build.json's hash names
+        dashboard = parse_dashboard(raw.decode("utf-8", errors="replace"), path.stem, buildinfo.relative(project, path))
         check_dashboard(dashboard, engine, workspace=workspace)
-        dashboards.append((dashboard, hashlib.sha256(text.encode()).hexdigest()))
+        dashboards.append((dashboard, hashlib.sha256(raw).hexdigest()))
     data = {"first": first.isoformat(), "last": last.isoformat()} if first else None
     return metrics, data, dashboards
 

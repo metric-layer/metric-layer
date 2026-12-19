@@ -56,14 +56,15 @@ def _dev(args: argparse.Namespace) -> None:
     for flag, value in (("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
         if value:
             raise ProjectError(f"ml dev {flag} isn't built yet in this branch.")
-    if args.target:
-        os.environ["ML_TARGET"] = args.target  # today's server takes its target from the environment
     if len(args.projects) > 1:
         raise ProjectError("Serving several projects isn't built yet in this branch.")
     from .project import find_project
     from .server import serve
 
     project = find_project(Path(args.projects[0]) if args.projects else None)
+    if args.target:
+        project.target(args.target)  # an unknown name fails here, naming --target
+        os.environ["ML_TARGET"] = args.target  # today's server takes its target from the environment
     if args.open:
         import webbrowser
 

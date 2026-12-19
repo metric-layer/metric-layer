@@ -217,6 +217,20 @@ def test_a_metric_that_would_add_currencies_together_is_refused(tmp_path):
         build(load_project(root), say=lambda line: None)
 
 
+def test_only_a_filter_that_keeps_one_value_makes_a_mix_safe():
+    from metric_layer.planner import pins_one_value
+
+    dimension = "fixture_currency__code"
+    assert pins_one_value("{{ Dimension('fixture_currency__code') }} = 'USD'", dimension)
+    assert pins_one_value("  {{Dimension( 'fixture_currency__code' )}}='EUR' ", dimension)
+    for template in ("{{ Dimension('fixture_currency__code') }} in ('EUR', 'GBP')",
+                     "{{ Dimension('fixture_currency__code') }} != 'USD'",
+                     "{{ Dimension('fixture_currency__code') }} is not null",
+                     "{{ Dimension('fixture_currency__code') }} = 'USD' or {{ Dimension('fixture_currency__code') }} = 'EUR'",
+                     "{{ Dimension('brand__name') }} = 'Aurora'"):
+        assert not pins_one_value(template, dimension), template
+
+
 def test_time_without_a_grain_takes_the_metrics_grain(weekly):
     frame = weekly.query(["gross_adds", "predicted_gross_adds_weekly"], ["metric_time"], start=date(2026, 12, 7), end=TODAY)
     assert list(frame.columns) == ["metric_time__week", "gross_adds", "predicted_gross_adds_weekly"] and len(frame) == 2

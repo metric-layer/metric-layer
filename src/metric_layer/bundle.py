@@ -168,12 +168,16 @@ def _write(project: Project, folder: Path, target: Target) -> dict:
         copies.append((project.formats_file, FORMATS))
     if (target.folder / LINEAGE).is_file():
         copies.append((target.folder / LINEAGE, LINEAGE))
+    checked = {f"{DASHBOARDS}/{Path(d['file']).name}": d.get("sha256") for d in dashboards}
     files = {}
     for source, name in copies:
         destination = partial / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
         files[name] = {"bytes": destination.stat().st_size, "sha256": _sha256(destination)}
+        if name in checked and files[name]["sha256"] != checked[name]:  # saved while this ran
+            shutil.rmtree(partial)
+            raise ProjectError(f"{source.relative_to(project.root)} changed while it was bundled. Run ml build, then ml bundle.")
 
     info = {key: value for key, value in built.items() if key not in ("steps", "seconds")}
     info.update(

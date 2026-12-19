@@ -62,8 +62,10 @@ FLAG_VARIABLES = frozenset(f"DBT_{name}" for name in (
 
 
 def is_flag_variable(name: str) -> bool:
+    """dbt's flags, plus the variables it reads directly: DBT_RECORDER_* (record and
+    replay database results) and DBT_PP_* (partial-parse test switches)."""
     name = name.upper()
-    return name in FLAG_VARIABLES or name.startswith("DBT_ENGINE_")
+    return name in FLAG_VARIABLES or name.startswith(("DBT_ENGINE_", "DBT_RECORDER_", "DBT_PP_"))
 
 
 class DbtError(ProjectError):

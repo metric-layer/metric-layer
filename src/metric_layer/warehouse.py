@@ -62,7 +62,10 @@ if TYPE_CHECKING:
 # table), so they never import a driver themselves.
 DatabaseError = duckdb.Error
 # A size DuckDB takes for memory_limit (512MB, 2G, 4GiB, 80%, -1 or none), with no quote in it.
-MEMORY = re.compile(r"^(\d{1,9}(\.\d{1,3})?\s*(B|K|M|G|T|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?|\d{1,3}(\.\d{1,3})?%|-1|none)$", re.IGNORECASE)
+MEMORY = re.compile(
+    r"^([1-9]\d{0,5}(\.\d{1,3})?\s*(B|K|M|G|T|KB|MB|GB|TB|KiB|MiB|GiB|TiB)|(100|[1-9]\d?)(\.\d{1,3})?%|-1|none)$",
+    re.IGNORECASE,
+)
 ZONE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}$")
 
 # The order matters: the time zone and limits first, then the lock. Putting the
@@ -507,8 +510,10 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
     the old ones into place, the new ones back to where they were made."""
     kept: dict[Path, Path] = {}  # destination -> kept copy of what it held
     done: list[tuple[Path, Path]] = []  # (source, destination) already moved
+    current: tuple[Path, Path] | None = None
     try:
         for source, destination in moves:
+            current = (source, destination)
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.exists():
                 keep = _previous(source)
@@ -520,7 +525,10 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
                 kept[destination] = keep
             os.replace(source, destination)
             done.append((source, destination))
+            current = None
     except BaseException as error:
+        if current is not None and current not in done and not current[0].exists():
+            done.append(current)  # stopped after the move but before it was noted: it happened
         for source, destination in reversed(done):
             try:
                 os.replace(destination, source)  # the new file back where it was made

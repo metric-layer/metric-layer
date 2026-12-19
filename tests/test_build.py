@@ -187,6 +187,7 @@ def test_every_dbt_flag_variable_is_kept_from_dbt():
     walk(cli)
     assert names and all(is_flag_variable(name) for name in names), sorted(n for n in names if not is_flag_variable(n))
     assert not is_flag_variable("DBT_ENV_SECRET_PASSWORD") and not is_flag_variable("DBT_SCHEMA")
+    assert is_flag_variable("DBT_RECORDER_MODE") and is_flag_variable("dbt_pp_test")  # read by dbt directly
     assert "DBT_TARGET_PATH" in FLAG_VARIABLES
 
 
@@ -260,6 +261,21 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         warehouse.swap([(staged / n, live / n) for n in names])
     assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
+
+    calls.clear()
+
+    def late(source, destination):  # Ctrl+C right after the 2nd move, before it was noted
+        real(source, destination)
+        calls.append(destination)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(warehouse.os, "replace", late)
+    with pytest.raises(KeyboardInterrupt):
+        warehouse.swap([(staged / n, live / n) for n in names])
+    monkeypatch.setattr(warehouse.os, "replace", real)
+    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
+    assert {p.name: p.read_text() for p in staged.iterdir()} == {n: f"new {n}" for n in names}
 
     first = tmp_path / "first"  # a first build: nothing to keep, so the new files go back
     first.mkdir()
@@ -360,6 +376,35 @@ def test_a_bundle_packs_the_dashboards_the_build_checked(project_copy, tmp_path)
     info_file.write_text(json.dumps(info))
     with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
         write_bundle(project_copy, tmp_path / "c")
+
+
+def test_a_dashboard_saved_while_bundling_is_caught(project, tmp_path, monkeypatch):
+    from metric_layer import bundle
+
+    growth = project.dashboards / "growth.yml"
+    text = growth.read_text()
+    real = shutil.copyfile
+
+    def save_meanwhile(source, destination):  # someone saves growth.yml while the bundle copies files
+        if Path(source) == growth:
+            growth.write_text(text + "# edited\n")
+        return real(source, destination)
+
+    monkeypatch.setattr(bundle.shutil, "copyfile", save_meanwhile)
+    try:
+        with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed while it was bundled"):
+            write_bundle(project, tmp_path / "bundle")
+    finally:
+        growth.write_text(text)
+    assert not (tmp_path / "bundle").exists() and not (tmp_path / ".bundle.partial").exists()
+
+
+def test_dashboards_with_windows_line_endings_bundle(project_copy, tmp_path):
+    growth = project_copy.dashboards / "growth.yml"
+    growth.write_bytes(growth.read_bytes().replace(b"\n", b"\r\n"))
+    info = build(project_copy, **QUIET)
+    assert info["dashboards"][0]["sha256"] == sha256(growth)
+    assert write_bundle(project_copy, tmp_path / "bundle")["dashboards"][0]["name"] == "growth"
 
 
 def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):

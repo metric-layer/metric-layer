@@ -281,7 +281,7 @@ class Engine:
             if info.one_of is not None:
                 dimension = info.one_of["dimension"]
                 templates = [f.where_sql_template for f in getattr(ref.filter, "where_filters", None) or []]
-                if not any(planner.mentions(t, dimension) for t in templates):
+                if not any(planner.pins_one_value(t, dimension) for t in templates):
                     return ref.name, dimension, info.one_of["default"]
             elif found := self._mixes(ref.name, seen):
                 return found
@@ -331,7 +331,7 @@ class Engine:
             raise ProjectError(
                 f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be split or "
                 f"filtered by {dimension}, so it would add them together. In {name}'s definition, give {item} a "
-                f"filter, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\"."
+                f"filter that keeps one value, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\"."
             )
 
     def min_grain(self, metric: str) -> str:

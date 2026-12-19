@@ -90,6 +90,13 @@ def mentions(clause: str, name: str) -> bool:
     return re.search(r"\(\s*'%s'\s*[,)]" % re.escape(name), clause) is not None
 
 
+def pins_one_value(template: str, dimension: str) -> bool:
+    """Whether a metric's own filter keeps exactly one value of the dimension:
+    `{{ Dimension('currency__code') }} = 'USD'` and nothing else."""
+    pattern = r"\s*\{\{\s*Dimension\(\s*'%s'\s*\)\s*\}\}\s*=\s*'[^']*'\s*" % re.escape(dimension)
+    return re.fullmatch(pattern, template) is not None
+
+
 def picks_several(clause: str) -> bool:
     """Whether a filter ml wrote keeps more than one value (filter_clause's `in`)."""
     return re.search(r"\}\}\s+in\s+\(", clause) is not None

@@ -88,6 +88,9 @@ def test_settings_are_checked_before_they_reach_sql(project, tmp_path):
             DuckDbWarehouse(project.warehouse, limits=limits, locked=True).sql("select 1")
     for size in ("2G", "512M", "4GiB", "80%"):  # sizes DuckDB takes
         DuckDbWarehouse(project.warehouse, limits=ServingLimits(memory_limit=size), locked=True).sql("select 1")
+    for size in ("512", "0", "0%", "150%", "999999999T"):  # sizes it doesn't: refused by ml, in ml's words
+        with pytest.raises(ProjectError, match="isn't a memory size"):
+            DuckDbWarehouse(project.warehouse, limits=ServingLimits(memory_limit=size), locked=True).sql("select 1")
 
 
 def test_only_duckdb_files_are_attached(tmp_path):
