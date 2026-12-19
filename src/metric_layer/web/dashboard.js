@@ -31,11 +31,12 @@ function still(state, info) {
 function render(page, state) {
   const { info } = page;
   const again = () => render(page, state);
+  const api = blocksApi(page);
   const grid = el("div", { class: "grid" });
   info.blocks.forEach((block, index) => {
     const card = el("section", { class: `card ${block.type === "bar" ? "bar-chart" : block.type}` });
     grid.append(card);
-    drawBlock(page, state, card, block, index);
+    drawBlock(page, api, state, card, block, index);
   });
   page.main.replaceChildren(
     el("div", { class: "head" },
@@ -44,6 +45,20 @@ function render(page, state) {
       actions(page)),
     grid,
   );
+}
+
+// Each pick (a filter or the dates) runs the blocks again, and the blocks of the
+// pick before stop: a late answer can't land on the new one or reach onError.
+function blocksApi(page) {
+  page.endRun?.();
+  const run = new AbortController();
+  const end = () => run.abort();
+  page.signal.addEventListener("abort", end, { once: true });
+  page.endRun = () => {
+    page.signal.removeEventListener("abort", end);
+    run.abort();
+  };
+  return page.client(run.signal);
 }
 
 // The host's buttons for this dashboard, like History or Add to repo in the cloud.
@@ -56,17 +71,17 @@ function actions(page) {
   return buttons.length ? el("div", { class: "actions" }, buttons) : null;
 }
 
-async function drawBlock(page, state, card, block, index) {
+async function drawBlock(page, api, state, card, block, index) {
   const title = block.title || (block.type === "stat" ? null : block.metrics.map(page.metricLabel).join(" and "));
   const heading = () => (title ? [el("h2", {}, title)] : []);
   card.replaceChildren(...heading(), el("p", { class: "muted" }, "Loading…"));
   try {
     const [data, kind] = await Promise.all([
-      page.api.post(`/dashboards/${encodeURIComponent(page.info.name)}/blocks/${index}`,
+      api.post(`/dashboards/${encodeURIComponent(page.info.name)}/blocks/${index}`,
         { filters: state.filters, dates: state.dates }),
       blockType(block.type),
     ]);
-    if (kind.span) card.style.gridColumn = `span ${kind.span}`;
+    if (kind.span) card.style.setProperty("--span", String(kind.span)); // narrow, the stylesheet's widths win
     card.resizes = kind.resizes;
     card.redraw = () => {
       card.replaceChildren(...heading());

@@ -11,9 +11,13 @@ Other modules plug in without editing this file. Each of devserver/dashboards.py
 events.py and mcp.py defines two hooks, called once per project with its Context:
 `routes(ctx)` returns Starlette routes (with full paths, from ctx.api and
 ctx.base), and `lifespan(ctx)` returns an async context manager that runs while
-the app does. A row of ROUTES that no module serves answers 501 until its owner
-writes it. `features` in /api/project says which local-only rows are really
-served, so the page shows only what works.
+the app does. A ProjectError from a lifespan's start is printed as is and ml dev
+doesn't start. On Ctrl+C, uvicorn gives open requests and streams 2 seconds,
+then the lifespans end; the process ends 4 seconds after Ctrl+C whatever is
+still running, so a lifespan's clean-up has about 2 seconds. A row of ROUTES
+that no module serves answers 501 until its owner writes it. `features` in
+/api/project says which local-only rows are really served, so the page shows
+only what works.
 
 Every request passes the local-only guard (contracts.md 2.5.3) and gets an
 X-Request-Id, which error bodies repeat as requestId.
@@ -21,6 +25,7 @@ X-Request-Id, which error bodies repeat as requestId.
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -51,6 +56,8 @@ FEATURES = {"openFile": ("POST", "/open"), "events": ("GET", "/events"), "mcp": 
             "logs": ("GET", "/logs")}
 
 INDEX = web.FOLDER / "index.html"
+REPORTED = "_ml_reported"  # set on an error whose traceback ml dev has printed, so uvicorn doesn't print it again
+STOPPED = "ml dev stopped before this finished. Start it again, then reload the page."
 
 
 @dataclass
@@ -102,9 +109,13 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
     @asynccontextmanager
     async def lifespan(app: Starlette):
         async with AsyncExitStack() as stack:
-            for ctx in contexts:
-                for module in _modules(ctx):
-                    await stack.enter_async_context(module.lifespan(ctx))
+            try:
+                for ctx in contexts:
+                    for module in _modules(ctx):
+                        await stack.enter_async_context(module.lifespan(ctx))
+            except ProjectError as error:  # a problem the user can fix: serve() prints it, without a traceback
+                app.state.startup_error = error
+                raise
             yield
 
     app = Starlette(
@@ -115,6 +126,7 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
         exception_handlers={HTTPException: _http_error, ProjectError: _project_error, Exception: _server_error},
     )
     app.state.contexts = contexts
+    app.state.startup_error = None
     return app
 
 
@@ -242,7 +254,13 @@ async def _project_error(request: Request, error: ProjectError) -> Response:
 
 
 async def _server_error(request: Request, error: Exception) -> Response:
+    """A bug in a module's route. Starlette raises the error again after this
+    answer, for the server to log; ml dev has printed it already (REPORTED)."""
     response = error_response(request, error)
+    try:
+        setattr(error, REPORTED, True)
+    except AttributeError:
+        pass
     if request_id(request):
         response.headers["X-Request-Id"] = request_id(request)
     return response
@@ -257,7 +275,8 @@ def _json_response(status: int, body: dict, scope) -> Response:
 
 
 class _RequestId:
-    """Gives every request an id, r-7f3a2c, sent back as X-Request-Id."""
+    """Gives every request an id, r-7f3a2c, sent back as X-Request-Id. An API
+    request that Ctrl+C cuts off still gets a JSON answer, if none has started."""
 
     def __init__(self, app):
         self.app = app
@@ -268,13 +287,22 @@ class _RequestId:
             return
         rid = "r-" + secrets.token_hex(3)
         scope.setdefault("state", {})["request_id"] = rid
+        started = False
 
         async def send_with_id(message):
+            nonlocal started
             if message["type"] == "http.response.start":
+                started = True
                 MutableHeaders(scope=message)["X-Request-Id"] = rid
             await send(message)
 
-        await self.app(scope, receive, send_with_id)
+        try:
+            await self.app(scope, receive, send_with_id)
+        except asyncio.CancelledError:
+            if not started and scope["path"].startswith("/api/"):
+                response = _json_response(500, {"error": STOPPED, "code": "internal"}, scope)
+                await response(scope, receive, send_with_id)
+            raise
 
 
 class _LocalOnly:

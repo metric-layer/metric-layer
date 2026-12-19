@@ -1,11 +1,12 @@
 /* The page's styles, inside its shadow root, so they never reach the host page.
    :host starts from initial values, so nothing the host page sets (line height,
-   font size, letter spacing...) is inherited either. Every colour and font is a
-   design token below; a dark variant redefines them on .ml[data-theme="dark"],
-   where the page's own colour and font are set. Blue is actual, dashed orange is
-   predicted. */
+   font size, letter spacing...) is inherited either, except what lets the host
+   hide, disable or theme its part of the page. Every colour and font is a design
+   token below; a dark variant redefines them on .ml[data-theme="dark"], where the
+   page's own colour and font are set. Blue is actual, dashed orange is predicted. */
 :host {
   all: initial;
+  visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
   display: block;
   --ink: #14161a; --muted: #5b6270; --faint: #8b93a1; --line: #e2e5ea; --hair: #eef0f3;
   --bg: #f4f5f7; --card: #fff; --blue: #2d5be3; --orange: #c2570c; --tint: #fbf7f2;
@@ -20,7 +21,7 @@
   --mono: ui-monospace, Menlo, monospace;
 }
 .ml { font-family: var(--font); color: var(--ink); }
-.ml[data-chrome="full"] { background: var(--bg); min-height: 100vh; }
+.ml[data-chrome="full"] { background: var(--bg); }
 .bar { display: flex; align-items: center; gap: 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .logo { width: 28px; height: 28px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 600 13px var(--mono); display: grid; place-items: center; }
@@ -37,16 +38,20 @@ h1 { margin: 4px 0 0; font-size: 28px; letter-spacing: -0.01em; }
 select { font: inherit; font-size: 14px; color: var(--ink); min-width: 160px; min-height: 40px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .actions button { font: inherit; font-size: 14px; color: var(--ink); min-height: 40px; padding: 0 14px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); cursor: pointer; }
-/* The grid is a container, so the narrow layout follows the space the page has
-   (836 px of grid is a 900 px wide window), not the window around a host's layout. */
+/* Narrow, cards stack: stats two to a row, everything else full width. ml dev's
+   page fills the window, so it narrows where today's did: at a 900 px window,
+   scroll bar included. Embedded, it follows the space the host gives it: the grid
+   is a container, and 836 px of grid is a 900 px window less the page's padding.
+   A block type's own width (registerBlock's span) comes in as --span. */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
-.card { grid-column: span 12; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
+.card { grid-column: span var(--span, 12); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
 .card.predicted { border: 1px dashed var(--predicted-line); }
 .stat { grid-column: span 3; }
 .line { grid-column: span 12; }
 .table { grid-column: span 7; }
 .bar-chart { grid-column: span 5; }
-@container (max-width: 836px) { .stat { grid-column: span 6; } .table, .bar-chart { grid-column: span 12; } }
+@media (max-width: 900px) { .ml[data-chrome="full"] .card { grid-column: span 12; } .ml[data-chrome="full"] .stat { grid-column: span 6; } }
+@container (max-width: 836px) { .ml:not([data-chrome="full"]) .card { grid-column: span 12; } .ml:not([data-chrome="full"]) .stat { grid-column: span 6; } }
 .card h2 { margin: 0 0 12px; font-size: 16px; }
 .label { font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
 .value { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; margin: 8px 0 6px; font-variant-numeric: tabular-nums; }

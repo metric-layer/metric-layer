@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import reprlib
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -33,6 +34,7 @@ from .project import ProjectError
 from .tools import Workspace
 
 INTERNAL = "Something went wrong in ml. The terminal running ml dev has the details."
+MAX_DEPTH = 64  # how deeply a request's JSON may nest; the page's nests 3 deep
 
 
 # ---- errors ------------------------------------------------------------------------
@@ -121,7 +123,7 @@ def project_info(ws: Workspace, features: dict | None = None) -> dict:
         "weekStart": "monday",
         "dataRange": None,
         "samples": [],
-        "git": {"repo": None, "sha": None, "branch": None, **(info.get("git") or {})},
+        "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
         "features": dict(features or {}),
     }
 
@@ -129,8 +131,14 @@ def project_info(ws: Workspace, features: dict | None = None) -> dict:
 def list_dashboards(ws: Workspace) -> dict:
     """Every dashboard by name and title, built or not. A dashboard with a problem
     is listed with its error and line; it never blanks the list. Before the first
-    build only the files' own format is checked, since there are no metrics yet."""
-    engine = ws.engine() if is_built(ws) else None
+    build only the files' own format is checked, since there are no metrics yet,
+    and the same while the build can't be read (describe then says why)."""
+    engine = None
+    if is_built(ws):
+        try:
+            engine = _engine(ws)
+        except NotBuilt:
+            pass
     found = []
     for name in ws.store.names():
         where = ws.store.where(name)
@@ -143,8 +151,11 @@ def list_dashboards(ws: Workspace) -> dict:
                 check_dashboard(dashboard, engine)
         except FileError as error:
             entry["error"] = {"message": str(error), "line": error.line}
-        except (ProjectError, OSError, ValueError) as error:
-            entry["error"] = {"message": _unreadable(where, error), "line": None}
+        except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
+            unreadable = _unreadable(where, error)
+            entry["error"] = {"message": str(unreadable), "line": unreadable.line}
+        except ProjectError as error:
+            entry["error"] = {"message": str(error), "line": None}
         found.append(entry)
     return {"dashboards": found}
 
@@ -153,7 +164,7 @@ def describe(ws: Workspace, name: str, version: int | None = None) -> dict:
     """What the page needs to draw a dashboard: its title, file, filters with
     their values, date presets, blocks and the labels and formats of its metrics."""
     dashboard = _dashboard(ws, name, version)
-    engine = ws.engine()
+    engine = _engine(ws)
     used = {m for b in dashboard.blocks for m in b.metrics}
     return {
         "project": ws.name,
@@ -223,9 +234,9 @@ def block(ws: Workspace, name: str, index: int, request: dict | None = None) -> 
         raise NotFound(f"{name} has no block {index}. It has {count} block{'s' * (count != 1)}, 0 to {count - 1}.")
     dates = request.get("dates")
     if dates is not None and (not isinstance(dates, str) or dates not in DATE_PRESETS):
-        close = difflib.get_close_matches(str(dates), DATE_PRESETS, n=3)
+        close = difflib.get_close_matches(dates, DATE_PRESETS, n=3) if isinstance(dates, str) else []
         hint = f" Did you mean {close[0]}?" if close else ""
-        raise BadRequest(f"{dates!r} isn't a date range. Use one of: {', '.join(DATE_PRESETS)}.{hint}", close)
+        raise BadRequest(f"{shown(dates)} isn't a date range. Use one of: {', '.join(DATE_PRESETS)}.{hint}", close)
     if request.get("grain") is not None:
         raise BadRequest(f"{name} doesn't offer a grain switch: each block keeps the grain in its file.")
     if request.get("compare") not in (None, "none"):
@@ -249,7 +260,7 @@ def _metric_rows(run: BlockRun) -> dict:
     (line) or by the block's dimension (table, bar). A picked filter that doesn't
     apply to a metric is left out for that metric, with a note."""
     ws, block = run.ws, run.block
-    engine = ws.engine()
+    engine = _engine(ws)
     group_by = {"stat": [], "line": [f"metric_time__{block.grain}"]}.get(block.type, [block.by])
     merged, notes = None, []
     for metric in block.metrics:
@@ -392,16 +403,58 @@ def _built_at(ws: Workspace) -> str | None:
     return datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat(timespec="seconds")
 
 
-def _unreadable(where: str, error: BaseException) -> str:
-    if isinstance(error, UnicodeDecodeError):
-        return f"{where} isn't UTF-8 text. Save it as UTF-8."
-    if isinstance(error, IsADirectoryError):
-        return f"{where} is a folder, not a file."
+def _engine(ws: Workspace):
+    """The workspace's metrics. A build that can't be read (cut short while dbt
+    writes it, or written by another ml) is NotBuilt, with the first line of why,
+    never the file's text."""
+    try:
+        return ws.engine()
+    except (OSError, ValueError) as error:
+        raise NotBuilt(f"The last build can't be read ({_why(error)}). Run ml build.") from None
+
+
+def _why(error: BaseException) -> str:
     if isinstance(error, OSError):
-        return f"{where} can't be read: {error.strerror or error}."
-    if isinstance(error, ProjectError):
-        return str(error)
-    return f"{where} can't be read: {error}."
+        return error.strerror or type(error).__name__
+    lines = str(error).strip().splitlines()
+    return reprlib.Repr(maxstring=120).repr(lines[0])[1:-1] if lines else type(error).__name__
+
+
+def _unreadable(where: str, error: BaseException) -> FileError:
+    """A dashboard file that can't be read as text, as the error describe raises
+    and the list shows: on its first line, since it has no other."""
+    if isinstance(error, UnicodeDecodeError):
+        message = "This file isn't UTF-8 text. Save it as UTF-8."
+    elif isinstance(error, IsADirectoryError):
+        message = "This is a folder, not a file."
+    elif isinstance(error, OSError):
+        message = f"This file can't be read: {error.strerror or type(error).__name__}."
+    else:
+        message = f"This file can't be read: {_why(error)}."
+    return FileError(where, 1, message)
+
+
+_SHORT = reprlib.Repr(maxstring=60, maxother=60, maxlevel=2, maxlist=4, maxdict=4)
+
+
+def shown(value: object) -> str:
+    """A value from a request, for a message: short, whatever its size or depth."""
+    return _SHORT.repr(value)
+
+
+def too_deep(value: object, limit: int = MAX_DEPTH) -> bool:
+    """Whether JSON data nests deeper than `limit`, found without recursion: Python
+    3.14's json reads 100,000 levels, which repr() and str() can't print."""
+    level, depth = [value], 0
+    while level:
+        containers = [item for item in level if isinstance(item, (dict, list))]
+        if not containers:
+            return False
+        depth += 1
+        if depth > limit:
+            return True
+        level = [child for item in containers for child in (item.values() if isinstance(item, dict) else item)]
+    return False
 
 
 def _whole(value: object, key: str) -> int | None:
@@ -420,7 +473,7 @@ def _day(value: object, key: str) -> date | None:
             return date.fromisoformat(value)
         except ValueError:
             pass
-    raise BadRequest(f"{key} must be a date like 2026-12-18, not {value!r}.")
+    raise BadRequest(f"{key} must be a date like 2026-12-18, not {shown(value)}.")
 
 
 def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboard:
@@ -435,16 +488,24 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
         raise NotFound(f"{ws.store.where(name)} has no version {version}. Only dashboards saved in the cloud have versions.")
     if not is_built(ws):
         raise NotBuilt("Not built yet. Run ml build.")
+    where = ws.store.where(name)
     try:
-        return ws.dashboard(name)
+        text = ws.store.read(name)
     except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
-        raise FileError(ws.store.where(name), 1, _unreadable("This file", error)) from None
+        raise _unreadable(where, error) from None
+    if text is None:  # removed since the names were read
+        raise NotFound(f"No dashboard named {name}.")
+    dashboard = parse_dashboard(text, name, where)
+    check_dashboard(dashboard, _engine(ws))  # the metrics' problems aren't the file's
+    return dashboard
 
 
 def _request(request: object) -> dict:
     """The block request, refusing shapes the page never sends."""
     if request is None:
         return {}
+    if too_deep(request):
+        raise BadRequest("The request is nested too deeply.")
     if not isinstance(request, dict):
         raise BadRequest('The request must be a JSON object, like {"dates": "last_30_days"}.')
     for key in request:

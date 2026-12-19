@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from ..dashboard_api import ROUTES, BadRequest, NotFound
+from ..dashboard_api import ROUTES, BadRequest, NotFound, shown, too_deep
 from ..dashboard_api import Route as ApiRoute
 
 if TYPE_CHECKING:
@@ -76,16 +76,21 @@ def endpoint(ctx: Context, row: ApiRoute):
 
 
 async def _json_body(request: Request) -> object:
-    """The body as JSON; no body at all means every setting takes its default."""
+    """The body as JSON; no body at all means every setting takes its default.
+    Deep nesting is refused here whatever the Python: up to 3.13 json.loads
+    can't read it, and 3.14 reads it but nothing can print it."""
     raw = await request.body()
     if not raw.strip():
         return None
     try:
-        return json.loads(raw)
+        body = json.loads(raw)
     except ValueError:
         raise BadRequest("The body isn't JSON.") from None
     except RecursionError:
         raise BadRequest("The body is nested too deeply.") from None
+    if too_deep(body):
+        raise BadRequest("The body is nested too deeply.")
+    return body
 
 
 def _number(name: str, value: str, error: type[Exception]) -> int:
@@ -93,7 +98,7 @@ def _number(name: str, value: str, error: type[Exception]) -> int:
         return int(value)
     if error is NotFound:
         raise NotFound(f"There's no {WHAT.get(name, name)} {value}.")
-    raise BadRequest(f"{name} must be a whole number, like 3, not {value!r}.")
+    raise BadRequest(f"{name} must be a whole number, like 3, not {shown(value)}.")
 
 
 def _is_int(hint: object) -> bool:

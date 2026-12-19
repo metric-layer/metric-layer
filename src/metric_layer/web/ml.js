@@ -87,7 +87,8 @@ export function mount(root, options = {}) {
     stop = () => {};
     controller?.abort();
     controller = new AbortController();
-    const api = client(controller.signal);
+    const { signal } = controller;
+    const api = client(signal);
     if (!keep) states = new Map();
     shown = fullPath;
     const call = ++showing;
@@ -115,7 +116,7 @@ export function mount(root, options = {}) {
     const current = route.page === "dashboard" ? route.name
       : route.page === "home" && dashboards.length ? dashboards[0].name : null;
     shell.draw({ project: info, label, dashboards, route, current, features });
-    const view = { api, settings, features, project: info, dashboards, states, main, go, stale };
+    const view = { api, client, signal, settings, features, project: info, dashboards, states, main, go, stale };
 
     try {
       if (project.status === "rejected") throw project.reason;
@@ -132,6 +133,7 @@ export function mount(root, options = {}) {
       else main.replaceChildren(el("p", { class: "muted" }, "Nothing here. Pick a dashboard above."));
     } catch (error) {
       if (stale() || error.code === "aborted") return;
+      if (settings.chrome === "full") document.title = "ml";
       const state = error.code === "not_built" ? el("p", { class: "muted" }, error.message) : el("div", { class: "error" }, error.message);
       main.replaceChildren(state);
     }
