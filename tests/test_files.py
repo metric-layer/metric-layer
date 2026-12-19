@@ -329,6 +329,27 @@ def imports_a_driver(source: str) -> bool:
     return False
 
 
+def test_ml_query_leaves_query_for_model_code(project, monkeypatch, capsys):
+    """`ml query` runs in this process, and model code still gets the query()
+    function, not the command's module (2.0 rule 12). No module may share a name
+    with a lazy export."""
+    import metric_layer
+    from metric_layer import models
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(project.root)
+    assert main(["query", "gross_adds", "--last", "30"]) == 0
+    assert "gross_adds" in capsys.readouterr().out
+    assert "metric_layer.query_command" in sys.modules
+    from metric_layer import model, query
+
+    assert query is models.query and model is models.model
+    package = Path(metric_layer.__file__).parent
+    lazy = [name for name in metric_layer.__all__ if not name.startswith("__")]
+    assert lazy == ["model", "query"]
+    assert [name for name in lazy if (package / f"{name}.py").exists() or (package / name).is_dir()] == []
+
+
 def test_only_the_warehouse_modules_import_a_database_driver():
     assert imports_a_driver("import os, duckdb") and imports_a_driver("from snowflake import connector")
     assert imports_a_driver("importlib.import_module('duckdb')") and imports_a_driver("__import__('snowflake.connector')")
