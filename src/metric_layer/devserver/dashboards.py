@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from ..dashboard_api import ROUTES, BadRequest, NotFound, shown, too_deep
+from ..dashboard_api import ROUTES, BadRequest, NotFound, clip, shown, too_deep
 from ..dashboard_api import Route as ApiRoute
 
 if TYPE_CHECKING:
@@ -97,7 +97,7 @@ def _number(name: str, value: str, error: type[Exception]) -> int:
     if value.isascii() and value.isdigit() and len(value) <= 12:
         return int(value)
     if error is NotFound:
-        raise NotFound(f"There's no {WHAT.get(name, name)} {value}.")
+        raise NotFound(f"There's no {WHAT.get(name, name)} {clip(value)}.")
     raise BadRequest(f"{name} must be a whole number, like 3, not {shown(value)}.")
 
 

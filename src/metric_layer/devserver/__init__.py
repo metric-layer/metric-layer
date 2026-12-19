@@ -4,8 +4,8 @@ machine only, with uvicorn.
 It starts even before the first build: the page says to run `ml build` and
 updates when the build finishes. A busy port gets a message instead of a
 traceback, and when that port is already ml dev for the same project, it says so.
-Ctrl+C always stops it within 4 seconds, even with a query still running, and
-at once when pressed twice.
+Ctrl+C stops it as soon as uvicorn has (within 4 seconds, even with a query
+still running), and at once when pressed twice.
 """
 
 from __future__ import annotations
@@ -58,10 +58,12 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
     None and the bundle is served locked, with no watcher and no Open the file.
     `target` is a target's name (resolved in each project) or a Target.
 
-    `ends_process` is for `ml dev` itself (run): Ctrl+C then ends the process
-    within GRACE + CLEAN_UP seconds even with a query still running, and a second
-    Ctrl+C ends it at once. Without it, serve() only returns (or raises
-    KeyboardInterrupt) once uvicorn has stopped, and leaves the process alone."""
+    `ends_process` is for `ml dev` itself (run, and server.py until cli.py calls
+    run): Ctrl+C then ends the process as soon as uvicorn has stopped, within
+    GRACE + CLEAN_UP seconds even with a query still running in a worker thread
+    (Python would wait for it), and a second Ctrl+C ends it at once. Without it,
+    serve() only returns (or raises KeyboardInterrupt) once uvicorn has stopped,
+    and leaves the process and its signal handlers alone."""
     import uvicorn
 
     from ..tools import Workspace
@@ -82,12 +84,14 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
         app = create_app(workspaces, project=projects, port=port, mcp=mcp, watch=bundle is None)
         config = uvicorn.Config(app, host=HOST, port=port, log_level="warning", access_log=False,
                                 lifespan="on", timeout_graceful_shutdown=GRACE)
-        server = _server(config, app)
+        server = _server(config, app, ends_process)
         stopped = threading.Event()
         threading.Thread(target=_when_started, args=(server, stopped, app, port, bundle, open_browser),
                          daemon=True).start()
+        before: dict = {}
         if ends_process:
             threading.Thread(target=_end_after_signal, args=(server, stopped), daemon=True).start()
+            before = _end_on_signal(server)
         quiet = _Quiet(app)
         logging.getLogger("uvicorn.error").addFilter(quiet)
         try:
@@ -96,10 +100,11 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
             if server.started:
                 raise
         finally:
-            if server.stop_signal is None:
+            if server.stop_signal is None:  # no Ctrl+C: put everything back (after one, the process ends)
                 stopped.set()
-            elif ends_process:  # the watchdog stays until the process ends
-                _stop_now_on_next_signal(server)
+                for sig, handler in before.items():
+                    if handler is not None:
+                        signal.signal(sig, handler)
             logging.getLogger("uvicorn.error").removeFilter(quiet)
         if app.state.startup_error is not None:
             raise app.state.startup_error
@@ -178,14 +183,13 @@ def _running_here(port: int, projects: list[Project | None]) -> str | None:
 # ---- starting and stopping -------------------------------------------------------------------
 
 
-def _server(config, app):
-    """uvicorn's server, noting when Ctrl+C (or SIGTERM) asks it to stop, for
-    _end_after_signal: once asked, the process ends GRACE + CLEAN_UP seconds
-    later even if a query or a tool call is still running in a worker thread
-    (they can't be cancelled, and Python waits for them), and a second Ctrl+C
-    ends it at once; either way with the exit code of the signal (130 for
-    Ctrl+C). The handler only assigns: a signal can arrive while the main thread
-    holds a lock that starting a thread or setting an Event would take."""
+def _server(config, app, ends_process: bool):
+    """uvicorn's server, noting when Ctrl+C (or SIGTERM) asks it to stop: the
+    app answers requests it cuts off with JSON, and with ends_process the
+    watchdog ends the process GRACE + CLEAN_UP seconds later at the latest, and
+    a second signal ends it at once, with the first one's exit code (130 for
+    Ctrl+C). Without ends_process a second signal is uvicorn's: it stops
+    waiting for requests and the lifespans' clean-up."""
     import uvicorn
 
     class Server(uvicorn.Server):
@@ -197,36 +201,44 @@ def _server(config, app):
                 self.stop_signal = int(sig)
                 self.stop_at = time.monotonic() + GRACE + CLEAN_UP
                 app.state.stopping = True
-            else:
-                self.stop_at = time.monotonic()
+            elif ends_process:
+                _exit_now(128 + self.stop_signal)
             super().handle_exit(sig, frame)
 
     return Server(config)
 
 
-def _stop_now_on_next_signal(server) -> None:
-    """Once uvicorn has stopped it puts Python's own handlers back, so a second
-    Ctrl+C while Python waits for a worker thread would print a traceback: this
-    one ends the process at once instead."""
+def _end_on_signal(server) -> dict:
+    """Puts handlers that end the process at once under uvicorn's, and returns
+    the ones they replace. uvicorn puts its own over them while it serves, gives
+    them back when it has stopped and raises the signals it caught again: so a
+    Ctrl+C ends ml dev as soon as uvicorn has stopped, and there is no moment
+    when Python's handler (a KeyboardInterrupt traceback while Python waits for
+    a worker thread) or asyncio's (a press that does nothing) has the signal."""
     if threading.current_thread() is not threading.main_thread():
-        return
+        return {}
 
-    def now(sig, frame):
-        server.stop_at = time.monotonic()
+    def end(sig, frame):
+        _exit_now(128 + (server.stop_signal or int(sig)))
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, now)
+    return {sig: signal.signal(sig, end) for sig in (signal.SIGINT, signal.SIGTERM)}
 
 
 def _end_after_signal(server, stopped: threading.Event) -> None:
+    """The watchdog: ends the process GRACE + CLEAN_UP seconds after Ctrl+C,
+    whatever is still running (a lifespan's clean-up that hangs)."""
     while not stopped.wait(0.1):
         if server.stop_at is not None and time.monotonic() >= server.stop_at:
-            for stream in (sys.stdout, sys.stderr):
-                try:
-                    stream.flush()
-                except Exception:  # a closed pipe can't stop the exit
-                    pass
-            os._exit(128 + server.stop_signal)
+            _exit_now(128 + server.stop_signal)
+
+
+def _exit_now(code: int) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # a closed pipe, or a write the signal interrupted, can't stop the exit
+            pass
+    os._exit(code)
 
 
 class _Quiet(logging.Filter):

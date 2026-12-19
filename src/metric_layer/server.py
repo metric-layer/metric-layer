@@ -11,4 +11,4 @@ from .project import Project
 def serve(project: Project, port: int = 4000) -> None:
     from .devserver import serve as serve_dev
 
-    serve_dev(project, port=port)
+    serve_dev(project, port=port, ends_process=True)  # this is `ml dev` itself

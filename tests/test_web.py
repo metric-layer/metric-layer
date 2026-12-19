@@ -233,6 +233,9 @@ def test_400_for_requests_the_page_never_sends(client):
     close = client.post(url, json={"dates": "last_30_dayz"}).json()
     assert close["suggestions"][0] == "last_30_days" and "Did you mean last_30_days?" in close["error"]
     assert client.get("/api/dashboards/growth?version=two").json()["code"] == "bad_request"
+    for path in ("/api/dashboards/" + "n" * 8000, "/api/" + "z" * 8000):  # names in the path are cut short too
+        assert len(client.get(path).json()["error"]) < 300
+    assert len(client.post("/api/dashboards/growth/blocks/" + "9" * 8000, json={}).json()["error"]) < 300
     long = client.post(url, json={"asOf": "x" * 100_000}).json()["error"]  # a value is quoted short
     assert long.startswith("asOf must be a date like 2026-12-18, not 'xxx") and len(long) < 200
     for body in ({"k" * 100_000: 1}, {"filters": {"d" * 100_000: "x"}}):
@@ -345,6 +348,8 @@ def test_422_for_values_and_files(project, tmp_path):
     (folder / "latin.yml").write_bytes("version: 1\ntitle: Caf\u00e9\nblocks:\n  - stat: spend\n".encode("latin-1"))
     (folder / "folder.yml").mkdir()
     (folder / "baddate.yml").write_text("version: 1\ntitle: 2026-02-30\nblocks:\n  - stat: spend\n")
+    (folder / "badint.yml").write_text('version: 1\ntitle: !!int ""\n')
+    (folder / "badstamp.yml").write_text("version: 1\ntitle: !!timestamp hello\n")
     ws = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards"), project.name)
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         listing = {d["name"]: d for d in client.get("/api/dashboards").json()["dashboards"]}
@@ -352,17 +357,21 @@ def test_422_for_values_and_files(project, tmp_path):
         assert listing["old"]["error"] == {"message": "dashboards/old.yml, line 4\nNo metric named revenue.", "line": 4}
         assert listing["broken"]["title"] == "broken"
         assert listing["broken"]["error"]["message"].startswith("dashboards/broken.yml, line ")
-        # A file that can't be read is listed with its problem; it never blanks the list.
-        unreadable = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
-                      "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file.",
-                      "baddate": listing["baddate"]["error"]["message"]}  # Python's own words for the date vary
-        assert unreadable["baddate"].startswith("dashboards/baddate.yml, line 1\nThis file can't be read: day ")
-        for name, message in unreadable.items():
-            assert listing[name]["error"] == {"message": message, "line": 1}
+        # A file that can't be read or built is listed with its problem (it never blanks the list), and
+        # describe and a block say the same. Python's words for the date vary, and a YAML loader that
+        # refuses tags says so on their line.
+        fixed = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
+                 "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file."}
+        assert listing["baddate"]["error"]["message"].startswith("dashboards/baddate.yml, line 1\nThis file can't be read: day ")
+        for name in ("latin", "folder", "baddate", "badint", "badstamp"):
+            error = listing[name]["error"]
+            assert error and error["message"].startswith(f"dashboards/{name}.yml, line "), (name, error)
+            if name in fixed:
+                assert error == {"message": fixed[name], "line": 1}
             for answer in (client.get(f"/api/dashboards/{name}"), client.post(f"/api/dashboards/{name}/blocks/0", json={})):
                 assert answer.status_code == 422, (name, answer.json())
-                assert answer.json() | {"requestId": None} == {"error": message, "code": "file_error",
-                                                                "file": f"dashboards/{name}.yml", "line": 1,
+                assert answer.json() | {"requestId": None} == {"error": error["message"], "code": "file_error",
+                                                                "file": f"dashboards/{name}.yml", "line": error["line"],
                                                                 "requestId": None}
 
         bad = client.get("/api/dashboards/old")
@@ -763,7 +772,7 @@ def ask_in_background(url: str) -> list:
 
 def test_ctrl_c_doesnt_wait_for_a_running_query(project):
     """2 seconds for the query, then the request gets a JSON answer and the
-    process ends at most 4 seconds after Ctrl+C."""
+    process ends once uvicorn has stopped, without waiting for the query."""
     port = free_port()
     process = start_slow_ml_dev(project, port)
     try:
@@ -787,7 +796,7 @@ def test_ctrl_c_doesnt_wait_for_a_running_query(project):
             process.kill()
 
 
-@pytest.mark.parametrize("after", [0.3, 3.0])  # while uvicorn stops; once it has, with Python waiting for the query
+@pytest.mark.parametrize("after", [0.3, 1.9, 2.05, 2.15])  # while uvicorn waits for the query, and as it stops
 def test_a_second_ctrl_c_stops_at_once(project, after):
     port = free_port()
     process = start_slow_ml_dev(project, port)
@@ -803,6 +812,40 @@ def test_a_second_ctrl_c_stops_at_once(project, after):
         assert time.monotonic() - began < 1.5
         err = process.communicate()[1]
         assert "Traceback" not in err and "Exception ignored" not in err, err
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def test_the_ml_dev_command_stops_on_ctrl_c(project):
+    """Through the command itself (cli.main), not only devserver.run."""
+    port = free_port()
+    code = textwrap.dedent(f"""
+        import sys, time
+        from metric_layer import tools
+        def slow(self):
+            time.sleep(30)
+            return []
+        tools.FileStore.names = slow
+        from metric_layer.cli import main
+        sys.exit(main(["dev", "--port", "{port}"]))
+    """)
+    process = subprocess.Popen([sys.executable, "-c", code], cwd=project.root, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(port, process)
+        answers = ask_in_background(f"http://127.0.0.1:{port}/api/dashboards")
+        time.sleep(0.5)
+        began = time.monotonic()
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=15) == 130
+        assert time.monotonic() - began < 6
+        assert "Traceback" not in process.communicate()[1]
+        for _ in range(50):
+            if answers:
+                break
+            time.sleep(0.1)
+        assert answers and answers[0][0] == 500, answers
     finally:
         if process.poll() is None:
             process.kill()
@@ -930,6 +973,38 @@ def test_a_part_that_fails_to_start_is_a_message(project, monkeypatch, capfd, li
     printed = capfd.readouterr().err
     assert ("Traceback" in printed) is traceback, printed
     assert ("Application startup failed" in printed) is traceback, printed
+
+
+def test_a_clean_up_bug_during_a_failed_start_keeps_its_traceback(project, monkeypatch, capfd):
+    """The watcher started, then the MCP endpoint failed with a ProjectError, then
+    the watcher's clean-up hit a bug: the bug is what shows."""
+    @asynccontextmanager
+    async def watcher(ctx):
+        try:
+            yield
+        finally:
+            {}["missing"]
+
+    monkeypatch.setattr(events_module, "lifespan", watcher)
+    monkeypatch.setattr(mcp_module, "lifespan", failing(ProjectError(FIXABLE)))
+    outcome = []
+
+    def start():
+        try:
+            serve(project, port=free_port())
+        except BaseException as error:
+            outcome.append(error)
+
+    import threading
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive()
+    [raised] = outcome
+    assert str(raised) == GENERIC
+    printed = capfd.readouterr().err
+    assert "Traceback" in printed and "KeyError: 'missing'" in printed, printed
 
 
 def test_run_reads_the_command_line(fresh, monkeypatch):

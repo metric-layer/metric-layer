@@ -14,8 +14,9 @@ ctx.base), and `lifespan(ctx)` returns an async context manager that runs while
 the app does. A ProjectError from a lifespan's start (alone, or the only kind
 of error in a task group's) is printed as is and ml dev doesn't start. On
 Ctrl+C, uvicorn gives open requests and streams 2 seconds, then the lifespans
-end; `ml dev` ends its process 4 seconds after Ctrl+C whatever is still
-running, so a lifespan's clean-up has about 2 seconds. A row of ROUTES
+end; `ml dev` ends its process once they have (4 seconds after Ctrl+C at the
+latest, whatever is still running), so a lifespan's clean-up has about 2
+seconds and is the only clean-up: atexit handlers don't run. A row of ROUTES
 that no module serves answers 501 until its owner writes it. `features` in
 /api/project says which local-only rows are really served, so the page shows
 only what works.
@@ -43,7 +44,7 @@ from starlette.routing import BaseRoute, Match, Mount, Route
 from starlette.websockets import WebSocketClose
 
 from .. import dashboard_api, web
-from ..dashboard_api import ROUTES, error_body
+from ..dashboard_api import ROUTES, clip, error_body
 from ..project import Project, ProjectError
 from ..tools import Workspace
 from . import dashboards, events, mcp
@@ -109,15 +110,20 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
-        async with AsyncExitStack() as stack:
-            try:
+        started = False
+        try:
+            async with AsyncExitStack() as stack:
                 for ctx in contexts:
                     for module in _modules(ctx):
                         await stack.enter_async_context(module.lifespan(ctx))
-            except BaseException as error:  # a problem the user can fix: serve() prints it, without a traceback
+                started = True
+                yield
+        except BaseException as error:
+            # What left the start, once the parts that had started have ended too: a
+            # ProjectError, serve() prints without a traceback; a bug in a clean-up keeps its.
+            if not started:
                 app.state.startup_error = _only_project_errors(error)
-                raise
-            yield
+            raise
 
     app = Starlette(
         routes=routes,
@@ -255,9 +261,9 @@ async def _http_error(request: Request, error: HTTPException) -> Response:
                 methods |= set(route.methods or ())
         allowed = ", ".join(sorted(methods - {"HEAD"})) or headers.get("Allow", "")
         headers["Allow"] = ", ".join(sorted(methods)) or headers.get("Allow", "")
-        body = {"error": f"{method} isn't allowed on {path}. Use {allowed}.", "code": "method_not_allowed"}
+        body = {"error": f"{method} isn't allowed on {clip(path, 200)}. Use {allowed}.", "code": "method_not_allowed"}
     elif error.status_code == 404:
-        body = {"error": f"Nothing at {method} {path}.", "code": "not_found"}
+        body = {"error": f"Nothing at {method} {clip(path, 200)}.", "code": "not_found"}
     else:
         body = {"error": str(error.detail), "code": "bad_request"}
     body["requestId"] = request_id(request)

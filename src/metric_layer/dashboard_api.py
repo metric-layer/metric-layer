@@ -146,7 +146,7 @@ def list_dashboards(ws: Workspace) -> dict:
         entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": True,
                  "version": None, "error": None}
         try:
-            dashboard = parse_dashboard(ws.store.read(name) or "", name, where)
+            dashboard = _parse(ws.store.read(name) or "", name, where)
             entry["title"] = dashboard.title
             if engine is not None:
                 check_dashboard(dashboard, engine)
@@ -434,13 +434,23 @@ def _why(error: BaseException) -> str:
     if isinstance(error, OSError):
         return error.strerror or type(error).__name__
     lines = str(error).strip().splitlines()
-    return _clip(lines[0], 120) if lines else type(error).__name__
+    return clip(lines[0], 120) if lines else type(error).__name__
 
 
-def _clip(text: object, limit: int = 60) -> str:
+def clip(text: object, limit: int = 60) -> str:
     """Text from a request or an error, cut to `limit` characters for a message."""
     text = str(text)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _parse(text: str, name: str, where: str) -> Dashboard:
+    """parse_dashboard, with a value YAML itself can't build (the date
+    2026-02-30, !!int "", !!timestamp hello) as the file's problem: PyYAML raises
+    a plain ValueError, TypeError, AttributeError or IndexError for those."""
+    try:
+        return parse_dashboard(text, name, where)
+    except (ValueError, TypeError, AttributeError, IndexError) as error:
+        raise _unreadable(where, error) from None
 
 
 def _unreadable(where: str, error: BaseException) -> FileError:
@@ -513,7 +523,7 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
     if name not in names:
         close = difflib.get_close_matches(name, names, n=3)
         hint = f" Did you mean {close[0]}?" if close else ""
-        raise NotFound(f"No dashboard named {name}.{hint}", close)
+        raise NotFound(f"No dashboard named {clip(name)}.{hint}", close)
     if version is not None:
         raise NotFound(f"{ws.store.where(name)} has no version {version}. Only dashboards saved in the cloud have versions.")
     if not is_built(ws):
@@ -525,10 +535,7 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
         raise _unreadable(where, error) from None
     if text is None:  # removed since the names were read
         raise NotFound(f"No dashboard named {name}.")
-    try:
-        dashboard = parse_dashboard(text, name, where)
-    except ValueError as error:  # a value YAML can't build, like the date 2026-02-30: as the list says
-        raise _unreadable(where, error) from None
+    dashboard = _parse(text, name, where)
     check_dashboard(dashboard, _engine(ws))  # the metrics' problems aren't the file's
     return dashboard
 
@@ -545,7 +552,7 @@ def _request(request: object) -> dict:
         if key not in REQUEST_KEYS:
             close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
             hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
-            raise BadRequest(f"Unknown setting {_clip(key)} in the request.{hint}", close)
+            raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
     return request
 
 
@@ -562,7 +569,7 @@ def _picked(filters: object, dashboard: Dashboard) -> dict[str, list[str]]:
         if dimension not in dashboard.filters:
             close = difflib.get_close_matches(str(dimension), dashboard.filters, n=3)
             known = ", ".join(dashboard.filters) or "none"
-            raise BadRequest(f"{dashboard.name} has no filter {_clip(dimension)}. Its filters: {known}.", close)
+            raise BadRequest(f"{dashboard.name} has no filter {clip(dimension)}. Its filters: {known}.", close)
         chosen = value if isinstance(value, list) else [] if value is None else [value]
         if not all(isinstance(v, str) for v in chosen):
             raise BadRequest(f"The values of {dimension} must be text, like [\"Aurora\"].")

@@ -8,7 +8,6 @@
   all: initial;
   visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
   display: block;
-  --ml-span: initial; --ml-type-span: initial; /* custom properties inherit even past all: initial */
   --ink: #14161a; --muted: #5b6270; --faint: #8b93a1; --line: #e2e5ea; --hair: #eef0f3;
   --bg: #f4f5f7; --card: #fff; --blue: #2d5be3; --orange: #c2570c; --tint: #fbf7f2;
   --on-ink: #fff;
@@ -22,7 +21,9 @@
   --mono: ui-monospace, Menlo, monospace;
 }
 :host([hidden]) { display: none; }
-.ml { font-family: var(--font); color: var(--ink); }
+/* Custom properties inherit even past all: initial, and the host page's rules on the
+   element beat :host, so the card widths' own are reset inside, on .ml. */
+.ml { font-family: var(--font); color: var(--ink); --ml-span: initial; --ml-type-span: initial; }
 .ml[data-chrome="full"] { background: var(--bg); }
 .bar { display: flex; align-items: center; gap: 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
