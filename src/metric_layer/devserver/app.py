@@ -11,10 +11,11 @@ Other modules plug in without editing this file. Each of devserver/dashboards.py
 events.py and mcp.py defines two hooks, called once per project with its Context:
 `routes(ctx)` returns Starlette routes (with full paths, from ctx.api and
 ctx.base), and `lifespan(ctx)` returns an async context manager that runs while
-the app does. A ProjectError from a lifespan's start is printed as is and ml dev
-doesn't start. On Ctrl+C, uvicorn gives open requests and streams 2 seconds,
-then the lifespans end; the process ends 4 seconds after Ctrl+C whatever is
-still running, so a lifespan's clean-up has about 2 seconds. A row of ROUTES
+the app does. A ProjectError from a lifespan's start (alone, or the only kind
+of error in a task group's) is printed as is and ml dev doesn't start. On
+Ctrl+C, uvicorn gives open requests and streams 2 seconds, then the lifespans
+end; `ml dev` ends its process 4 seconds after Ctrl+C whatever is still
+running, so a lifespan's clean-up has about 2 seconds. A row of ROUTES
 that no module serves answers 501 until its owner writes it. `features` in
 /api/project says which local-only rows are really served, so the page shows
 only what works.
@@ -113,8 +114,8 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
                 for ctx in contexts:
                     for module in _modules(ctx):
                         await stack.enter_async_context(module.lifespan(ctx))
-            except ProjectError as error:  # a problem the user can fix: serve() prints it, without a traceback
-                app.state.startup_error = error
+            except BaseException as error:  # a problem the user can fix: serve() prints it, without a traceback
+                app.state.startup_error = _only_project_errors(error)
                 raise
             yield
 
@@ -126,8 +127,25 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
         exception_handlers={HTTPException: _http_error, ProjectError: _project_error, Exception: _server_error},
     )
     app.state.contexts = contexts
-    app.state.startup_error = None
+    app.state.startup_error = None  # a ProjectError that stopped the start
+    app.state.stopping = False  # set by serve() when Ctrl+C asks the server to stop
     return app
+
+
+def _only_project_errors(error: BaseException) -> ProjectError | None:
+    """The first ProjectError, if error is one or a group of nothing else (a
+    task group's, like the MCP session manager's). A bug among them keeps its
+    traceback."""
+    found, pending = [], [error]
+    while pending:
+        item = pending.pop(0)
+        if isinstance(item, BaseExceptionGroup):
+            pending.extend(item.exceptions)
+        elif isinstance(item, ProjectError):
+            found.append(item)
+        else:
+            return None
+    return found[0] if found else None
 
 
 # ---- routes ------------------------------------------------------------------------------
@@ -276,12 +294,22 @@ def _json_response(status: int, body: dict, scope) -> Response:
 
 class _RequestId:
     """Gives every request an id, r-7f3a2c, sent back as X-Request-Id. An API
-    request that Ctrl+C cuts off still gets a JSON answer, if none has started."""
+    request that Ctrl+C cuts off still gets a JSON answer, if none has started.
+    When a ProjectError stops the start, uvicorn gets no traceback to print:
+    serve() prints the error itself."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            async def send_plain(message):
+                if message["type"] == "lifespan.startup.failed" and scope["app"].state.startup_error is not None:
+                    message = {**message, "message": ""}
+                await send(message)
+
+            await self.app(scope, receive, send_plain)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -299,7 +327,7 @@ class _RequestId:
         try:
             await self.app(scope, receive, send_with_id)
         except asyncio.CancelledError:
-            if not started and scope["path"].startswith("/api/"):
+            if not started and scope["path"].startswith("/api/") and scope["app"].state.stopping:
                 response = _json_response(500, {"error": STOPPED, "code": "internal"}, scope)
                 await response(scope, receive, send_with_id)
             raise

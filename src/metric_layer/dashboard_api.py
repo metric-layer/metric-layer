@@ -21,6 +21,7 @@ the next load. The metrics reload when `ml build` writes new ones.
 from __future__ import annotations
 
 import difflib
+import importlib
 import json
 import reprlib
 from dataclasses import dataclass
@@ -406,18 +407,40 @@ def _built_at(ws: Workspace) -> str | None:
 def _engine(ws: Workspace):
     """The workspace's metrics. A build that can't be read (cut short while dbt
     writes it, or written by another ml) is NotBuilt, with the first line of why,
-    never the file's text."""
+    never the file's text. Anything else is a bug, and stays one."""
     try:
         return ws.engine()
-    except (OSError, ValueError) as error:
+    except Exception as error:
+        if not _unreadable_build(error):
+            raise
         raise NotBuilt(f"The last build can't be read ({_why(error)}). Run ml build.") from None
+
+
+def _unreadable_build(error: BaseException) -> bool:
+    """Whether loading the metrics failed on the build's files themselves: gone,
+    not readable, not UTF-8, not JSON, or not a manifest this ml reads."""
+    if isinstance(error, (OSError, UnicodeDecodeError, json.JSONDecodeError)):
+        return True
+    kinds: list[type] = []
+    for module in ("pydantic", "pydantic.v1"):  # MetricFlow reads the manifest with either API
+        try:
+            kinds.append(importlib.import_module(module).ValidationError)
+        except (ImportError, AttributeError):
+            pass
+    return isinstance(error, tuple(kinds))
 
 
 def _why(error: BaseException) -> str:
     if isinstance(error, OSError):
         return error.strerror or type(error).__name__
     lines = str(error).strip().splitlines()
-    return reprlib.Repr(maxstring=120).repr(lines[0])[1:-1] if lines else type(error).__name__
+    return _clip(lines[0], 120) if lines else type(error).__name__
+
+
+def _clip(text: object, limit: int = 60) -> str:
+    """Text from a request or an error, cut to `limit` characters for a message."""
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _unreadable(where: str, error: BaseException) -> FileError:
@@ -434,7 +457,14 @@ def _unreadable(where: str, error: BaseException) -> FileError:
     return FileError(where, 1, message)
 
 
-_SHORT = reprlib.Repr(maxstring=60, maxother=60, maxlevel=2, maxlist=4, maxdict=4)
+def _short_repr() -> reprlib.Repr:
+    short = reprlib.Repr()  # set one by one: Repr() takes them as keywords only from Python 3.12
+    short.maxstring = short.maxother = 60
+    short.maxlevel, short.maxlist, short.maxdict = 2, 4, 4
+    return short
+
+
+_SHORT = _short_repr()
 
 
 def shown(value: object) -> str:
@@ -495,7 +525,10 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
         raise _unreadable(where, error) from None
     if text is None:  # removed since the names were read
         raise NotFound(f"No dashboard named {name}.")
-    dashboard = parse_dashboard(text, name, where)
+    try:
+        dashboard = parse_dashboard(text, name, where)
+    except ValueError as error:  # a value YAML can't build, like the date 2026-02-30: as the list says
+        raise _unreadable(where, error) from None
     check_dashboard(dashboard, _engine(ws))  # the metrics' problems aren't the file's
     return dashboard
 
@@ -512,7 +545,7 @@ def _request(request: object) -> dict:
         if key not in REQUEST_KEYS:
             close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
             hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
-            raise BadRequest(f"Unknown setting {key} in the request.{hint}", close)
+            raise BadRequest(f"Unknown setting {_clip(key)} in the request.{hint}", close)
     return request
 
 
@@ -529,7 +562,7 @@ def _picked(filters: object, dashboard: Dashboard) -> dict[str, list[str]]:
         if dimension not in dashboard.filters:
             close = difflib.get_close_matches(str(dimension), dashboard.filters, n=3)
             known = ", ".join(dashboard.filters) or "none"
-            raise BadRequest(f"{dashboard.name} has no filter {dimension}. Its filters: {known}.", close)
+            raise BadRequest(f"{dashboard.name} has no filter {_clip(dimension)}. Its filters: {known}.", close)
         chosen = value if isinstance(value, list) else [] if value is None else [value]
         if not all(isinstance(v, str) for v in chosen):
             raise BadRequest(f"The values of {dimension} must be text, like [\"Aurora\"].")

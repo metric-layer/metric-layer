@@ -235,6 +235,8 @@ def test_400_for_requests_the_page_never_sends(client):
     assert client.get("/api/dashboards/growth?version=two").json()["code"] == "bad_request"
     long = client.post(url, json={"asOf": "x" * 100_000}).json()["error"]  # a value is quoted short
     assert long.startswith("asOf must be a date like 2026-12-18, not 'xxx") and len(long) < 200
+    for body in ({"k" * 100_000: 1}, {"filters": {"d" * 100_000: "x"}}):
+        assert len(client.post(url, json=body).json()["error"]) < 300
 
 
 def test_the_api_refuses_requests_nested_too_deeply(project):
@@ -342,6 +344,7 @@ def test_422_for_values_and_files(project, tmp_path):
     (folder / "broken.yml").write_text("version: 1\ntitle: [unclosed\n")
     (folder / "latin.yml").write_bytes("version: 1\ntitle: Caf\u00e9\nblocks:\n  - stat: spend\n".encode("latin-1"))
     (folder / "folder.yml").mkdir()
+    (folder / "baddate.yml").write_text("version: 1\ntitle: 2026-02-30\nblocks:\n  - stat: spend\n")
     ws = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards"), project.name)
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         listing = {d["name"]: d for d in client.get("/api/dashboards").json()["dashboards"]}
@@ -351,14 +354,16 @@ def test_422_for_values_and_files(project, tmp_path):
         assert listing["broken"]["error"]["message"].startswith("dashboards/broken.yml, line ")
         # A file that can't be read is listed with its problem; it never blanks the list.
         unreadable = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
-                      "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file."}
+                      "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file.",
+                      "baddate": listing["baddate"]["error"]["message"]}  # Python's own words for the date vary
+        assert unreadable["baddate"].startswith("dashboards/baddate.yml, line 1\nThis file can't be read: day ")
         for name, message in unreadable.items():
             assert listing[name]["error"] == {"message": message, "line": 1}
-            described = client.get(f"/api/dashboards/{name}")
-            assert described.status_code == 422, name
-            assert described.json() | {"requestId": None} == {"error": message, "code": "file_error",
-                                                               "file": f"dashboards/{name}.yml", "line": 1,
-                                                               "requestId": None}
+            for answer in (client.get(f"/api/dashboards/{name}"), client.post(f"/api/dashboards/{name}/blocks/0", json={})):
+                assert answer.status_code == 422, (name, answer.json())
+                assert answer.json() | {"requestId": None} == {"error": message, "code": "file_error",
+                                                                "file": f"dashboards/{name}.yml", "line": 1,
+                                                                "requestId": None}
 
         bad = client.get("/api/dashboards/old")
         assert bad.status_code == 422
@@ -389,6 +394,19 @@ def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
             listing = client.get("/api/dashboards")
             assert listing.status_code == 200
             assert [(d["name"], d["error"]) for d in listing.json()["dashboards"]] == [("growth", None)]
+
+
+def test_a_bug_loading_the_metrics_is_a_500(project, monkeypatch, capfd):
+    ws = Workspace.for_project(project)
+
+    def broken():
+        raise ValueError("invalid literal for int() with base 10: 'x'")
+
+    monkeypatch.setattr(ws, "engine", broken)
+    with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
+        answer = client.get("/api/dashboards/growth")
+        assert answer.status_code == 500 and answer.json()["code"] == "internal"
+    assert "invalid literal for int()" in capfd.readouterr().err
 
 
 def test_500_keeps_the_details_in_the_terminal(project, capfd):
@@ -769,7 +787,8 @@ def test_ctrl_c_doesnt_wait_for_a_running_query(project):
             process.kill()
 
 
-def test_a_second_ctrl_c_stops_at_once(project):
+@pytest.mark.parametrize("after", [0.3, 3.0])  # while uvicorn stops; once it has, with Python waiting for the query
+def test_a_second_ctrl_c_stops_at_once(project, after):
     port = free_port()
     process = start_slow_ml_dev(project, port)
     try:
@@ -777,11 +796,40 @@ def test_a_second_ctrl_c_stops_at_once(project):
         ask_in_background(f"http://127.0.0.1:{port}/api/dashboards")
         time.sleep(0.5)
         process.send_signal(signal.SIGINT)
-        time.sleep(0.3)
+        time.sleep(after)
         began = time.monotonic()
         process.send_signal(signal.SIGINT)
         assert process.wait(timeout=15) == 130
         assert time.monotonic() - began < 1.5
+        err = process.communicate()[1]
+        assert "Traceback" not in err and "Exception ignored" not in err, err
+    finally:
+        if process.poll() is None:
+            process.kill()
+
+
+def test_serve_as_a_library_leaves_the_process_alone(project):
+    """Only ml dev itself (run) ends the process after Ctrl+C; a program that
+    calls serve() and carries on isn't stopped 4 seconds later."""
+    port = free_port()
+    code = textwrap.dedent(f"""
+        import sys, time
+        from pathlib import Path
+        from metric_layer.devserver import serve
+        from metric_layer.project import load_project
+        try:
+            serve(load_project(Path({str(project.root)!r})), port={port})
+        except KeyboardInterrupt:
+            pass
+        time.sleep(5)
+        print("still here", flush=True)
+    """)
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        wait_for(port, process)
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=20) == 0
+        assert "still here" in process.communicate()[0]
     finally:
         if process.poll() is None:
             process.kill()
@@ -828,19 +876,41 @@ def test_the_server_py_bridge_goes_when_cli_no_longer_needs_it():
         assert not (package / "server.py").exists(), "cli.py no longer uses server.py: delete it"
 
 
-@pytest.mark.parametrize("error, says", [
-    (RuntimeError("the watcher couldn't start"), "ml dev couldn't start. The lines above say why."),
-    (ProjectError("dashboards/ can't be watched: too many files."), "dashboards/ can't be watched: too many files."),
-])
-def test_a_part_that_fails_to_start_is_a_message(project, monkeypatch, capfd, error, says):
-    """A bug prints uvicorn's traceback, then a line; a ProjectError is itself the
-    message, as everywhere in ml, with no traceback."""
+def failing(*errors: BaseException, group: bool = False):
+    """A part's lifespan that fails to start: raising one error, or errors from
+    the tasks of a task group (as the MCP SDK's session manager runs)."""
     @asynccontextmanager
-    async def broken(ctx):
-        raise error
+    async def lifespan(ctx):
+        if not group:
+            raise errors[0]
+        import anyio
+
+        async def fail(error):
+            raise error
+
+        async with anyio.create_task_group() as tasks:
+            for error in errors:
+                tasks.start_soon(fail, error)
+            await anyio.sleep(5)
         yield
 
-    monkeypatch.setattr(events_module, "lifespan", broken)
+    return lifespan
+
+
+GENERIC = "ml dev couldn't start. The lines above say why."
+FIXABLE = "dashboards/ can't be watched: too many files."
+
+
+@pytest.mark.parametrize("lifespan, says, traceback", [
+    (failing(RuntimeError("the watcher couldn't start")), GENERIC, True),
+    (failing(ProjectError(FIXABLE)), FIXABLE, False),
+    (failing(ProjectError(FIXABLE), group=True), FIXABLE, False),
+    (failing(RuntimeError("the session manager fell over"), ProjectError(FIXABLE), group=True), GENERIC, True),
+])
+def test_a_part_that_fails_to_start_is_a_message(project, monkeypatch, capfd, lifespan, says, traceback):
+    """A bug prints uvicorn's traceback, then a line; a ProjectError is itself the
+    message, as everywhere in ml, with no traceback."""
+    monkeypatch.setattr(events_module, "lifespan", lifespan)
     outcome = []
 
     def start():  # in a thread, so a start that doesn't fail can't hang the tests
@@ -858,7 +928,8 @@ def test_a_part_that_fails_to_start_is_a_message(project, monkeypatch, capfd, er
     [raised] = outcome
     assert isinstance(raised, ProjectError) and str(raised) == says
     printed = capfd.readouterr().err
-    assert ("Traceback" in printed) is isinstance(error, RuntimeError), printed
+    assert ("Traceback" in printed) is traceback, printed
+    assert ("Application startup failed" in printed) is traceback, printed
 
 
 def test_run_reads_the_command_line(fresh, monkeypatch):
@@ -870,7 +941,8 @@ def test_run_reads_the_command_line(fresh, monkeypatch):
                            no_mcp=True))
     [(args, kwargs)] = calls
     assert args[0].root == fresh.root
-    assert kwargs == {"port": 4123, "target": None, "open_browser": True, "bundle": None, "mcp": False}
+    assert kwargs == {"port": 4123, "target": None, "open_browser": True, "bundle": None, "mcp": False,
+                      "ends_process": True}
     monkeypatch.chdir(fresh.root)
     run(argparse.Namespace(port=4000))  # today's flags only: the project around the current folder
     assert calls[-1][0][0].root == fresh.root

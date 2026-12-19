@@ -8,6 +8,7 @@
   all: initial;
   visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
   display: block;
+  --ml-span: initial; --ml-type-span: initial; /* custom properties inherit even past all: initial */
   --ink: #14161a; --muted: #5b6270; --faint: #8b93a1; --line: #e2e5ea; --hair: #eef0f3;
   --bg: #f4f5f7; --card: #fff; --blue: #2d5be3; --orange: #c2570c; --tint: #fbf7f2;
   --on-ink: #fff;
@@ -20,6 +21,7 @@
   --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, Menlo, monospace;
 }
+:host([hidden]) { display: none; }
 .ml { font-family: var(--font); color: var(--ink); }
 .ml[data-chrome="full"] { background: var(--bg); }
 .bar { display: flex; align-items: center; gap: 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
@@ -42,14 +44,15 @@ select { font: inherit; font-size: 14px; color: var(--ink); min-width: 160px; mi
    page fills the window, so it narrows where today's did: at a 900 px window,
    scroll bar included. Embedded, it follows the space the host gives it: the grid
    is a container, and 836 px of grid is a 900 px window less the page's padding.
-   A block type's own width (registerBlock's span) comes in as --span. */
+   Wide, a card is as wide as registerBlock's span for its type (--ml-span, on
+   the card), else its type's width here (--ml-type-span), else the full width. */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
-.card { grid-column: span var(--span, 12); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
+.card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
 .card.predicted { border: 1px dashed var(--predicted-line); }
-.stat { grid-column: span 3; }
-.line { grid-column: span 12; }
-.table { grid-column: span 7; }
-.bar-chart { grid-column: span 5; }
+.stat { --ml-type-span: 3; }
+.line { --ml-type-span: 12; }
+.table { --ml-type-span: 7; }
+.bar-chart { --ml-type-span: 5; }
 @media (max-width: 900px) { .ml[data-chrome="full"] .card { grid-column: span 12; } .ml[data-chrome="full"] .stat { grid-column: span 6; } }
 @container (max-width: 836px) { .ml:not([data-chrome="full"]) .card { grid-column: span 12; } .ml:not([data-chrome="full"]) .stat { grid-column: span 6; } }
 .card h2 { margin: 0 0 12px; font-size: 16px; }

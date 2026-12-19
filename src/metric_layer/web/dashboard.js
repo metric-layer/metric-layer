@@ -30,7 +30,9 @@ function still(state, info) {
 
 function render(page, state) {
   const { info } = page;
-  const again = () => render(page, state);
+  const again = () => {
+    if (!page.stale()) render(page, state); // a pick while refresh() redraws applies when it has
+  };
   const api = blocksApi(page);
   const grid = el("div", { class: "grid" });
   info.blocks.forEach((block, index) => {
@@ -53,6 +55,7 @@ function blocksApi(page) {
   page.endRun?.();
   const run = new AbortController();
   const end = () => run.abort();
+  if (page.signal.aborted) run.abort();
   page.signal.addEventListener("abort", end, { once: true });
   page.endRun = () => {
     page.signal.removeEventListener("abort", end);
@@ -81,7 +84,7 @@ async function drawBlock(page, api, state, card, block, index) {
         { filters: state.filters, dates: state.dates }),
       blockType(block.type),
     ]);
-    if (kind.span) card.style.setProperty("--span", String(kind.span)); // narrow, the stylesheet's widths win
+    if (kind.span) card.style.setProperty("--ml-span", String(kind.span)); // narrow, the stylesheet's widths win
     card.resizes = kind.resizes;
     card.redraw = () => {
       card.replaceChildren(...heading());
