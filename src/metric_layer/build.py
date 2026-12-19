@@ -259,6 +259,8 @@ def run(args) -> None:
     from .bundle import check_folder, write_bundle
     from .project import find_project
 
+    check_selectors("--select", args.select or ())  # a bad command line says so before anything else
+    check_selectors("--exclude", args.exclude or ())
     project = find_project()
     target = project.target(args.target)
     if args.bundle:
