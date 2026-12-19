@@ -1,15 +1,17 @@
 """`ml setup`: copies the sample project into a new folder.
 
 The template ships inside the package, so setup works offline and always matches
-the installed version of ml.
+the installed version of ml. ml.yml gets the project's name and this computer's
+time zone, which "today" comes from.
 """
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
-from .project import ProjectError
+from .files import ProjectError
 
 TEMPLATE = Path(__file__).parent / "template"
 
@@ -18,8 +20,10 @@ RENAMES = {"gitignore": ".gitignore"}
 NAMED_FILES = ("ml.yml", "README.md")
 
 
-def create_project(target: Path) -> Path:
-    target = target.resolve()
+def create_project(target: Path, zone: str | None = None) -> Path:
+    from .project import computer_zone
+
+    target = Path(target).resolve()
     if target.exists() and any(target.iterdir()):
         raise ProjectError(f"{target} already exists and isn't empty.")
 
@@ -34,5 +38,23 @@ def create_project(target: Path) -> Path:
             (target / stored).rename(target / real)
     for name in NAMED_FILES:
         path = target / name
-        path.write_text(path.read_text().replace("__NAME__", target.name))
+        # In ml.yml the name is quoted, so names YAML reads otherwise (on, null, 2026-12-18) stay names.
+        project_name = json.dumps(target.name) if name == "ml.yml" else target.name
+        text = path.read_text().replace("__NAME__", project_name).replace("__TIMEZONE__", zone or computer_zone())
+        path.write_text(text)
     return target
+
+
+def run(args) -> None:
+    """`ml setup NAME [--empty] [--git]`."""
+    if getattr(args, "empty", False):
+        raise ProjectError("ml setup --empty isn't built yet in this branch.")
+    if getattr(args, "git", False):
+        raise ProjectError("ml setup --git isn't built yet in this branch.")
+    root = create_project(Path(args.name))
+    print(f"\n  New ml project in {root.name}/")
+    print("    ml.yml        the warehouse, and where each part lives")
+    print("    pipeline/     dbt: 2 sample tables, 4 models, 3 metrics")
+    print("    predictions/  predictions.yml: a forecast of gross_adds")
+    print("    dashboards/   growth.yml")
+    print(f"\n  Next: cd {args.name} && ml build\n")

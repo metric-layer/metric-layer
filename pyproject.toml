@@ -1,6 +1,6 @@
 [project]
 name = "metric-layer"
-version = "0.1.0.dev0"
+version = "0.2.0.dev0"
 description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
 readme = "README.md"
 license = "Apache-2.0"
@@ -13,13 +13,26 @@ dependencies = [
     "pandas>=2.0",
     "pyyaml>=6.0",
     "mcp>=2.3,<3",
+    "starlette>=0.40,<2",
+    "uvicorn>=0.30",
+    "dlt[duckdb]>=1.33,<2",
+    "croniter>=6",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+# Snowflake targets: pip install "metric-layer[snowflake]", or ML_EXTRAS=snowflake for install.sh.
+snowflake = [
+    "dbt-snowflake>=1.12.6,<1.13",
+    "snowflake-connector-python[pandas]>=5.4,<6",
+    "dlt[snowflake]>=1.33,<2",
 ]
 
 [project.scripts]
 ml = "metric_layer.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "responses>=0.25"]
 
 [build-system]
 requires = ["hatchling"]
@@ -30,3 +43,9 @@ packages = ["src/metric_layer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Browser tests need Playwright and Snowflake tests the extra: run them with -m browser or -m snowflake.
+addopts = "-m 'not browser and not snowflake'"
+markers = [
+    "browser: Playwright tests of the page (uv run --with playwright pytest -m browser)",
+    "snowflake: offline Snowflake tests, which need the snowflake extra (pytest -m snowflake)",
+]

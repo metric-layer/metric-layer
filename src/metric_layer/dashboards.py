@@ -4,6 +4,9 @@ point at the right line, and checks every metric and dimension against the engin
 The format is deliberately small (version 1): a title, filters, a date range and
 a list of blocks. Filters are dimension names people pick values for, never free
 text, because MetricFlow evaluates template expressions inside filter text.
+
+Block types beyond the built-in ones plug in through `register_block`, so a track
+adding blocks (pivots, SQL blocks, layouts) never edits this file.
 """
 
 from __future__ import annotations
@@ -11,11 +14,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Callable
 
-import yaml
-
-from .engine import Engine, suggestion
+from .files import FileError, LineLoader, check_keys, load_yaml, suggestion
 from .project import Project, ProjectError
+
+if TYPE_CHECKING:
+    from .engine import Engine
+
+__all__ = [
+    "Block", "Dashboard", "DashboardError", "FileError", "LineLoader", "BLOCK_TYPES", "DATE_PRESETS", "GRAINS",
+    "check_dashboard", "date_range", "load_all", "load_dashboard", "parse_dashboard", "register_block",
+]
 
 BLOCK_TYPES = ("stat", "line", "table", "bar")
 BLOCK_OPTIONS = ("label", "title", "by", "grain", "dates")
@@ -23,30 +33,29 @@ DATE_PRESETS = ("last_30_days", "last_90_days", "next_14_days", "all")
 GRAINS = ("day", "week", "month", "quarter", "year")
 TOP_LEVEL = ("version", "title", "filters", "dates", "blocks")
 
-
-class FileError(ProjectError):
-    """A problem in a project file, with the line it is on."""
-
-    def __init__(self, file: str, line: int, message: str):
-        super().__init__(f"{file}, line {line}\n{message}")
-        self.file, self.line, self.message = file, line, message
-
-
 DashboardError = FileError
 
 
-class LineLoader(yaml.SafeLoader):
-    """Adds each mapping's line, and the line of each of its keys."""
+@dataclass(frozen=True)
+class BlockType:
+    """A block type another module adds. `parse(item, file)` turns the YAML
+    mapping (with `__line__` and `__lines__`) into a block object with `type`,
+    `metrics` and `line`, raising FileError; `check(block, engine, dashboard)`
+    checks its names against the metrics."""
+
+    type: str
+    parse: Callable[[dict, str], object]
+    check: Callable[[object, Engine, Dashboard], None] | None = None
 
 
-def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
-    mapping = loader.construct_mapping(node, deep=True)
-    mapping["__line__"] = node.start_mark.line + 1
-    mapping["__lines__"] = {key.value: key.start_mark.line + 1 for key, _ in node.value}
-    return mapping
+BLOCKS: dict[str, BlockType] = {}
 
 
-LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_lines)
+def register_block(type: str, parse: Callable[[dict, str], object], check: Callable | None = None) -> None:  # noqa: A002
+    """Adds a block type to the dashboard format (2.4.10's registry)."""
+    if type in BLOCK_TYPES:
+        raise ValueError(f"{type} is a built-in block type.")
+    BLOCKS[type] = BlockType(type, parse, check)
 
 
 @dataclass
@@ -94,11 +103,7 @@ def load_dashboard(project: Project, path: Path) -> Dashboard:
 def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
     """Reads one dashboard from its YAML text. `file` is what errors call it, so a
     dashboard kept in a database rather than a file still gets line numbers."""
-    try:
-        raw = yaml.load(text, Loader=LineLoader)
-    except yaml.YAMLError as error:
-        line = getattr(getattr(error, "problem_mark", None), "line", 0) + 1
-        raise DashboardError(file, line, "This isn't valid YAML.") from error
+    raw = load_yaml(text, file)
     if not isinstance(raw, dict):
         raise DashboardError(file, 1, "A dashboard file must be a mapping with a title and blocks.")
     lines = raw["__lines__"]
@@ -106,7 +111,7 @@ def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
     def fail(key: str, message: str) -> None:
         raise DashboardError(file, lines.get(key, 1), message)
 
-    _check_keys(raw, TOP_LEVEL, lambda key, msg: fail(key, msg))
+    check_keys(raw, TOP_LEVEL, fail)
     if raw.get("version") != 1:
         fail("version", "Start the file with `version: 1`.")
     dates = raw.get("dates", "last_90_days")
@@ -130,14 +135,6 @@ def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
     )
 
 
-def _check_keys(mapping: dict, allowed: tuple, fail) -> None:
-    for key in mapping:
-        if isinstance(key, str) and key.startswith("__"):
-            continue
-        if key not in allowed:
-            fail(key, f"Unknown setting {key}.{suggestion(str(key), list(allowed))}")
-
-
 def _block(item: object, file: str) -> Block:
     if not isinstance(item, dict):
         raise DashboardError(file, 1, f"Each block starts with its type: {', '.join(BLOCK_TYPES)}.")
@@ -146,11 +143,13 @@ def _block(item: object, file: str) -> Block:
     def fail(key: str, message: str) -> None:
         raise DashboardError(file, lines.get(key, item["__line__"]), message)
 
-    kinds = [key for key in item if key in BLOCK_TYPES]
+    kinds = [key for key in item if key in BLOCK_TYPES or key in BLOCKS]
     if len(kinds) != 1:
-        fail("", f"Each block needs exactly one type: {', '.join(BLOCK_TYPES)}.")
+        fail("", f"Each block needs exactly one type: {', '.join((*BLOCK_TYPES, *BLOCKS))}.")
     kind = kinds[0]
-    _check_keys(item, BLOCK_TYPES + BLOCK_OPTIONS, fail)
+    if kind in BLOCKS:
+        return BLOCKS[kind].parse(item, file)
+    check_keys(item, BLOCK_TYPES + BLOCK_OPTIONS, fail)
 
     metrics = item[kind]
     metrics = [metrics] if isinstance(metrics, str) else metrics
@@ -180,10 +179,17 @@ def _block(item: object, file: str) -> Block:
     )
 
 
-def check_dashboard(dashboard: Dashboard, engine: Engine) -> None:
-    """Checks every name in the file against the metrics dbt defines."""
+def check_dashboard(dashboard: Dashboard, engine: Engine, workspace=None) -> None:
+    """Checks every name in the file against the metrics dbt defines. `workspace`,
+    when given (ml build's check step), lets checks look values up in the
+    warehouse, such as a filter's default."""
     used: set[str] = set()
     for block in dashboard.blocks:
+        if block.type in BLOCKS:
+            if BLOCKS[block.type].check is not None:
+                BLOCKS[block.type].check(block, engine, dashboard)
+            used.update(getattr(block, "metrics", ()))
+            continue
         for name in block.metrics:
             if name not in engine.metrics:
                 raise DashboardError(
@@ -192,6 +198,11 @@ def check_dashboard(dashboard: Dashboard, engine: Engine) -> None:
         if block.by:
             try:
                 engine.check_dimension(block.by, block.metrics)
+            except ProjectError as error:
+                raise DashboardError(dashboard.file, block.line, str(error)) from error
+        if block.type == "line":  # a grain finer than a metric is stored by (rule 10)
+            try:
+                engine.check_dimension(f"metric_time__{block.grain}", block.metrics)
             except ProjectError as error:
                 raise DashboardError(dashboard.file, block.line, str(error)) from error
         used.update(block.metrics)

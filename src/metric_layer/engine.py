@@ -1,61 +1,52 @@
 """The metric engine: compiles metric requests to SQL with MetricFlow, in this
-process, and runs that SQL on DuckDB.
+process, and runs that SQL on the warehouse.
 
-Dashboards, predictions and `ml query` all ask for metrics through here by name, so
-none of them defines a metric in its own SQL. MetricFlow only compiles: it is
-given a client that refuses to run anything, and this module runs the SQL itself.
+Dashboards, predictions, `ml query`, MCP and the cloud's chat all ask for metrics
+through here by name, so none of them defines a metric in its own SQL. MetricFlow
+only compiles: it is given a client that refuses to run anything (dialects.py),
+and the SQL runs through a `Warehouse` (warehouse.py).
+
+Every request is planned first (planner.py): metrics of different base grains or
+different filters become separate MetricFlow requests whose frames are joined;
+every range is exact to the day; and metrics that only mean something over time
+give the value on the range's last day when asked for one number.
 
 Metric and dimension definitions are SQL written by whoever owns the project, and
-that SQL runs on every query. `Engine(..., locked=True)` opens the warehouse
-read-only with DuckDB's external access off, so such SQL can't read local files,
-load extensions or reach the network. The hosted service always queries locked.
+that SQL runs on every query. A locked warehouse can't read local files, load
+extensions or reach the network, so such SQL can't either. The hosted service
+always queries locked.
 """
 
 from __future__ import annotations
 
-import difflib
+import re
+import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import TYPE_CHECKING, Iterator, Mapping, Sequence
 
-import duckdb
 import pandas as pd
 from metricflow.engine.metricflow_engine import MetricFlowEngine, MetricFlowQueryRequest
-from metricflow.protocols.sql_client import SqlClient, SqlEngine
-from metricflow.sql.render.duckdb_renderer import DuckDbSqlPlanRenderer
 from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+from metricflow_semantic_interfaces.references import MetricReference
+from metricflow_semantics.errors.error_classes import MetricFlowException
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
 
-from .project import ProjectError
+from . import planner
+from .dialects import compile_client
+from .files import ProjectError, suggestion
+from .ranges import GRAINS, period_start
+from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
-_RENDERER = DuckDbSqlPlanRenderer()
+if TYPE_CHECKING:
+    pass
 
-# DuckDB settings for a locked engine. With external access off, DuckDB refuses
-# read_csv, read_text, COPY, ATTACH, INSTALL and LOAD; with the configuration
-# locked, SQL can't turn any setting back on.
-LOCKED = {"enable_external_access": False, "lock_configuration": True}
+__all__ = ["Engine", "MetricInfo", "suggestion", "FORMATS"]
 
-
-class _CompileOnly(SqlClient):
-    """MetricFlow needs a client; this one only names the SQL dialect."""
-
-    @property
-    def sql_engine_type(self) -> SqlEngine:
-        return SqlEngine.DUCKDB
-
-    @property
-    def sql_plan_renderer(self) -> DuckDbSqlPlanRenderer:
-        return _RENDERER
-
-    def query(self, *args, **kwargs):
-        raise NotImplementedError("the engine runs SQL itself")
-
-    execute = dry_run = render_bind_parameter_key = query
-
-    def close(self) -> None:
-        pass
+FORMATS = ("count", "number", "currency", "percent")
+NO_METRICS = "No metrics yet. Add one in pipeline/models/ (docs/metrics.md)."
 
 
 @dataclass(frozen=True)
@@ -63,11 +54,18 @@ class MetricInfo:
     name: str
     label: str
     description: str
-    format: str  # count, currency or percent
+    format: str  # count, number, currency or percent
     predicted: bool
     kind: str = "simple"  # simple, ratio, derived, cumulative or conversion
     agg: str | None = None  # sum, count, average... for simple metrics
     predicts: str | None = None  # for a predicted metric, the metric it predicts
+    base_grain: str = "day"  # the finest grain it can be shown by
+    needs_time: bool = False  # a running total or a time offset: one number is the value on a day
+    time_note: str | None = None  # what that day's value is: "a 7-day running total"
+    decimals: int | None = None  # 0 to 6, from config.meta
+    currency: object = None  # "EUR", or {"dimension", "default"}
+    one_of: Mapping | None = None  # {"dimension", "default"}: always filtered to one value of it
+    meta: Mapping = field(default_factory=dict, compare=False, repr=False)  # config.meta as written
 
 
 def _own_label(metric) -> str | None:
@@ -82,51 +80,100 @@ def _lower_first(label: str) -> str:
     return label[:1].lower() + label[1:]
 
 
-def suggestion(name: str, known: Sequence[str]) -> str:
-    close = difflib.get_close_matches(name, known, n=1)
-    return f" Did you mean {close[0]}?" if close else ""
+def _value(enum: object) -> str:
+    return str(getattr(enum, "value", enum)).lower()
+
+
+def _as_datetime(day: date | None) -> datetime | None:
+    if day is None or isinstance(day, datetime):
+        return day
+    return datetime(day.year, day.month, day.day)
+
+
+def _mapping(value: object) -> Mapping | None:
+    if isinstance(value, Mapping) and value.get("dimension") and value.get("default") not in (None, ""):
+        return {"dimension": str(value["dimension"]), "default": str(value["default"])}
+    return None
 
 
 class Engine:
     def __init__(
         self,
         manifest: Path,
-        warehouse: Path,
-        connection: duckdb.DuckDBPyConnection | None = None,
+        warehouse: Warehouse | Path | str | None = None,
+        connection=None,
         locked: bool = False,
+        timezone: str | None = None,
+        limits: ServingLimits | None = None,
     ):
         if connection is not None and locked:
             raise ValueError("A locked engine opens its own connections; don't pass one.")
+        if locked and isinstance(warehouse, Warehouse) and not getattr(warehouse, "locked", False):
+            raise ValueError("locked=True needs a locked warehouse; this one isn't.")
+        manifest = Path(manifest)
         if not manifest.exists():
             raise ProjectError("No metrics yet. Run `ml build` first.")
+        if connection is not None:
+            self.warehouse: Warehouse = DuckDbWarehouse.from_connection(connection)
+            self._owns_warehouse = False
+        elif isinstance(warehouse, Warehouse):
+            self.warehouse, self._owns_warehouse = warehouse, False
+        elif warehouse is not None:
+            self.warehouse = DuckDbWarehouse(Path(warehouse), timezone=timezone, limits=limits, locked=locked)
+            self._owns_warehouse = True
+        else:
+            raise ValueError("An engine needs a warehouse.")
+        self.manifest = manifest
+        self.locked = locked or bool(getattr(self.warehouse, "locked", False))
         parsed = PydanticSemanticManifest.parse_raw(manifest.read_text())
-        self._mf = MetricFlowEngine(
-            semantic_manifest_lookup=SemanticManifestLookup(parsed), sql_client=_CompileOnly()
-        )
-        self.warehouse = warehouse
-        self.locked = locked
-        self._connection = connection
+        self._lookup = SemanticManifestLookup(parsed)
+        self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
+        # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
+        # serves requests on many threads: compiling takes turns, running doesn't.
+        self._compiling = threading.Lock()
         self._dimensions: dict[str, list[str]] = {}
+        self._times: dict[str, dict[str, str]] = {}
         self.time_dimensions: set[str] = set()
         self.dimension_labels: dict[str, str] = {}
-        self.metrics: dict[str, MetricInfo] = {}
         self._entities: dict[str, list[str]] = {}
         self._row_entities: dict[str, set[str]] = {}
+        self.metrics: dict[str, MetricInfo] = {}
+        self._mixed: dict[str, tuple[str, str, str]] = {}  # filled once every metric is read
         metas = {}
         for metric in parsed.metrics:
-            meta = (metric.config.meta if metric.config else None) or {}
+            meta = dict((metric.config.meta if metric.config else None) or {})
             metas[metric.name] = meta
             aggregation = metric.type_params.metric_aggregation_params
+            decimals = meta.get("decimals")
             self.metrics[metric.name] = MetricInfo(
                 name=metric.name,
                 label=_own_label(metric) or metric.name.replace("_", " ").capitalize(),
                 description=metric.description or "",
                 format=str(meta.get("format", "count")),
                 predicted=bool(meta.get("predicted", False)),
-                kind=str(getattr(metric.type, "value", metric.type)).lower(),
-                agg=str(getattr(aggregation.agg, "value", aggregation.agg)).lower() if aggregation else None,
+                kind=_value(metric.type),
+                agg=_value(aggregation.agg) if aggregation else None,
                 predicts=meta.get("predicts"),
+                base_grain=self._base_grain(metric.name),
+                decimals=decimals if isinstance(decimals, int) and not isinstance(decimals, bool) else None,
+                currency=meta.get("currency"),
+                # An amount in a currency named by a dimension can't be added across
+                # currencies, so `currency: {dimension, default}` implies one_of.
+                one_of=_mapping(meta.get("one_of")) or _mapping(meta.get("currency")),
+                meta=meta,
             )
+        for name in self.metrics:
+            needs, note = self._over_time(name, set())
+            one_of = self.metrics[name].one_of
+            if one_of is None:
+                # Made of an amount in one currency, and splittable by it: in that currency too.
+                inherited = self._inherited_one_of(name, set())
+                if inherited and inherited["dimension"] in self.dimensions(name):
+                    one_of = inherited
+            self.metrics[name] = replace(self.metrics[name], needs_time=needs, time_note=note, one_of=one_of)
+        self._last_days: dict[str, date | None] = {}
+        # Ratio and derived metrics that would add an input's currencies together.
+        self._mixed = {name: found for name in self.metrics if (found := self._mixes(name, set()))}
         # A predicted metric takes its label and format from the metric it predicts,
         # unless its own definition sets them.
         for metric in parsed.metrics:
@@ -138,33 +185,207 @@ class Engine:
                 info,
                 label=_own_label(metric) or f"Predicted {_lower_first(source.label)}",
                 format=str(metas[metric.name].get("format", source.format)),
+                decimals=info.decimals if "decimals" in metas[metric.name] else source.decimals,
+                currency=metas[metric.name].get("currency", source.currency),
             )
 
+    # ---- what the metrics are -------------------------------------------------------
+
+    def _base_grain(self, name: str) -> str:
+        try:
+            grain = self._lookup.metric_lookup.get_min_queryable_time_granularity(MetricReference(element_name=name))
+        except Exception:  # a metric MetricFlow can't place in time: day, as before
+            return "day"
+        grain = _value(grain)
+        return grain if grain in GRAINS else "day"
+
+    def _over_time(self, name: str, seen: set[str]) -> tuple[bool, str | None]:
+        """Whether a metric needs a time group-by (rule 11), and what its value on a
+        day is: a running total, a period to date, or a value from earlier."""
+        if name in seen:
+            return False, None
+        seen.add(name)
+        try:
+            metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        except Exception:
+            return False, None
+        params, kind = metric.type_params, _value(metric.type)
+        inputs = []
+        if kind == "cumulative":
+            cumulative = params.cumulative_type_params
+            window = (cumulative.window if cumulative else None) or params.window
+            to_date = (cumulative.grain_to_date if cumulative else None) or params.grain_to_date
+            if window:
+                return True, f"a {window.count}-{window.granularity} running total"
+            if to_date:
+                return True, f"{to_date} to date"
+            # All-time: still a running total, whose one number is its value on a day.
+            return True, "a running total"
+        elif kind == "derived":
+            for item in params.metrics or []:
+                if item.offset_window:
+                    count, grain = item.offset_window.count, item.offset_window.granularity
+                    return True, f"from {count} {grain}{'s' * (count != 1)} earlier"
+                if item.offset_to_grain:
+                    return True, f"from the start of the {item.offset_to_grain}"
+            inputs = [item.name for item in params.metrics or []]
+        elif kind == "ratio":
+            inputs = [m.name for m in (params.numerator, params.denominator) if m is not None]
+        for item in inputs:
+            needs, note = self._over_time(item, seen)
+            if needs:
+                return True, note
+        return False, None
+
+    def _inputs(self, name: str) -> list[str]:
+        """The metrics a ratio, derived or cumulative metric is made of."""
+        try:
+            metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        except Exception:
+            return []
+        params, kind = metric.type_params, _value(metric.type)
+        if kind == "cumulative":
+            cumulative = params.cumulative_type_params
+            return [cumulative.metric.name] if cumulative and cumulative.metric else []
+        if kind == "derived":
+            return [item.name for item in params.metrics or []]
+        if kind == "ratio":
+            return [m.name for m in (params.numerator, params.denominator) if m is not None]
+        return []
+
+    def _input_refs(self, name: str) -> list:
+        try:
+            metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        except Exception:
+            return []
+        params, kind = metric.type_params, _value(metric.type)
+        if kind == "cumulative":
+            cumulative = params.cumulative_type_params
+            return [cumulative.metric] if cumulative and cumulative.metric else []
+        if kind == "derived":
+            return list(params.metrics or [])
+        if kind == "ratio":
+            return [m for m in (params.numerator, params.denominator) if m is not None]
+        return []
+
+    def _mixes(self, name: str, seen: set[str]) -> tuple[str, str, str] | None:
+        """(input, dimension, default) when a metric made of an amount in one currency
+        at a time can't be filtered to one, so it would add the currencies up."""
+        if name in seen or self.metrics[name].one_of is not None:
+            return None
+        seen.add(name)
+        for ref in self._input_refs(name):
+            info = self.metrics.get(ref.name)
+            if info is None:
+                continue
+            if info.one_of is not None:
+                dimension = info.one_of["dimension"]
+                templates = [f.where_sql_template for f in getattr(ref.filter, "where_filters", None) or []]
+                if not any(planner.pins_one_value(t, dimension) for t in templates):
+                    return ref.name, dimension, info.one_of["default"]
+            elif found := self._mixes(ref.name, seen):
+                return found
+        return None
+
+    def _inherited_one_of(self, name: str, seen: set[str]) -> Mapping | None:
+        """A metric built on an amount in one currency is in that currency too."""
+        if name in seen:
+            return None
+        seen.add(name)
+        for item in self._inputs(name):
+            info = self.metrics.get(item)
+            found = (info.one_of if info else None) or self._inherited_one_of(item, seen)
+            if found:
+                return found
+        return None
+
+    def _leaves(self, name: str, seen: set[str]) -> set[str]:
+        """The simple metrics a metric is made of."""
+        if name in seen:
+            return set()
+        seen.add(name)
+        inputs = self._inputs(name)
+        if not inputs:
+            return {name}
+        found: set[str] = set()
+        for item in inputs:
+            found |= self._leaves(item, seen)
+        return found
+
+    def last_day(self, metric: str) -> date | None:
+        """The last day the data behind a metric reaches. A running total or an
+        offset has values on the time spine after that day, so "the last day"
+        of an open range is this one, not the last value MetricFlow returns."""
+        if metric not in self._last_days:
+            days = [found[1] for leaf in self._leaves(metric, set()) if (found := self.time_range(leaf))]
+            self._last_days[metric] = max(days) if days else None
+        return self._last_days[metric]
+
     def check_metric(self, name: str) -> None:
+        if not self.metrics:
+            raise ProjectError(NO_METRICS)
         if name not in self.metrics:
             raise ProjectError(f"No metric named {name}.{suggestion(name, list(self.metrics))}")
+        if name in self._mixed:
+            item, dimension, default = self._mixed[name]
+            raise ProjectError(
+                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be split or "
+                f"filtered by {dimension}, so it would add them together. In {name}'s definition, give {item} a "
+                f"filter that keeps one value, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\"."
+            )
+
+    def min_grain(self, metric: str) -> str:
+        """The finest grain a metric can be shown by: its base grain."""
+        self.check_metric(metric)
+        return self.metrics[metric].base_grain
 
     def dimensions(self, metric: str) -> list[str]:
-        """Dimensions a metric can be grouped or filtered by, like brand__name."""
+        """Dimensions a metric can be grouped or filtered by, like brand__name, plus
+        its time dimensions (metric_time__<base grain>, fact__date)."""
         self.check_metric(metric)
         if metric not in self._dimensions:
-            found = self._mf.simple_dimensions_for_metrics([metric])
-            self._dimensions[metric] = sorted({d.dunder_name for d in found})
+            with self._compiling:
+                found = self._mf.simple_dimensions_for_metrics([metric])
+            names, times = set(), {"metric_time": self.metrics[metric].base_grain}
             for item in found:
+                names.add(item.dunder_name)
                 self.dimension_labels.setdefault(item.dunder_name, item.label or "")
-                if str(getattr(item.type, "value", item.type)).lower() == "time":
+                if _value(item.type) == "time":
                     self.time_dimensions.add(item.dunder_name)
+                    base = item.granularity_free_dunder_name
+                    if base != "metric_time":
+                        grain = getattr(getattr(item, "type_params", None), "time_granularity", None)
+                        grain = _value(grain) if grain is not None else "day"
+                        times[base] = grain if grain in GRAINS else "day"
+            self._times[metric] = times  # first: dimensions() is what the others check
+            self._dimensions[metric] = sorted(names)
         return self._dimensions[metric]
+
+    def time_dimensions_of(self, metric: str) -> dict[str, str]:
+        """Each time dimension of a metric with its base grain:
+        {"metric_time": "day", "fact__date": "day"}."""
+        self.dimensions(metric)
+        return dict(self._times[metric])
+
+    def is_time_column(self, name: str, metrics: Sequence[str] = ()) -> bool:
+        """Whether a group-by item is time: metric_time__week, fact__date__month."""
+        if name == "metric_time" or name.startswith("metric_time__"):
+            return True
+        base, _, grain = name.rpartition("__")
+        for metric in metrics:
+            times = self.time_dimensions_of(metric)
+            if name in times or (grain in GRAINS and base in times):
+                return True
+        return False
 
     def entities(self, metric: str) -> list[str]:
         """Entities a metric can be grouped by, like brand. Grouping by one gives its key."""
         self.check_metric(metric)
         if metric not in self._entities:
-            found = self._mf.entities_for_metrics([metric])
+            with self._compiling:
+                found = self._mf.entities_for_metrics([metric])
+            self._row_entities[metric] = {e.name for e in found if _value(e.type) == "primary"}
             self._entities[metric] = sorted({e.name for e in found})
-            self._row_entities[metric] = {
-                e.name for e in found if str(getattr(e.type, "value", e.type)).lower() == "primary"
-            }
         return self._entities[metric]
 
     def row_entities(self, metric: str) -> set[str]:
@@ -178,60 +399,164 @@ class Engine:
         return label or name.split("__")[0].replace("_", " ").capitalize()
 
     def check_dimension(self, name: str, metrics: Sequence[str]) -> None:
-        if name.startswith("metric_time"):
-            return
+        """Refuses a group-by item that a metric doesn't have, or a time grain finer
+        than the metric is stored by."""
+        base, _, grain = name.rpartition("__")
+        if name.startswith("metric_time") and name != "metric_time" and not (base == "metric_time" and grain in GRAINS):
+            raise ProjectError(f"{name} isn't a time column. Use metric_time__ with one of: {', '.join(GRAINS)}.")
         for metric in metrics:
+            times = self.time_dimensions_of(metric)
+            if name in times:
+                continue
+            if grain in GRAINS and base in times:
+                stored = times[base]
+                if GRAINS.index(grain) < GRAINS.index(stored):
+                    label = self.metrics[metric].label
+                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by {grain}. Use grain: {stored}.")
+                continue
             known = self.dimensions(metric) + self.entities(metric)
             if name not in known:
                 raise ProjectError(f"{metric} can't be split by {name}.{suggestion(name, known)}")
 
-    def compile(
-        self,
-        metrics: Sequence[str],
-        group_by: Sequence[str] = (),
-        start: date | None = None,
-        end: date | None = None,
-        where: Sequence[str] = (),
-        order_by: Sequence[str] = (),
-        limit: int | None = None,
-    ) -> str:
-        for name in metrics:
-            self.check_metric(name)
-        for name in group_by:
-            self.check_dimension(name, metrics)
-        request = MetricFlowQueryRequest.create(
-            metric_names=list(metrics),
-            group_by_names=list(group_by) or None,
-            time_constraint_start=_as_datetime(start),
-            time_constraint_end=_as_datetime(end),
-            where_constraints=list(where) or None,
-            order_by_names=list(order_by) or None,
-            limit=limit,
-        )
-        return self._mf.explain(request).sql_statement.sql
+    # ---- compiling and running ----------------------------------------------------------
 
-    def query(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> pd.DataFrame:
+    def plan(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> planner.Plan:
+        """How a request runs: see planner.py. Options: start, end, where, order_by,
+        limit and time."""
         if isinstance(metrics, str):
             metrics = [metrics]
-        sql = self.compile(metrics, group_by, **options)
-        with self.connect() as connection:
-            return connection.execute(sql).df()
+        return planner.plan(self, metrics, group_by, **options)
+
+    def _compile(self, part: planner.Part) -> str:
+        request = MetricFlowQueryRequest.create(
+            metric_names=list(part.metrics),
+            group_by_names=list(part.group_by) or None,
+            time_constraint_start=_as_datetime(part.start),
+            time_constraint_end=_as_datetime(part.end),
+            where_constraints=list(part.where) or None,
+            order_by_names=list(part.order_by) or None,
+            limit=part.limit,
+        )
+        try:
+            with self._compiling:
+                return self._mf.explain(request).sql_statement.sql
+        except MetricFlowException as error:
+            raise ProjectError(_mf_message(part.metrics, error)) from None
+
+    def sql(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> list[str]:
+        """The SQL of every MetricFlow request a query runs."""
+        return [self._compile(part) for part in self.plan(metrics, group_by, **options).parts]
+
+    def compile(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> str:
+        """The SQL of a query, as one text. A query that is planned as several
+        requests shows each, under a comment naming its metrics."""
+        plan = self.plan(metrics, group_by, **options)
+        statements = [self._compile(part) for part in plan.parts]
+        if len(statements) == 1:
+            return statements[0]
+        return "\n\n".join(
+            f"-- {i} of {len(statements)}: {', '.join(part.metrics)}\n{sql}"
+            for i, (part, sql) in enumerate(zip(plan.parts, statements), 1)
+        )
+
+    def query(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> pd.DataFrame:
+        """Runs a query. The frame has the group-by columns, then the metrics; its
+        attrs hold the notes for people ("notes") and the SQL that ran ("sql")."""
+        plan = self.plan(metrics, group_by, **options)
+        frames, statements = [], []
+        for part in plan.parts:
+            sql = self._compile(part)
+            statements.append(sql)
+            frame = self.warehouse.run(sql, part.metrics)
+            if part.keep_last:
+                keep_on = part.keep_on
+                if keep_on is None:  # an open range: the last day of the data behind it
+                    last = self.last_day(part.metrics[0])
+                    keep_on = period_start(last, part.keep_grain) if last else None
+                frame = _keep_last(frame, part, keep_on)
+            elif part.clip and len(frame):  # a running total over an open range stops with its data
+                column, grain = part.clip
+                last = self.last_day(part.metrics[0])
+                if last is not None and column in frame.columns:
+                    frame = frame[pd.to_datetime(frame[column]).dt.date <= period_start(last, grain)]
+            frames.append(frame)
+        frame = _merge(frames, list(plan.group_by)) if len(frames) > 1 else frames[0]
+        columns = [*plan.group_by, *plan.metrics]
+        ordered = [c for c in columns if c in frame.columns]
+        frame = frame[ordered + [c for c in frame.columns if c not in ordered]]  # keep what MetricFlow renamed
+        if plan.merged:
+            frame = _sort_and_cut(frame, plan.order_by, plan.limit)
+        frame = frame.reset_index(drop=True)
+        frame.attrs["notes"] = list(plan.notes)
+        frame.attrs["sql"] = statements
+        return frame
+
+    def time_range(self, metric: str) -> tuple[date, date] | None:
+        """The first and last period a metric has a value for, or None. Running it
+        also proves the metric runs (the build's check)."""
+        grain = self.min_grain(metric)
+        column = f"metric_time__{grain}"
+        [sql] = self.sql([metric], [column])
+        wrapped = f'select min("{column}"), max("{column}") from ({sql}) q where "{metric}" is not null'
+        row = self.warehouse.sql(wrapped).iloc[0].tolist()
+        if row[0] is None or row[0] != row[0]:  # None or NaT
+            return None
+        return pd.Timestamp(row[0]).date(), pd.Timestamp(row[1]).date()
 
     @contextmanager
-    def connect(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """The connection queries run on: the one given, or the warehouse opened
-        read-only (and locked, if asked) for this query only, so `ml build` can
-        swap the file."""
-        if self._connection is not None:
-            yield self._connection
-            return
-        if not self.warehouse.exists():
-            raise ProjectError("No warehouse yet. Run `ml build` first.")
-        with duckdb.connect(str(self.warehouse), read_only=True, config=LOCKED if self.locked else {}) as connection:
-            yield connection
+    def connect(self) -> Iterator[object]:
+        """A cursor on the warehouse, for one query (kept for older callers)."""
+        with self.warehouse.cursor() as cursor:
+            yield cursor
+
+    def close(self) -> None:
+        if self._owns_warehouse:
+            self.warehouse.close()
 
 
-def _as_datetime(day: date | None) -> datetime | None:
-    if day is None or isinstance(day, datetime):
-        return day
-    return datetime(day.year, day.month, day.day)
+def _mf_message(metrics: Sequence[str], error: Exception) -> str:
+    """MetricFlow's message without its scaffolding, naming the metrics and the
+    input it couldn't place."""
+    text = str(error)
+    message = text.split("Message:", 1)[1] if "Message:" in text else text
+    for end in ("Common issues are:", "Suggestions:", "Query Input:", "Issue Location:", "Got exception:", "Error #2"):
+        message = message.split(end, 1)[0]
+    message = " ".join(message.split()).rstrip(".:") + "."
+    found = re.search(r"Object Builder Input:\s*(\S[^\n]*)", text)
+    if found:
+        message += f" It couldn't place {found.group(1).strip()}."
+    named = ", ".join(metrics) if metrics else "This query"
+    return f"{named}: {message}"
+
+
+def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:
+    """A one-number part: the rows of the range's last period, without the time column."""
+    column = part.keep_last
+    if len(frame):
+        days = pd.to_datetime(frame[column]).dt.date
+        frame = frame[days == keep_on]
+    frame = frame.drop(columns=[column])
+    if not len(frame) and len(frame.columns) == len(part.metrics):  # one number, and no value that day
+        frame = pd.DataFrame({m: [float("nan")] for m in part.metrics})
+    return frame
+
+
+def _merge(frames: list[pd.DataFrame], group_by: list[str]) -> pd.DataFrame:
+    if not group_by:
+        return pd.concat([f.reset_index(drop=True).head(1) for f in frames], axis=1)
+    merged = frames[0]
+    for frame in frames[1:]:
+        merged = merged.merge(frame, on=group_by, how="outer")
+    return merged
+
+
+def _sort_and_cut(frame: pd.DataFrame, order_by: Sequence[str], limit: int | None) -> pd.DataFrame:
+    keys, ascending = [], []
+    for name in order_by:
+        column = name[1:] if name.startswith("-") else name
+        if column in frame.columns:
+            keys.append(column)
+            ascending.append(not name.startswith("-"))
+    if keys:
+        frame = frame.sort_values(keys, ascending=ascending, na_position="last", kind="stable")
+    return frame.head(limit) if limit is not None else frame

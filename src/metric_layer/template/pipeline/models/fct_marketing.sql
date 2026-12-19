@@ -1,12 +1,12 @@
 -- Synthetic daily marketing fact: one row per (day, brand, channel) for the
--- last ~120 days. Values are deterministic (hash-based) so the demo looks the
--- same on every clone, with a gentle weekly seasonality + per-brand scale so
--- the charts have shape. No external data required.
+-- 120 days up to ml_today(), the project's today. Values are deterministic
+-- (hash-based) so the demo looks the same on every clone, with a gentle weekly
+-- seasonality + per-brand scale so the charts have shape. No external data required.
 with dates as (
     select cast(gs as date) as date
     from generate_series(
-        current_date - interval 119 day,
-        current_date,
+        {{ ml_today() }} - interval 119 day,
+        {{ ml_today() }},
         interval 1 day
     ) as t(gs)
 ),

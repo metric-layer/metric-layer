@@ -92,10 +92,12 @@ def make_server(workspace: Workspace, name: str = "ml") -> MCPServer:
     return server
 
 
-def find_for_mcp() -> Project:
-    """The project around the current folder, as for every command. AI clients
-    don't always start servers in the project folder, so Claude Code's
-    CLAUDE_PROJECT_DIR is tried next."""
+def find_for_mcp(folder: Path | str | None = None) -> Project:
+    """The project named by --project, else the one around the current folder, as
+    for every command. AI clients don't always start servers in the project
+    folder, so Claude Code's CLAUDE_PROJECT_DIR is tried next."""
+    if folder:
+        return find_project(Path(folder))
     try:
         return find_project()
     except ProjectError:
@@ -105,9 +107,16 @@ def find_for_mcp() -> Project:
         return find_project(Path(folder))
 
 
-def serve(project: Project) -> None:
+def serve(project: Project, target=None) -> None:
     """Runs until the client closes stdin. stdout carries the protocol, so
     anything for people goes to stderr."""
-    if not project.warehouse.exists():
+    target = target or project.target()
+    if not target.manifest.exists():
         print(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.", file=sys.stderr)
-    make_server(Workspace.for_project(project)).run("stdio")
+    make_server(Workspace.for_project(project, target)).run("stdio")
+
+
+def run(args) -> None:
+    """`ml mcp [--project PATH] [--target NAME]`."""
+    project = find_for_mcp(getattr(args, "project", None))
+    serve(project, project.target(getattr(args, "target", None)))
