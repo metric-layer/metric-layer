@@ -103,7 +103,8 @@ uv run pytest        # builds the sample project and checks it end to end
 | `methods.py` | the built-in prediction methods |
 | `models.py` | `@model`, `query()`, and running models during a build |
 | `dashboards.py` | reads and checks dashboard files, with line numbers |
-| `server.py` + `web/` | `ml dev`: a small local server and one page, no Node |
+| `devserver/` + `web/` | `ml dev`: a small local server (Starlette) and one page of plain ES modules in a shadow root, no Node |
+| `dashboard_api.py` | the page's API as plain functions, and its route table, which the hosted service serves too |
 | `tools.py` | the six AI tools as plain functions, the dashboard store, and the filter checks `ml dev` shares |
 | `mcp_server.py` | `ml mcp`: the tools as an MCP server over stdio |
 | `bundle.py` | `ml build --bundle`: the built files in one folder, for a server elsewhere |
