@@ -88,7 +88,7 @@ def build(
     select, exclude = check_selectors("--select", select), check_selectors("--exclude", exclude)
     target = target or project.target(env=env)
     started = time.monotonic()
-    finished = False
+    swapping = False
     try:
         with project_lock(project, "ml build"):
             context = begin_build(
@@ -96,14 +96,14 @@ def build(
             )
             try:
                 info = _steps(project, target, context, select, exclude, say, env, started)
+                swapping = True  # from here on, a failure may have changed something
                 context.finish()
-                finished = True
                 return info
             finally:
-                if not finished:
+                if not swapping:
                     _close(context)
     except ProjectError as error:
-        if not finished and NOTHING_CHANGED not in str(error):
+        if not swapping and NOTHING_CHANGED not in str(error):
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
 

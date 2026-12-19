@@ -282,3 +282,24 @@ def test_ml_bundle_command(project_copy, tmp_path, monkeypatch, capsys):
     assert main(["bundle", str(tmp_path / "out3")]) == 1  # a build by an older ml has no built metrics
     with pytest.raises(ProjectError, match=r"Built with an older ml\. Run ml build once\."):
         Workspace.for_project(project_copy).engine()
+
+
+def test_another_duckdb_target_with_a_generated_profile(tmp_path):
+    root = create_project(tmp_path / "gen")
+    with (root / "ml.yml").open("a") as config:
+        config.write("profiles: generate\ntargets:\n  ci:\n    type: duckdb\n    threads: 2\n")
+    project = load_project(root)
+    target = project.target("ci")
+    info = build(project, target=target, **QUIET)
+    assert info["target"] == {"name": "ci", "type": "duckdb", "label": "ci · duckdb"}
+    folder = root / "data" / "targets" / "ci"
+    assert (folder / "warehouse.duckdb").exists() and (folder / "build.json").exists()
+    assert (folder / "semantic_manifest.json").exists() and not project.warehouse.exists()
+    profile = (root / "data" / "dbt" / "profiles.yml").read_text()
+    assert "target: ci" in profile and "threads: 2" in profile and "alias: raw" in profile
+    workspace = Workspace.for_project(project, target)
+    assert workspace.engine().query(["gross_adds"])["gross_adds"].iloc[0] > 0
+    workspace.close()
+    with pytest.raises(ProjectError, match=r"No metrics yet\. Run `ml build` first\."):
+        Workspace.for_project(project).engine()  # local was never built
+    assert write_bundle(project, tmp_path / "bundle", target)["target"]["name"] == "ci"

@@ -368,7 +368,8 @@ class Engine:
             frames.append(frame)
         frame = _merge(frames, list(plan.group_by)) if len(frames) > 1 else frames[0]
         columns = [*plan.group_by, *plan.metrics]
-        frame = frame[[c for c in columns if c in frame.columns]]
+        ordered = [c for c in columns if c in frame.columns]
+        frame = frame[ordered + [c for c in frame.columns if c not in ordered]]  # keep what MetricFlow renamed
         if plan.merged:
             frame = _sort_and_cut(frame, plan.order_by, plan.limit)
         frame = frame.reset_index(drop=True)
