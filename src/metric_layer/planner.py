@@ -136,8 +136,6 @@ def plan(
     group_by = list(dict.fromkeys(group_by))
     for name in metrics:
         engine.check_metric(name)
-    for name in group_by:
-        engine.check_dimension(name, metrics)
     if time != METRIC_TIME:
         if not DIMENSION_NAME.match(time):
             raise ProjectError(f"{time!r} isn't a time dimension.")
@@ -145,6 +143,8 @@ def plan(
             if time not in engine.time_dimensions_of(name):
                 known = sorted(engine.time_dimensions_of(name))
                 raise ProjectError(f"{engine.metrics[name].label} has no time dimension {time}. It has: {', '.join(known)}.")
+    for name in group_by:
+        engine.check_dimension(name, metrics)
     constraint = (start, end) if time == METRIC_TIME else (None, None)
     if not metrics:  # the values of a dimension: one request, no metric to plan for
         clauses = list(where.get("", ()) if isinstance(where, Mapping) else where)

@@ -278,7 +278,8 @@ def _label(spec: Spec) -> str:
     if spec.count == 1 and spec.kind in ("previous", "next") and not spec.include_current:
         return f"{spec.kind.capitalize()} {spec.unit}"
     if spec.kind == "next" and spec.include_current:
-        return f"Next {spec.count} {unit}, starting this {spec.unit}"
+        current = "today" if spec.unit == "day" else f"this {spec.unit}"
+        return f"Next {spec.count} {unit}, starting {current}"
     return f"{spec.kind.capitalize()} {spec.count} {unit}"
 
 

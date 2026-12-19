@@ -219,7 +219,7 @@ def load_project(root: Path) -> Project:
     if config is None:
         config = {"__line__": 1, "__lines__": {}}
     if not isinstance(config, dict):
-        raise FileError(CONFIG_FILE, 1, "ml.yml is a list of settings, like name: my-project.")
+        raise FileError(CONFIG_FILE, 1, "ml.yml holds settings, one per line, like name: my-project.")
 
     def fail(key: str, message: str) -> None:
         raise FileError(CONFIG_FILE, line_of(config, key), message)

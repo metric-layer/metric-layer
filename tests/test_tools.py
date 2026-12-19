@@ -103,8 +103,8 @@ def test_query_metrics_matches_the_warehouse(workspace, project):
     assert [row[0] for row in two["rows"]] == ["Aurora", "Bolt"]
 
 
-def test_query_metrics_time_dates_and_limits(workspace):
-    today = date.today()
+def test_query_metrics_time_dates_and_limits(workspace, ml_today):
+    today = ml_today
     start, end = (today - timedelta(days=60)).isoformat(), (today - timedelta(days=1)).isoformat()
     weekly = tools.query_metrics(workspace, ["gross_adds"], grain="week", start=start, end=end)
     assert weekly["columns"] == ["metric_time__week", "gross_adds"]

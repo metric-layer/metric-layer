@@ -19,6 +19,8 @@ always queries locked.
 
 from __future__ import annotations
 
+import re
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -124,6 +126,9 @@ class Engine:
         parsed = PydanticSemanticManifest.parse_raw(manifest.read_text())
         self._lookup = SemanticManifestLookup(parsed)
         self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
+        # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
+        # serves requests on many threads: compiling takes turns, running doesn't.
+        self._compiling = threading.Lock()
         self._dimensions: dict[str, list[str]] = {}
         self._times: dict[str, dict[str, str]] = {}
         self.time_dimensions: set[str] = set()
@@ -234,7 +239,8 @@ class Engine:
         its time dimensions (metric_time__<base grain>, fact__date)."""
         self.check_metric(metric)
         if metric not in self._dimensions:
-            found = self._mf.simple_dimensions_for_metrics([metric])
+            with self._compiling:
+                found = self._mf.simple_dimensions_for_metrics([metric])
             names, times = set(), {"metric_time": self.metrics[metric].base_grain}
             for item in found:
                 names.add(item.dunder_name)
@@ -271,7 +277,8 @@ class Engine:
         """Entities a metric can be grouped by, like brand. Grouping by one gives its key."""
         self.check_metric(metric)
         if metric not in self._entities:
-            found = self._mf.entities_for_metrics([metric])
+            with self._compiling:
+                found = self._mf.entities_for_metrics([metric])
             self._entities[metric] = sorted({e.name for e in found})
             self._row_entities[metric] = {e.name for e in found if _value(e.type) == "primary"}
         return self._entities[metric]
@@ -326,7 +333,8 @@ class Engine:
             limit=part.limit,
         )
         try:
-            return self._mf.explain(request).sql_statement.sql
+            with self._compiling:
+                return self._mf.explain(request).sql_statement.sql
         except MetricFlowException as error:
             raise ProjectError(_mf_message(part.metrics, error)) from None
 
@@ -392,15 +400,18 @@ class Engine:
 
 
 def _mf_message(metrics: Sequence[str], error: Exception) -> str:
-    """MetricFlow's message without its scaffolding, naming the metrics."""
-    text = " ".join(str(error).split())
-    if "Message:" in text:
-        text = text.split("Message:", 1)[1]
-    for end in (" Issue Location:", " Suggestions:", " Query(", "Error #2"):
-        text = text.split(end, 1)[0]
-    text = text.strip().rstrip(".") + "."
+    """MetricFlow's message without its scaffolding, naming the metrics and the
+    input it couldn't place."""
+    text = str(error)
+    message = text.split("Message:", 1)[1] if "Message:" in text else text
+    for end in ("Common issues are:", "Suggestions:", "Query Input:", "Issue Location:", "Got exception:", "Error #2"):
+        message = message.split(end, 1)[0]
+    message = " ".join(message.split()).rstrip(".:") + "."
+    found = re.search(r"Object Builder Input:\s*(\S[^\n]*)", text)
+    if found:
+        message += f" It couldn't place {found.group(1).strip()}."
     named = ", ".join(metrics) if metrics else "This query"
-    return f"{named}: {text}"
+    return f"{named}: {message}"
 
 
 def _keep_last(frame: pd.DataFrame, part: planner.Part) -> pd.DataFrame:
