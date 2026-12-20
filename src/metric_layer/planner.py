@@ -27,6 +27,7 @@ names, and quoted values that the workspace has checked exist (rule 3 of 2.0).
 
 from __future__ import annotations
 
+import operator
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -171,6 +172,8 @@ class Plan:
     order_by: tuple[str, ...]
     limit: int | None
     notes: tuple[str, ...]
+    end: date | None = None  # the range's last day: rows of periods starting after it are dropped
+    time: str = METRIC_TIME  # the time dimension the range is on
 
     @property
     def merged(self) -> bool:
@@ -208,15 +211,22 @@ def plan(
     group_by = [_with_grain(engine, name, metrics) for name in group_by]
     for name in group_by:
         engine.check_dimension(name, metrics)
-    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 0):
-        raise ProjectError(f"limit must be a whole number from 0, not {limit!r}.")
-    order_by = _order(engine, order_by, metrics, group_by)
+    if limit is not None:
+        try:
+            if isinstance(limit, bool):
+                raise TypeError
+            limit = operator.index(limit)  # numpy integers too
+        except TypeError:
+            raise ProjectError(f"limit must be a whole number from 0, not {limit!r}.") from None
+        if limit < 0:
+            raise ProjectError(f"limit must be a whole number from 0, not {limit!r}.")
     constraint = (start, end) if time == METRIC_TIME else (None, None)
     if not metrics:  # the values of a dimension: one request, no metric to plan for, no day filter
         clauses = list(where.get("", ()) if isinstance(where, Mapping) else where)
         part = Part((), tuple(group_by), tuple(clauses), *constraint, order_by=tuple(order_by), limit=limit)
         return Plan((part,), (), tuple(group_by), tuple(order_by), limit, ())
     timed = any(engine.is_time_column(name, metrics) for name in group_by)
+    order = _order(engine, order_by, metrics, group_by)
 
     groups: dict[tuple, list[str]] = {}  # (grain, one number, filters) -> metrics, in request order
     clauses_of: dict[tuple, tuple[str, ...]] = {}
@@ -259,8 +269,17 @@ def plan(
                     clip = (column, column.rpartition("__")[2])
             parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], None, None, clip=clip))
     if len(parts) == 1 and not parts[0].keep_last and not parts[0].clip:  # one request: MetricFlow sorts and limits
+        order_by = [column or item for item, column in order]  # a name ml can't place, MetricFlow judges
         parts[0] = replace(parts[0], order_by=tuple(order_by), limit=limit)
-    return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)))
+    else:  # ml sorts the joined rows itself, so every name must be one of their columns
+        unknown = [item for item, column in order if column is None]
+        if unknown:
+            columns = [*group_by, *metrics]
+            raise ProjectError(f"{unknown[0]} isn't a column of this query, so it can't sort by it. "
+                               f"Sort by one of: {', '.join(columns)}.")
+        order_by = [column for _, column in order]
+    return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)),
+                end, time)
 
 
 def _splits(dimension: str, group_by: Sequence[str]) -> bool:
@@ -269,23 +288,31 @@ def _splits(dimension: str, group_by: Sequence[str]) -> bool:
     return dimension in group_by or (entity is not None and entity in group_by)
 
 
-def _order(engine: Engine, order_by: Sequence[str], metrics: Sequence[str], group_by: Sequence[str]) -> list[str]:
-    """order_by as the columns are named (a time dimension gets its grain, like the
-    group-by), keeping a leading "-"; a name that isn't a column is refused, also
-    when ml sorts the joined rows itself."""
+def _order(engine: Engine, order_by: Sequence[str], metrics: Sequence[str],
+           group_by: Sequence[str]) -> list[tuple[str, str | None]]:
+    """Each order_by item with the column it sorts by, keeping a leading "-", or
+    None when it names none: a column as named (case aside), or a time dimension
+    named without a grain (the grain the query groups it by)."""
     columns = [*group_by, *metrics]
-    order = []
+    by_lower = {column.lower(): column for column in columns}
+    found = []
     for item in order_by:
-        if not isinstance(item, str) or item in ("", "-"):
+        if not isinstance(item, str):  # a MetricFlow object, such as TimeDimension: MetricFlow judges it
+            found.append((item, None))
+            continue
+        if item in ("", "-"):
             raise ProjectError(f"{item!r} can't sort a query. Sort by one of: {', '.join(columns)}.")
         descending = item.startswith("-")
         name = item[1:] if descending else item
-        if name not in metrics:
-            name = _with_grain(engine, name, metrics)
-        if name not in columns:
-            raise ProjectError(f"{item} isn't a column of this query, so it can't sort by it. Sort by one of: {', '.join(columns)}.")
-        order.append(("-" if descending else "") + name)
-    return order
+        column = by_lower.get(name.lower())
+        if column is None:
+            grains = [c for c in group_by if c.rpartition("__")[0].lower() == name.lower() and c.rpartition("__")[2] in GRAINS]
+            column = grains[0] if len(grains) == 1 else None
+        if column is None and name not in metrics:
+            mapped = _with_grain(engine, name, metrics)
+            column = mapped if mapped in columns else None
+        found.append((item, ("-" if descending else "") + column if column else None))
+    return found
 
 
 def _with_grain(engine: Engine, name: str, metrics: Sequence[str]) -> str:

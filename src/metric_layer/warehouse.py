@@ -518,14 +518,21 @@ class DuckDbBuild(BuildContext):
         # if the swap is undone.
         wal, kept = wal_of(target.path), self._old_wal
         if wal.exists():
-            os.replace(wal, kept)
+            try:
+                os.replace(wal, kept)
+            except OSError as error:
+                raise ProjectError(f"{wal.as_posix()} couldn't be moved aside ({error.strerror or error}). "
+                                   "Nothing was changed.") from None
         try:
             swap(moves)
         except BaseException:
             if kept.exists() and not wal.exists():
                 os.replace(kept, wal)
             raise
-        kept.unlink(missing_ok=True)
+        try:
+            kept.unlink(missing_ok=True)
+        except OSError:
+            pass  # the next build deletes it
 
 
 def wal_of(path: Path) -> Path:
@@ -574,10 +581,12 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
             done.append(current)  # stopped after the move but before it was noted: it happened
         stranded: list[tuple[Path, Path | None]] = []  # files that couldn't be put back, and their old copies
         for source, destination in reversed(done):
+            keep = kept.get(destination)
             try:
                 os.replace(destination, source)  # the new file back where it was made
-                if destination in kept:
-                    os.replace(kept.pop(destination), destination)  # and the old one back in place
+                if keep is not None:
+                    os.replace(keep, destination)  # and the old one back in place
+                kept.pop(destination, None)
             except OSError:
                 stranded.append((destination, kept.pop(destination, None)))  # its copy stays, for whoever recovers it
         for keep in kept.values():  # copies of files that were never replaced

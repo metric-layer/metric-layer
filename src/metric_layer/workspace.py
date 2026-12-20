@@ -20,6 +20,7 @@ import inspect
 import json
 import os
 import re
+import stat
 import tempfile
 import threading
 from abc import ABC, abstractmethod
@@ -28,7 +29,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
-from .files import MAX_TEXT_FILE, ProjectError, safe_segment, suggestion
+from .files import MAX_TEXT_FILE, NAME_RULE, FileError, ProjectError, safe_segment, suggestion
 from .planner import DIMENSION_NAME, LINE_BREAK_REFUSED, UNSAFE, filter_clause, has_line_break, is_name, unsafe
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_warehouse
 
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DashboardInfo", "DashboardStore", "DashboardVersion", "FileStore", "LayeredStore", "SaveContext",
+    "read_dashboard_file",
     "ServingLimits", "VersionConflict", "Workspace", "DIMENSION_NAME", "UNSAFE", "NAME", "MAX_VALUES", "MAX_PICKS",
 ]
 
@@ -139,6 +141,53 @@ def write_text(store: DashboardStore, name: str, text: str, context: SaveContext
     return store.write(name, text)
 
 
+def read_dashboard_file(path: Path, where: str) -> bytes:
+    """A dashboard file's bytes, checked as every reader checks them (ml build,
+    ml dev, ml mcp, bundles): a regular file, never through a link (it could point
+    anywhere), at most MAX_TEXT_FILE bytes, UTF-8 text. Its problems are FileErrors
+    on line 1, in the words the dashboard API uses, so a listing shows them."""
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as error:
+        if path.is_symlink():
+            raise FileError(where, 1, "This is a link. ml reads only regular files here, so copy the file in instead.") from None
+        if isinstance(error, IsADirectoryError):
+            raise FileError(where, 1, "This is a folder, not a file.") from None
+        raise FileError(where, 1, f"This file can't be read: {error.strerror or type(error).__name__}.") from None
+    with os.fdopen(handle, "rb") as file:
+        status = os.fstat(file.fileno())
+        if stat.S_ISDIR(status.st_mode):
+            raise FileError(where, 1, "This is a folder, not a file.")
+        if not stat.S_ISREG(status.st_mode):
+            raise FileError(where, 1, "This isn't a regular file.")
+        if status.st_size > MAX_TEXT_FILE:
+            raise FileError(where, 1, f"This file is {status.st_size:,} bytes; a dashboard can be at most "
+                                      f"{MAX_TEXT_FILE:,}. Split it into smaller dashboards.")
+        try:
+            data = file.read(MAX_TEXT_FILE + 1)
+        except OSError as error:
+            raise FileError(where, 1, f"This file can't be read: {error.strerror or type(error).__name__}.") from None
+    if len(data) > MAX_TEXT_FILE:  # it grew while being read
+        raise FileError(where, 1, f"This file is over {MAX_TEXT_FILE:,} bytes; a dashboard can be at most that. "
+                                  "Split it into smaller dashboards.")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FileError(where, 1, "This file isn't UTF-8 text. Save it as UTF-8.") from None
+    return data
+
+
+_umask_lock = threading.Lock()
+
+
+def _new_file_mode() -> int:
+    """0666 less this process's umask, as open() would give a new file."""
+    with _umask_lock:
+        mask = os.umask(0o022)
+        os.umask(mask)
+    return 0o666 & ~mask
+
+
 class FileStore(DashboardStore):
     """dashboards/*.yml: one file per dashboard, named after the dashboard."""
 
@@ -150,19 +199,20 @@ class FileStore(DashboardStore):
         self._lock = threading.Lock()
 
     def paths(self, strict: bool = False) -> list[Path]:
-        """The dashboard files, as every reader sees them (ml dev, ml build, ml
-        bundle): regular *.yml files, no hidden ones (editor locks, macOS ._ files),
-        named by the one file-name rule. `strict` refuses a name no bundle can carry
-        instead of leaving it out (ml build)."""
+        """The dashboards as every reader sees them (ml dev, ml build, ml bundle):
+        the *.yml entries, no hidden ones (editor locks, macOS ._ files), named by
+        the one file-name rule. A folder or link named like a dashboard is listed,
+        so its problem shows (reading it says what it is). `strict` refuses a name
+        no bundle can carry instead of leaving it out (ml build)."""
         if not self.folder.is_dir():
             return []
         found = []
         for path in sorted(self.folder.glob("*.yml")):
-            if path.name.startswith(".") or not path.is_file():
+            if path.name.startswith("."):
                 continue
             if not safe_segment(path.name):
                 if strict:
-                    raise ProjectError(f"{self.label}/{path.name!r} has a line break or control character in its name. Rename it.")
+                    raise ProjectError(f"{self.label}/{path.name!r} can't be a dashboard's file name: {NAME_RULE}")
                 continue
             found.append(path)
         return found
@@ -174,15 +224,7 @@ class FileStore(DashboardStore):
         # Only names already in the folder, so a name can never reach another path.
         if name not in self.names():
             return None
-        path = self.folder / f"{name}.yml"
-        size = path.stat().st_size
-        if size > MAX_TEXT_FILE:
-            raise ProjectError(f"{self.where(name)} is {size:,} bytes; a dashboard can be at most {MAX_TEXT_FILE:,}. "
-                               "Split it into smaller dashboards.")
-        try:
-            return path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            raise ProjectError(f"{self.where(name)} isn't UTF-8 text. Save it as UTF-8.") from None
+        return read_dashboard_file(self.folder / f"{name}.yml", self.where(name)).decode("utf-8")
 
     def write(self, name: str, text: str, context: SaveContext | None = None) -> None:
         self.check_writable(name)
@@ -196,8 +238,8 @@ class FileStore(DashboardStore):
             try:
                 with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
                     out.write(text)
-                try:
-                    os.chmod(partial, 0o644)
+                try:  # the file's own mode, or what a new file gets here (mkstemp makes it 0600)
+                    os.chmod(partial, path.stat().st_mode & 0o777 if path.exists() else _new_file_mode())
                 except OSError:
                     pass
                 os.replace(partial, path)  # a reader sees the old file or the new one, never half

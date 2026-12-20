@@ -185,20 +185,25 @@ def _write(project: Project, folder: Path, target: Target) -> dict:
     except OSError as error:  # a full disk: nothing half-written stays
         shutil.rmtree(partial, ignore_errors=True)
         where = f": {error.filename}" if getattr(error, "filename", None) else ""
-        raise ProjectError(f"The bundle couldn't be written ({error.strerror or error}{where}). Nothing was changed.") from None
+        raise ProjectError(f"The bundle couldn't be written ({error.strerror or error}{where}). "
+                           f"{folder.name} was left as it was.") from None
 
 
 def _same_as_built(project: Project, built: dict, copies: list[tuple[Path, str]]) -> None:
     """formats.yml and queries/*.sql go out only as the last build saw them."""
     seen = built.get("checked") or {}
+    here = set()
     for source, name in copies:
         if name != FORMATS and not name.startswith(f"{QUERIES}/"):
             continue
         file = buildinfo.relative(project, source)
+        here.add(file)
         if file not in seen:
             raise ProjectError(f"{file} isn't in the last build. Run ml build, then ml bundle.")
         if _sha256(source) != seen[file]:
             raise ProjectError(f"{file} changed since the last build. Run ml build, then ml bundle.")
+    for file in sorted(set(seen) - here):
+        raise ProjectError(f"{file} was deleted since the last build. Run ml build, then ml bundle.")
 
 
 def _copy(project: Project, folder: Path, partial: Path, copies, checked, built, dashboards) -> dict:
@@ -280,7 +285,9 @@ def _query_files(project: Project) -> list[Path]:
         if path.name.startswith(".") or not path.is_file():
             continue
         if not safe_segment(path.name):
-            raise ProjectError(f"queries/{path.name!r} can't go in a bundle: rename it without line breaks or control characters.")
+            from .files import NAME_RULE
+
+            raise ProjectError(f"queries/{path.name!r} can't go in a bundle: {NAME_RULE}")
         found.append(path)
     return found
 

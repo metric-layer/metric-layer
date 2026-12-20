@@ -32,8 +32,12 @@ WAREHOUSE_FILE = re.compile(r"^[A-Za-z0-9_.-]+\.duckdb\Z")
 # What str.splitlines() splits on, and the other characters no file name or value
 # ml writes may hold.
 LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
-_NOT_IN_NAMES = frozenset(chr(code) for code in range(32)) | {"\x7f", "/", "\\"} | LINE_BREAKS
+_NOT_IN_NAMES = (frozenset(chr(code) for code in (*range(32), *range(0x7F, 0xA0)))  # C0 and C1 controls
+                 | frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")  # bidi
+                 | {"/", "\\"} | LINE_BREAKS)
 MAX_FILE_NAME = 200
+NAME_RULE = ("a file name can't hold a slash, a backslash, a line break or another control character, "
+             "or be longer than 200 characters. Rename it.")
 # Dashboards, queries/*.sql and formats.yml: about MAX_YAML's 100,000 characters at
 # 4 bytes each. The build refuses a larger file, so no bundle carries one, and
 # bundle readers refuse one before parsing it.
@@ -132,20 +136,29 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 def load_yaml(text: str, file: str) -> object:
     """Parses one file's text. `file` is what errors call it, such as ml.yml or
     dashboards/growth.yml, so text kept in a database still gets line numbers."""
+    loader = LineLoader(text)
     try:
-        return yaml.load(text, Loader=LineLoader)
+        return loader.get_single_data()
     except Refused as error:
         raise FileError(file, error.line, error.message) from None
     except RecursionError:
         raise FileError(file, 1, f"This file nests more than {MAX_DEPTH} levels deep.") from None
-    except ValueError:  # Python's limit on the digits of an integer
-        long = re.search(r"\d{4000,}", text)
-        line = text[: long.start()].count("\n") + 1 if long else 1
-        raise FileError(file, line, "This number is too long.") from None
+    except (ValueError, TypeError, AttributeError, LookupError) as error:
+        if isinstance(error, ValueError) and "integer string conversion" in str(error):  # Python's limit on digits
+            long = re.search(r"\d{4000,}", text)
+            raise FileError(file, text[: long.start()].count("\n") + 1 if long else 1, "This number is too long.") from None
+        # a value PyYAML can't build (the date 2026-02-30, !!int "", !!timestamp hello,
+        # !!bool maybe) raises without its line; in the words the dashboard API uses
+        lines = str(error).strip().splitlines()
+        why = lines[0] if lines else type(error).__name__
+        why = why if len(why) <= 120 else why[:119] + "…"
+        raise FileError(file, 1, f"A value in this file can't be read ({why}).") from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
         line = getattr(mark, "line", 0) + 1
         raise FileError(file, line, "This isn't valid YAML.") from error
+    finally:
+        loader.dispose()
 
 
 def lines_of(mapping: object) -> dict:

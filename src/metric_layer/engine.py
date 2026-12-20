@@ -19,6 +19,7 @@ always queries locked.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from contextlib import contextmanager
@@ -505,8 +506,11 @@ class Engine:
         columns = [*plan.group_by, *plan.metrics]
         ordered = [c for c in columns if c in frame.columns]
         frame = frame[ordered + [c for c in frame.columns if c not in ordered]]  # keep what MetricFlow renamed
+        frame = _within(frame, plan, self)
         if plan.merged:
             frame = _sort_and_cut(frame, plan.order_by, plan.limit)
+        elif plan.limit == 0:  # MetricFlow reads limit 0 as no limit; ml as no rows
+            frame = frame.iloc[0:0]
         frame = frame.reset_index(drop=True)
         frame.attrs["notes"] = list(plan.notes)
         frame.attrs["sql"] = statements
@@ -535,19 +539,41 @@ class Engine:
             self.warehouse.close()
 
 
+MAX_MANIFEST_ITEMS = 10_000  # metrics, and measures: MetricFlow's transforms grow with their product
+# The proxy-metric rule's notes ("should not have an expr set...") are for dbt's
+# authors, and would print on every query of a project in the older measures format.
+logging.getLogger("metricflow_semantic_interfaces.transformations.fix_proxy_metrics").setLevel(logging.ERROR)
+
+
 def _parse_manifest(manifest: Path):
     """The semantic manifest dbt wrote, with the transforms MetricFlow's own dbt
     integration applies: dbt's file leaves count and median metrics, and the older
-    measures format, for the reader to convert."""
-    from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
+    measures format, for the reader to convert. A bundle's manifest is someone
+    else's file, so its size is checked before the transforms run. A file that
+    can't be read (gone, not UTF-8, not JSON, not a manifest) raises what reading
+    it raised, which the dashboard API answers as a build to redo (409)."""
+    import json
+
+    from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+    from metricflow_semantics.model.dbt_manifest_parser import transform_dbt_generated_manifest
 
     try:
-        text = manifest.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        raise ProjectError(f"{manifest.name} isn't UTF-8 text. Run ml build again.") from None
+        raw = json.loads(manifest.read_bytes().decode("utf-8"))
+    except RecursionError:
+        raise ProjectError(f"{manifest.name} nests too deeply to be dbt's metrics. Run ml build again.") from None
+    def count(items: object) -> int:
+        return len(items) if isinstance(items, list) else 0  # the wrong type is pydantic's to refuse
+
+    metrics = raw.get("metrics") if isinstance(raw, dict) else None
+    models = raw.get("semantic_models") if isinstance(raw, dict) else None
+    measures = sum(count(m.get("measures")) for m in models if isinstance(m, dict)) if isinstance(models, list) else 0
+    for count_of, what in ((count(metrics), "metrics"), (measures, "measures")):
+        if count_of > MAX_MANIFEST_ITEMS:
+            raise ProjectError(f"{manifest.name} has {count_of:,} {what}; ml serves at most {MAX_MANIFEST_ITEMS:,}.")
+    parsed = PydanticSemanticManifest.parse_obj(raw)  # not a manifest: pydantic's ValidationError
     try:
-        return parse_manifest_from_dbt_generated_manifest(text)
-    except Exception as error:  # a damaged file, or one from another dbt
+        return transform_dbt_generated_manifest(parsed)
+    except Exception as error:  # a manifest from another dbt
         first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
         raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
 
@@ -565,6 +591,20 @@ def _mf_message(metrics: Sequence[str], error: Exception) -> str:
         message += f" It couldn't place {found.group(1).strip()}."
     named = ", ".join(metrics) if metrics else "This query"
     return f"{named}: {message}"
+
+
+def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataFrame:
+    """Drops rows of periods that start after the range's last day: a week stored
+    by week, shown by month, or a running total over a time spine, can put a period
+    there that holds no day of the range."""
+    if plan.end is None or not len(frame):
+        return frame
+    for column in plan.group_by:
+        dimension, _, grain = column.rpartition("__")
+        if dimension == plan.time and grain in GRAINS and column in frame.columns:
+            days = pd.to_datetime(frame[column]).dt.date
+            frame = frame[days.isna() | (days <= plan.end)]
+    return frame
 
 
 def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:

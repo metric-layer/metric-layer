@@ -41,6 +41,10 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 path = "src/metric_layer/__init__.py"
 
+[tool.uv]
+# The version lives in __init__.py: rebuild the installed metadata when it changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/metric_layer/__init__.py" }]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/metric_layer"]
 

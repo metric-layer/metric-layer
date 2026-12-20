@@ -58,9 +58,35 @@ from range(0, 48) h cross join {{ ref('dim_brands') }} b
 select * from (values (1, date '1999-06-01', 1), (2, date '1999-12-31', 10), (3, date '2000-01-01', 100),
                       (4, date '2001-01-01', 1000)) as t(row_id, booked_on, amount)
 """,
+    "pipeline/models/fct_weekly.sql": """\
+-- One row per brand and week (weeks start on Monday), 2 Nov 2026 to 4 Jan 2027.
+select row_number() over (order by w.range, b.brand_id) as row_id,
+       cast(date '2026-11-02' + cast(7 * w.range as integer) as date) as week_start,
+       b.brand_name, 7 as amount
+from range(0, 10) w cross join (select 1 as brand_id, 'Aurora' as brand_name) b
+""",
     "pipeline/models/edges.yml": """\
 version: 2
 models:
+  - name: fct_weekly
+    semantic_model: {enabled: true, name: weekly}
+    agg_time_dimension: week_start
+    columns:
+      - name: row_id
+        entity: {type: primary, name: weekly_row}
+      - name: week_start
+        granularity: week
+        dimension: {type: time}
+    metrics:
+      - name: weekly_amount
+        type: simple
+        agg: sum
+        expr: amount
+      - name: weekly_amount_4w
+        type: cumulative
+        input_metric: weekly_amount
+        window: 4 weeks
+
   - name: fct_events
     semantic_model: {enabled: true, name: events}
     agg_time_dimension: event_at
@@ -166,6 +192,7 @@ semantic_models:
       - {name: date, type: time, type_params: {time_granularity: day}}
     measures:
       - {name: legacy_adds, agg: sum, expr: gross_adds}
+      - {name: legacy_rows, agg: count, expr: fact_id, create_metric: true}
 metrics:
   - name: legacy_gross_adds
     label: Legacy gross adds
@@ -217,17 +244,17 @@ def test_sec_redos_names_are_checked_in_linear_time(project):
     from metric_layer.workspace import Workspace
 
     evil = "a" + "___" * 16 + "!"  # about 4 s per check with the old pattern, 10x more per 2 more triples
-    started = time.monotonic()
-    assert DIMENSION_NAME.match(evil) is None
-    with pytest.raises(ProjectError, match="isn't a dimension name"):
-        filter_clause(evil, ["USD"])
     workspace = Workspace.for_project(project)
     try:
+        started = time.monotonic()
+        assert DIMENSION_NAME.match(evil) is None
+        with pytest.raises(ProjectError, match="isn't a dimension name"):
+            filter_clause(evil, ["USD"])
         with pytest.raises(ProjectError, match="isn't a dimension name"):
             workspace.values(evil)
+        assert time.monotonic() - started < 2
     finally:
         workspace.close()
-    assert time.monotonic() - started < 1
     assert DIMENSION_NAME.match("brand__name\n") is None and DIMENSION_NAME.match("brand__name")
 
 
@@ -384,7 +411,7 @@ def test_sec_bundle_size_files_are_capped_before_parsing(project_copy, tmp_path)
     with pytest.raises(BundleError, match="bundle.json is .* bytes; it can be at most 8,388,608"):
         read_bundle(folder)
     (project_copy.dashboards / "big.yml").write_text(big, encoding="utf-8")
-    with pytest.raises(ProjectError, match=r"dashboards/big.yml is [\d,]+ bytes; a dashboard can be at most 400,000\..*\nNothing was changed\."):
+    with pytest.raises(ProjectError, match=r"^dashboards/big.yml, line 1\nThis file is [\d,]+ bytes; a dashboard can be at most 400,000\..*\nNothing was changed\.$"):
         build(project_copy, say=lambda line: None)
 
 
@@ -428,8 +455,8 @@ def test_build_dash_2_a_dashboard_that_isnt_utf8(project_copy):
     path.write_bytes(path.read_text(encoding="utf-8").replace("Growth overview", "Crecimiento año").encode("latin-1"))
     with pytest.raises(FileError) as refused:
         build(project_copy, say=lambda line: None)
-    assert refused.value.file == "dashboards/growth.yml" and refused.value.line == 4
-    assert refused.value.message == "This file isn't UTF-8. Save it as UTF-8."
+    assert refused.value.file == "dashboards/growth.yml" and refused.value.line == 1  # as the dashboard API says it
+    assert refused.value.message == "This file isn't UTF-8 text. Save it as UTF-8."
 
 
 # ---- build-oserr-1, swap-2 ------------------------------------------------------------------------------
@@ -674,3 +701,252 @@ def test_sec_key_path_echo_never_prints_the_key():
         SnowflakeSettings.from_env(env)
     assert "BEGIN" not in str(refused.value) and "SECRET" not in str(refused.value)
     assert "put the key's text in SNOWFLAKE_PRIVATE_KEY instead" in str(refused.value)
+
+
+# ---- the review of these fixes (fixes-review-N) ---------------------------------------------------------
+
+
+def test_fixes_review_1_a_swap_that_left_files_out_never_says_nothing_changed(project_copy, monkeypatch, capsys):
+    from metric_layer import warehouse
+    from metric_layer.cli import main
+
+    def stranded(self):
+        raise ProjectError("The new build couldn't be put in place (stopped), and these files couldn't be put back: "
+                           "data/semantic_manifest.json (its old file is kept at data/building/semantic_manifest.json.previous).")
+
+    monkeypatch.setattr(warehouse.DuckDbBuild, "finish", stranded)
+    monkeypatch.chdir(project_copy.root)
+    assert main(["build"]) == 1
+    err = capsys.readouterr().err
+    assert "couldn't be put back" in err and "Nothing was changed." not in err
+
+
+def test_fixes_review_2_a_time_name_without_its_grain_sorts_by_the_grain_shown(weekly_project):
+    engine = Engine(weekly_project.manifest, weekly_project.warehouse)
+    try:
+        weeks = sorted(engine.query(["gross_adds"], ["metric_time__week"])["metric_time__week"])
+        for metric in ("gross_adds", "gross_adds_7d"):  # MetricFlow sorts the first; ml the running total's rows
+            frame = engine.query([metric], ["metric_time__week"], order_by=["-metric_time"], limit=2)
+            assert list(frame["metric_time__week"]) == weeks[::-1][:2], metric
+        names = engine.query(["gross_adds"], ["brand__name"], order_by=["-Brand__Name"])["brand__name"]
+        assert list(names) == sorted(names, reverse=True)
+        with pytest.raises(ProjectError, match="'nope' does not match"):  # one request: MetricFlow refuses it
+            engine.query(["gross_adds"], ["metric_time__week"], order_by=["nope"])
+        with pytest.raises(ProjectError, match="nope isn't a column of this query"):  # ml sorts: ml refuses it
+            engine.query(["gross_adds_7d"], ["metric_time__week"], order_by=["nope"])
+    finally:
+        engine.close()
+
+
+def test_fixes_review_3_no_bucket_starts_after_the_range(edges):
+    by_month = edges.query(["weekly_amount_4w"], ["metric_time__month"], start=date(2026, 12, 17), end=date(2026, 12, 31))
+    assert [str(d)[:7] for d in by_month["metric_time__month"]] == ["2026-12"]
+    stat = _value(edges.query(["weekly_amount"], start=date(2026, 12, 1), end=date(2026, 12, 31)), "weekly_amount")
+    buckets = edges.query(["weekly_amount"], ["metric_time__month"], start=date(2026, 12, 1), end=date(2026, 12, 31))
+    assert float(buckets["weekly_amount"].sum()) == stat  # rule 7: the buckets add up to the stat
+
+
+def test_fixes_review_4_a_metric_that_fails_in_the_predictions_step(project_copy):
+    metrics = project_copy.pipeline / "models" / "metrics.yml"
+    metrics.write_text(metrics.read_text(encoding="utf-8").replace("expr: gross_adds\n", "expr: gross_addz\n", 1),
+                       encoding="utf-8")
+    lines: list[str] = []
+    with pytest.raises(ProjectError) as failed:
+        build(project_copy, say=lines.append)
+    assert str(failed.value).startswith("pipeline/models/metrics.yml: gross_adds fails when it runs, so ")
+    assert "can't be predicted. Binder Error" in str(failed.value)
+    assert str(failed.value).endswith("Nothing was changed.") and lines[-1] == "  ✗ 2/3  predictions"
+
+
+def test_fixes_review_5_a_huge_manifest_is_refused_before_metricflow_reads_it(tmp_path, project):
+    manifest = tmp_path / "semantic_manifest.json"
+    manifest.write_text(json.dumps({"semantic_models": [], "metrics": [{"name": f"m{i}"} for i in range(10_001)]}),
+                        encoding="utf-8")
+    with pytest.raises(ProjectError, match="has 10,001 metrics; ml serves at most 10,000."):
+        Engine(manifest, project.warehouse)
+
+
+def test_fixes_review_6_a_linked_dashboard_is_never_read(project_copy, tmp_path):
+    from metric_layer.workspace import Workspace
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("title: not yours\n", encoding="utf-8")
+    os.symlink(secret, project_copy.dashboards / "notes.yml")
+    from metric_layer import tools
+    from metric_layer.files import FileError
+
+    link = "dashboards/notes.yml, line 1\nThis is a link. ml reads only regular files here, so copy the file in instead."
+    workspace = Workspace.for_project(project_copy)
+    try:
+        assert workspace.store.names() == ["growth", "notes"]  # listed, so its problem shows
+        with pytest.raises(FileError) as refused:
+            workspace.store.read("notes")
+        assert str(refused.value) == link
+        listed = {d["name"]: d for d in tools.list_dashboards(workspace)["dashboards"]}
+        assert listed["notes"]["error"] == link
+        assert tools.get_dashboard(workspace, "notes") == {"name": "notes", "yaml": None, "error": link, "line": 1}
+    finally:
+        workspace.close()
+    with pytest.raises(FileError, match="This is a link"):
+        build(project_copy, say=lambda line: None)
+
+
+def test_fixes_review_7_a_failed_restore_still_names_the_kept_copy(tmp_path, monkeypatch):
+    import errno
+
+    from metric_layer import warehouse
+
+    staged, live = tmp_path / "building", tmp_path / "data"
+    staged.mkdir()
+    live.mkdir()
+    names = ("warehouse.duckdb", "semantic_manifest.json", "build.json")
+    for name in names:
+        (staged / name).write_text(f"new {name}", encoding="utf-8")
+        (live / name).write_text(f"old {name}", encoding="utf-8")
+    real, calls = os.replace, []
+
+    def flaky(source, destination):
+        calls.append(destination)
+        if len(calls) == 3:
+            raise OSError(errno.EACCES, "Permission denied", str(destination))
+        if len(calls) == 5:  # putting the old manifest back
+            raise OSError(errno.EBUSY, "Resource busy", str(destination))
+        real(source, destination)
+
+    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    with pytest.raises(ProjectError) as failed:
+        warehouse.swap([(staged / n, live / n) for n in names])
+    kept = staged / "semantic_manifest.json.previous"
+    assert f"its old file is kept at {kept.as_posix()}" in str(failed.value)
+    assert kept.read_text(encoding="utf-8") == "old semantic_manifest.json"
+
+
+def test_fixes_review_8_a_value_python_cant_build_names_its_line():
+    from metric_layer.files import FileError, load_yaml
+
+    with pytest.raises(FileError) as refused:
+        load_yaml("version: 1\ntitle: x\ndate: 2026-02-30\n", "dashboards/x.yml")
+    assert refused.value.line == 1  # PyYAML gives no line for it; the dashboard API's words and line
+    assert refused.value.message == "A value in this file can't be read (day is out of range for month)."
+
+
+def test_fixes_review_9_saved_dashboards_keep_the_files_mode(tmp_path):
+    from metric_layer.workspace import FileStore
+
+    folder = tmp_path / "dashboards"
+    folder.mkdir()
+    previous = os.umask(0o077)
+    try:
+        FileStore(folder).write("fresh", "version: 1\n")
+        assert (folder / "fresh.yml").stat().st_mode & 0o777 == 0o600
+        (folder / "shared.yml").write_text("version: 1\n", encoding="utf-8")
+        os.chmod(folder / "shared.yml", 0o664)
+        FileStore(folder).write("shared", "version: 1\ntitle: x\n")
+        assert (folder / "shared.yml").stat().st_mode & 0o777 == 0o664
+    finally:
+        os.umask(previous)
+
+
+def test_fixes_review_10_numpy_limits_and_limit_zero(project):
+    import numpy as np
+
+    engine = Engine(project.manifest, project.warehouse)
+    try:
+        assert len(engine.query(["gross_adds"], ["brand__name"], limit=np.int64(2))) == 2
+        assert len(engine.query(["gross_adds"], ["brand__name"], limit=0)) == 0
+    finally:
+        engine.close()
+
+
+def test_fixes_review_11_one_bad_dashboard_doesnt_break_the_listing(project_copy):
+    from metric_layer import tools
+    from metric_layer.workspace import Workspace
+
+    (project_copy.dashboards / "bad.yml").write_bytes("title: Crecimiento año\n".encode("latin-1"))
+    workspace = Workspace.for_project(project_copy)
+    try:
+        listed = {d["name"]: d for d in tools.list_dashboards(workspace)["dashboards"]}
+        assert "error" not in listed["growth"]
+        assert listed["bad"]["error"] == "dashboards/bad.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8."
+        assert tools.get_dashboard(workspace, "bad")["error"] == listed["bad"]["error"]
+    finally:
+        workspace.close()
+
+
+def test_fixes_review_12_a_query_deleted_since_the_build(project_copy, tmp_path):
+    from metric_layer.bundle import write_bundle
+
+    (project_copy.root / "queries").mkdir()
+    (project_copy.root / "queries" / "top.sql").write_text("select 1\n", encoding="utf-8")
+    build(project_copy, say=lambda line: None)
+    (project_copy.root / "queries" / "top.sql").unlink()
+    with pytest.raises(ProjectError, match="queries/top.sql was deleted since the last build"):
+        write_bundle(project_copy, tmp_path / "bundle")
+
+
+def test_fixes_review_13_14_disk_errors_after_the_build_never_say_nothing_changed(project_copy, tmp_path, monkeypatch):
+    import errno
+
+    from metric_layer import bundle, warehouse
+
+    real = bundle.shutil.copyfile
+
+    def copyfile(source, destination):
+        if str(destination).endswith(".duckdb"):
+            raise OSError(errno.ENOSPC, "No space left on device", str(destination))
+        return real(source, destination)
+
+    monkeypatch.setattr(bundle.shutil, "copyfile", copyfile)
+    with pytest.raises(ProjectError) as failed:
+        bundle.write_bundle(project_copy, tmp_path / "out")
+    assert "The bundle couldn't be written" in str(failed.value) and "Nothing was changed" not in str(failed.value)
+    monkeypatch.undo()
+    _leave_wal(project_copy.warehouse)
+    real_replace = os.replace
+
+    def stuck(source, destination):
+        if str(source).endswith(".wal"):
+            raise OSError(errno.EACCES, "Permission denied", str(source))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(warehouse.os, "replace", stuck)
+    with pytest.raises(ProjectError, match=r"warehouse\.duckdb\.wal couldn't be moved aside \(Permission denied\)\. Nothing was changed\."):
+        build(project_copy, say=lambda line: None)
+
+
+def test_fixes_review_15_the_name_rule_says_why(project_copy):
+    from metric_layer.files import safe_segment
+
+    assert not safe_segment("a\\b.yml") and not safe_segment("x\x9by.yml") and not safe_segment("evil\u202ely.yml")
+    assert not safe_segment("x" * 201) and safe_segment("Q4 Report.yml")
+    (project_copy.dashboards / "a\\b.yml").write_text("version: 1\n", encoding="utf-8")
+    with pytest.raises(ProjectError, match="can't be a dashboard's file name: a file name can't hold a slash, a backslash"):
+        build(project_copy, say=lambda line: None)
+    (project_copy.dashboards / "a\\b.yml").unlink()
+    (project_copy.root / "queries").mkdir()
+    (project_copy.root / "queries" / ("q" * 201 + ".sql")).write_text("select 1\n", encoding="utf-8")
+    lines: list[str] = []
+    with pytest.raises(ProjectError, match="can't go in a bundle: a file name can't hold"):
+        build(project_copy, say=lines.append)
+    assert lines[-1] == "  ✗ 3/3  check"
+
+
+def test_fixes_review_16_legacy_measures_print_no_warnings(aggregations_project, caplog):
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    engine = Engine(aggregations_project.manifest, aggregations_project.warehouse)
+    engine.close()
+    assert "legacy_rows" in engine.metrics
+    assert not [r for r in caplog.records if r.name.startswith("metricflow_semantic_interfaces") and r.levelno >= logging.WARNING]
+
+
+def test_fixes_review_17_the_installed_version_follows_init():
+    import tomllib
+
+    import metric_layer
+
+    root = Path(metric_layer.__file__).resolve().parents[2]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    keys = pyproject["tool"]["uv"]["cache-keys"]
+    assert {"file": "src/metric_layer/__init__.py"} in keys and {"file": "pyproject.toml"} in keys

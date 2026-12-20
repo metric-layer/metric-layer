@@ -187,7 +187,10 @@ def list_dashboards(workspace: Workspace) -> dict:
 def get_dashboard(workspace: Workspace, name: str) -> dict:
     """Returns one dashboard's YAML, to read or to change and save again, and what it
     shows: title, dates, filters and blocks. If it has a problem, error says which line."""
-    text = workspace.store.read(name)
+    try:
+        text = workspace.store.read(name)
+    except FileError as error:  # a file that can't be read as text: no YAML to show
+        return {"name": name, "yaml": None, "error": str(error), "line": error.line}
     if text is None:
         raise ProjectError(f"No dashboard named {name}.{suggestion(str(name), workspace.store.names())}")
     found: dict = {"name": name, "yaml": text}

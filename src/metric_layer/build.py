@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 from . import buildinfo, ingest, lineage
 from .dashboards import check_dashboard, parse_dashboard
 from .dbt import run_dbt
-from .files import MAX_TEXT_FILE, FileError, ProjectError, UsageError
+from .files import ProjectError, UsageError
 from .lock import project_lock
 from .models import discover, run_models
 from .predictions import SOURCE, load_predictions, run_predictions, write_dbt_files
@@ -115,7 +115,9 @@ def build(
                 if not swapping and context is not None:
                     _close(context)
     except ProjectError as error:
-        if not swapping and NOTHING_CHANGED not in str(error):
+        if swapping:
+            error.after_swap = True  # the swap says itself what was put back
+        elif NOTHING_CHANGED not in str(error):
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
 
@@ -192,11 +194,20 @@ def _run_steps(project, target, context: BuildContext, select, exclude, say, env
     if predictions or models:
         warehouse = context.warehouse()
         if predictions:
+            from .warehouse import DatabaseError
+
             engine = Engine(project.dbt_manifest, warehouse)
-            for result in run_predictions(project, predictions, engine, context):
-                error = f", held-out error {result.error:.1%}" if result.error is not None else ""
-                written.append(f"{result.prediction.name} ({result.rows:,} rows{error})")
-                results.append(result)
+            for prediction in predictions:
+                try:
+                    done = run_predictions(project, [prediction], engine, context)
+                except DatabaseError as error:  # its metric fails when it runs: a typo in expr, a bad cast
+                    raise ProjectError(f"{_metric_file(project, dbt_manifest, prediction.metric)}: {prediction.metric} "
+                                       f"fails when it runs, so {prediction.name} can't be predicted. "
+                                       f"{_first_line(error)}") from None
+                for result in done:
+                    error = f", held-out error {result.error:.1%}" if result.error is not None else ""
+                    written.append(f"{result.prediction.name} ({result.rows:,} rows{error})")
+                    results.append(result)
         if models:
             written += [f"{m.output} ({rows:,} rows)" for m, rows in run_models(project, models, context)]
         _close(context)  # dbt needs the file to itself
@@ -210,6 +221,7 @@ def _run_steps(project, target, context: BuildContext, select, exclude, say, env
 
     # 3. check
     metrics, data, dashboards = _check(project, context, dbt_manifest)
+    checked = _checked_files(project)  # in the check step, so a bad file name fails it with its ✗ line
     plural = "" if len(dashboards) == 1 else "s"
     step(3, "check", f"{len(metrics)} metrics run, {len(dashboards)} dashboard{plural} valid")
     _close(context)
@@ -228,7 +240,7 @@ def _run_steps(project, target, context: BuildContext, select, exclude, say, env
         steps=steps,
         seconds=time.monotonic() - started,
         env=env,
-        checked=_checked_files(project),
+        checked=checked,
     )
     buildinfo.write(context.build_info, info)
     shutil.copy2(project.dbt_manifest, context.manifest)
@@ -240,7 +252,7 @@ def _check(project: Project, context: BuildContext, dbt_manifest: dict | None = 
     first and last day), every default is in the data, every dashboard is valid."""
     from .engine import Engine
     from .warehouse import DatabaseError
-    from .workspace import FileStore, Workspace
+    from .workspace import FileStore, Workspace, read_dashboard_file
 
     warehouse = context.warehouse()
     engine = Engine(project.dbt_manifest, warehouse)
@@ -272,15 +284,8 @@ def _check(project: Project, context: BuildContext, dbt_manifest: dict | None = 
     dashboards = []
     for path in FileStore(project.dashboards).paths(strict=True):  # the files ml dev and bundles see
         file = buildinfo.relative(project, path)
-        raw = path.read_bytes()  # read once: what is checked is what build.json's hash names
-        if len(raw) > MAX_TEXT_FILE:
-            raise ProjectError(f"{file} is {len(raw):,} bytes; a dashboard can be at most {MAX_TEXT_FILE:,}. "
-                               "Split it into smaller dashboards.")
-        try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise FileError(file, raw[: error.start].count(b"\n") + 1, "This file isn't UTF-8. Save it as UTF-8.") from None
-        dashboard = parse_dashboard(text, path.stem, file)
+        raw = read_dashboard_file(path, file)  # read once: what is checked is what build.json's hash names
+        dashboard = parse_dashboard(raw.decode("utf-8"), path.stem, file)
         check_dashboard(dashboard, engine, workspace=workspace)
         dashboards.append((dashboard, hashlib.sha256(raw).hexdigest()))
     data = {"first": first.isoformat(), "last": last.isoformat()} if first else None
@@ -357,8 +362,8 @@ def run(args) -> None:
         said = "The new build is in place; the bundle wasn't written." if built else NOTHING_CHANGED
         print(f"\n  Stopped. {said}\n", file=sys.stderr)
         raise
-    except ProjectError as error:  # the lock was busy, or the build failed: nothing changed
-        if not built and NOTHING_CHANGED not in str(error):
+    except ProjectError as error:  # the lock was busy, or the build failed before its swap: nothing changed
+        if not built and not getattr(error, "after_swap", False) and NOTHING_CHANGED not in str(error):
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
     print("\n  Ready. Run ml dev to see it.\n")
