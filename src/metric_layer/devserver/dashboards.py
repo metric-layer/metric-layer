@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from .app import Context
 
 BODY = ("request", "body")  # the parameter a JSON body goes to
+CONTEXT = ("features", "target", "build_command")  # parameters the server fills from the project's Context
 WHAT = {"index": "block"}  # what a number in the path counts, for messages
 
 
@@ -59,8 +60,9 @@ def endpoint(ctx: Context, row: ApiRoute):
                 if name in request.path_params:
                     arguments[name] = _number(name, request.path_params[name], NotFound) if name in whole \
                         else request.path_params[name]
-                elif name == "features":
-                    arguments[name] = dict(ctx.features)
+                elif name in CONTEXT:
+                    value = getattr(ctx, name)
+                    arguments[name] = dict(value) if isinstance(value, dict) else value
                 elif name in BODY:
                     arguments[name] = await _json_body(request)
                 elif name in request.query_params:

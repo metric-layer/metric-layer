@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -34,6 +35,14 @@ CLEAN_UP = 2  # seconds after that for the parts' lifespans to end, before the p
 
 def run(args: argparse.Namespace) -> None:
     """`ml dev [PROJECT ...] [--port N] [--open] [--target NAME] [--bundle DIR] [--no-mcp]`."""
+    before = _end_on_signal(None)  # Ctrl+C while ml dev loads (DuckDB's import can't take a KeyboardInterrupt)
+    try:
+        _run(args)
+    finally:  # only reached without a signal: a failed start, or a test
+        _put_back(before)
+
+
+def _run(args: argparse.Namespace) -> None:
     paths = getattr(args, "projects", None) or getattr(args, "project", None) or []
     paths = [paths] if isinstance(paths, (str, Path)) else list(paths)
     bundle = getattr(args, "bundle", None)
@@ -72,16 +81,17 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ProjectError(f"{port} isn't a port. Use a number from 1 to 65535, like ml dev --port 4001.")
     if bundle is not None:
-        workspaces, projects = [Workspace.for_bundle(bundle)], [None]
+        workspaces, projects, targets = [Workspace.for_bundle(bundle)], [None], [None]
     else:
         projects = [project] if isinstance(project, Project) else list(project or [])
         if not projects:
             raise ProjectError("Name a project for ml dev to serve.")
-        workspaces = [_workspace(Workspace, p, target) for p in projects]
+        targets = [_target(p, target) for p in projects]
+        workspaces = [Workspace.for_project(p, t) for p, t in zip(projects, targets)]
 
     sock = _bind(port, projects)
     try:
-        app = create_app(workspaces, project=projects, port=port, mcp=mcp, watch=bundle is None)
+        app = create_app(workspaces, project=projects, port=port, mcp=mcp, watch=bundle is None, target=targets)
         config = uvicorn.Config(app, host=HOST, port=port, log_level="warning", access_log=False,
                                 lifespan="on", timeout_graceful_shutdown=GRACE)
         server = _server(config, app, ends_process)
@@ -102,9 +112,7 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
         finally:
             if server.stop_signal is None:  # no Ctrl+C: put everything back (after one, the process ends)
                 stopped.set()
-                for sig, handler in before.items():
-                    if handler is not None:
-                        signal.signal(sig, handler)
+                _put_back(before)
             logging.getLogger("uvicorn.error").removeFilter(quiet)
         if app.state.startup_error is not None:
             raise app.state.startup_error
@@ -114,15 +122,10 @@ def serve(project: Project | Sequence[Project] | None, port: int = 4000, target:
         sock.close()
 
 
-def _workspace(workspace_class, project: Project, target: object | None):
-    if target is None:
-        return workspace_class.for_project(project)
-    if isinstance(target, str):
-        resolve = getattr(project, "target", None)
-        if not callable(resolve):
-            raise ProjectError("ml dev --target needs a newer ml: this one has no targets yet.")
-        target = resolve(target)
-    return workspace_class.for_project(project, target)
+def _target(project: Project, target: object | None):
+    """The Target to serve: a name from --target, resolved in the project (an
+    unknown one is a ProjectError naming the targets), else its default."""
+    return project.target(target) if isinstance(target, str) else target or project.target()
 
 
 # ---- the port ------------------------------------------------------------------------------
@@ -196,13 +199,18 @@ def _server(config, app, ends_process: bool):
         stop_signal: int | None = None
         stop_at: float | None = None
 
+        def __init__(self, config):
+            super().__init__(config)
+            self.presses = itertools.count()
+
         def handle_exit(self, sig, frame):
-            if self.stop_signal is None:
+            # next() is one step, so a second signal handled inside this one can't count as first too.
+            if next(self.presses) == 0:
                 self.stop_signal = int(sig)
                 self.stop_at = time.monotonic() + GRACE + CLEAN_UP
                 app.state.stopping = True
             elif ends_process:
-                _exit_now(128 + self.stop_signal)
+                _exit_now(128 + (self.stop_signal or int(sig)))
             super().handle_exit(sig, frame)
 
     return Server(config)
@@ -219,9 +227,15 @@ def _end_on_signal(server) -> dict:
         return {}
 
     def end(sig, frame):
-        _exit_now(128 + (server.stop_signal or int(sig)))
+        _exit_now(128 + ((server and server.stop_signal) or int(sig)))
 
     return {sig: signal.signal(sig, end) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+
+def _put_back(handlers: dict) -> None:
+    for sig, handler in handlers.items():
+        if handler is not None:
+            signal.signal(sig, handler)
 
 
 def _end_after_signal(server, stopped: threading.Event) -> None:
@@ -276,12 +290,12 @@ def _when_started(server, stopped: threading.Event, app, port: int, bundle: Path
 
 
 def _print_start(app, port: int, bundle: Path | None) -> None:
-    from ..dashboard_api import is_built
+    from ..dashboard_api import is_built, older_build
 
     contexts = app.state.contexts
     url = f"http://localhost:{port}"
     names = ", ".join(ctx.name for ctx in contexts)
-    where = f"bundle {bundle}" if bundle else _target_label(contexts[0].workspace)
+    where = f"bundle {bundle}" if bundle else _target_label(contexts[0])
     lines = ["", f"  ml dev · {names} ({where})", ""]
     if len(contexts) == 1:
         ctx = contexts[0]
@@ -298,16 +312,20 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
     for ctx in contexts:
         if not is_built(ctx.workspace):
             who = "" if len(contexts) == 1 else f"{ctx.name}: "
-            lines.append(f"  {who}Not built yet. Run ml build in another terminal; the page updates when it finishes.")
+            command = ctx.build_command or "ml build"
+            if older_build(ctx.workspace):  # contracts.md 2.1
+                lines.append(f"  {who}Built with an older ml. Run {command} once. The page updates when it finishes.")
+            else:
+                lines.append(f"  {who}Not built yet. Run {command} in another terminal; the page updates when it finishes.")
     lines += ["", "  Ctrl+C stops.", ""]
     print("\n".join(lines), flush=True)
 
 
-def _target_label(workspace) -> str:
+def _target_label(ctx) -> str:
     from ..dashboard_api import project_info
 
     try:
-        return project_info(workspace)["target"]["label"]
+        return project_info(ctx.workspace, target=ctx.target)["target"]["label"]
     except Exception:
         return "local · duckdb"
 

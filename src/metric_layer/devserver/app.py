@@ -76,6 +76,8 @@ class Context:
     mcp: bool  # serve the MCP endpoint and its routes
     watch: bool  # watch the project's files and send /api/events
     features: dict[str, bool] = field(default_factory=dict)
+    target: object | None = None  # the Target served (None: the project's default, or a bundle)
+    build_command: str | None = None  # what builds it: "ml build", "ml build --target prod"; None for a bundle
 
     @property
     def mcp_path(self) -> str:
@@ -83,20 +85,24 @@ class Context:
 
 
 def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project | Sequence[Project | None] | None = None,
-               port: int = 4000, local: bool = True, mcp: bool = True, watch: bool = True) -> Starlette:
+               port: int = 4000, local: bool = True, mcp: bool = True, watch: bool = True,
+               target: object | Sequence[object | None] | None = None) -> Starlette:
     """The app for one workspace, or several (one per project). Each call builds
     fresh state, so every start and every test gets its own (the MCP session
-    manager runs once per app). `local` off serves only what the cloud serves."""
+    manager runs once per app). `local` off serves only what the cloud serves.
+    `target` is the Target each workspace serves, when ml dev was given one."""
     workspaces = [workspace] if isinstance(workspace, Workspace) else list(workspace)
     projects = list(project) if isinstance(project, (list, tuple)) else [project] * len(workspaces)
-    if not workspaces or len(projects) != len(workspaces):
-        raise ValueError("Give one project (or None) for each workspace.")
+    targets = list(target) if isinstance(target, (list, tuple)) else [target] * len(workspaces)
+    if not workspaces or len(projects) != len(workspaces) or len(targets) != len(workspaces):
+        raise ValueError("Give one project (or None) and one target (or None) for each workspace.")
     several = len(workspaces) > 1
     contexts = []
-    for ws, proj in zip(workspaces, projects):
+    for ws, proj, tgt in zip(workspaces, projects, targets):
         name = ws.name or (proj.name if proj else "") or "ml"
         base = f"/p/{name}" if several else ""
-        contexts.append(Context(ws, proj, name, port, "/api" + base, base, local, mcp and local, watch and local))
+        contexts.append(Context(ws, proj, name, port, "/api" + base, base, local, mcp and local, watch and local,
+                                target=tgt, build_command=_build_command(proj, tgt)))
     _check_names(contexts)
 
     routes: list[BaseRoute] = [Route("/api/health", _health(contexts), methods=["GET"])] if several else []
@@ -213,6 +219,16 @@ def _not_yet(row: dashboard_api.Route):
 
 async def _index(request: Request) -> Response:
     return FileResponse(INDEX, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+def _build_command(project: Project | None, target: object | None) -> str | None:
+    """What builds what ml dev serves: plain ml build for the project's default
+    target, --target for another; nothing for a bundle, which is built."""
+    if project is None:
+        return None
+    if target is None or target.name == project.target().name:
+        return "ml build"
+    return f"ml build --target {target.name}"
 
 
 def _check_names(contexts: list[Context]) -> None:

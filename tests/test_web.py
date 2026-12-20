@@ -36,7 +36,7 @@ import metric_layer
 from metric_layer import dashboard_api, web
 from metric_layer.bundle import write_bundle
 from metric_layer.dashboard_api import ROUTES
-from metric_layer.devserver import _bind, serve
+from metric_layer.devserver import _bind, _print_start, serve
 from metric_layer.devserver import events as events_module
 from metric_layer.devserver import mcp as mcp_module
 from metric_layer.devserver.app import create_app
@@ -365,6 +365,122 @@ def test_versions_come_from_the_store(project):
             "Only dashboards saved in the cloud have versions.")
 
 
+def test_a_project_an_older_ml_built(project_copy, capsys):
+    """Its warehouse is there but not the built copy of the metrics: ml dev says
+    Built with an older ml, in the terminal, the API and /project (contracts.md 2.1)."""
+    (project_copy.root / "data" / "semantic_manifest.json").unlink()
+    (project_copy.root / "data" / "build.json").unlink()
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    with TestClient(app, base_url=BASE) as client:
+        info = client.get("/api/project").json()
+        assert (info["built"], info["olderBuild"], info["buildCommand"]) == (False, True, "ml build")
+        answer = client.get("/api/dashboards/growth")
+        assert answer.status_code == 409 and answer.json()["error"] == "Built with an older ml. Run ml build once."
+    _print_start(app, 4000, None)
+    assert "  Built with an older ml. Run ml build once. The page updates when it finishes." in capsys.readouterr().out
+
+
+def test_a_target_before_its_first_build(project_copy, capsys):
+    """ml dev --target ci, before ci's first build: the top bar and the start-up
+    lines name ci, and the page says to run ml build --target ci."""
+    yml = project_copy.root / "ml.yml"
+    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    project = load_project(project_copy.root)
+    ci = project.target("ci")
+    app = create_app(Workspace.for_project(project, ci), project=project, port=4000, target=ci)
+    with TestClient(app, base_url=BASE) as client:
+        info = client.get("/api/project").json()
+        assert info["target"] == {"name": "ci", "type": "duckdb", "label": "ci · duckdb"}
+        assert (info["built"], info["olderBuild"], info["buildCommand"]) == (False, False, "ml build --target ci")
+    _print_start(app, 4000, None)
+    out = capsys.readouterr().out
+    assert f"  ml dev · {project.name} (ci · duckdb)" in out
+    assert "  Not built yet. Run ml build --target ci in another terminal; the page updates when it finishes." in out
+    default = create_app(Workspace.for_project(project), project=project, port=4000, target=project.target())
+    with TestClient(default, base_url=BASE) as client:  # the default target is plain ml build
+        assert client.get("/api/project").json()["buildCommand"] == "ml build"
+
+
+def test_project_info_comes_from_build_json(project):
+    built = json.loads((project.root / "data" / "build.json").read_text())
+    with TestClient(create_app(Workspace.for_project(project), project=project, port=4000), base_url=BASE) as client:
+        info = client.get("/api/project").json()
+    assert info["dataRange"] == {"first": built["data"]["first"], "last": built["data"]["last"]}
+    assert info["samples"] == [i["source"] for i in built.get("ingestion") or [] if i.get("sample")]
+    assert info["builtAt"] == built["built_at"] and info["target"] == built["target"]
+
+
+def test_a_store_row_that_cant_be_read_never_blanks_the_list(project):
+    class Flaky(FileStore):
+        def info(self, name):
+            raise RuntimeError("the database went away")
+
+    ws = Workspace(project.manifest, project.warehouse, Flaky(project.dashboards, "dashboards"), project.name)
+    with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
+        answer = client.get("/api/dashboards")
+    assert answer.status_code == 200
+    [growth] = answer.json()["dashboards"]
+    assert growth["title"] == "Growth overview" and growth["editable"] is False
+    assert growth["error"]["message"] == "dashboards/growth.yml: its details can't be read (the database went away)."
+
+
+def test_routes_carry_an_action_and_can_be_registered(project):
+    """2.5.4: each row says what the cloud checks (view, explore, save_dashboard)
+    and whether it records an audit event; register_route adds a row."""
+    rows = {(row.method, row.path): row for row in ROUTES}
+    assert rows[("GET", "/dashboards/{name}")].action == "view" and rows[("POST", "/explore")].action == "explore"
+    assert rows[("POST", "/dashboards/{name}/blocks/{index}/sql")].action == "explore"
+    assert not any(row.audit for row in ROUTES)
+    saved = list(ROUTES)
+
+    def hello(ws):
+        return {"hello": ws.name}
+
+    try:
+        dashboard_api.register_route(dashboard_api.Route("GET", "/hello", hello, "local and cloud"))
+        dashboard_api.register_route(dashboard_api.Route("GET", "/hello", hello, "local and cloud", "explore"))
+        assert [row.action for row in ROUTES if row.path == "/hello"] == ["explore"]  # replaced, not doubled
+        with TestClient(create_app(Workspace.for_project(project), project=project, port=4000), base_url=BASE) as client:
+            assert client.get("/api/hello").json() == {"hello": project.name}
+    finally:
+        ROUTES[:] = saved
+
+
+def test_a_second_signal_inside_the_first_still_ends_ml_dev(project, monkeypatch):
+    """The first handler has counted itself first but not yet noted the signal
+    when the second runs inside it: the second still ends the process, with
+    the signal's own code."""
+    import uvicorn
+
+    from metric_layer.devserver import _server
+
+    exits = []
+    monkeypatch.setattr("metric_layer.devserver._exit_now", exits.append)
+    app = create_app(Workspace.for_project(project), project=project, port=4000)
+    server = _server(uvicorn.Config(app), app, True)
+    server.handle_exit(signal.SIGINT, None)
+    assert exits == [] and server.stop_signal == signal.SIGINT and app.state.stopping
+    server.handle_exit(signal.SIGINT, None)
+    assert exits == [130]
+    nested = _server(uvicorn.Config(app), app, True)
+    next(nested.presses)  # inside the first handler, before it set stop_signal
+    nested.handle_exit(signal.SIGTERM, None)
+    assert exits == [130, 143]
+
+
+def test_run_takes_ctrl_c_while_ml_dev_loads(fresh, monkeypatch):
+    """From the start of run(), Ctrl+C ends ml dev at once (DuckDB's import can't
+    take a KeyboardInterrupt); a run that ends without one puts the handlers back."""
+    seen = []
+    monkeypatch.setattr("metric_layer.devserver.serve", lambda *args, **kwargs: seen.append(signal.getsignal(signal.SIGINT)))
+    from metric_layer.devserver import run
+
+    before = signal.getsignal(signal.SIGINT)
+    run(argparse.Namespace(projects=[str(fresh.root)], port=4000))
+    assert seen[0] is not before and seen[0].__name__ == "end"
+    assert signal.getsignal(signal.SIGINT) is before
+
+
 def test_409_before_the_first_build(fresh):
     app = create_app(Workspace.for_project(fresh), project=fresh, port=4000)
     with TestClient(app, base_url=BASE) as client:
@@ -390,6 +506,7 @@ def test_422_for_values_and_files(project, tmp_path):
     (folder / "baddate.yml").write_text("version: 1\ntitle: 2026-02-30\nblocks:\n  - stat: spend\n")
     (folder / "badint.yml").write_text('version: 1\ntitle: !!int ""\n')
     (folder / "badstamp.yml").write_text("version: 1\ntitle: !!timestamp hello\n")
+    (folder / "badbool.yml").write_text("version: 1\ntitle: !!bool maybe\n")
     ws = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards"), project.name)
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         listing = {d["name"]: d for d in client.get("/api/dashboards").json()["dashboards"]}
@@ -403,7 +520,7 @@ def test_422_for_values_and_files(project, tmp_path):
         fixed = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
                  "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file."}
         assert listing["baddate"]["error"]["message"].startswith("dashboards/baddate.yml, line 1\nThis file can't be read: day ")
-        for name in ("latin", "folder", "baddate", "badint", "badstamp"):
+        for name in ("latin", "folder", "baddate", "badint", "badstamp", "badbool"):
             error = listing[name]["error"]
             assert error and error["message"].startswith(f"dashboards/{name}.yml, line "), (name, error)
             if name in fixed:

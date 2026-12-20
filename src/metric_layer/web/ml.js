@@ -31,7 +31,13 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
-const NOT_BUILT = "Not built yet. Run ml build in another terminal; this page updates when it finishes.";
+// Before the first build, or after an older ml's (contracts.md 2.1), with the command that builds what is served.
+const notBuiltText = (project) => {
+  const command = (project && project.buildCommand) || "ml build";
+  return project && project.olderBuild
+    ? `Built with an older ml. Run ${command} once. This page updates when it finishes.`
+    : `Not built yet. Run ${command} in another terminal; this page updates when it finishes.`;
+};
 
 // The page's own fonts, once it ships some: {family: "ml-Inter", file: "fonts/inter.woff2", weight: "400 700"}.
 // @font-face inside a shadow root is ignored by some browsers, so they go in the host's head.
@@ -145,7 +151,7 @@ export function mount(root, options = {}) {
       view.main.replaceChildren(el("p", { class: "muted" }, "Not built yet."));
       return;
     }
-    view.main.replaceChildren(el("p", { class: "muted" }, NOT_BUILT));
+    view.main.replaceChildren(el("p", { class: "muted" }, notBuiltText(view.project)));
     const timer = setInterval(async () => {
       try {
         if ((await view.api.get("/project")).built && !view.stale()) show(shown);

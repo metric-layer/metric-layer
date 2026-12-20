@@ -96,37 +96,56 @@ class Route:
     /api/t/<tenant>/<env> in the cloud, which serves the "local and cloud" rows.
     `function` takes the workspace first, then the path's names, the query's
     values and the JSON body (a parameter called request or body). None means the
-    server answers the route itself."""
+    server answers the route itself. The cloud checks `action` for each request
+    (view: dashboards, blocks, values; explore: the Metrics page, its explorer and
+    every SQL view; save_dashboard: making and editing dashboards from the page)
+    and records an audit event for rows with `audit`."""
 
     method: str
     path: str
     function: Callable[..., dict] | None
     where: Literal["local and cloud", "local"]
+    action: Literal["view", "explore", "save_dashboard"] = "view"
+    audit: bool = False
 
 
 # ---- what the page shows (today's routes) -----------------------------------------------
 
 
-def project_info(ws: Workspace, features: dict | None = None) -> dict:
+def project_info(ws: Workspace, features: dict | None = None, target: object | None = None,
+                 build_command: str | None = None) -> dict:
     """The project's name, target and build, for the top bar. `features` is what
     the server offers; the page's mount() options win over it. What the build
-    recorded (build.json) wins over what this machine can tell."""
+    recorded (build.json) wins over what this machine can tell. `target` is the
+    Target served, for before its first build; `build_command` builds it ("ml
+    build --target prod"), for the page to say. Two keys beyond 2.5.4's: built is
+    false with olderBuild when an older ml built the project (2.1), and
+    buildCommand (null in the cloud, whose bundles are built)."""
     built = is_built(ws)
     info = _build_info(ws) if built else {}
+    data = info.get("data") if isinstance(info.get("data"), dict) else None
     return {
         "name": ws.name,
         "mlVersion": __version__,
-        "target": info.get("target") or {"name": "local", "type": "duckdb", "label": "local · duckdb"},
+        "target": info.get("target") or _target(target),
         "built": built,
+        "olderBuild": older_build(ws),
+        "buildCommand": build_command,
         "builtAt": (info.get("built_at") or _built_at(ws)) if built else None,
         "today": ws.today().isoformat(),
         "timezone": info.get("timezone") or ws.timezone,
         "weekStart": "monday",
-        "dataRange": None,
-        "samples": [],
+        "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
+        "samples": [i["source"] for i in info.get("ingestion") or [] if isinstance(i, dict) and i.get("sample")],
         "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
         "features": dict(features or {}),
     }
+
+
+def _target(target: object | None) -> dict:
+    if target is None:
+        return {"name": "local", "type": "duckdb", "label": "local · duckdb"}
+    return {"name": target.name, "type": target.type, "label": target.label}
 
 
 def list_dashboards(ws: Workspace) -> dict:
@@ -143,9 +162,15 @@ def list_dashboards(ws: Workspace) -> dict:
     found = []
     for name in ws.store.names():
         where = ws.store.where(name)
-        about = ws.store.info(name)
-        entry = {"name": name, "title": name, "file": where, "origin": about.origin, "editable": about.editable,
-                 "version": about.version.version if about.version else None, "error": None}
+        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": False,
+                 "version": None, "error": None}
+        try:
+            about = ws.store.info(name)
+        except Exception as error:  # a store row that can't be read is that dashboard's problem
+            entry["error"] = {"message": f"{where}: its details can't be read ({clip(error, 120)}).", "line": None}
+        else:
+            entry.update(origin=about.origin, editable=about.editable,
+                         version=about.version.version if about.version else None)
         try:
             dashboard = _parse(ws.store.read(name) or "", name, where)
             entry["title"] = dashboard.title
@@ -361,6 +386,19 @@ ROUTES: list[Route] = [
     Route("DELETE", "/mcp/log", None, LOCAL),
     Route("GET", "/logs", None, LOCAL),
 ]
+EXPLORE = {"/dashboards/{name}/blocks/{index}/sql", "/metrics", "/metrics/{name}", "/metrics/{name}/lineage",
+           "/queries", "/explore", "/explore/sql"}
+ROUTES = [Route(r.method, r.path, r.function, r.where, "explore" if r.path in EXPLORE else "view") for r in ROUTES]
+
+
+def register_route(route: Route) -> None:
+    """Adds a row from another module without editing this file (track P1-api and
+    Parts 11 and 12); a row with the same method and path is replaced."""
+    for i, row in enumerate(ROUTES):
+        if (row.method, row.path) == (route.method, route.path):
+            ROUTES[i] = route
+            return
+    ROUTES.append(route)
 
 
 # ---- helpers ---------------------------------------------------------------------------
@@ -370,6 +408,19 @@ def is_built(ws: Workspace) -> bool:
     """Whether `ml build` has written the metrics and, for DuckDB, the warehouse."""
     file = _warehouse_file(ws)
     return ws.manifest.exists() and (file is None or file.exists())
+
+
+def older_build(ws: Workspace) -> bool:
+    """Whether an older ml built the project: its warehouse is there but not the
+    built copy of the metrics (contracts.md 2.1)."""
+    file = _warehouse_file(ws)
+    return file is not None and file.exists() and not ws.manifest.exists()
+
+
+def not_built_message(ws: Workspace, command: str = "ml build") -> str:
+    if older_build(ws):
+        return f"Built with an older ml. Run {command} once."
+    return f"Not built yet. Run {command}."
 
 
 def _warehouse_file(ws: Workspace) -> Path | None:
@@ -433,11 +484,12 @@ def clip(text: object, limit: int = 60) -> str:
 
 def _parse(text: str, name: str, where: str) -> Dashboard:
     """parse_dashboard, with a value YAML itself can't build (the date
-    2026-02-30, !!int "", !!timestamp hello) as the file's problem: PyYAML raises
-    a plain ValueError, TypeError, AttributeError or IndexError for those."""
+    2026-02-30, !!int "", !!timestamp hello, !!bool maybe) as the file's problem:
+    PyYAML raises a plain ValueError, TypeError, AttributeError, IndexError or
+    KeyError for those."""
     try:
         return parse_dashboard(text, name, where)
-    except (ValueError, TypeError, AttributeError, IndexError) as error:
+    except (ValueError, TypeError, AttributeError, LookupError) as error:
         raise _unreadable(where, error) from None
 
 
@@ -518,7 +570,7 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
             why = f" Its newest is version {max(saved)}." if saved else " Only dashboards saved in the cloud have versions."
             raise NotFound(f"{ws.store.where(name)} has no version {version}.{why}")
     if not is_built(ws):
-        raise NotBuilt("Not built yet. Run ml build.")
+        raise NotBuilt(not_built_message(ws))
     where = ws.store.where(name)
     try:
         text = read_text(ws.store, name, version)
