@@ -184,7 +184,7 @@ def list_dimensions(
 ) -> dict:
     """Lists what one metric can be split by (group_by, a block's `by`) and filtered by.
     kind is category (split and filter, like brand__name), time (split only) or entity
-    (split only; gives the key, like brand). With values: true each category dimension
+    (split by its key, like brand, or filter by keys). With values: true each category dimension
     (or only `dimension`) lists up to `limit` values that exist in the data, sorted, and
     truncated says whether there are more; search keeps the ones containing that text.
     grains are the time grains the metric can be shown by (query_metrics' grain)."""
@@ -230,7 +230,8 @@ def query_metrics(
     start: Annotated[str | None, Field(description="First date to include, like 2026-01-31.")] = None,
     end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
     filters: Annotated[dict[str, list[str]] | None,
-                       Field(description='Values to keep for each dimension, like {"brand__name": ["Aurora"]}.')] = None,
+                       Field(description='Values to keep for each dimension or entity, like '
+                                         '{"brand__name": ["Aurora"]} or {"brand": ["aurora"]}.')] = None,
     limit: Annotated[int, Field(description="Most rows to return.", ge=1, le=MAX_ROWS)] = 200,
 ) -> dict:
     """Reads metrics by name and returns columns and rows. group_by takes names from
@@ -239,8 +240,9 @@ def query_metrics(
     last_10_weeks, this_month, previous_quarter, ytd or between_2026-01-01_2026-03-31;
     or give start and end, dates like 2026-01-31, both included. range says which days
     were read. filters keeps only some values of a dimension, like
-    {"brand__name": ["Aurora", "Bolt"]}: the values must exist in the data (list_dimensions
-    with values: true lists them), and every metric in the query must have that dimension.
+    {"brand__name": ["Aurora", "Bolt"]}, or some keys of an entity that names a thing, like
+    {"brand": ["aurora"]}: the values must exist in the data (list_dimensions with
+    values: true lists them), and every metric in the query must have that dimension.
     notes say what was done for you, such as the one value a oneOf metric was kept to.
     Returns at most `limit` rows (200 unless set, never more than 1000); truncated says
     whether there were more."""

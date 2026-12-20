@@ -141,14 +141,34 @@ def test_filters_are_values_from_the_warehouse_never_text(workspace):
     for value in ("{{ 7 * 7 }}", "Aurora' or '1'='1", "Nobody", "{% raw %}"):
         with pytest.raises(ProjectError, match="isn't a value of brand__name"):
             tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [value]})
-    with pytest.raises(ProjectError, match="can't be filtered by brand"):
-        tools.query_metrics(workspace, "gross_adds", filters={"brand": ["Aurora"]})
+    with pytest.raises(ProjectError, match="fact"):  # an entity naming single rows is never a filter (2.4.4)
+        tools.query_metrics(workspace, "gross_adds", filters={"fact": ["1"]})
     with pytest.raises(ProjectError, match="predicted_gross_adds can't be filtered by channel__group_name.*on its own"):
         tools.query_metrics(
             workspace, ["gross_adds", "predicted_gross_adds"], filters={"channel__group_name": ["Social"]}
         )
     with pytest.raises(ProjectError, match="metrics must be a list of names"):
         tools.query_metrics(workspace, [["gross_adds"]])
+
+
+# Workspace.where takes entity names from F0-seams-11 (contracts.md 2.7.5; the orchestrator, 19 Dec):
+# the same change gives it its `where` argument (F-14), so the test runs once that lands.
+WAITING_ON_SEAMS = pytest.mark.skipif(
+    "where" not in inspect.signature(Workspace.where).parameters,
+    reason="entity filters come with F0-seams-11's Workspace.where (contracts.md 2.7.5)",
+)
+
+
+@WAITING_ON_SEAMS
+def test_query_metrics_filters_by_an_entitys_keys(workspace):
+    """An entity that names a thing (brand) filters by its keys, through Workspace.where."""
+    keys = tools.query_metrics(workspace, "gross_adds", ["brand"])["rows"]
+    aurora = next(key for key, _ in keys if "urora" in str(key))
+    by_key = tools.query_metrics(workspace, "gross_adds", filters={"brand": [aurora]})
+    by_name = tools.query_metrics(workspace, "gross_adds", filters={"brand__name": ["Aurora"]})
+    assert by_key["rows"] == by_name["rows"]
+    with pytest.raises(ProjectError, match="isn't a value of brand"):
+        tools.query_metrics(workspace, "gross_adds", filters={"brand": ["{{ 7 * 7 }}"]})
 
 
 def test_filter_values_are_quoted(workspace, monkeypatch):
