@@ -152,7 +152,8 @@ def test_filter_values_are_quoted(workspace, monkeypatch):
 
 
 def test_list_and_get_dashboards(workspace):
-    assert tools.list_dashboards(workspace) == {"dashboards": [{"name": "growth", "title": "Growth overview"}]}
+    assert tools.list_dashboards(workspace) == {"dashboards": [
+        {"name": "growth", "title": "Growth overview", "origin": "file", "editable": True, "version": None}]}
     growth = tools.get_dashboard(workspace, "growth")
     assert growth["yaml"].startswith("# A dashboard is a list of blocks")
     assert growth["filters"] == ["brand__name", "channel__group_name"]
@@ -183,7 +184,8 @@ def test_save_dashboard_checks_before_saving(workspace):
     assert dated["line"] == 3 and "Use `dates:`" in dated["error"]
 
     saved = tools.save_dashboard(workspace, "spend", GOOD)
-    assert saved == {"saved": True, "name": "spend", "where": "dashboards/spend.yml", "title": "Spend", "replaced": False}
+    assert saved == {"saved": True, "name": "spend", "where": "dashboards/spend.yml", "title": "Spend", "replaced": False,
+                     "version": None, "minMl": "0.1"}
     assert (folder / "spend.yml").read_text() == GOOD
     assert [d["name"] for d in tools.list_dashboards(workspace)["dashboards"]] == ["growth", "spend"]
     assert tools.save_dashboard(workspace, "spend", GOOD)["replaced"]
