@@ -297,9 +297,12 @@ def test_build_bundle_command(tmp_path, monkeypatch, capsys):
 
     (tmp_path / "taken").mkdir()
     (tmp_path / "taken" / "keep.txt").write_text("mine")
+    before = load_project(root).warehouse.stat()
     assert main(["build", "--bundle", str(tmp_path / "taken")]) == 1
-    assert "isn't a bundle" in capsys.readouterr().err
-    assert load_project(root).warehouse.exists()
+    out, err = capsys.readouterr()
+    assert "isn't a bundle" in err and "Building" not in out  # refused before the build, not after it
+    after = load_project(root).warehouse.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
 def test_a_dimension_name_that_is_not_a_name_never_reaches_a_filter():

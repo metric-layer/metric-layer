@@ -140,6 +140,8 @@ COUNT_MEDIAN = """\
         type: simple
         agg: median
         expr: gross_adds
+"""
+AVERAGES = """\
       - name: avg_adds
         label: Average adds
         type: simple
@@ -214,7 +216,7 @@ def test_sec_redos_names_are_checked_in_linear_time(project):
     from metric_layer.planner import DIMENSION_NAME, filter_clause
     from metric_layer.workspace import Workspace
 
-    evil = "a" + "___" * 40 + "!"
+    evil = "a" + "___" * 16 + "!"  # about 4 s per check with the old pattern, 10x more per 2 more triples
     started = time.monotonic()
     assert DIMENSION_NAME.match(evil) is None
     with pytest.raises(ProjectError, match="isn't a dimension name"):
@@ -606,7 +608,8 @@ def test_ver_1_the_version_is_written_once():
 
     import metric_layer
 
-    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    root = Path(metric_layer.__file__).resolve().parents[2]  # the project of the package under test
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     assert "version" not in pyproject["project"] and "version" in pyproject["project"]["dynamic"]
     assert pyproject["tool"]["hatch"]["version"]["path"] == "src/metric_layer/__init__.py"
     assert importlib.metadata.version("metric-layer") == metric_layer.__version__
@@ -627,8 +630,15 @@ def test_query_6_and_7_range_labels():
     assert ranges.span(date(2025, 12, 1), date(2025, 12, 18), today) == "1 – 18 Dec 2025"
 
 
-def test_query_8_notes_say_what_a_window_adds_up(aggregations_project):
-    project = aggregations_project
+@pytest.fixture(scope="session")
+def averages_project(tmp_path_factory):
+    root = create_project(tmp_path_factory.mktemp("review") / "averages")
+    _insert_metric(root, AVERAGES)
+    return _built(root)
+
+
+def test_query_8_notes_say_what_a_window_adds_up(averages_project):
+    project = averages_project
     engine = Engine(project.manifest, project.warehouse)
     try:
         assert engine.metrics["avg_adds_7d"].time_note == "a 7-day average"
