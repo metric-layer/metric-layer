@@ -295,8 +295,9 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
     contexts = app.state.contexts
     url = f"http://localhost:{port}"
     names = ", ".join(ctx.name for ctx in contexts)
-    where = f"bundle {bundle}" if bundle else _target_label(contexts[0])
-    lines = ["", f"  ml dev · {names} ({where})", ""]
+    labels = [f"bundle {bundle}" if bundle else _target_label(ctx) for ctx in contexts]
+    same = len(set(labels)) == 1
+    lines = ["", f"  ml dev · {names} ({labels[0]})" if same else f"  ml dev · {names}", ""]
     if len(contexts) == 1:
         ctx = contexts[0]
         lines.append(f"  Dashboards  {url}")
@@ -305,8 +306,9 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
             lines.append(f"              claude mcp add --transport http ml {url}/mcp")
     else:
         width = max(len(ctx.name) for ctx in contexts) + 2
-        for ctx in contexts:
-            lines.append(f"  {ctx.name.ljust(width)}{url}{ctx.base}")
+        for ctx, label in zip(contexts, labels):
+            where = "" if same else f"  ({label})"
+            lines.append(f"  {ctx.name.ljust(width)}{url}{ctx.base}{where}")
     if any(ctx.features.get("events") for ctx in contexts):
         lines.append("  Watching    dashboards/ pipeline/ predictions/ ingestion/")
     for ctx in contexts:
@@ -325,7 +327,7 @@ def _target_label(ctx) -> str:
     from ..dashboard_api import project_info
 
     try:
-        return project_info(ctx.workspace, target=ctx.target)["target"]["label"]
+        return project_info(ctx.workspace, served_target=ctx.served_target)["target"]["label"]
     except Exception:
         return "local · duckdb"
 

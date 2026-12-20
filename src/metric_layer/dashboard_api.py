@@ -112,13 +112,13 @@ class Route:
 # ---- what the page shows (today's routes) -----------------------------------------------
 
 
-def project_info(ws: Workspace, features: dict | None = None, target: object | None = None,
+def project_info(ws: Workspace, features: dict | None = None, served_target: object | None = None,
                  build_command: str | None = None) -> dict:
     """The project's name, target and build, for the top bar. `features` is what
     the server offers; the page's mount() options win over it. What the build
-    recorded (build.json) wins over what this machine can tell. `target` is the
-    Target served, for before its first build; `build_command` builds it ("ml
-    build --target prod"), for the page to say. Two keys beyond 2.5.4's: built is
+    recorded (build.json) wins over what this machine can tell. `served_target`
+    is the Target served, for before its first build; `build_command` builds it
+    ("ml build --target prod"), for the page to say. Two keys beyond 2.5.4's: built is
     false with olderBuild when an older ml built the project (2.1), and
     buildCommand (null in the cloud, whose bundles are built)."""
     built = is_built(ws)
@@ -127,7 +127,7 @@ def project_info(ws: Workspace, features: dict | None = None, target: object | N
     return {
         "name": ws.name,
         "mlVersion": __version__,
-        "target": info.get("target") or _target(target),
+        "target": info.get("target") or _target(served_target),
         "built": built,
         "olderBuild": older_build(ws),
         "buildCommand": build_command,
@@ -136,10 +136,17 @@ def project_info(ws: Workspace, features: dict | None = None, target: object | N
         "timezone": info.get("timezone") or ws.timezone,
         "weekStart": "monday",
         "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
-        "samples": [i["source"] for i in info.get("ingestion") or [] if isinstance(i, dict) and i.get("sample")],
+        "samples": _samples(info.get("ingestion")),
         "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
         "features": dict(features or {}),
     }
+
+
+def _samples(ingestion: object) -> list[str]:
+    """The sources still on their offline samples, from build.json's ingestion."""
+    if not isinstance(ingestion, list):
+        return []
+    return [str(i["source"]) for i in ingestion if isinstance(i, dict) and i.get("sample") and i.get("source")]
 
 
 def _target(target: object | None) -> dict:
@@ -187,10 +194,11 @@ def list_dashboards(ws: Workspace) -> dict:
     return {"dashboards": found}
 
 
-def describe(ws: Workspace, name: str, version: int | None = None) -> dict:
+def describe(ws: Workspace, name: str, version: int | None = None, build_command: str | None = None) -> dict:
     """What the page needs to draw a dashboard: its title, file, filters with
-    their values, date presets, blocks and the labels and formats of its metrics."""
-    dashboard = _dashboard(ws, name, version)
+    their values, date presets, blocks and the labels and formats of its metrics.
+    `build_command` is what a 409 says to run (ml dev fills it)."""
+    dashboard = _dashboard(ws, name, version, build_command)
     engine = _engine(ws)
     used = {m for b in dashboard.blocks for m in b.metrics}
     return {
@@ -249,13 +257,13 @@ def register_block(type: str, run: Callable[[BlockRun], dict]) -> None:
     RUNS[type] = run
 
 
-def block(ws: Workspace, name: str, index: int, request: dict | None = None) -> dict:
+def block(ws: Workspace, name: str, index: int, request: dict | None = None, build_command: str | None = None) -> dict:
     """One block's rows for a request like
     {"dates": "last_30_days", "filters": {"brand__name": ["Aurora", "Bolt"]}}.
     A filter value may also be one string, and "", null or [] means All. asOf
     moves "today"; grain and compare must be ones the dashboard offers."""
     request = _request(request)
-    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"))
+    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"), build_command)
     if not 0 <= index < len(dashboard.blocks):
         count = len(dashboard.blocks)
         raise NotFound(f"{name} has no block {index}. It has {count} block{'s' * (count != 1)}, 0 to {count - 1}.")
@@ -486,17 +494,20 @@ def _parse(text: str, name: str, where: str) -> Dashboard:
     """parse_dashboard, with a value YAML itself can't build (the date
     2026-02-30, !!int "", !!timestamp hello, !!bool maybe) as the file's problem:
     PyYAML raises a plain ValueError, TypeError, AttributeError, IndexError or
-    KeyError for those."""
+    KeyError for those, without the line."""
     try:
         return parse_dashboard(text, name, where)
     except (ValueError, TypeError, AttributeError, LookupError) as error:
-        raise _unreadable(where, error) from None
+        raise _unreadable(where, error, value=True) from None
 
 
-def _unreadable(where: str, error: BaseException) -> FileError:
-    """A dashboard file that can't be read as text, as the error describe raises
-    and the list shows: on its first line, since it has no other."""
-    if isinstance(error, UnicodeDecodeError):
+def _unreadable(where: str, error: BaseException, value: bool = False) -> FileError:
+    """A dashboard file that can't be read as text (or, with `value`, has a value
+    YAML can't build), as the error describe raises and the list shows: on its
+    first line, since it has no other."""
+    if value:
+        message = f"A value in this file can't be read ({_why(error)})."
+    elif isinstance(error, UnicodeDecodeError):
         message = "This file isn't UTF-8 text. Save it as UTF-8."
     elif isinstance(error, IsADirectoryError):
         message = "This is a folder, not a file."
@@ -556,7 +567,7 @@ def _day(value: object, key: str) -> date | None:
     raise BadRequest(f"{key} must be a date like 2026-12-18, not {shown(value)}.")
 
 
-def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboard:
+def _dashboard(ws: Workspace, name: str, version: int | None = None, command: str | None = None) -> Dashboard:
     """A dashboard by name, checked against the metrics. Unknown names are
     NotFound with the closest names; nothing can be checked before a build."""
     names = ws.store.names()
@@ -570,7 +581,7 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None) -> Dashboar
             why = f" Its newest is version {max(saved)}." if saved else " Only dashboards saved in the cloud have versions."
             raise NotFound(f"{ws.store.where(name)} has no version {version}.{why}")
     if not is_built(ws):
-        raise NotBuilt(not_built_message(ws))
+        raise NotBuilt(not_built_message(ws, command or "ml build"))
     where = ws.store.where(name)
     try:
         text = read_text(ws.store, name, version)

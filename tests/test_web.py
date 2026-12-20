@@ -392,6 +392,8 @@ def test_a_target_before_its_first_build(project_copy, capsys):
         info = client.get("/api/project").json()
         assert info["target"] == {"name": "ci", "type": "duckdb", "label": "ci · duckdb"}
         assert (info["built"], info["olderBuild"], info["buildCommand"]) == (False, False, "ml build --target ci")
+        answer = client.get("/api/dashboards/growth")  # the API says the same command
+        assert answer.status_code == 409 and answer.json()["error"] == "Not built yet. Run ml build --target ci."
     _print_start(app, 4000, None)
     out = capsys.readouterr().out
     assert f"  ml dev · {project.name} (ci · duckdb)" in out
@@ -399,6 +401,45 @@ def test_a_target_before_its_first_build(project_copy, capsys):
     default = create_app(Workspace.for_project(project), project=project, port=4000, target=project.target())
     with TestClient(default, base_url=BASE) as client:  # the default target is plain ml build
         assert client.get("/api/project").json()["buildCommand"] == "ml build"
+
+
+def test_the_build_command_never_resolves_the_default(project_copy, monkeypatch):
+    """ml dev --target local works even when the default target can't be resolved
+    (ML_TARGET names no target), and with ML_TARGET set the command always names
+    the target, since another terminal may not have it."""
+    yml = project_copy.root / "ml.yml"
+    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    project = load_project(project_copy.root)
+    local = project.target("local")
+    monkeypatch.setenv("ML_TARGET", "bogus")
+    app = create_app(Workspace.for_project(project, local), project=project, port=4000, target=local)
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get("/api/project").json()["buildCommand"] == "ml build --target local"
+    monkeypatch.setenv("ML_TARGET", "ci")
+    app = create_app(Workspace.for_project(project), project=project, port=4000, target="ci")  # a name works too
+    with TestClient(app, base_url=BASE) as client:
+        info = client.get("/api/project").json()
+        assert (info["target"]["name"], info["buildCommand"]) == ("ci", "ml build --target ci")
+
+
+def test_several_projects_on_different_targets_say_which(project_copy, fresh, capsys):
+    yml = project_copy.root / "ml.yml"
+    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    demo = load_project(project_copy.root)
+    ci = demo.target("ci")
+    app = create_app([Workspace.for_project(demo, ci), Workspace.for_project(fresh)], project=[demo, fresh],
+                     port=4000, target=[ci, None])
+    _print_start(app, 4000, None)
+    out = capsys.readouterr().out
+    assert f"  ml dev · {demo.name}, fresh\n" in out
+    assert "(ci · duckdb)" in out and "(local · duckdb)" in out
+
+
+def test_odd_ingestion_in_build_json_isnt_a_500(project, monkeypatch):
+    ws = Workspace.for_project(project)
+    for ingestion, samples in ((5, []), ([{"sample": True}, "x", {"source": "rates", "sample": True}], ["rates"])):
+        monkeypatch.setattr(ws, "build_info", lambda ingestion=ingestion: {"ingestion": ingestion}, raising=False)
+        assert dashboard_api.project_info(ws)["samples"] == samples
 
 
 def test_project_info_comes_from_build_json(project):
@@ -519,7 +560,8 @@ def test_422_for_values_and_files(project, tmp_path):
         # refuses tags says so on their line.
         fixed = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
                  "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file."}
-        assert listing["baddate"]["error"]["message"].startswith("dashboards/baddate.yml, line 1\nThis file can't be read: day ")
+        assert listing["baddate"]["error"]["message"].startswith(
+            "dashboards/baddate.yml, line 1\nA value in this file can't be read (day ")
         for name in ("latin", "folder", "baddate", "badint", "badstamp", "badbool"):
             error = listing[name]["error"]
             assert error and error["message"].startswith(f"dashboards/{name}.yml, line "), (name, error)

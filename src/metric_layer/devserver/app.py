@@ -28,6 +28,7 @@ X-Request-Id, which error bodies repeat as requestId.
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
@@ -76,7 +77,7 @@ class Context:
     mcp: bool  # serve the MCP endpoint and its routes
     watch: bool  # watch the project's files and send /api/events
     features: dict[str, bool] = field(default_factory=dict)
-    target: object | None = None  # the Target served (None: the project's default, or a bundle)
+    served_target: object | None = None  # the Target served (None: the project's default, or a bundle)
     build_command: str | None = None  # what builds it: "ml build", "ml build --target prod"; None for a bundle
 
     @property
@@ -90,7 +91,7 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
     """The app for one workspace, or several (one per project). Each call builds
     fresh state, so every start and every test gets its own (the MCP session
     manager runs once per app). `local` off serves only what the cloud serves.
-    `target` is the Target each workspace serves, when ml dev was given one."""
+    `target` is the Target (or its name) each workspace serves."""
     workspaces = [workspace] if isinstance(workspace, Workspace) else list(workspace)
     projects = list(project) if isinstance(project, (list, tuple)) else [project] * len(workspaces)
     targets = list(target) if isinstance(target, (list, tuple)) else [target] * len(workspaces)
@@ -101,8 +102,10 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
     for ws, proj, tgt in zip(workspaces, projects, targets):
         name = ws.name or (proj.name if proj else "") or "ml"
         base = f"/p/{name}" if several else ""
+        if isinstance(tgt, str):
+            tgt = proj.target(tgt) if proj is not None else None
         contexts.append(Context(ws, proj, name, port, "/api" + base, base, local, mcp and local, watch and local,
-                                target=tgt, build_command=_build_command(proj, tgt)))
+                                served_target=tgt, build_command=_build_command(proj, tgt)))
     _check_names(contexts)
 
     routes: list[BaseRoute] = [Route("/api/health", _health(contexts), methods=["GET"])] if several else []
@@ -222,13 +225,17 @@ async def _index(request: Request) -> Response:
 
 
 def _build_command(project: Project | None, target: object | None) -> str | None:
-    """What builds what ml dev serves: plain ml build for the project's default
-    target, --target for another; nothing for a bundle, which is built."""
+    """What builds what ml dev serves, from any terminal: plain ml build only for
+    ml.yml's own target with no ML_TARGET set, else with --target; nothing for a
+    bundle, which is built. Only names are compared: the default target isn't
+    resolved, so ml dev --target local works even when the default can't be."""
     if project is None:
         return None
-    if target is None or target.name == project.target().name:
+    chosen = os.environ.get("ML_TARGET")
+    name = target.name if target is not None else (chosen or project.default_target)
+    if name == project.default_target and not chosen:
         return "ml build"
-    return f"ml build --target {target.name}"
+    return f"ml build --target {name}"
 
 
 def _check_names(contexts: list[Context]) -> None:

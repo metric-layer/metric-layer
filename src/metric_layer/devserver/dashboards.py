@@ -29,7 +29,9 @@ if TYPE_CHECKING:
     from .app import Context
 
 BODY = ("request", "body")  # the parameter a JSON body goes to
-CONTEXT = ("features", "target", "build_command")  # parameters the server fills from the project's Context
+# Parameters the server fills from the project's Context, never from the request: route
+# functions (registered ones too) don't use these names for anything else.
+CONTEXT = ("features", "served_target", "build_command")
 WHAT = {"index": "block"}  # what a number in the path counts, for messages
 
 
