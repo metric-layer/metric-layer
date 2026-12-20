@@ -7,6 +7,8 @@ exactly the dashboards `ml setup` made.
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import json
 import shutil
 from datetime import date, timedelta
@@ -20,7 +22,16 @@ from metric_layer.cli import main
 from metric_layer.engine import Engine
 from metric_layer.project import ProjectError, load_project
 from metric_layer.scaffold import create_project
-from metric_layer.tools import DashboardStore, FileStore, Workspace
+from metric_layer.tools import (
+    DashboardInfo,
+    DashboardStore,
+    DashboardVersion,
+    FileStore,
+    LayeredStore,
+    SaveContext,
+    VersionConflict,
+    Workspace,
+)
 
 
 def raw(project, sql):
@@ -310,3 +321,170 @@ def test_a_dimension_name_that_is_not_a_name_never_reaches_a_filter():
     assert DIMENSION_NAME.match("brand__name") and DIMENSION_NAME.match("channel__group_name")
     for bad in ["x') }}{{ 7*7 }}{{ Dimension('y", "brand__Name", "a b", "{{x}}", ""]:
         assert not DIMENSION_NAME.match(bad)
+
+
+# ---- 2.7.1: the tools' new arguments and fields -------------------------------------------
+
+
+def test_list_metrics_says_today_the_data_and_how_forecasts_did(project, ml_today):
+    workspace = Workspace.for_project(project)  # with its build.json
+    result = tools.list_metrics(workspace)
+    built = json.loads((project.root / "data" / "build.json").read_text())
+    assert result["today"] == workspace.today().isoformat()
+    assert result["dataRange"] == {"first": built["data"]["first"], "last": built["data"]["last"]}
+    assert result["truncated"] is False and "cursor" not in result
+    metrics = {m["name"]: m for m in result["metrics"]}
+    spend = metrics["spend"]
+    assert {"currency", "oneOf", "needsTime"} <= set(spend) and spend["oneOf"] is None and "heldOutError" not in spend
+    forecast, made = metrics["predicted_gross_adds"], built["predictions"][0]
+    assert (forecast["heldOutError"], forecast["heldOutTotalError"]) == (made["held_out_error"], made["held_out_total_error"])
+    assert forecast["forecast"] == {"heldOutFirst": made["held_out_first"], "aheadFirst": made["ahead_first"],
+                                    "last": made["last"]}
+
+
+def test_list_metrics_pages_hides_and_takes_more_fields(workspace, monkeypatch):
+    every = [m["name"] for m in tools.list_metrics(workspace)["metrics"]]
+    first = tools.list_metrics(workspace, limit=2)
+    assert len(first["metrics"]) == 2 and first["truncated"] and first["cursor"] == "2"
+    assert first["next"] == f"This project has {len(every)} metrics; use search_metrics to find the ones you need."
+    rest = tools.list_metrics(workspace, limit=2, cursor=first["cursor"])
+    assert [m["name"] for m in first["metrics"] + rest["metrics"]] == every
+    with pytest.raises(ProjectError, match="cursor"):
+        tools.list_metrics(workspace, cursor="later")
+    engine = workspace.engine()
+    monkeypatch.setitem(engine.metrics, "cpa", dataclasses.replace(engine.metrics["cpa"], meta={"hidden": True}))
+    assert "cpa" not in {m["name"] for m in tools.list_metrics(workspace)["metrics"]}
+    monkeypatch.setattr(tools, "METRIC_FIELDS", [lambda ws, metric: {"tags": [metric.format]}])
+    assert {m["name"]: m["tags"] for m in tools.list_metrics(workspace)["metrics"]}["spend"] == ["currency"]
+
+
+def test_list_dimensions_lists_values_capped_and_searched(workspace):
+    result = tools.list_dimensions(workspace, "gross_adds", values=True, limit=2)
+    brand = next(d for d in result["dimensions"] if d["name"] == "brand__name")
+    assert brand["values"] == ["Aurora", "Bolt"] and brand["truncated"] is True
+    assert result["grains"] == ["day", "week", "month", "quarter", "year"] and result["baseGrain"] == "day"
+    only = tools.list_dimensions(workspace, "gross_adds", values=True, dimension="brand__name", search="ur")
+    assert {d["name"]: d.get("values") for d in only["dimensions"] if d["kind"] == "category"}["brand__name"] == ["Aurora"]
+    assert all("values" not in d for d in only["dimensions"] if d["name"] != "brand__name")
+    assert all("values" not in d for d in tools.list_dimensions(workspace, "gross_adds")["dimensions"])
+    with pytest.raises(ProjectError, match="gross_adds has no category dimension brand\\."):
+        tools.list_dimensions(workspace, "gross_adds", values=True, dimension="brand")
+    with pytest.raises(ProjectError, match="limit"):
+        tools.list_dimensions(workspace, "gross_adds", values=True, limit=500)
+
+
+def test_query_metrics_takes_range_phrases(workspace, ml_today):
+    phrase = tools.query_metrics(workspace, "gross_adds", dates="last_30_days")
+    shown = phrase["range"]
+    assert shown["phrase"] == "last_30_days" and shown["label"] and shown["start"] < shown["end"]
+    same = tools.query_metrics(workspace, "gross_adds", start=shown["start"], end=shown["end"])
+    assert same["rows"] == phrase["rows"] and same["range"]["phrase"] is None and same["range"]["start"] == shown["start"]
+    assert tools.query_metrics(workspace, "gross_adds")["range"] is None and phrase["notes"] == []
+    with pytest.raises(ProjectError, match="Give dates or start and end, not both."):
+        tools.query_metrics(workspace, "gross_adds", dates="last_30_days", start=shown["start"])
+    with pytest.raises(ProjectError):
+        tools.query_metrics(workspace, "gross_adds", dates="last_fortnight")
+
+
+def test_one_of_metrics_say_which_value_they_show(weekly_project):
+    ws = Workspace.for_project(weekly_project)
+    result = tools.query_metrics(ws, "spend_in_currency")
+    assert result["notes"] == ["Spend in currency is shown in USD. Pick a currency to change it."]
+    listed = {m["name"]: m for m in tools.list_metrics(ws)["metrics"]}
+    assert listed["spend_in_currency"]["oneOf"] == {"dimension": "fixture_currency__code", "default": "USD"}
+
+
+def test_the_six_tools_keep_their_names_and_required_arguments():
+    required = {name: [p.name for p in list(inspect.signature(fn).parameters.values())[1:]
+                       if p.default is inspect.Parameter.empty] for name, fn in tools.TOOLS.items()}
+    assert required == {"list_metrics": [], "list_dimensions": ["metric"], "query_metrics": ["metrics"],
+                        "list_dashboards": [], "get_dashboard": ["name"], "save_dashboard": ["name", "yaml"]}
+    assert "list_environments" not in tools.TOOLS  # one MCP address per environment in the cloud
+    assert not any("environment" in inspect.signature(fn).parameters for fn in tools.TOOLS.values())
+    assert tools.GUIDE.rstrip().endswith(tools.DATA)
+    assert all(tools.description(fn).endswith(tools.DATA) for fn in tools.TOOLS.values())
+
+
+# ---- 2.7.4: versions, who saves, conflicts and the cloud's layers ----------------------------
+
+
+class VersionedStore(DashboardStore):
+    """The cloud's store in a dict: every save is a new version, with who saved it."""
+
+    def __init__(self):
+        self.history: dict[str, list[tuple[str, DashboardVersion]]] = {}
+
+    def names(self) -> list[str]:
+        return sorted(self.history)
+
+    def read(self, name: str, version: int | None = None) -> str | None:
+        saved = self.history.get(name) or []
+        if not saved:
+            return None
+        if version is None:
+            return saved[-1][0]
+        return next((text for text, v in saved if v.version == version), None)
+
+    def write(self, name: str, text: str, context: SaveContext | None = None) -> DashboardVersion:
+        context = context or SaveContext()
+        saved = self.history.setdefault(name, [])
+        if context.base_version is not None and saved and saved[-1][1].version != context.base_version:
+            raise VersionConflict(saved[-1][1].version)
+        made = DashboardVersion(len(saved) + 1, "2026-12-18T10:00:00+00:00", context.author, context.source, context.message)
+        saved.append((text, made))
+        return made
+
+    def info(self, name: str) -> DashboardInfo:
+        saved = self.history.get(name) or []
+        return DashboardInfo(name, "cloud", True, saved[-1][1] if saved else None)
+
+    def versions(self, name: str) -> list[DashboardVersion]:
+        return [v for _, v in reversed(self.history.get(name) or [])]
+
+    def where(self, name: str) -> str:
+        return f"{name} (saved in the cloud)"
+
+
+def test_save_dashboard_keeps_versions_with_who_and_why(project):
+    store = VersionedStore()
+    ws = Workspace(project.manifest, project.warehouse, store, project.name)
+    for number, source in enumerate(("ai", "mcp", "web", "restore", "repo"), start=1):
+        context = SaveContext(author="ana@acme.com", source=source, restored_from=1 if source == "restore" else None,
+                              git_sha="a1b2c3" if source == "repo" else None)
+        saved = tools.save_dashboard(ws, "spend", GOOD.replace("title: Spend", f"title: Spend {number}"),
+                                     message=f"take {number}", context=context)
+        assert (saved["saved"], saved["version"], saved["minMl"], saved["replaced"]) == (True, number, "0.1", number > 1)
+    assert [(v.version, v.source, v.message, v.author) for v in store.versions("spend")] == [
+        (n, s, f"take {n}", "ana@acme.com") for n, s in ((5, "repo"), (4, "restore"), (3, "web"), (2, "mcp"), (1, "ai"))]
+    old = tools.get_dashboard(ws, "spend", version=2)
+    assert (old["title"], old["version"], old["versions"], old["origin"], old["editable"]) == ("Spend 2", 2, 5, "cloud", True)
+    assert tools.get_dashboard(ws, "spend")["version"] == 5
+    with pytest.raises(ProjectError, match="spend has no version 9. Its newest is version 5."):
+        tools.get_dashboard(ws, "spend", version=9)
+    assert tools.list_dashboards(ws)["dashboards"] == [
+        {"name": "spend", "title": "Spend 5", "origin": "cloud", "editable": True, "version": 5}]
+    stale = tools.save_dashboard(ws, "spend", GOOD, context=SaveContext(source="web", base_version=3))
+    assert stale == {"saved": False, "name": "spend", "conflict": 5,
+                     "error": "Someone saved version 5 while you were editing. Reload to see it."}
+    tools.save_dashboard(ws, "spend", GOOD, message="  only a message  ")
+    assert (store.versions("spend")[0].message, store.versions("spend")[0].source) == ("only a message", "ai")
+
+
+def test_repo_dashboards_cant_be_changed_in_the_cloud(project, tmp_path):
+    folder = tmp_path / "repo"
+    shutil.copytree(project.dashboards, folder)
+    cloud = VersionedStore()
+    ws = Workspace(project.manifest, project.warehouse,
+                   LayeredStore(FileStore(folder, "dashboards", read_only=True, origin="repo"), cloud), project.name)
+    assert tools.save_dashboard(ws, "growth", GOOD) == {
+        "saved": False, "name": "growth", "line": None,
+        "error": "growth comes from the repo (dashboards/growth.yml), so it can't be changed here. "
+                 "Save it under another name, like growth_copy, or change the file in the repo."}
+    assert tools.save_dashboard(ws, "growth_copy", GOOD)["saved"]
+    cloud.write("growth", GOOD)  # a saved copy under a repo name stays hidden: the repo wins
+    listed = {d["name"]: d for d in tools.list_dashboards(ws)["dashboards"]}
+    assert sorted(listed) == ["growth", "growth_copy"]
+    assert (listed["growth"]["origin"], listed["growth"]["editable"], listed["growth"]["title"]) == ("repo", False, "Growth overview")
+    assert (listed["growth_copy"]["origin"], listed["growth_copy"]["editable"], listed["growth_copy"]["version"]) == ("cloud", True, 1)
+    bundle = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards", read_only=True), project.name)
+    assert tools.save_dashboard(bundle, "growth", GOOD)["error"] == "dashboards/growth.yml is read-only here. Change the file in the repo instead."

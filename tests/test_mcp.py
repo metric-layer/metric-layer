@@ -3,6 +3,7 @@ process and as the real command over stdio."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -135,3 +136,164 @@ def test_tool_runner_specs_are_the_messages_api_format(project, tmp_path):
     assert save["input_schema"]["required"] == ["name", "yaml"]
     unknown = anyio.run(ToolRunner(make_server(workspace)).call, "list_environments", {})
     assert unknown.is_error and unknown.structured is None
+
+
+# ---- the transports and the activity log (contracts.md 2.6, 7.2's P2 row) --------------------
+
+
+def ml_command() -> list[str]:
+    ml = Path(sys.executable).parent / "ml"
+    return [str(ml)] if ml.exists() else [sys.executable, "-m", "metric_layer.cli"]
+
+
+def test_ml_mcp_project_from_any_folder_logs_each_call(project_copy, tmp_path):
+    """Claude Desktop starts servers with no working folder: --project names it."""
+    from metric_layer.mcp_server import clear_log, read_log
+
+    clear_log(project_copy)  # the copy brings the shared project's log along
+    command = ml_command() + ["mcp", "--project", str(project_copy.root)]
+    params = StdioServerParameters(command=command[0], args=command[1:], cwd=tmp_path)
+
+    async def talk():
+        async with Client(params) as client:
+            assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
+            assert not (await client.call_tool("list_metrics", {})).is_error
+            rows = await client.call_tool("query_metrics", {"metrics": ["spend"], "group_by": ["brand__name"]})
+            assert len(rows.structured_content["rows"]) == 5
+
+    anyio.run(talk)
+    calls = read_log(project_copy)
+    assert [(c["transport"], c["tool"], c["ok"]) for c in calls] == [("stdio", "query_metrics", True),
+                                                                     ("stdio", "list_metrics", True)]
+    assert calls[0]["rows"] == 5 and calls[0]["client"] and calls[0]["arguments"]["metrics"] == ["spend"]
+
+
+def test_ml_dev_serves_mcp_over_http_for_this_machine_only(project_copy, free_port):
+    import threading
+
+    import httpx2 as httpx  # the MCP SDK's HTTP client
+    import uvicorn
+
+    from metric_layer.devserver.app import create_app
+    from metric_layer.mcp_server import clear_log, read_log
+
+    clear_log(project_copy)
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=free_port)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=free_port, log_level="warning", lifespan="on"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(300):
+            if server.started:
+                break
+            anyio.run(anyio.sleep, 0.05)
+        url = f"http://127.0.0.1:{free_port}/mcp"
+
+        async def talk():
+            async with Client(url) as client:
+                assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
+                rows = await client.call_tool("query_metrics", {"metrics": ["spend"], "group_by": ["brand__name"],
+                                                                "dates": "last_30_days"})
+                assert not rows.is_error and rows.structured_content["range"]["phrase"] == "last_30_days"
+
+        anyio.run(talk)
+        ping = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+        headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        assert httpx.post(url, json=ping, headers=headers).status_code == 200
+        assert httpx.post(url, json=ping, headers={**headers, "Origin": "http://evil.example"}).status_code == 403
+        assert httpx.post(url, json=ping, headers={**headers, "Host": f"evil.example:{free_port}"}).status_code == 421
+    finally:
+        server.should_exit = True
+        thread.join(15)
+    calls = read_log(project_copy)
+    assert [(c["transport"], c["tool"]) for c in calls] == [("http", "query_metrics")]
+    assert calls[0]["rows"] == 5
+
+
+def test_the_mcp_pages_routes(project_copy):
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver.app import create_app
+    from metric_layer.mcp_server import clear_log
+    from metric_layer.tools import REGISTRY
+
+    clear_log(project_copy)
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        assert client.get("/api/project").json()["features"]["mcp"] is True
+        listed = client.get("/api/mcp/tools").json()
+        assert sorted(t["name"] for t in listed["tools"]) == SIX
+        assert {t["name"]: t["readOnly"] for t in listed["tools"]} == {n: e.read_only for n, e in REGISTRY.items()}
+        assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in listed["tools"])
+        connect = listed["connect"]
+        assert connect["httpUrl"] == "http://localhost:4000/mcp" and connect["projectPath"] == str(project_copy.root)
+        assert connect["desktopConfig"] == {"mcpServers": {"ml": {"command": connect["mlPath"],
+                                                                  "args": ["mcp", "--project", str(project_copy.root)]}}}
+        call = client.post("/api/mcp/call", json={"tool": "query_metrics",
+                                                  "arguments": {"metrics": ["spend"], "group_by": ["brand__name"]}}).json()
+        assert call["isError"] is False and len(call["structured"]["rows"]) == 5 and call["ms"] >= 0
+        assert call["text"] == json.dumps(call["structured"])
+        refused = client.post("/api/mcp/call", json={"tool": "save_dashboard", "arguments": {"name": "Bad Name", "yaml": "x"}}).json()
+        assert refused["isError"] and refused["structured"] is None and "can't be a dashboard name" in refused["text"]
+        for body in ([], {"tool": 5}, {"tool": "list_metrics", "arguments": []}):
+            assert client.post("/api/mcp/call", json=body).status_code == 400
+        assert client.post("/api/mcp/call", content=b"{", headers={"Content-Type": "application/json"}).status_code == 400
+        newest = client.get("/api/mcp/log?limit=1").json()["calls"]
+        assert [(c["transport"], c["tool"], c["ok"]) for c in newest] == [("playground", "save_dashboard", False)]
+        assert client.get("/api/mcp/log?limit=0").status_code == 400
+        assert client.delete("/api/mcp/log").json() == {"cleared": True}
+        assert client.get("/api/mcp/log").json() == {"calls": []}
+    off = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000, mcp=False)  # ml dev --no-mcp
+    with TestClient(off, base_url="http://127.0.0.1:4000") as client:
+        assert client.get("/api/project").json()["features"]["mcp"] is False
+        assert client.get("/api/mcp/tools").status_code == 501
+
+
+def test_the_activity_log_rotates_and_cuts_long_arguments(project_copy, monkeypatch):
+    from metric_layer import mcp_server
+    from metric_layer.mcp_server import CallRecord, activity_log, log_file, read_log
+
+    monkeypatch.setattr(mcp_server, "LOG_LIMIT", 600)
+    mcp_server.clear_log(project_copy)
+    log = activity_log(project_copy, "stdio")
+    for i in range(12):
+        log(CallRecord("query_metrics", {"metrics": ["spend"], "i": i}, True, None, 3, 5, "claude-code"))
+    path = log_file(project_copy)
+    assert path.with_name("mcp.jsonl.1").exists() and path.stat().st_size < 600 + 300
+    assert [c["arguments"]["i"] for c in read_log(project_copy, 3)] == [11, 10, 9]
+    log(CallRecord("save_dashboard", {"name": "big", "yaml": "x" * 5000}, False, "too long", 1, None, None))
+    [cut] = read_log(project_copy, 1)
+    assert isinstance(cut["arguments"], str) and len(cut["arguments"]) == 2048 and cut["arguments"].endswith("…")
+    assert (cut["ok"], cut["error"], cut["client"]) == (False, "too long", None)
+
+
+def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, monkeypatch):
+    """Part 11's register_tool: a new tool reaches make_server and ToolRunner, its
+    guide joins GUIDE, and one that doesn't say it only reads counts as writing."""
+    from metric_layer import tools
+    from metric_layer.mcp_server import ToolRunner
+
+    monkeypatch.setattr(tools, "REGISTRY", dict(tools.REGISTRY))
+    monkeypatch.setattr(tools, "TOOLS", dict(tools.TOOLS))
+    monkeypatch.setattr(tools, "GUIDE", tools.GUIDE)
+
+    def count_dashboards(workspace) -> dict:
+        """Counts the dashboards."""
+        return {"count": len(workspace.store.names())}
+
+    tools.register_tool(count_dashboards, guide="count_dashboards says how many dashboards there are.")
+    assert "count_dashboards says how many" in tools.GUIDE and tools.GUIDE.rstrip().endswith(tools.DATA)
+    workspace, _ = copied_workspace(project, tmp_path)
+    server = make_server(workspace)
+
+    async def talk():
+        async with Client(server) as client:
+            assert "count_dashboards says how many" in client.instructions
+            return {t.name: t.annotations.read_only_hint for t in (await client.list_tools()).tools}
+
+    # Every tool's annotation (Part 11, 11.6.5 item 8): the unmarked new tool counts as writing.
+    assert anyio.run(talk) == {"list_metrics": True, "list_dimensions": True, "query_metrics": True,
+                               "list_dashboards": True, "get_dashboard": True, "save_dashboard": False,
+                               "count_dashboards": False}
+    counted = anyio.run(ToolRunner(server).call, "count_dashboards", {})
+    assert counted.structured == {"count": 1}

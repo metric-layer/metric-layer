@@ -116,8 +116,8 @@ def test_health_and_project(client, project):
     assert info["name"] == project.name and info["built"] is True
     assert info["target"] == {"name": "local", "type": "duckdb", "label": "local · duckdb"}
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", info["builtAt"])
-    # The stubs serve nothing yet, so the page shows nothing that wouldn't work.
-    assert info["features"] == {"openFile": False, "events": False, "mcp": False, "logs": False}
+    # Only what is really served shows on the page: the MCP endpoint (P2), not yet the stubs.
+    assert info["features"] == {"openFile": False, "events": False, "mcp": True, "logs": False}
 
 
 def test_dashboards_describe_and_every_block(client):
@@ -198,7 +198,7 @@ def test_bodies_must_be_json(client):
         assert refused.json()["code"] == "not_json"
     assert client.post(url, content=b'{"dates": "all"}', headers={"Content-Type": "application/json; charset=utf-8"}).status_code == 200
     # A DELETE without a body needs no content type (DELETE /api/mcp/log); with one, it does.
-    assert client.delete("/api/mcp/log").status_code == 501
+    assert client.delete("/api/mcp/log").status_code == 200
     assert client.request("DELETE", "/api/mcp/log", content=b"x", headers={"Content-Type": "text/plain"}).status_code == 415
 
 
@@ -634,8 +634,7 @@ def test_500_keeps_the_details_in_the_terminal(project, capfd):
 
 def test_501_for_routes_not_built_yet(client):
     for method, path in [("GET", "/api/metrics"), ("GET", "/api/values/brand__name"), ("POST", "/api/explore"),
-                         ("GET", "/api/ranges"), ("GET", "/api/events"), ("POST", "/api/open"), ("GET", "/api/logs"),
-                         ("GET", "/api/mcp/tools")]:
+                         ("GET", "/api/ranges"), ("GET", "/api/events"), ("POST", "/api/open"), ("GET", "/api/logs")]:
         answer = client.request(method, path, json={} if method == "POST" else None)
         assert answer.status_code == 501, path
         assert answer.json()["code"] == "not_implemented"
@@ -689,7 +688,7 @@ def test_the_app_serves_exactly_the_route_table(project):
         assert client.get("/api/events").status_code == 404
     # Rows with a function are served by it, not by a stub.
     app = create_app(ws, project=project, port=4000)
-    endpoints = {(m, r.path): r.endpoint.__name__ for r in app.routes if isinstance(r, Route) for m in r.methods}
+    endpoints = {(m, r.path): r.endpoint.__name__ for r in app.routes if isinstance(r, Route) for m in r.methods or ()}
     for row in ROUTES:
         if row.function is not None:
             assert endpoints[(row.method, "/api" + row.path)] == row.function.__name__, row
@@ -902,7 +901,8 @@ def test_ml_dev_starts_before_the_first_build_and_stops_on_ctrl_c(fresh, project
         out, err = process.communicate()
         assert f"  ml dev · fresh (local · duckdb)\n\n  Dashboards  http://localhost:{port}\n" in out
         assert "Not built yet. Run ml build in another terminal" in out
-        assert "MCP" not in out and "Ctrl+C stops." in out
+        assert f"  MCP         http://localhost:{port}/mcp\n" in out and "Ctrl+C stops." in out
+        assert f"claude mcp add --transport http ml http://localhost:{port}/mcp" in out
         assert "Traceback" not in err, err
     finally:
         if process.poll() is None:
