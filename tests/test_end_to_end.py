@@ -13,13 +13,14 @@ from pathlib import Path
 import duckdb
 import pytest
 
+from metric_layer import dashboard_api
 from metric_layer.build import build
 from metric_layer.cli import main
 from metric_layer.dashboards import DashboardError, check_dashboard, load_all
 from metric_layer.engine import Engine
 from metric_layer.project import ProjectError, load_project
 from metric_layer.scaffold import create_project
-from metric_layer.server import App
+from metric_layer.workspace import Workspace
 
 
 def raw(project, sql):
@@ -167,21 +168,21 @@ def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):
 
 
 def test_server_filters_only_with_real_values(project):
-    app = App(project)
-    described = app.describe("growth")
+    ws = Workspace.for_project(project)
+    described = dashboard_api.describe(ws, "growth")
     brands = next(f for f in described["filters"] if f["name"] == "brand__name")["values"]
     assert brands == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
 
-    table = app.block("growth", 5, {}, "all")["rows"]
-    aurora = app.block("growth", 0, {"brand__name": "Aurora"}, "all")["rows"][0]["gross_adds"]
+    table = dashboard_api.block(ws, "growth", 5, {"dates": "all"})["rows"]
+    aurora = dashboard_api.block(ws, "growth", 0, {"filters": {"brand__name": "Aurora"}, "dates": "all"})["rows"][0]["gross_adds"]
     assert aurora == next(r["gross_adds"] for r in table if r["brand__name"] == "Aurora")
 
     with pytest.raises(ProjectError):
-        app.block("growth", 0, {"brand__name": "{{ 7 * 7 }}"}, None)
+        dashboard_api.block(ws, "growth", 0, {"filters": {"brand__name": "{{ 7 * 7 }}"}})
 
 
 def test_filters_that_do_not_apply_are_reported(project):
-    result = App(project).block("growth", 3, {"channel__group_name": "Social"}, None)
+    result = dashboard_api.block(Workspace.for_project(project), "growth", 3, {"filters": {"channel__group_name": "Social"}})
     assert result["notes"] == ["Channel group doesn't apply to Predicted gross adds."]
     assert result["preset"] == "next_14_days"
 

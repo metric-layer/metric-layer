@@ -1,0 +1,79 @@
+/* The page's styles, inside its shadow root, so they never reach the host page.
+   :host starts from initial values, so nothing the host page sets (line height,
+   font size, letter spacing...) is inherited either, except what lets the host
+   hide, disable or theme its part of the page. Every colour and font is a design
+   token below; a dark variant redefines them on .ml[data-theme="dark"], where the
+   page's own colour and font are set. Blue is actual, dashed orange is predicted. */
+:host {
+  all: initial;
+  visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
+  display: block;
+  --ink: #14161a; --muted: #5b6270; --faint: #8b93a1; --line: #e2e5ea; --hair: #eef0f3;
+  --bg: #f4f5f7; --card: #fff; --blue: #2d5be3; --orange: #c2570c; --tint: #fbf7f2;
+  --on-ink: #fff;
+  --nav: #3a404c; --nav-on: #1e3fa8; --nav-on-bg: #eef2fd;
+  --control-line: #d5d9e0;
+  --predicted: var(--orange); --predicted-line: #e0a477;
+  --series-1: var(--blue); --series-2: #0f9d8a; --series-3: #7a4fd6; --series-4: #d9467a;
+  --chart-grid: var(--hair); --chart-today: var(--faint);
+  --error: #9b1c1c; --error-bg: #fdf2f2; --error-line: #f5c2c2;
+  --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, Menlo, monospace;
+}
+:host([hidden]) { display: none; }
+/* Custom properties inherit even past all: initial, and the host page's rules on the
+   element beat :host, so the card widths' own are reset inside, on .ml. */
+.ml { font-family: var(--font); color: var(--ink); --ml-span: initial; --ml-type-span: initial; }
+.ml[data-chrome="full"] { background: var(--bg); }
+.bar { display: flex; align-items: center; gap: 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.logo { width: 28px; height: 28px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 600 13px var(--mono); display: grid; place-items: center; }
+nav { display: flex; gap: 4px; }
+nav a { padding: 7px 12px; border-radius: 8px; color: var(--nav); text-decoration: none; font-weight: 500; font-size: 14px; }
+nav a.on { background: var(--nav-on-bg); color: var(--nav-on); font-weight: 600; }
+.pill { margin-left: auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font: 12px var(--mono); color: var(--muted); }
+.page { max-width: 1240px; margin: 0 auto; padding: 28px 32px 48px; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.file { font: 12px var(--mono); color: var(--muted); }
+h1 { margin: 4px 0 0; font-size: 28px; letter-spacing: -0.01em; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; }
+.controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
+select { font: inherit; font-size: 14px; color: var(--ink); min-width: 160px; min-height: 40px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions button { font: inherit; font-size: 14px; color: var(--ink); min-height: 40px; padding: 0 14px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); cursor: pointer; }
+/* Narrow, cards stack: stats two to a row, everything else full width. ml dev's
+   page fills the window, so it narrows where today's did: at a 900 px window,
+   scroll bar included. Embedded, it follows the space the host gives it: the grid
+   is a container, and 836 px of grid is a 900 px window less the page's padding.
+   Wide, a card is as wide as registerBlock's span for its type (--ml-span, on
+   the card), else its type's width here (--ml-type-span), else the full width. */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
+.card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
+.card.predicted { border: 1px dashed var(--predicted-line); }
+.stat { --ml-type-span: 3; }
+.line { --ml-type-span: 12; }
+.table { --ml-type-span: 7; }
+.bar-chart { --ml-type-span: 5; }
+@media (max-width: 900px) { .ml[data-chrome="full"] .card { grid-column: span 12; } .ml[data-chrome="full"] .stat { grid-column: span 6; } }
+@container (max-width: 836px) { .ml:not([data-chrome="full"]) .card { grid-column: span 12; } .ml:not([data-chrome="full"]) .stat { grid-column: span 6; } }
+.card h2 { margin: 0 0 12px; font-size: 16px; }
+.label { font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.value { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; margin: 8px 0 6px; font-variant-numeric: tabular-nums; }
+.sub { font-size: 12px; color: var(--muted); border-top: 1px solid var(--hair); padding-top: 8px; }
+.tag { color: var(--predicted); font-weight: 500; }
+.legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin: -4px 0 8px; }
+.key { display: inline-block; width: 16px; border-top: 2px solid var(--blue); vertical-align: middle; margin-right: 6px; }
+.key.dash { border-top: 2px dashed var(--predicted); }
+svg text { font-size: 11px; fill: var(--muted); font-family: inherit; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { padding: 10px 8px; border-bottom: 1px solid var(--hair); text-align: right; }
+th { font-size: 12px; font-weight: 500; color: var(--muted); }
+th:first-child, td:first-child { text-align: left; }
+tr:last-child td { border-bottom: none; }
+.row { margin-bottom: 12px; }
+.row-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 5px; }
+.track { height: 10px; border-radius: 5px; background: var(--hair); }
+.fill { height: 10px; border-radius: 5px; background: var(--blue); }
+.note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.error { white-space: pre-wrap; font: 13px/1.5 var(--mono); color: var(--error); background: var(--error-bg); border: 1px solid var(--error-line); border-radius: 10px; padding: 14px 16px; }
+.muted { color: var(--muted); }

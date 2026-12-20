@@ -1,0 +1,39 @@
+// The page's paths, under basePath (contracts.md 2.5.5): / (the first dashboard),
+// /dashboards/{name}, /metrics, /metrics/{name} and /mcp. A full path is basePath +
+// page path + "?query", the form the host's router and onNavigate use.
+
+export function parse(fullPath, basePath = "") {
+  const url = new URL(fullPath, "http://ml.invalid");
+  const query = url.searchParams;
+  let rest = url.pathname;
+  if (basePath) {
+    if (rest !== basePath && !rest.startsWith(`${basePath}/`)) return { page: "missing", path: url.pathname, query };
+    rest = rest.slice(basePath.length);
+  }
+  let parts;
+  try {
+    parts = rest.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch (_) {
+    return { page: "missing", path: url.pathname, query };
+  }
+  if (parts.length === 0) {
+    const old = query.get("d"); // the address an earlier ml used: /?d=growth
+    return old ? { page: "dashboard", name: old, old: true, query } : { page: "home", query };
+  }
+  const [first, name] = parts;
+  if (first === "dashboards" && parts.length === 2) return { page: "dashboard", name, query };
+  if (first === "metrics" && parts.length === 1) return { page: "metrics", query };
+  if (first === "metrics" && parts.length === 2) return { page: "metric", name, query };
+  if (first === "mcp" && parts.length === 1) return { page: "mcp", query };
+  return { page: "missing", path: url.pathname, query };
+}
+
+export function href(basePath, route) {
+  const page = {
+    dashboard: () => `/dashboards/${encodeURIComponent(route.name)}`,
+    metrics: () => "/metrics",
+    metric: () => `/metrics/${encodeURIComponent(route.name)}`,
+    mcp: () => "/mcp",
+  }[route.page];
+  return `${basePath}${page ? page() : "/"}`;
+}
