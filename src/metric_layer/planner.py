@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Mapping, Sequence
 
-from .files import ProjectError
+from .files import LINE_BREAKS, ProjectError
 from .ranges import GRAINS, period_start, span
 
 if TYPE_CHECKING:
@@ -40,7 +40,16 @@ if TYPE_CHECKING:
 
 # Dimension names go inside a filter template, and in the cloud the metrics file
 # comes from a customer's build, so a name must look like one before it gets there.
-DIMENSION_NAME = re.compile(r"^[a-z_][a-z0-9_]*(__[a-z0-9_]+)*$")
+# Linear on purpose: the old `(__[a-z0-9_]+)*` group matched nothing more and
+# backtracked exponentially on a run of underscores. \Z, unlike $, refuses a
+# trailing newline; MAX_NAME bounds the work for any name.
+DIMENSION_NAME = re.compile(r"^[a-z_][a-z0-9_]*\Z")
+MAX_NAME = 250
+
+
+def is_name(value: object) -> bool:
+    """Whether `value` can be written into a template as a dimension or entity name."""
+    return isinstance(value, str) and len(value) <= MAX_NAME and DIMENSION_NAME.match(value) is not None
 # MetricFlow renders filters as Jinja templates, so a value must not open or close
 # a template tag; a backslash breaks Snowflake's quoting.
 UNSAFE = ("{{", "}}", "{%", "%}", "{#", "#}", "\\")
@@ -51,18 +60,29 @@ def unsafe(value: str) -> bool:
     return any(part in str(value) for part in UNSAFE)
 
 
+def has_line_break(value: object) -> bool:
+    """Any character str.splitlines() splits on. MetricFlow re-indents a long
+    where-text with Jinja's indent, which would change the value (2.7.5)."""
+    return any(ch in LINE_BREAKS for ch in str(value))
+
+
+LINE_BREAK_REFUSED = "Values with a line break can't be used as filters."
+
+
 def quote(value: str) -> str:
     """A value as SQL text inside a MetricFlow filter."""
     value = str(value)
     if unsafe(value):
         raise ProjectError(f"{value!r} can't be used as a filter value: it holds template text ({{{{, {{% or {{#) or a backslash.")
+    if has_line_break(value):
+        raise ProjectError(LINE_BREAK_REFUSED)
     return "'%s'" % value.replace("'", "''")
 
 
 def filter_clause(name: str, values: Sequence[str], entity: bool = False) -> str:
     """`{{ Dimension('brand__name') }} in ('Aurora', 'Bolt')`, from checked parts."""
-    if not DIMENSION_NAME.match(name):
-        raise ProjectError(f"{name!r} isn't a dimension name.")
+    if not is_name(name):
+        raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
     kind = "Entity" if entity else "Dimension"
     quoted = [quote(v) for v in values]
     if not quoted:
@@ -74,7 +94,7 @@ def filter_clause(name: str, values: Sequence[str], entity: bool = False) -> str
 
 def day_filter(time: str, grain: str, start: date | None, end: date | None) -> list[str]:
     """Rule 4: the range as a filter on the time dimension at the metric's base grain."""
-    if not DIMENSION_NAME.match(time) or grain not in GRAINS:
+    if not is_name(time) or grain not in GRAINS:
         raise ProjectError(f"{time}__{grain} isn't a time dimension.")
     column = "{{ TimeDimension('%s', '%s') }}" % (time, grain)
     clauses = []
@@ -90,11 +110,31 @@ def mentions(clause: str, name: str) -> bool:
     return re.search(r"\(\s*'%s'\s*[,)]" % re.escape(name), clause) is not None
 
 
+def owner(dimension: str) -> str | None:
+    """The entity a dimension belongs to: fixture_currency for fixture_currency__code.
+    A split or a filter by it picks the dimension's values too (one key, one code)."""
+    entity = dimension.rpartition("__")[0]
+    return entity or None
+
+
+def picks(clause: str, dimension: str) -> bool:
+    """Whether a filter ml wrote picks values of the dimension, by name or by its entity."""
+    entity = owner(dimension)
+    return mentions(clause, dimension) or (entity is not None and mentions(clause, entity))
+
+
 def pins_one_value(template: str, dimension: str) -> bool:
     """Whether a metric's own filter keeps exactly one value of the dimension:
-    `{{ Dimension('currency__code') }} = 'USD'` and nothing else."""
-    pattern = r"\s*\{\{\s*Dimension\(\s*'%s'\s*\)\s*\}\}\s*=\s*'[^']*'\s*" % re.escape(dimension)
-    return re.fullmatch(pattern, template) is not None
+    `{{ Dimension('currency__code') }} = 'USD'` (or `{{ Entity('currency') }} = 'USD'`)
+    and nothing else."""
+    entity = owner(dimension)
+    for kind, name in (("Dimension", dimension), ("Entity", entity)):
+        if name is None:
+            continue
+        pattern = r"\s*\{\{\s*%s\(\s*'%s'\s*\)\s*\}\}\s*=\s*'[^']*'\s*" % (kind, re.escape(name))
+        if re.fullmatch(pattern, template) is not None:
+            return True
+    return False
 
 
 def picks_several(clause: str) -> bool:
@@ -109,7 +149,11 @@ class Part:
     metrics: tuple[str, ...]
     group_by: tuple[str, ...]  # what is compiled: the request's columns, plus the time column of a one-number part
     where: tuple[str, ...]
-    start: date | None  # MetricFlow's own time constraint (metric_time only)
+    # MetricFlow's own time constraint: only for a request without metrics (a
+    # dimension's values). Metric requests carry ml's exact day filter instead,
+    # because MetricFlow's constraint ends at the start of the last day (cutting
+    # metrics stored by hour short) and clamps dates outside 2000-2040.
+    start: date | None
     end: date | None
     keep_last: str | None = None  # a one-number part: keep this time column's last period, then drop it
     keep_on: date | None = None  # that period's first day; None = the last day of the metric's data
@@ -155,7 +199,7 @@ def plan(
     for name in metrics:
         engine.check_metric(name)
     if time != METRIC_TIME:
-        if not DIMENSION_NAME.match(time):
+        if not is_name(time):
             raise ProjectError(f"{time!r} isn't a time dimension.")
         for name in metrics:
             if time not in engine.time_dimensions_of(name):
@@ -164,8 +208,11 @@ def plan(
     group_by = [_with_grain(engine, name, metrics) for name in group_by]
     for name in group_by:
         engine.check_dimension(name, metrics)
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 0):
+        raise ProjectError(f"limit must be a whole number from 0, not {limit!r}.")
+    order_by = _order(engine, order_by, metrics, group_by)
     constraint = (start, end) if time == METRIC_TIME else (None, None)
-    if not metrics:  # the values of a dimension: one request, no metric to plan for
+    if not metrics:  # the values of a dimension: one request, no metric to plan for, no day filter
         clauses = list(where.get("", ()) if isinstance(where, Mapping) else where)
         part = Part((), tuple(group_by), tuple(clauses), *constraint, order_by=tuple(order_by), limit=limit)
         return Plan((part,), (), tuple(group_by), tuple(order_by), limit, ())
@@ -177,10 +224,10 @@ def plan(
     for name in metrics:
         info = engine.metrics[name]
         own = list(where.get(name, ()) if isinstance(where, Mapping) else where)
-        if info.one_of and info.one_of["dimension"] not in group_by:
+        if info.one_of and not _splits(info.one_of["dimension"], group_by):
             # one value of the dimension, or split by it (2.2): else the default, with a note
             dimension, default = info.one_of["dimension"], info.one_of["default"]
-            picked = [c for c in own if mentions(c, dimension)]
+            picked = [c for c in own if picks(c, dimension)]
             if any(picks_several(c) for c in picked):
                 label = engine.dimension_label(dimension).lower()
                 raise ProjectError(f"{info.label} can be shown for one {label} at a time. Pick one, or split by {dimension}.")
@@ -201,7 +248,7 @@ def plan(
         if one_number:
             column = f"{time}__{grain}"
             keep_on = period_start(end, grain) if end is not None else None
-            parts.append(Part(tuple(names), (column, *group_by), clauses_of[key], *constraint,
+            parts.append(Part(tuple(names), (column, *group_by), clauses_of[key], None, None,
                               keep_last=column, keep_on=keep_on, keep_grain=grain))
             notes += [_one_number_note(engine, metric, end) for metric in names]
         else:
@@ -210,10 +257,35 @@ def plan(
                 column = next((c for c in group_by if engine.is_time_column(c, names) and "__" in c), None)
                 if column is not None and column.rpartition("__")[2] in GRAINS:
                     clip = (column, column.rpartition("__")[2])
-            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], *constraint, clip=clip))
+            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], None, None, clip=clip))
     if len(parts) == 1 and not parts[0].keep_last and not parts[0].clip:  # one request: MetricFlow sorts and limits
         parts[0] = replace(parts[0], order_by=tuple(order_by), limit=limit)
     return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)))
+
+
+def _splits(dimension: str, group_by: Sequence[str]) -> bool:
+    """A split by the dimension, or by the entity it belongs to."""
+    entity = owner(dimension)
+    return dimension in group_by or (entity is not None and entity in group_by)
+
+
+def _order(engine: Engine, order_by: Sequence[str], metrics: Sequence[str], group_by: Sequence[str]) -> list[str]:
+    """order_by as the columns are named (a time dimension gets its grain, like the
+    group-by), keeping a leading "-"; a name that isn't a column is refused, also
+    when ml sorts the joined rows itself."""
+    columns = [*group_by, *metrics]
+    order = []
+    for item in order_by:
+        if not isinstance(item, str) or item in ("", "-"):
+            raise ProjectError(f"{item!r} can't sort a query. Sort by one of: {', '.join(columns)}.")
+        descending = item.startswith("-")
+        name = item[1:] if descending else item
+        if name not in metrics:
+            name = _with_grain(engine, name, metrics)
+        if name not in columns:
+            raise ProjectError(f"{item} isn't a column of this query, so it can't sort by it. Sort by one of: {', '.join(columns)}.")
+        order.append(("-" if descending else "") + name)
+    return order
 
 
 def _with_grain(engine: Engine, name: str, metrics: Sequence[str]) -> str:
@@ -228,8 +300,26 @@ def _with_grain(engine: Engine, name: str, metrics: Sequence[str]) -> str:
     return f"{name}__{grain}"
 
 
+def _today(engine: Engine) -> date:
+    """Today, for labels: ML_TODAY, else today in the warehouse's zone."""
+    import os
+    from datetime import datetime
+
+    from .project import today_override
+
+    fixed = today_override(os.environ)
+    if fixed is not None:
+        return fixed
+    zone = getattr(engine.warehouse, "timezone", None)
+    if zone:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo(zone)).date()
+    return date.today()
+
+
 def _one_number_note(engine: Engine, metric: str, end: date | None) -> str:
     info = engine.metrics[metric]
-    day = f"on {span(end, end, always_year=True)}" if end is not None else "on the last day of the data"
+    day = f"on {span(end, end, _today(engine))}" if end is not None else "on the last day of the data"
     what = f" ({info.time_note})" if info.time_note else ""
     return f"{info.label}: value {day}{what}."

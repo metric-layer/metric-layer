@@ -38,6 +38,16 @@ def _days(text: str) -> int:
     return value
 
 
+def _rows(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--limit takes a number of rows, not {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("--limit can't be negative")
+    return value
+
+
 def _step(text: str) -> int:
     try:
         value = int(text)
@@ -129,7 +139,7 @@ def parser() -> argparse.ArgumentParser:
     dates.add_argument("--last", type=_days, metavar="N", help="only the last N days (1 to 999)")
     query.add_argument("--as-of", metavar="DATE", help="resolve the dates as if today were DATE")
     query.add_argument("--filter", action="append", metavar="DIM=VALUE", help="keep only this value (repeat for more)")
-    query.add_argument("--limit", type=int, metavar="N", help="at most N rows")
+    query.add_argument("--limit", type=_rows, metavar="N", help="at most N rows")
     query.add_argument("--sql", action="store_true", help="print the SQL instead of running it")
     query.add_argument("--format", choices=["table", "csv", "json"], help="how to print the rows (default: table)")
     target(query)

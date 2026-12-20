@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Iterator, Mapping, Sequence
 
 import pandas as pd
 from metricflow.engine.metricflow_engine import MetricFlowEngine, MetricFlowQueryRequest
-from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
 from metricflow_semantic_interfaces.references import MetricReference
 from metricflow_semantics.errors.error_classes import MetricFlowException
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
@@ -125,7 +124,7 @@ class Engine:
             raise ValueError("An engine needs a warehouse.")
         self.manifest = manifest
         self.locked = locked or bool(getattr(self.warehouse, "locked", False))
-        parsed = PydanticSemanticManifest.parse_raw(manifest.read_text())
+        parsed = _parse_manifest(manifest)
         self._lookup = SemanticManifestLookup(parsed)
         self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
@@ -215,12 +214,13 @@ class Engine:
             cumulative = params.cumulative_type_params
             window = (cumulative.window if cumulative else None) or params.window
             to_date = (cumulative.grain_to_date if cumulative else None) or params.grain_to_date
+            word = self._running_word(params)
             if window:
-                return True, f"a {window.count}-{window.granularity} running total"
+                return True, f"a {window.count}-{window.granularity} {word}"
             if to_date:
                 return True, f"{to_date} to date"
-            # All-time: still a running total, whose one number is its value on a day.
-            return True, "a running total"
+            # All-time: its one number is its value on a day.
+            return True, "a running total" if word == "running total" else f"an all-time {word}"
         elif kind == "derived":
             for item in params.metrics or []:
                 if item.offset_window:
@@ -236,6 +236,23 @@ class Engine:
             if needs:
                 return True, note
         return False, None
+
+    def _running_word(self, params) -> str:
+        """What a cumulative metric adds up over its window: a running total for
+        sums and counts, an average for averages, and so on."""
+        cumulative = getattr(params, "cumulative_type_params", None)
+        source = getattr(cumulative, "metric", None) or getattr(params, "measure", None)
+        name = getattr(source, "name", None) or next((m.name for m in params.metrics or []), None)
+        agg = None
+        if name:
+            try:
+                inner = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+                aggregation = inner.type_params.metric_aggregation_params
+                agg = _value(aggregation.agg) if aggregation else None
+            except Exception:
+                agg = None
+        return {"average": "average", "max": "maximum", "min": "minimum", "median": "median",
+                "percentile": "percentile", "count_distinct": "count of distinct values"}.get(agg or "", "running total")
 
     def _inputs(self, name: str) -> list[str]:
         """The metrics a ratio, derived or cumulative metric is made of."""
@@ -442,6 +459,10 @@ class Engine:
                 return self._mf.explain(request).sql_statement.sql
         except MetricFlowException as error:
             raise ProjectError(_mf_message(part.metrics, error)) from None
+        except ProjectError:
+            raise
+        except Exception as error:  # MetricFlow's own internal errors still name the metric (5.2 item 6)
+            raise ProjectError(_mf_message(part.metrics, error)) from None
 
     def sql(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> list[str]:
         """The SQL of every MetricFlow request a query runs."""
@@ -512,6 +533,23 @@ class Engine:
     def close(self) -> None:
         if self._owns_warehouse:
             self.warehouse.close()
+
+
+def _parse_manifest(manifest: Path):
+    """The semantic manifest dbt wrote, with the transforms MetricFlow's own dbt
+    integration applies: dbt's file leaves count and median metrics, and the older
+    measures format, for the reader to convert."""
+    from metricflow_semantics.model.dbt_manifest_parser import parse_manifest_from_dbt_generated_manifest
+
+    try:
+        text = manifest.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ProjectError(f"{manifest.name} isn't UTF-8 text. Run ml build again.") from None
+    try:
+        return parse_manifest_from_dbt_generated_manifest(text)
+    except Exception as error:  # a damaged file, or one from another dbt
+        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
+        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
 
 
 def _mf_message(metrics: Sequence[str], error: Exception) -> str:

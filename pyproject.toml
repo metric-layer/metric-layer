@@ -1,6 +1,6 @@
 [project]
 name = "metric-layer"
-version = "0.2.0.dev0"
+dynamic = ["version"]  # from src/metric_layer/__init__.py: one place for the release bump
 description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
 readme = "README.md"
 license = "Apache-2.0"
@@ -37,6 +37,9 @@ dev = ["pytest>=8", "responses>=0.25"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/metric_layer/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/metric_layer"]

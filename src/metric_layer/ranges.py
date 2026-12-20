@@ -88,7 +88,7 @@ class DateRange:
             return self.label
         start = self.start or (data_range[0] if data_range else None)
         end = self.end or (data_range[1] if data_range else None)
-        if start is None or end is None:
+        if start is None or end is None or start > end:  # an open range outside the data: the label alone
             return self.label
         return f"{self.label} · {span(start, end, self.today)}"
 
@@ -135,6 +135,8 @@ def _date(text: str, phrase: str) -> date:
 
 
 def _count(text: str, phrase: str) -> int:
+    if len(text) > len(str(MAX_COUNT)):  # never int() a huge number
+        raise RangeError(f"{phrase}: a range counts 1 to {MAX_COUNT} periods, not {text[:12]}….")
     count = int(text)
     if not 1 <= count <= MAX_COUNT:
         raise RangeError(f"{phrase}: a range counts 1 to {MAX_COUNT} periods, not {count}.")
@@ -295,6 +297,8 @@ def span(start: date, end: date, today: date | None = None, always_year: bool = 
     year = always_year or two_years or (today is not None and end.year != today.year)
     if start == end:
         return _day(start, year)
+    if (start.year, start.month) == (end.year, end.month):  # "1 – 18 Dec"
+        return f"{start.day} – {_day(end, year)}"
     return f"{_day(start, year and two_years)} – {_day(end, year)}"
 
 

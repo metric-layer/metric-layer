@@ -18,6 +18,7 @@ This module imports nothing heavy, so every other module can use it.
 from __future__ import annotations
 
 import difflib
+import re
 from typing import Callable, Sequence
 
 import yaml
@@ -25,6 +26,27 @@ import yaml
 from . import __version__
 
 ALIASES_REFUSED = "YAML anchors and aliases (& and *) aren't allowed. Write the value out."
+# A DuckDB file name a bundle can carry: DuckDB names the database after it, and
+# compiled SQL refers to that name (project.py checks ml.yml with it, bundle.py bundles).
+WAREHOUSE_FILE = re.compile(r"^[A-Za-z0-9_.-]+\.duckdb\Z")
+# What str.splitlines() splits on, and the other characters no file name or value
+# ml writes may hold.
+LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+_NOT_IN_NAMES = frozenset(chr(code) for code in range(32)) | {"\x7f", "/", "\\"} | LINE_BREAKS
+MAX_FILE_NAME = 200
+# Dashboards, queries/*.sql and formats.yml: about MAX_YAML's 100,000 characters at
+# 4 bytes each. The build refuses a larger file, so no bundle carries one, and
+# bundle readers refuse one before parsing it.
+MAX_TEXT_FILE = 400_000
+
+
+def safe_segment(name: object) -> bool:
+    """A file name bundles carry and every server shows as it is: one path segment
+    (spaces and accents are fine), with no slash, control character or line break,
+    not . or .., at most 200 characters. The build, ml bundle and bundle readers use
+    this one rule, so a bundle ml makes is one ml reads."""
+    return (isinstance(name, str) and 0 < len(name) <= MAX_FILE_NAME and name not in (".", "..")
+            and not any(ch in _NOT_IN_NAMES for ch in name))
 PLAIN_TAGS = {f"tag:yaml.org,2002:{name}" for name in ("str", "int", "float", "bool", "null", "seq", "map")}
 MAX_DEPTH = 50
 
@@ -116,6 +138,10 @@ def load_yaml(text: str, file: str) -> object:
         raise FileError(file, error.line, error.message) from None
     except RecursionError:
         raise FileError(file, 1, f"This file nests more than {MAX_DEPTH} levels deep.") from None
+    except ValueError:  # Python's limit on the digits of an integer
+        long = re.search(r"\d{4000,}", text)
+        line = text[: long.start()].count("\n") + 1 if long else 1
+        raise FileError(file, line, "This number is too long.") from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
         line = getattr(mark, "line", 0) + 1

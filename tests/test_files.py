@@ -177,7 +177,7 @@ formats: number_formats.yml
         ("targets:\n  sf:\n    type: snowflake\n    schema: ML-DEV\n", 4, "schema must be a Snowflake name without quotes"),
         ("targets:\n  sf:\n    type: snowflake\n    authenticator: sso\n", 4, "authenticator must be one of"),
         ("targets:\n  sf:\n    type: snowflake\n    pool: many\n", 4, "pool must be a whole number"),
-        ("target: prod\n", 1, "No target named prod in ml.yml. Targets: local."),
+        ("target: prod\n", 1, "No target named prod in ml.yml. Targets: local, snowflake."),
         ("name: on\n", 1, "Put the name in quotes"),
         ("profiles: dbt\n", 1, "profiles must be pipeline"),
         ("pipeline: 3\n", 1, "pipeline is a folder"),
@@ -197,9 +197,9 @@ def test_target_choice_and_unknown_names(tmp_path):
     assert project.target(env={}).name == "local"
     assert project.target(env={"ML_TARGET": "ci"}).name == "ci"
     assert project.target("snowflake", env={}).type == "snowflake"  # configured only by variables
-    with pytest.raises(ProjectError, match=r"There's no target named prod in ml.yml. Targets: ci, local, snowflake."):
+    with pytest.raises(ProjectError, match=r"No target named prod in ml.yml. Targets: ci, local, snowflake."):
         project.target("prod", env={})
-    with pytest.raises(ProjectError, match=r"ML_TARGET is cii, but there's no target named cii.*Did you mean ci\?"):
+    with pytest.raises(ProjectError, match=r"^No target named cii in ml.yml. Targets: ci, local, snowflake. Did you mean ci\? ML_TARGET chose cii.$"):
         project.target(env={"ML_TARGET": "cii"})
 
 

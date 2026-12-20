@@ -316,6 +316,7 @@ def test_bundle_format_1(project_copy, tmp_path):
     (project_copy.root / "queries").mkdir()
     (project_copy.root / "queries" / "top_brands.sql").write_text("select 1\n")
     (project_copy.root / "formats.yml").write_text("version: 1\nrules: []\n")
+    build(project_copy, say=lambda line: None)  # a bundle carries queries and formats as the build saw them
     (project_copy.data / "lineage.json").write_text("{}\n")
     folder = tmp_path / "bundle"
     info = write_bundle(project_copy, folder)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
 from .files import (
+    WAREHOUSE_FILE,
     FileError,
     ProjectError,
     check_keys,
@@ -49,9 +50,9 @@ SECRETS = {
     "private_key_passphrase": "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",
     "token": "SNOWFLAKE_TOKEN",
 }
-TARGET_NAME = re.compile(r"^[a-z0-9_-]+$")
+TARGET_NAME = re.compile(r"^[a-z0-9_-]+\Z")
 # A Snowflake name that needs no quotes; the predictions schema adds _PREDICTIONS to it.
-SNOWFLAKE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,200}$")
+SNOWFLAKE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,200}\Z")
 DEFAULT_WAREHOUSE = "data/warehouse.duckdb"
 
 
@@ -293,8 +294,8 @@ def load_project(root: Path) -> Project:
 
     default_target = config.get("target", "local")
     if not isinstance(default_target, str) or (default_target not in configs and default_target != "snowflake"):
-        known = ", ".join(sorted(configs))
-        fail("target", f"No target named {default_target} in ml.yml. Targets: {known}.{suggestion(str(default_target), list(configs))}")
+        names = sorted({*configs, "snowflake"})  # as 2.1 lists them: snowflake always works
+        fail("target", f"No target named {default_target} in ml.yml. Targets: {', '.join(names)}.{suggestion(str(default_target), names)}")
 
     warehouse_path = warehouse.get("path", DEFAULT_WAREHOUSE)
     return Project(
@@ -323,6 +324,8 @@ def _check_duckdb(settings: dict, name: str) -> None:
     path = settings.get("path", DEFAULT_WAREHOUSE)
     if not isinstance(path, str) or not path.endswith(".duckdb"):
         fail("path", f"path is the DuckDB file {name} builds, like data/warehouse.duckdb.")
+    if not WAREHOUSE_FILE.match(Path(path).name):  # bundles carry it under this name, and SQL names the database after it
+        fail("path", "The warehouse's file name can use only letters, digits, _, . and -, like data/warehouse.duckdb.")
     if Path(path).name == "raw.duckdb":
         fail("path", "data/raw.duckdb holds ingested data. Build into another file, like data/warehouse.duckdb.")
     _check_number(settings, "threads", 1, 64, fail)

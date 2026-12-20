@@ -59,7 +59,7 @@ SOURCE = "predictions"
 SCHEMA = "predictions"  # the DuckDB schema
 GRAINS = ("day", "week", "month")
 KEYS = ("metric", "by", "grain", "horizon", "holdout", "method", "label", "description")
-_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+_NAME = re.compile(r"^[a-z_][a-z0-9_]*\Z")
 
 
 @dataclass(frozen=True)

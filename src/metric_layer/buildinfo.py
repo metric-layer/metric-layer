@@ -97,7 +97,10 @@ def collect(
     steps: list[dict],
     seconds: float,
     env: Mapping[str, str] | None = None,
+    checked: dict[str, str] | None = None,
 ) -> dict:
+    """build.json. `checked` holds formats.yml's and queries/*.sql's sha256 as the
+    build saw them; ml bundle packs them only while they match."""
     env = os.environ if env is None else env
     return {
         "ml_version": __version__,
@@ -117,6 +120,7 @@ def collect(
         "ingestion": ingestion,
         "steps": steps,
         "seconds": round(seconds, 1),
+        "checked": dict(checked or {}),
     }
 
 
