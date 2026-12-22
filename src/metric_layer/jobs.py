@@ -1753,6 +1753,10 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
         where = "" if target.name == "local" else f" ({target.label})"
         say("")
         say(f"  Job {job.name} · {total} step{'s' * (total != 1)}{where}")
+        if target.type == "snowflake":  # where it reads, as whom, and where each setting came from (2.1)
+            from .targets import describe
+
+            say(f"  {describe(target, reader=True)}")
         if from_step > 1:
             say(f"  Starting at step {from_step} of {total} ({job.steps[from_step - 1]}).")
         say("")
@@ -1876,7 +1880,7 @@ def run(args) -> None:
         raise UsageError("Give a job name or --job-file, not both.")
     if not args.job and not args.job_file:
         raise UsageError("Name a job to run, like ml run daily, or give --job-file PATH. ml jobs lists the jobs.")
-    project = find_project()
+    project = find_project(fetch_parts=True)  # its steps run the project's code in this process (D21.4)
     later: list[Job] = []
     if args.job_file:
         try:

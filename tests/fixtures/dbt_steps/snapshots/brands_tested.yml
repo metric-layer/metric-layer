@@ -1,0 +1,11 @@
+snapshots:
+  - name: brands_snapshot
+    relation: ref('dim_brands')
+    config:
+      unique_key: brand_id
+      strategy: check
+      check_cols: all
+    columns:
+      - name: brand_id
+        data_tests:
+          - not_null

@@ -189,7 +189,7 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
         "name": "exchange_rates", "database": "raw", "schema": "exchange_rates",
         "meta": {"ml_ingestion": True, "sample": True},
         "freshness": {"warn_after": {"count": 4, "period": "day"}, "error_after": {"count": 7, "period": "day"}},
-        "loaded_at_field": "date", "tables": [{"name": "rates"}]}]}
+        "loaded_at_field": "to_timestamp(epoch(date))", "tables": [{"name": "rates"}]}]}
     # A second build finds data and says nothing about samples.
     again: list[str] = []
     build(project, say=again.append)

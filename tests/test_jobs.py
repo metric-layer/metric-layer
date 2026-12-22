@@ -1653,6 +1653,28 @@ def test_the_new_api_loads_no_engine():
     assert done.returncode == 0, done.stderr
 
 
+def test_ml_run_says_where_a_snowflake_target_reads(project_copy, monkeypatch, capsys):
+    """2.1: ml run prints the target's origin line (targets.describe with reader=True)
+    under its heading. The steps are stand-ins and the values dummies: nothing connects."""
+    from metric_layer import targets
+    from metric_layer.cli import main
+
+    for name, value in {"SNOWFLAKE_ACCOUNT": "a", "SNOWFLAKE_USER": "u", "SNOWFLAKE_ROLE": "r",
+                        "SNOWFLAKE_WAREHOUSE": "w", "SNOWFLAKE_DATABASE": "d", "SNOWFLAKE_SCHEMA": "s",
+                        "SNOWFLAKE_AUTHENTICATOR": "pat", "SNOWFLAKE_TOKEN": "t"}.items():
+        monkeypatch.setenv(name, value)
+    ran = []
+    monkeypatch.setattr(jobs, "_run_step", lambda project, target, step, say: ran.append((target.name, step)))
+    monkeypatch.chdir(project_copy.root)
+    assert main(["run", "build", "--target", "snowflake"]) == 0
+    line = targets.describe(project_copy.target("snowflake"), reader=True)
+    assert line.startswith("Target snowflake · D.S as u (")
+    out = capsys.readouterr().out
+    assert " step (snowflake" in out and f"\n  {line}\n" in out and ran == [("snowflake", "ml build")]
+    assert main(["run", "build"]) == 0  # a local target has no such line
+    assert "Target " not in capsys.readouterr().out
+
+
 # ---- what the review of P5-jobs-11 found ------------------------------------------------------------
 
 
