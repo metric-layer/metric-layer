@@ -1,0 +1,33 @@
+# Comparisons on every block type that takes them (contract Part 11, D12), for
+# tests/test_comparisons.py. It runs on the template with 900 days of sample data and
+# a percent metric, spend_share, so every comparison of 2.4.3's table has data.
+version: 2
+title: Comparisons
+filters: [brand__name, channel__group_name]
+dates: last_10_weeks
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - line: gross_adds                     # 0: follows the page
+    compare: page
+  - line: [gross_adds, spend_share]      # 1: a percent metric changes in points
+    compare: page
+  - area: gross_adds                     # 2: its own comparison, whatever the page says
+    compare: previous_year
+  - column: gross_adds                   # 3: along a dimension, value by value
+    x: channel__group_name
+    compare: page
+  - bar: gross_adds                      # 4
+    by: channel__group_name
+    compare: page
+  - table:                               # 5
+      - {metric: gross_adds, compare: page}
+      - spend
+      - {metric: spend_share, compare: previous_year, label: Spend share}
+    by: brand__name
+  - table:                               # 6: one row, no by
+      - {metric: gross_adds, compare: page}
+  - line: gross_adds                     # 7: no compare: as before

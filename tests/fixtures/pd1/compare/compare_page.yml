@@ -1,0 +1,28 @@
+# The page's comparisons (contract Part 11, D12), for tests/test_page_compare.py: a
+# dashed line, a tick on each bar and the change in a table, on the template's data.
+version: 2
+title: Comparisons
+description: Each chart and table follows the Compare menu.
+filters: [brand__name]
+dates: last_10_weeks
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - line: gross_adds
+    title: Gross adds, compared
+    compare: page
+  - bar: gross_adds
+    by: brand__name
+    title: Gross adds by brand
+    compare: page
+  - table:
+      - {metric: gross_adds, compare: page}
+      - spend
+    by: brand__name
+    title: By brand
+  - column: gross_adds
+    title: Gross adds by week
+    compare: page
