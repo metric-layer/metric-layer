@@ -8,14 +8,11 @@ order__amount, and a yes-or-no one, order__is_paid) and the dashboard orders_fil
 Each control is tried at 1280 and 390 px wide: what it draws, its part of the link (read,
 written, and read back), and what a block's request carries.
 
-What the server already does is checked end to end: a number filter and a yes-or-no
-filter narrow the blocks, and the Metrics page's Advanced builder sends `where` to
-POST /explore. Metric conditions, segments, + Filter's entry and a number filter's
-default reach describe.filters[] only with PD2's dashboard wiring in P1-api's files
-(dashboards.py, dashboard_api.py), so these tests add them to the describe payload
-themselves. With that wiring, `ml dev` also serves tests/fixtures/pd2/orders_dashboard.yml
-(every kind of D13.2), and the end-to-end checks read the blocks' requests and the
-server's answers there; without it they are skipped.
+The controls' own tests add the entries they need to the describe payload
+themselves (metric conditions, segments, + Filter's entry), so each control is tried
+on one small dashboard. `ml dev` also serves tests/fixtures/pd2/orders_dashboard.yml
+(every kind of D13.2), where the end-to-end checks read the blocks' requests and the
+server's answers: a number default, a metric condition, a segment and + Filter.
 
 With ML_PD2_SHOTS set to a folder, each test saves screenshots of its control there.
 """
@@ -41,17 +38,8 @@ pytestmark = pytest.mark.browser
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pd2"
 DASHBOARD = "orders_filters"
-WIRING = "needs PD2's dashboard wiring in P1-api's files"
 EVERY = "orders"  # orders_dashboard.yml: brand 0, channel group 1 (exclude Display), amount 2 (>= 100), metric 3, segment 4
 
-
-def _wired() -> bool:
-    from metric_layer import dashboard_api
-
-    return hasattr(dashboard_api, "_builder")
-
-
-wired = pytest.mark.skipif(not _wired(), reason=WIRING)
 SHOTS = Path(os.environ["ML_PD2_SHOTS"]) if os.environ.get("ML_PD2_SHOTS") else None
 WIDTHS = [1280, 390]
 NOT_A_NUMBER = "Type a number with digits only, like 1000 or 99.5."
@@ -129,8 +117,7 @@ def site(tmp_path_factory):
     for name in ("fct_orders.sql", "orders.yml"):
         shutil.copy(FIXTURES / name, root / "pipeline" / "models" / name)
     shutil.copy(FIXTURES / f"{DASHBOARD}.yml", root / "dashboards" / f"{DASHBOARD}.yml")
-    if _wired():  # every kind of D13.2 builds and reaches describe only with the wiring
-        shutil.copy(FIXTURES / "orders_dashboard.yml", root / "dashboards" / f"{EVERY}.yml")
+    shutil.copy(FIXTURES / "orders_dashboard.yml", root / "dashboards" / f"{EVERY}.yml")  # every kind of D13.2
     lines: list[str] = []
     build(load_project(root), say=lines.append)
     assert any("dashboards valid" in line for line in lines), lines
@@ -164,9 +151,11 @@ class Opened:
             self.explores.append(request.post_data_json or {})
 
     def wired(self, *, extra=True, boolean=True, describe=None):
-        """Adds what PD2's wiring will put in the describe payload, and records each block's
-        request. Metric conditions and segments are taken out of what reaches today's server,
-        which can't apply them yet; `where` it reads and leaves alone."""
+        """Gives this small dashboard the describe entries a control's test needs
+        (metric conditions, segments, + Filter, a yes-or-no kind) in place of the
+        server's own, and records each block's request. Its file has no metric
+        conditions or segments, so those are taken out of what reaches the server;
+        `where` it reads and leaves alone. orders_dashboard.yml has the real ones."""
         def answer(route):
             response = route.fetch()
             body = response.json()
@@ -448,7 +437,6 @@ def test_a_number_default_from_the_file_is_the_starting_range(site, opened):
     assert o.errors == []
 
 
-@wired
 def test_a_number_default_narrows_the_blocks_end_to_end(site, opened):
     """With the wiring, a file's default range applies when the link has none, and All clears it."""
     o = opened()
@@ -554,7 +542,6 @@ def test_a_metric_condition_reads_as_a_sentence_and_changes_its_number(site, ope
     assert o.errors == []
 
 
-@wired
 def test_a_metric_condition_keeps_the_brands_that_pass_end_to_end(site, opened):
     """With the wiring, m.<index> narrows the blocks to the brands that pass in the page's dates (D13.5)."""
     o = opened()
@@ -612,7 +599,6 @@ def test_a_segment_is_a_switch_with_what_is_inside(site, opened, width):
     assert o.errors == []
 
 
-@wired
 def test_a_segment_narrows_the_blocks_end_to_end(site, opened):
     """With the wiring, s.<index>=1 keeps the rows where any of the segment's conditions holds."""
     o = opened()
@@ -781,7 +767,6 @@ def test_plus_filter_is_there_for_a_viewer(site, opened):
     assert o.errors == []
 
 
-@wired
 def test_plus_filter_narrows_the_blocks_end_to_end(site, opened):
     """With the wiring, a block applies the request's where (+ Filter's conditions, joined by "and")."""
     o = opened()

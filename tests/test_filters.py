@@ -5,7 +5,6 @@ AND/OR trees and their limits; metric conditions over the dates shown; and rule
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import shutil
@@ -557,16 +556,7 @@ def test_a_files_op_is_a_number_test_or_blank():
     assert filters.page_leaf(SimpleNamespace(dimension=X, extra=found, default=(), blank=False)) == filters.Leaf(X, "is_not_null")
 
 
-# ---- on a dashboard (D13.1-D13.6): needs PD2's wiring in P1-api's files ---------------------------
-
-
-def _wired() -> bool:
-    from metric_layer import dashboard_api
-
-    return hasattr(dashboard_api, "_builder")
-
-
-wired = pytest.mark.skipif(not _wired(), reason="needs PD2's dashboard wiring in P1-api's files")
+# ---- on a dashboard (D13.1-D13.6) -------------------------------------------------------------------
 
 
 @pytest.fixture(scope="session")
@@ -589,7 +579,6 @@ def _stat(result: dict) -> float:
 BASE = "c.group_name <> 'Display' and o.amount >= 100"
 
 
-@wired
 def test_describe_lists_every_kind(orders_board):
     from metric_layer import dashboard_api
 
@@ -614,7 +603,6 @@ def test_describe_lists_every_kind(orders_board):
         ws.close()
 
 
-@wired
 def test_a_dashboards_filters_apply_in_its_blocks(orders_board):
     ws = workspace(orders_board)
     try:
@@ -632,7 +620,6 @@ def test_a_dashboards_filters_apply_in_its_blocks(orders_board):
         ws.close()
 
 
-@wired
 def test_a_metric_condition_on_a_dashboard(orders_board):
     ws = workspace(orders_board)
     try:
@@ -648,7 +635,6 @@ def test_a_metric_condition_on_a_dashboard(orders_board):
         ws.close()
 
 
-@wired
 def test_notes_when_a_filter_doesnt_apply(orders_board):
     ws = workspace(orders_board)
     try:
@@ -672,7 +658,6 @@ def test_category_filters_offer_exclude_and_blank(demo):
     assert dashboard_api.operators_built()
 
 
-@wired
 def test_picking_all_clears_a_default(orders_board):
     """All (an empty pick) clears a filter whose file sets a default (review)."""
     ws = workspace(orders_board)
@@ -698,7 +683,6 @@ blocks:
 """
 
 
-@wired
 def test_blank_defaults_show_and_untick(orders_board):
     """op: is_not_null is "no blanks" on the page and clears with All; a blank: true
     default stays unticked when the page sends the values alone (review)."""
@@ -724,7 +708,6 @@ def test_blank_defaults_show_and_untick(orders_board):
         ws.close()
 
 
-@wired
 def test_ml_build_checks_every_kind(orders_board):
     """ml build's check takes every kind of D13.2, a metric condition's >= included,
     and checks a segment's names, values, types and delimiters (review)."""
@@ -747,7 +730,6 @@ def test_ml_build_checks_every_kind(orders_board):
         ws.close()
 
 
-@wired
 def test_one_currency_at_a_time_with_every_operator(demo):
     """2.2's one-value rule (one_of, currency:) holds for D13's operators: a rate
     shows for one currency picked, or split by currency (review)."""
@@ -766,7 +748,6 @@ def test_one_currency_at_a_time_with_every_operator(demo):
     assert split["rows"] and "EUR" not in [row[0] for row in split["rows"]]
 
 
-@wired
 def test_an_explore_keeps_its_tree_and_operators_with_order_by(orders_board):
     """/explore with orderBy applies where and operator filters as without it (review)."""
     from metric_layer import dashboard_api
@@ -785,7 +766,6 @@ def test_an_explore_keeps_its_tree_and_operators_with_order_by(orders_board):
         ws.close()
 
 
-@wired
 def test_the_sql_view_reads_a_metric_condition(orders_board):
     """The SQL view reads a metric condition, so the next query's SQL holds the
     brands that pass rather than none (review)."""
@@ -801,7 +781,6 @@ def test_the_sql_view_reads_a_metric_condition(orders_board):
         ws.close()
 
 
-@wired
 def test_summaries_say_what_blocks_apply(orders_board):
     """describe's and a block's summaries say the exclude, the range, the segments,
     the metric conditions, the block's where and + Filter, as the blocks apply them (review)."""
@@ -820,14 +799,6 @@ def test_summaries_say_what_blocks_apply(orders_board):
         ws.close()
 
 
-def _dated() -> bool:
-    return "dates" in inspect.signature(Workspace.where).parameters
-
-
-dated = pytest.mark.skipif(not _dated(), reason="needs Workspace.where(dates=), a foundation change")
-
-
-@dated
 def test_tools_read_metric_conditions_over_their_dates(demo, project, monkeypatch, capsys):
     """query_metrics and ml query --where read a tree's metric conditions over the
     request's dates (D13.3's example), with their notes (review)."""
