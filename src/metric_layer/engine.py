@@ -35,7 +35,7 @@ from metricflow_semantics.errors.error_classes import MetricFlowException
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
 
 from . import literals, planner
-from .dialects import compile_client
+from .dialects import compile_client, quote_alias
 from .files import ProjectError, suggestion
 from .ranges import GRAINS, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
@@ -578,13 +578,11 @@ class Engine:
 
     def template(self, name: str) -> str:
         """How a where template names a dimension or an entity:
-        {{ Dimension('brand__name') }}, or {{ Entity('brand') }} for an entity.
-        Every filter's names are written here (filters.where_clauses); P1-api adds
-        entity_path for names reached through another entity (12.2.5)."""
-        if not planner.DIMENSION_NAME.match(str(name)):
-            raise ProjectError(f"{name!r} isn't a dimension name.")
-        kind = "Entity" if name in self._entity_names else "Dimension"
-        return "{{ %s('%s') }}" % (kind, name)
+        {{ Dimension('brand__name') }}, {{ Entity('brand') }}, and a name two joins
+        away with its entity path, {{ Dimension('channel_group__owner',
+        entity_path=['channel']) }} (Part 12, 12.2.5). Every filter's names are
+        written here (filters.where_clauses)."""
+        return planner.template_text(name, self._entity_names)
 
     def literal(self, value: str) -> str:
         """A text value as this warehouse's SQL string, through the one literal
@@ -607,7 +605,7 @@ class Engine:
                     label = self.metrics[metric].label
                     raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by {grain}. Use grain: {stored}.")
                 continue
-            known = self.dimensions(metric) + self.entities(metric)
+            known = self.dimensions(metric) + self.entities(metric) + list(self.entity_paths(metric).values())
             if name not in known:
                 raise ProjectError(f"{metric} can't be split by {name}.{suggestion(name, known)}")
 
@@ -628,9 +626,17 @@ class Engine:
         # limit inside ml's ordered wrapper, so blanks go last on every warehouse
         # (Snowflake puts them first when descending) and ties break the same way.
         ordered = bool(part.order_by) and all(isinstance(o, str) for o in part.order_by)
+        group_by, aliases = list(part.group_by), {}
+        if not part.metrics:  # a values list: MetricFlow takes a name two joins away by its last hop (12.2.5)
+            group_by = []
+            for name in part.group_by:
+                kind, short, path = planner.template_parts(name, self._entity_names)
+                if path:
+                    aliases[short] = name
+                group_by.append(short if path else name)
         request = MetricFlowQueryRequest.create(
             metric_names=list(part.metrics),
-            group_by_names=list(part.group_by) or None,
+            group_by_names=group_by or None,
             time_constraint_start=_as_datetime(part.start),
             time_constraint_end=_as_datetime(part.end),
             where_constraints=list(part.where) or None,
@@ -641,6 +647,11 @@ class Engine:
             with self._compiling:
                 found = self._mf.explain(request)
                 sql = found.sql_statement.sql
+                if aliases:  # each column back under the name it was asked for
+                    dialect = self.warehouse.dialect
+                    columns = ", ".join(f"{quote_alias(g, dialect)} as {quote_alias(aliases[g], dialect)}"
+                                        if g in aliases else quote_alias(g, dialect) for g in group_by)
+                    sql = f"select {columns} from (\n{sql}\n) aliased"
                 return Explained(_ordered(sql, part.order_by, part.limit) if ordered else sql, found.dataflow_plan)
         except MetricFlowException as error:
             raise ProjectError(_mf_message(part.metrics, error)) from None
@@ -742,12 +753,13 @@ class Engine:
                             (item.label or self.dimension_label(key)), "kind": "time" if time else "category",
                             "path": path, "base_grain": self.time_dimensions_of(name).get(key) if time else None}
             rows = self.row_entities(name)
+            reached = self.entity_paths(name)
             for entity in self.entities(name):
                 if entity in rows:
                     continue
-                path = tuple(entity.split("__"))
-                own[entity] = {"name": entity, "label": f"{self.dimension_label(entity)} key", "kind": "entity",
-                               "path": path, "base_grain": None}
+                full = reached.get(entity, entity)  # channel__channel_group: a key two joins away
+                own[full] = {"name": full, "label": f"{self.dimension_label(entity)} key", "kind": "entity",
+                             "path": tuple(full.split("__")), "base_grain": None}
             for key, entry in own.items():
                 found.setdefault(key, {**entry, "metrics": []})["metrics"].append(name)
         shared = [e for e in found.values() if mode == "any" or len(e["metrics"]) == len(metrics)]
@@ -761,6 +773,24 @@ class Engine:
                                    order[e["kind"]], e["name"] if e["kind"] != "time" else e["name"] != "metric_time"))
         return [DimensionInfo(e["name"], e["label"], e["kind"], () if e["kind"] == "time" else e["path"],
                               e["base_grain"], tuple(e["metrics"])) for e in shared]
+
+    def entity_paths(self, metric: str) -> dict[str, str]:
+        """Each entity a metric reaches through others, by name, with the name a
+        group-by gives it: {"channel_group": "channel__channel_group"} (12.2.7).
+        MetricFlow lists such an entity by its own name only; the path comes from
+        the dimensions that join through it."""
+        self.check_metric(metric)
+        cache = self.__dict__.setdefault("_entity_paths", {})
+        if metric not in cache:
+            with self._compiling:
+                items = self._mf.simple_dimensions_for_metrics([metric])
+            found: dict[str, str] = {}
+            for item in items:
+                links = [link.element_name for link in item.entity_links or ()]
+                for i in range(1, len(links)):
+                    found.setdefault(links[i], "__".join(links[: i + 1]))
+            cache[metric] = found
+        return dict(cache[metric])
 
     def _time_label(self, key: str, item: object) -> str:
         if key == "metric_time":
@@ -821,7 +851,9 @@ class Engine:
         grain = self.min_grain(metric)
         column = f"metric_time__{grain}"
         [sql] = self.sql([metric], [column])
-        wrapped = f'select min("{column}"), max("{column}") from ({sql}) q where "{metric}" is not null'
+        dialect = self.warehouse.dialect
+        time, value = quote_alias(column, dialect), quote_alias(metric, dialect)  # Snowflake folds to upper case
+        wrapped = f"select min({time}), max({time}) from ({sql}) q where {value} is not null"
         row = self.warehouse.sql(wrapped).iloc[0].tolist()
         if row[0] is None or row[0] != row[0]:  # None or NaT
             return None

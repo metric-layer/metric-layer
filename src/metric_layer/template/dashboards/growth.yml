@@ -10,8 +10,7 @@ filters:
 
 dates:
   default: last_90_days
-  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, last_12_months,
-            this_month, previous_month, year_to_date, all]
+  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, last_12_months, this_month, previous_month, year_to_date, all]
 grain:
   default: day
   options: [day, week, month]

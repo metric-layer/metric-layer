@@ -67,30 +67,17 @@ def _currency(info) -> str:
     return "USD"
 
 
-def _filters(items: list[str] | None) -> dict[str, list[str]]:
-    """--filter DIM=VALUE, repeated for more values of a dimension."""
+def _parse_filters(items: list[str] | None) -> dict[str, list[str]]:
+    """Each --filter through Part 11's filters.parse_cli (PD2 adds D13's operators
+    behind it); repeating a dimension picks more of its values."""
+    from . import filters
+
     found: dict[str, list[str]] = {}
     for item in items or []:
-        name, sep, value = item.partition("=")
-        if not sep or not name.strip():
-            raise UsageError(f"--filter takes DIM=VALUE, like brand__name=Aurora, not {item[:60]}.")
-        found.setdefault(name.strip(), [])
-        if value not in found[name.strip()]:
-            found[name.strip()].append(value)
+        name, values = filters.parse_cli(item)
+        picked = found.setdefault(name, [])
+        picked += [value for value in values if value not in picked]
     return found
-
-
-def _parse_filters(items: list[str] | None) -> dict:
-    """Through Part 11's filters.parse_cli when it is built (D13's operators),
-    else today's DIM=VALUE."""
-    try:
-        from . import filters as module
-    except ImportError:
-        module = None
-    parse_cli = getattr(module, "parse_cli", None) if module is not None else None
-    if parse_cli is not None and items:
-        return dict(parse_cli(items))
-    return _filters(items)
 
 
 def _orders(items: list[str] | None) -> list[str]:

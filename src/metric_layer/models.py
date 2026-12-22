@@ -112,7 +112,7 @@ def run_models(project: Project, models: list[Model], context: BuildContext) -> 
                 line = _line_in(error, item.file)
                 if line is None or isinstance(error, FileError):
                     raise
-                raise FileError(where.as_posix(), line, str(error)) from None
+                raise FileError(str(where), line, str(error)) from None
             except Exception as error:
                 raise ProjectError(f"{where}: {type(error).__name__}: {error}") from error
             if not isinstance(frame, pd.DataFrame):

@@ -947,9 +947,6 @@ def _request(request: object) -> dict:
             raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
     if request.get("refresh") not in (None, True, False):
         raise BadRequest("refresh is true or false.")
-    for key in ("where", "conditions", "segments"):
-        if request.get(key) not in (None, {}, []):
-            raise BadRequest(f"{key} in a block request isn't built yet in this branch.")
     return request
 
 
@@ -1015,7 +1012,7 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
     elif compare not in _ranges.COMPARE:
         close = difflib.get_close_matches(str(compare), _ranges.COMPARE, n=1)
         raise BadRequest(f"compare is one of {', '.join(_ranges.COMPARE)}, not {shown(compare)}.", close)
-    picks, changed = _picked(request.get("filters"), dashboard)
+    picks, changed = _picked(request.get("filters"), dashboard, request)
     scope = getattr(block, "filters", None)
     if scope is not None:
         picks = {k: v for k, v in picks.items() if k in scope}
@@ -1023,34 +1020,25 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
                     bool(request.get("refresh")))
 
 
-def _picked(filters: object, dashboard: Dashboard) -> tuple[dict[str, object], set[str]]:
+def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
+        -> tuple[dict[str, object], set[str]]:
     """The filter values to apply: each filter's file default, then what the
-    request picks ("", null and [] are All). A filter the dashboard doesn't have is
-    a 400, unless its pick is All: a page that kept a pick from before the file
-    changed can still choose All (the F0-web review's stale filter)."""
+    request picks ("", null and [] are All), read by Part 11's
+    filters.parse_request (D13.3's one parser). A filter the dashboard doesn't
+    have is a 400, unless its pick is All: a page that kept a pick from before the
+    file changed can still choose All (the F0-web review's stale filter)."""
+    from . import filters as filtering
+
     specs = {f.dimension: f for f in dashboard.filter_specs}
     picked: dict[str, object] = {d: list(f.default) for d, f in specs.items() if f.default}
     changed: set[str] = set()
-    if filters is None:
-        return _with_blank(picked, specs), changed
-    if not isinstance(filters, dict):
+    if filters is not None and not isinstance(filters, dict):
         raise BadRequest('filters maps dimension names to values, like {"brand__name": ["Aurora"]}.')
-    for dimension, value in filters.items():
-        if isinstance(value, dict):
-            if not operators_built():
-                raise BadRequest(f"Filters with an operator, like {clip(dimension)}'s, aren't built yet in this branch.")
-            chosen: object = value  # an operator (Part 11's D13): the filters module checks it
-        else:
-            chosen = value if isinstance(value, list) else [] if value is None else [value]
-            if not all(isinstance(v, str) for v in chosen):
-                raise BadRequest(f"The values of {clip(dimension)} must be text, like [\"Aurora\"].")
-            chosen = [v for v in chosen if v != ""]
-        if dimension not in specs:
-            if not chosen:
-                continue
-            close = difflib.get_close_matches(str(dimension), list(specs), n=3)
-            known = ", ".join(specs) or "none"
-            raise BadRequest(f"{dashboard.name} has no filter {clip(dimension)}. Its filters: {known}.", close)
+    kept = {d: v for d, v in (filters or {}).items() if d in specs or not _is_all(v)}
+    body = {key: (request or {}).get(key) for key in ("where", "conditions", "segments")}
+    found = filtering.parse_request({**body, "filters": kept if filters is not None else None}, dashboard)
+    for dimension in kept:
+        chosen = found.filters.get(dimension, [])
         spec = specs[dimension]
         if spec.select == "one" and isinstance(chosen, list) and len(chosen) != 1:
             raise BadRequest(f"{spec.label or dimension} takes one value.")
@@ -1063,6 +1051,13 @@ def _picked(filters: object, dashboard: Dashboard) -> tuple[dict[str, object], s
         if (chosen or []) != list(spec.default):
             changed.add(dimension)
     return _with_blank(picked, specs), changed
+
+
+def _is_all(value: object) -> bool:
+    """A pick of All: "", null, [] or a list of empty strings."""
+    if value in (None, "", []):
+        return True
+    return isinstance(value, list) and all(v == "" for v in value)
 
 
 def operators_built() -> bool:
@@ -1712,8 +1707,6 @@ def values(ws: Workspace, dimension: str, search: str | None = None, limit: int 
     """A dimension's values, searched in the warehouse with bound parameters: only
     names that are dimensions or filterable entities of some metric (2.4.4). Adds
     `blank` when rows have no value, and marks values that can't be filters."""
-    if stats not in (None, "", "false"):
-        raise BadRequest("Value statistics (stats=true) aren't built yet in this branch.")
     engine = _engine(ws)
     usable: set[str] = set()
     for metric in engine.metrics:
@@ -1725,6 +1718,10 @@ def values(ws: Workspace, dimension: str, search: str | None = None, limit: int 
         close = difflib.get_close_matches(str(dimension), sorted(usable), n=3)
         hint = f" Did you mean {close[0]}?" if close else ""
         raise NotFound(f"{clip(dimension)} isn't a dimension any metric can be filtered by.{hint}", close)
+    if stats not in (None, "", "false"):
+        from . import filters as filtering
+
+        return filtering.stats(ws, dimension)  # D13.4's statistics, Part 11's filters module
     if limit is not None:
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise BadRequest("limit must be a whole number from 1 to 200.")
@@ -1779,40 +1776,18 @@ def metrics(ws: Workspace, search: str | None = None, tag: str | None = None, gr
     filters = {k: v for k, v in dict(tag=tag, group=group, model=model, kind=kind, format=format,
                                      certified=certified, predicted=predicted, plan=plan, featured=featured,
                                      category=category).items() if v not in (None, "")}
-    searched = _catalog_search(ws, search or "", filters, limit, cursor)
-    if searched is not None:
-        names = [m.get("name") for m in searched.metrics if m.get("name") in engine.metrics]
-        facets = getattr(searched, "facets", None)
-    else:
-        if search:
-            needle = search.lower()
-            names = [n for n in names if needle in n.lower() or needle in engine.metrics[n].label.lower()]
-        if kind:
-            names = [n for n in names if engine.metrics[n].kind == kind]
-        if format:
-            names = [n for n in names if engine.metrics[n].format == format]
-        if predicted in ("true", "false"):
-            names = [n for n in names if engine.metrics[n].predicted == (predicted == "true")]
+    from . import catalog
+
+    options = {**filters, **({"limit": limit} if limit else {}), **({"cursor": cursor} if cursor else {})}
+    searched = catalog.search(ws, search or "", **options)  # Part 11's catalog (D25), a substring stub until PD5
+    names = [m.get("name") for m in searched.metrics if m.get("name") in engine.metrics]
+    facets = getattr(searched, "facets", None) or None
     used = _dashboards_using(ws)
     found = [_metric_entry(ws, engine, n, info, used) for n in names]
-    result: dict = {"metrics": found}
+    result: dict = {"metrics": found, "total": searched.total, "nextCursor": searched.next_cursor}
     if facets:
         result["facets"] = facets
     return result
-
-
-def _catalog_search(ws: Workspace, text: str, filters: dict, limit, cursor):
-    try:
-        catalog = importlib.import_module(".catalog", __package__)
-    except ImportError:
-        return None
-    search = getattr(catalog, "search", None)
-    if search is None:
-        return None
-    try:
-        return search(ws, text, **filters, **({"limit": limit} if limit else {}), **({"cursor": cursor} if cursor else {}))
-    except (ProjectError, TypeError):
-        return None
 
 
 def _dashboards_using(ws: Workspace) -> dict[str, list[str]]:
@@ -1933,11 +1908,11 @@ def _explore_request(ws: Workspace, body: object) -> dict:
     grain = body.get("grain")
     if grain is not None and grain not in _ranges.GRAINS:
         raise BadRequest(f"grain must be one of: {', '.join(_ranges.GRAINS)}.")
-    filters = body.get("filters") or {}
-    if not isinstance(filters, dict):
-        raise BadRequest('filters maps dimension names to values, like {"brand__name": ["Aurora"]}.')
-    return {"metrics": metrics, "by": by, "range": found, "grain": grain, "filters": filters, "order": order,
-            "limit": limit, "today": today, "where": body.get("where")}
+    from . import filters as filtering
+
+    parsed = filtering.parse_request({"filters": body.get("filters"), "where": body.get("where")})
+    return {"metrics": metrics, "by": by, "range": found, "grain": grain, "filters": dict(parsed.filters),
+            "order": order, "limit": limit, "today": today, "where": parsed.where}
 
 
 def _request_shape(body: object, keys: Sequence[str], example: str) -> dict:

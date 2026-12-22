@@ -1483,7 +1483,7 @@ def test_a_block_that_a_build_lands_under_runs_again(project, monkeypatch):
     one answer never mixes two builds."""
     ws = Workspace.for_project(project)
     stamps = iter([1, 2, 2, 2])
-    monkeypatch.setattr(ws, "_data_stamp", lambda: next(stamps), raising=False)
+    monkeypatch.setattr(dashboard_api, "_stamp", lambda ws: next(stamps))
     calls = []
     real = dashboard_api._execute
     monkeypatch.setattr(dashboard_api, "_execute", lambda run: calls.append(1) or real(run))
@@ -1731,10 +1731,11 @@ def test_f7_partial_flags_follow_the_actuals_then_the_forecast(client):
 def test_f8_a_build_landing_mid_block_reruns_it_without_a_data_stamp(project, monkeypatch):
     """ROB-3 on a workspace with no data stamp of its own: the built metrics' time
     and the warehouse's stamp say a build landed, and the block runs once more."""
+    from types import SimpleNamespace
+
     ws = Workspace.for_project(project)
-    if hasattr(type(ws), "_data_stamp"):
-        monkeypatch.delattr(type(ws), "_data_stamp")
-    assert dashboard_api._stamp(ws) == (ws.manifest.stat().st_mtime_ns, ws.warehouse.stamp())
+    bare = SimpleNamespace(manifest=ws.manifest, warehouse=ws.warehouse)  # a workspace without a stamp of its own
+    assert dashboard_api._stamp(bare) == (ws.manifest.stat().st_mtime_ns, ws.warehouse.stamp())
     stamps = iter(["old", "new", "new", "new"])
     monkeypatch.setattr(dashboard_api, "_stamp", lambda ws: next(stamps))
     calls = []
@@ -1794,3 +1795,14 @@ def test_f14_the_sql_view_shows_every_query(client):
     assert "sparkline" in [q["purpose"] for q in table]
     purposes = {q["purpose"] for q in client.post("/api/dashboards/growth/blocks/6/sql", json={}).json()["queries"]}
     assert purposes <= {"rows", "compare", "totals", "sparkline", "forecast"}
+
+
+def test_f1_an_entity_filter_works_on_every_block(client):
+    """The review's F1: channels.yml filters by the brand entity (its values are
+    brand keys); every block answers, and a key picks what the name picks."""
+    for index in range(5):
+        answer = client.post(f"/api/dashboards/channels/blocks/{index}", json={"filters": {"brand": ["Aurora"]}})
+        assert answer.status_code == 200, (index, answer.json())
+    by_key = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand": ["Aurora"]}}).json()
+    by_name = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand__name": ["Aurora"]}}).json()
+    assert by_key["rows"] == by_name["rows"]

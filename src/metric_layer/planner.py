@@ -383,7 +383,7 @@ def _today(engine: Engine) -> date:
     fixed = today_override(os.environ)
     if fixed is not None:
         return fixed
-    zone = getattr(engine.warehouse, "timezone", None)
+    zone = getattr(getattr(engine, "warehouse", None), "timezone", None)  # not part of EngineAPI
     if zone:
         from zoneinfo import ZoneInfo
 

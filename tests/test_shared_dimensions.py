@@ -62,3 +62,30 @@ def test_the_route(project, ws):
         assert client.get("/api/dimensions?metrics=gross_add").status_code == 404
         assert client.get("/api/dimensions").status_code == 400
         assert client.get("/api/dimensions?metrics=gross_adds&mode=some").status_code == 400
+
+
+def test_two_joins_away(two_hop_project):
+    """12.2.5 and 12.2.7 on the two-hop fixture (fact → channel → channel group):
+    the picker shows Channel › Channel group with its key as channel__channel_group;
+    the owner can be listed, filtered and grouped by; its filter carries the path."""
+    ws = Workspace.for_project(two_hop_project)
+    try:
+        engine = ws.engine()
+        found = {d.name: d for d in engine.shared_dimensions(["gross_adds"])}
+        owner, key = found["channel__channel_group__owner"], found["channel__channel_group"]
+        assert owner.path == ("channel", "channel_group") and key.path == ("channel", "channel_group")
+        assert key.kind == "entity" and owner.label == "Owner team"
+        assert engine.template("channel__channel_group__owner") == \
+            "{{ Dimension('channel_group__owner', entity_path=['channel']) }}"
+        assert ws.values("channel__channel_group__owner") == ["Brand team", "Performance team"]
+        [clause] = ws.where("gross_adds", {"channel__channel_group__owner": ["Brand team"]})
+        assert "entity_path=['channel']" in clause
+        split = engine.query(["gross_adds"], ["channel__channel_group__owner"]).set_index("channel__channel_group__owner")
+        filtered = engine.query(["gross_adds"], where=[clause])["gross_adds"].iloc[0]
+        assert filtered == split["gross_adds"]["Brand team"]
+        engine.check_dimension("channel__channel_group", ["gross_adds"])  # the key, by its group-by name
+        with TestClient(create_app(ws, project=two_hop_project, port=4000), base_url="http://127.0.0.1:4000") as client:
+            groups = client.get("/api/dimensions?metrics=gross_adds").json()["groups"]
+            assert "Channel › Channel group" in [g["label"] for g in groups]
+    finally:
+        ws.close()
