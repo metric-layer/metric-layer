@@ -462,8 +462,10 @@ def test_the_map(ws):
             "entity": "brand", "kind": "many_to_one"} in found["links"]
     assert len(found["links"]) == 7 and {link["kind"] for link in found["links"]} == {"many_to_one"}
     unmodelled = {m["name"] for m in found["unmodelled"]}
-    assert {"dim_channel_groups", "odd_orders", "sample_brands", "sample_channels"} <= unmodelled
-    assert not any("time_spine" in name for name in unmodelled) and found["dangling"] == []
+    assert unmodelled == {"dim_channel_groups", "odd_orders"}  # models only: no time spine, no seeds
+    assert {(m["name"], m["resourceType"]) for m in found["notAddable"]} >= {("sample_brands", "seed"),
+                                                                            ("sample_channels", "seed")}
+    assert found["dangling"] == []
     # catalog.json says where each semantic model is written (an older project's can be in another file)
     from metric_layer import catalog
 
@@ -570,6 +572,100 @@ def test_a_file_the_change_leaves_alone_isnt_in_the_preview(ws):
     assert shown["summary"] == "Links fct_exchange_rates.date to dim_brands (brand)."
 
 
+def test_names_the_build_would_refuse_are_refused_first(ws):
+    """MetricFlow keeps each element name one kind (the review's clash.py: an entity named
+    group_name, a dimension of channels, broke the next build)."""
+    with pytest.raises(BadRequest) as refused:
+        relationships.preview(ws, {**GROUP_LINK, "entity": "group_name"})
+    assert str(refused.value) == "group_name is already a dimension of channels. Pick another name."
+    assert refused.value.suggestions == ["group"]
+    assert relationships.check(ws, {**GROUP_LINK, "entity": "group_name"})["entityProblem"] == str(refused.value)
+    owner_as_brand = {**GROUP_LINK, "addSemanticModel": {"name": "channel_groups",
+                                                         "dimensions": [{"column": "owner", "name": "brand"}]}}
+    with pytest.raises(BadRequest, match=r"^brand is already an entity of brands\. Give the dimension another name\.$"):
+        relationships.preview(ws, owner_as_brand)
+    as_date = {"kind": "dimensions", "model": "dim_channels", "add": [{"column": "channel_id", "name": "date"}]}
+    with pytest.raises(BadRequest, match=r"^date is already a time dimension of \w+\. Give this one another name\.$"):
+        relationships.preview(ws, as_date)
+    taken = {**GROUP_LINK, "addSemanticModel": {"name": "marketing", "dimensions": []}}
+    with pytest.raises(BadRequest) as refused:
+        relationships.preview(ws, taken)
+    assert str(refused.value) == "marketing is already a semantic model (fct_marketing). Pick another name."
+    assert refused.value.suggestions == ["marketing_2"]
+    # a table new to the semantic layer gets a free name when the page gives none
+    no_name = {key: value for key, value in GROUP_LINK.items() if key != "addSemanticModel"}
+    assert relationships.resolved(relationships.map(ws), no_name).new_model.name == "channel_groups"
+
+
+def test_seeds_and_snapshots_cant_be_added(ws):
+    table = {"kind": "dimensions", "model": "sample_brands", "add": [{"column": "brand_id"}],
+             "addSemanticModel": {"name": "sample_brands", "entity": "sample_brand", "key": "brand_name"}}
+    with pytest.raises(ProjectError) as refused:
+        relationships.preview(ws, table)
+    assert str(refused.value) == ("sample_brands is a seed, and dbt adds only models to the semantic layer. Make a model "
+                                  "that selects from it, then add that.")
+    assert all(s["to"]["model"] != "sample_brands" for s in relationships.suggestions(ws)["suggestions"])
+
+
+def test_a_link_to_a_key_in_a_file_ml_cant_edit_writes_only_the_linking_side():
+    """The review's finding 6: the target's file (a part's, or one ml generates) isn't
+    touched when its column has the key already, so the link is allowed."""
+    columns = [{"name": "brand_name", "type": "VARCHAR"}, {"name": "region", "type": "VARCHAR"}]
+    found = {"models": [
+        {"name": "fct_a", "semanticModel": "a", "yamlFile": "pipeline/models/a.yml", "style": "models",
+         "entities": [], "columns": columns, "dimensions": []},
+        {"name": "dim_part", "semanticModel": "parts", "yamlFile": "acme/analytics-dbt:dbt/models/dims.yml",
+         "style": "models", "entities": [{"name": "brand", "type": "primary", "column": "brand_name"}],
+         "columns": columns, "dimensions": []},
+        {"name": "dim_made", "semanticModel": "made", "yamlFile": "pipeline/models/predictions/_made.yml",
+         "style": "models", "entities": [{"name": "region", "type": "primary", "column": "region"}],
+         "columns": columns, "dimensions": []}], "unmodelled": []}
+    for target, column in (("dim_part", "brand_name"), ("dim_made", "region")):
+        link = {"kind": "link", "from": {"model": "fct_a", "column": column}, "to": {"model": target, "column": column}}
+        assert relationships.plan_files(found, relationships.resolved(found, link)) == [
+            relationships.FileEdit("pipeline/models/a.yml", ("fct_a",), (), "models")]
+
+
+@pytest.mark.parametrize("label", ["Is paid?", ":x", "?x", "a, b", "[x]", "{y}", "50% off", "#tag", " padded ",
+                                   "it's", 'say "hi"', "a: b", "x*", "&anchor", "!tag", "@home", "`tick`"])
+def test_labels_inside_braces_read_back_as_written(label):
+    """The review's finding 3: a label written inside {…} reads back as itself, with
+    PyYAML's pure-Python loader, its C loader (what dbt uses) and files.load_yaml."""
+    from metric_layer.files import load_yaml
+
+    change = {"kind": "dimensions", "model": "dim_channels", "add": [{"column": "channel_id", "label": label}]}
+    after = relationships.apply_to_text(METRICS_YML, change)
+    stripped = label.strip()
+    loaders = [yaml.SafeLoader] + ([yaml.CSafeLoader] if hasattr(yaml, "CSafeLoader") else [])
+    for loader in loaders:
+        data = yaml.load(after, Loader=loader)  # noqa: S506 - safe loaders only
+        channels = next(m for m in data["models"] if m["name"] == "dim_channels")
+        assert channels["columns"][-1]["dimension"]["label"] == stripped, (label, loader)
+    load_yaml(after, "pipeline/models/metrics.yml")
+    assert_formatted(after, "dbt")
+
+
+def test_labels_hold_no_control_characters():
+    for label in ("a\x00b", "bell\x07", "right\u202eto left", "tab\there"):
+        with pytest.raises(BadRequest) as refused:
+            relationships.label(label)
+        assert str(refused.value) == "A label is plain text: it can't hold control characters."
+
+
+def test_refs_with_a_package_and_a_disabled_semantic_model():
+    older = ("version: 2\nsemantic_models:\n  - name: orders\n    model: ref('shop', 'fct_orders')\n    entities:\n"
+             "      - name: order\n        type: primary\n        expr: order_id\n")
+    after = relationships.apply_to_text(older, {"kind": "dimensions", "model": "fct_orders", "add": ["status"]})
+    assert lines_changed(older, after) == ([], ["    dimensions:", "      - name: status", "        type: categorical"])
+    disabled = ("version: 2\nmodels:\n  - name: dim_regions\n    semantic_model: {enabled: false, group: finance}\n"
+                "    columns:\n      - name: region_id\n")
+    table = {"kind": "dimensions", "model": "dim_regions", "add": [],
+             "addSemanticModel": {"name": "regions", "entity": "region", "key": "region_id"}}
+    added = relationships.apply_to_text(disabled, table)
+    assert "semantic_model: {enabled: true, group: finance, name: regions}" in added
+    assert "        entity: {type: primary, name: region}" in added
+
+
 def test_unknown_columns_and_models_and_taken_names_are_refused(ws):
     with pytest.raises(BadRequest, match=r"fct_marketing has no column group_nam\. Did you mean group_name\?"):
         relationships.check(ws, {"from": {"model": "fct_marketing", "column": "group_nam"},
@@ -645,6 +741,123 @@ def test_preview_then_apply_writes_and_refuses_a_file_that_changed(pd6_copy):
     assert not list(metrics.parent.glob(".metrics.yml.*.tmp"))
 
 
+def test_preview_from_a_bundle_reads_the_files_through_a_reader(pd6_project, tmp_path, monkeypatch):
+    """The review's finding 1: the cloud serves a bundle, with no project folder. A
+    reader another module registers (PDC's: the branch head from GitHub) gives
+    preview the files; without one, preview says why."""
+    from metric_layer.bundle import write_bundle
+
+    folder = tmp_path / "bundle"
+    write_bundle(pd6_project, folder)
+    served = Workspace.for_bundle(folder)
+    try:
+        monkeypatch.setattr(relationships, "READERS", [])
+        with pytest.raises(ProjectError, match="ml can't read this project's YAML files here"):
+            relationships.preview(served, GROUP_LINK)
+        read = []
+
+        def reader(ws, path):
+            read.append(path)
+            file = pd6_project.root / path
+            return file.read_bytes().decode("utf-8") if file.exists() else None
+
+        relationships.register_reader(reader)
+        shown = relationships.preview(served, GROUP_LINK)
+        assert read == ["pipeline/models/metrics.yml"]
+        assert [f["path"] for f in shown["files"]] == ["pipeline/models/metrics.yml"]
+        assert "+  - name: dim_channel_groups\n" in shown["files"][0]["diff"]
+        with pytest.raises(ProjectError, match="saved from ml dev"):
+            relationships.apply(None, GROUP_LINK, ws=served, base={})
+        bomb = {"pipeline/models/metrics.yml": METRICS_YML + "x: &a 1\ny: *a\n"}
+        monkeypatch.setattr(relationships, "READERS", [lambda ws, path: bomb.get(path)])
+        with pytest.raises(FileError, match="anchors or aliases"):
+            relationships.preview(served, GROUP_LINK)
+    finally:
+        served.close()
+
+
+def test_apply_writes_every_file_or_none(pd6_copy, monkeypatch):
+    """Two files (a link to a table in another file that needs a key): when the second
+    can't be replaced, the first is put back."""
+    from metric_layer import oscompat
+
+    link = {"kind": "link", "from": {"model": "fct_marketing", "column": "group_name"},
+            "to": {"model": "dim_currencies", "column": "name"}, "entity": "currency_name"}
+    models = pd6_copy.root / "pipeline" / "models"
+    before = {name: (models / name).read_bytes() for name in ("metrics.yml", "fx.yml")}
+    real, calls = oscompat.replace, []
+
+    def flaky(src, dst):
+        calls.append(Path(dst).name)
+        if len(calls) == 2:
+            raise OSError("the disk is full")
+        return real(src, dst)
+
+    monkeypatch.setattr(oscompat, "replace", flaky)
+    with pytest.raises(OSError, match="the disk is full"):
+        relationships.apply(pd6_copy, link)
+    assert calls[:2] == ["metrics.yml", "fx.yml"] and calls[2] == "metrics.yml"  # the first put back
+    assert {name: (models / name).read_bytes() for name in before} == before
+    assert not list(models.glob(".*.tmp"))
+    monkeypatch.setattr(oscompat, "replace", real)
+    assert relationships.apply(pd6_copy, link) == ["pipeline/models/metrics.yml", "pipeline/models/fx.yml"]
+
+
+def test_apply_refuses_columns_whose_types_differ(pd6_copy):
+    link = {"kind": "link", "from": {"model": "fct_exchange_rates", "column": "date"},
+            "to": {"model": "dim_brands", "column": "brand_name"}}
+    with pytest.raises(ProjectError, match=r"fct_exchange_rates.date is DATE and dim_brands.brand_name is VARCHAR, so "
+                                           r"their values can't match\."):
+        relationships.apply(pd6_copy, link)
+
+
+def test_suggestions_skip_a_candidate_that_fails_and_are_kept_per_build(monkeypatch):
+    import pandas as pd
+
+    from metric_layer import catalog, dashboard_api
+
+    columns = [{"name": "key_id", "type": "INTEGER"}]
+    models = [{"name": f"t{i}", "relation": f'"main"."t{i}"', "semanticModel": f"s{i}", "entities": [],
+               "columns": columns, "parents": [], "resourceType": "model"} for i in range(3)]
+    found = catalog.Catalog(metrics=(), models=tuple(models))
+    monkeypatch.setattr(catalog, "load", lambda ws: found)
+
+    class Warehouse:
+        dialect = "duckdb"
+        calls = 0
+
+        def cache_key(self):
+            return "build 1"
+
+        def query(self, sql, params=(), limits=None, **kwargs):
+            Warehouse.calls += 1
+            if Warehouse.calls == 1:
+                raise RuntimeError("Conversion Error: a value the warehouse can't compare")
+            return pd.DataFrame([[10, 10, 0, 10, 0]])
+
+    class Ws:
+        warehouse = Warehouse()
+        limits = None
+
+    first = relationships.suggestions(Ws())
+    assert first["queries"] == 6 and len(first["suggestions"]) == 5  # one failed, the others went on
+    assert relationships.suggestions(Ws()) is first and Warehouse.calls == 6  # the same build: no queries again
+
+    class Leaving(Warehouse):
+        def cache_key(self):
+            return "build 2"
+
+        def query(self, *args, **kwargs):
+            raise dashboard_api.Gone()
+
+    class Gone:
+        warehouse = Leaving()
+        limits = None
+
+    with pytest.raises(dashboard_api.Gone):
+        relationships.suggestions(Gone())
+
+
 def test_saving_a_crlf_file_keeps_crlf_on_disk(pd6_copy):
     """D15.6 (and A26 on Windows CI): Save reads and writes bytes, so a file with Windows
     line endings keeps them, line for line."""
@@ -705,6 +918,8 @@ def test_the_routes(pd6_copy):
         assert key.status_code == 200 and key.json()["queries"] == 1
         shown = client.post("/api/relationships/preview", json=GROUP_LINK).json()
         files = [{"path": f["path"], "baseSha": f["baseSha"]} for f in shown["files"]]
+        bare = client.post("/api/relationships/apply", json=GROUP_LINK)  # without the preview's files
+        assert bare.status_code == 400 and metrics.read_bytes() == before
         refused = client.post("/api/relationships/apply", json={"change": GROUP_LINK, "files": files},
                               headers={"Origin": "http://evil.example"})
         assert refused.status_code == 403 and metrics.read_bytes() == before

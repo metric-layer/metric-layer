@@ -13,8 +13,9 @@ that point to other tables), and how many dimensions and metrics it has. An arro
 foreign entity to the table whose primary entity has its name, labelled `brand · many to one`.
 The **Links** list shows the same joins in words.
 
-**Not in the semantic layer yet** lists the tables (models, seeds and snapshots) with no
-semantic model. The time spine isn't listed.
+**Not in the semantic layer yet** lists the models with no semantic model. The time spine isn't
+listed, and neither are seeds and snapshots: dbt adds only models to the semantic layer. To add
+one, make a model that selects from it.
 
 Everything comes from `data/catalog.json`, which `ml build` writes. A table you've just added
 shows up after the next build.
@@ -41,11 +42,17 @@ runs where the page's queries run. On Snowflake, the two queries cost credits li
 
 ml picks the entity's name. It is the target column's own entity if it has one. Otherwise ml
 makes a name from the column (`group_name` gives `group`); you can change it. Names follow
-dbt's rules: lowercase letters, digits and `_`, starting with a letter, and no `__`. A name that
-another table already uses as its key is refused, with a free name suggested:
+dbt's rules: lowercase letters, digits and `_`, starting with a letter, and no `__`.
+
+The build gives each name one meaning: an entity, a categorical dimension or a time dimension.
+So ml refuses, with a free name suggested:
+- an entity name that another table uses as its key, or that is already a dimension;
+- a dimension name that is already an entity, or that is a dimension of the other kind;
+- a semantic model name that is already taken.
 
 ```
 brand is already the key of dim_brands. Pick another name.
+group_name is already a dimension of channels. Pick another name.
 ```
 
 The dialog also says what becomes possible: `After the next build, Gross adds, Spend and 3 more
@@ -130,7 +137,8 @@ This file uses YAML anchors or aliases (& and *), so ml can't edit it safely. Wr
 pipeline/models/orders.yml is over 100 KB, so ml won't edit it. Split it, or edit it by hand.
 ```
 
-Save refuses a file that changed after you looked at the change, and writes nothing:
+Save writes every file or none. It refuses a file that changed after you looked at the change,
+and then writes nothing:
 
 ```
 pipeline/models/metrics.yml changed since the preview, so ml didn't save. Look at the change again, then save.
@@ -163,7 +171,7 @@ pull request with **Propose as pull request**.
 | `GET /relationships` | ml dev and the cloud | the map: `models`, `links` (each with its `kind`, `many_to_one` or `one_to_one`), `unmodelled`, `dangling` |
 | `POST /relationships/check` | ml dev and the cloud | `{from, to}`: the two queries' answer, the entity, what becomes possible; `{to}` alone: a key, in one query. A name another table uses comes back as `entityProblem` with `suggestions` |
 | `POST /relationships/preview` | ml dev and the cloud | a change: each file's diff and base hash, a summary, and what uses it |
-| `POST /relationships/apply` | ml dev only | `{change, files}`: writes the files, refusing one that changed since its preview |
+| `POST /relationships/apply` | ml dev only | `{change, files}` (`files` is the preview's, and is required): writes every file or none, refusing one that changed since its preview |
 | `GET /relationships/suggestions` | ml dev and the cloud | likely links, within 20 queries and 30 seconds |
 
 A change is one of:
@@ -185,6 +193,9 @@ Python (`metric_layer.relationships`):
 - `suggestions(ws)` finds likely links.
 - `preview(ws, change)` returns each file's diff.
 - `apply(project, change, ws=None, base=None)` writes the files.
+
+- `register_reader(read)` is for the cloud. `read(ws, path)` returns a project file's text, or
+  `None` when there is none, so preview can show the change where only a bundle is served.
 
 These functions are pure, so the cloud's proposals use them as well:
 

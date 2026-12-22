@@ -40,11 +40,12 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 
 import yaml
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -75,6 +76,9 @@ ALIASES_HERE = ("This file uses YAML anchors or aliases (& and *), so ml can't e
 TOO_LARGE = "{file} is over 100 KB, so ml won't edit it. Split it, or edit it by hand."
 LABEL_JINJA = "Labels can't contain {{ or {%."
 NEXT = "Run ml build to use it."
+# What no label may hold besides line breaks: C0 and C1 controls, and the marks that reorder text.
+CONTROLS = frozenset(chr(code) for code in (*range(32), *range(0x7F, 0xA0))) | frozenset(
+    "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 NUMBER_TYPES = ("int", "integer", "bigint", "smallint", "tinyint", "hugeint", "ubigint", "uinteger", "usmallint",
                 "utinyint", "decimal", "numeric", "number", "double", "float", "real")
 TEXT_TYPES = ("varchar", "text", "string", "char", "character", "nvarchar", "bpchar")
@@ -97,7 +101,7 @@ def map(ws: Any) -> dict:  # noqa: A001 - the contract's name (D15.4)
     from . import catalog
 
     found = catalog.load(ws)
-    models, unmodelled = [], []
+    models, unmodelled, not_addable = [], [], []
     for model in found.models:
         name = model.get("name")
         if not isinstance(name, str) or not name or _time_spine(model):
@@ -121,13 +125,16 @@ def map(ws: Any) -> dict:  # noqa: A001 - the contract's name (D15.4)
                 "columns": columns,
                 "parents": list(model.get("parents") or []),
             })
+        elif (model.get("resourceType") or "model") != "model":  # dbt adds only models to the semantic layer
+            not_addable.append({"name": name, "resourceType": model.get("resourceType")})
         else:
             unmodelled.append({"name": name, "relation": model.get("relation"), "columns": columns,
                                "sqlFile": model.get("sqlFile"), "yamlFile": model.get("yamlFile"),
                                "resourceType": model.get("resourceType"), "tableType": model.get("tableType"),
                                "rowsAbout": model.get("rowsAbout"), "parents": list(model.get("parents") or [])})
     links, dangling = _links(models)
-    return {"models": models, "links": links, "unmodelled": unmodelled, "dangling": dangling}
+    return {"models": models, "links": links, "unmodelled": unmodelled, "dangling": dangling,
+            "notAddable": not_addable}
 
 
 def _time_spine(model: dict) -> bool:
@@ -310,6 +317,8 @@ def label(value: Any) -> str | None:
         raise bad(LABEL_JINJA)
     if any(c in LINE_BREAKS for c in value):
         raise bad("A label is one line.")
+    if any(c in CONTROLS for c in value):
+        raise bad("A label is plain text: it can't hold control characters.")
     if len(value) > MAX_LABEL:
         raise bad(f"Labels are at most {MAX_LABEL} characters.")
     return value.strip()
@@ -419,7 +428,7 @@ def _file_style(data: CommentedMap) -> str:
         isinstance(item, dict) and item.get("semantic_model") for item in data.get("models") or []) else "models"
 
 
-_REF = re.compile(r"""ref\(\s*['"]([^'"]+)['"]\s*(?:,\s*[^)]*)?\)""")
+_REF = re.compile(r"""ref\(\s*['"]([^'"]+)['"](?:\s*,\s*['"]([^'"]+)['"])?""")  # ref('model'), ref('package', 'model')
 
 
 @dataclass
@@ -444,7 +453,7 @@ def _entry(data: CommentedMap, model: str) -> Entry | None:
     for item in data.get("semantic_models") or []:
         if isinstance(item, CommentedMap) and isinstance(item.get("model"), str):
             found = _REF.search(item["model"])
-            if found and found.group(1) == model:
+            if found and (found.group(2) or found.group(1)) == model:
                 return Entry(model, _model_item(data, model), item, legacy=True)
     item = _model_item(data, model)
     return Entry(model, item) if item is not None else None
@@ -527,9 +536,16 @@ def _semantic_name(model: str) -> str:
     return base if base and NAME.match(base) else f"sm_{base or 'table'}"
 
 
-def _scalar(value: str) -> Any:
+FLOW_MARKS = re.compile(r"""[,\[\]{}#&*!|>'"%@`?:]""")  # what means something inside {…}
+
+
+def _scalar(value: str, flow: bool = False) -> Any:
     """A string as dbt's YAML reader (PyYAML, YAML 1.1) will read it back: quoted
-    when it would otherwise be read as something else (yes, on, 1e3, null)."""
+    when it would otherwise be read as something else (yes, on, 1e3, null), and
+    inside {…} also when it holds a character that means something there
+    (Is paid?, :x, a, b)."""
+    if flow and (FLOW_MARKS.search(value) or value != value.strip()):
+        return SingleQuotedScalarString(value)
     try:
         read = yaml.safe_load(value)
     except yaml.YAMLError:
@@ -538,7 +554,8 @@ def _scalar(value: str) -> Any:
 
 
 def _flow(*items: tuple[str, Any]) -> CommentedMap:
-    mapping = CommentedMap([(key, _scalar(value) if isinstance(value, str) else value) for key, value in items])
+    mapping = CommentedMap([(key, _scalar(value, flow=True) if isinstance(value, str) else value)
+                            for key, value in items])
     mapping.fa.set_flow_style()
     return mapping
 
@@ -681,8 +698,14 @@ def _add_semantic_model(entry: Entry, data: CommentedMap, style: str, semantic: 
         return
     if entry.item is None:
         raise ProjectError(f"{name} has no entry for {entry.model}.")
-    yamlio.set_in(entry.item, ["semantic_model"], _flow(("enabled", True), ("name", semantic)),
-                  order=yamlio.KEY_ORDERS["dbt_model"])
+    existing = entry.item.get("semantic_model")
+    if isinstance(existing, CommentedMap):  # {enabled: false, …}: turned on, its other settings kept
+        yamlio.set_in(entry.item, ["semantic_model", "enabled"], True)
+        if not existing.get("name"):
+            yamlio.set_in(entry.item, ["semantic_model", "name"], _scalar(semantic, flow=existing.fa.flow_style()))
+    else:
+        yamlio.set_in(entry.item, ["semantic_model"], _flow(("enabled", True), ("name", semantic)),
+                      order=yamlio.KEY_ORDERS["dbt_model"])
     _set_entity(entry, key, entity, "primary")
 
 
@@ -865,7 +888,12 @@ def plan_files(relationship_map: dict, change: Any) -> list[FileEdit]:
     for model in parsed.models():
         known = everything.get(model)
         if known is None:
-            raise _unknown_model(model, everything)
+            raise _not_addable(model, relationship_map) or _unknown_model(model, everything)
+        # F: a link to a table that has the key already leaves that table's file alone, wherever it is
+        if parsed.kind == "link" and model == parsed.target.model and model in models and any(
+                _same(e.get("column"), parsed.target.column) and e.get("type") in KEY_TYPES
+                for e in models[model].get("entities") or []):
+            continue
         if model in models:
             path = models[model].get("yamlFile")
             if not path:
@@ -939,6 +967,15 @@ def _neighbour(model: dict, everything: dict, prefer: str | None = None) -> str:
         if PurePosixPath(path).parent == folder and not _generated(path):
             return _editable(path)
     return (folder / f"_{model.get('name')}.yml").as_posix()
+
+
+def _not_addable(name: str, relationship_map: dict) -> ProjectError | None:
+    """A seed or snapshot named in a change: dbt adds only models to the semantic layer."""
+    for other in relationship_map.get("notAddable") or []:
+        if other.get("name") == name:
+            return ProjectError(f"{name} is a {other.get('resourceType') or 'table'}, and dbt adds only models to the "
+                                "semantic layer. Make a model that selects from it, then add that.")
+    return None
 
 
 def _unknown_model(name: str, everything: dict) -> ProjectError:
@@ -1131,11 +1168,16 @@ def _entity_for(found: Any, change: Change, target_model: dict, target: dict) ->
     has_primary = any(e.get("type") == "primary" for e in target_model.get("entities") or [])
     kind = "unique" if target_model.get("semanticModel") and has_primary else "primary"
     taken = _taken(found, target_model["name"])
-    free = _free(_entity_name(target["name"], target_model["name"]), taken)
+    elements = _elements(m for m in found.models if m.get("semanticModel"))
+    free = _free(_entity_name(target["name"], target_model["name"]), {**{n: 1 for n in elements}, **taken})
     if change.entity is not None:
         if change.entity in taken:
             return (change.entity, ["foreign", kind],
                     f"{change.entity} is already the key of {taken[change.entity]}. Pick another name.", [free])
+        clash = elements.get(change.entity)
+        if clash is not None and clash["kind"] == "dimension":
+            return (change.entity, ["foreign", kind],
+                    f"{change.entity} is already a dimension of {clash['where']}. Pick another name.", [free])
         return change.entity, ["foreign", kind], None, []
     return free, ["foreign", kind], None, []
 
@@ -1199,9 +1241,13 @@ def suggestions(ws: Any) -> dict:
     from . import catalog
 
     found = catalog.load(ws)
+    cache = (_cache_key(ws), SUGGESTION_QUERIES, SUGGESTION_SECONDS)
+    kept = found.__dict__.get("_suggestions")
+    if kept is not None and kept[0] == cache:  # the same build: the same suggestions, without the queries again
+        return kept[1]
     candidates = []
     models = [m for m in found.models if m.get("name") and not _time_spine(m) and m.get("relation")
-              and not _generated(_yaml_file(m))]
+              and not _generated(_yaml_file(m)) and (m.get("resourceType") or "model") == "model"]
     upstream = _ancestors(found.models)
     by_name: dict[str, list[tuple[dict, dict]]] = {}  # every table's columns, by name: one pass, not a pass per column
     for target in models:
@@ -1225,6 +1271,7 @@ def suggestions(ws: Any) -> dict:
     candidates.sort(key=lambda item: item[:4])
     dialect = getattr(ws.warehouse, "dialect", "duckdb")
     started, queries, stopped, found_links = time.monotonic(), 0, False, []
+    elements = _elements(m for m in found.models if m.get("semanticModel"))
     for _, _, _, _, source, column, target, match in candidates:
         left = SUGGESTION_SECONDS - (time.monotonic() - started)
         if queries >= SUGGESTION_QUERIES or left <= 0:
@@ -1233,16 +1280,18 @@ def suggestions(ws: Any) -> dict:
         families = (_family(column.get("type")), _family(match.get("type")))
         if None not in families and families[0] != families[1]:
             continue
-        k, c = quote(match["name"], dialect), quote(column["name"], dialect)
-        to_relation, from_relation = _relation(target), _relation(source)
-        queries += 1
         try:
+            k, c = quote(match["name"], dialect), quote(column["name"], dialect)
+            to_relation, from_relation = _relation(target), _relation(source)
+            queries += 1
             rows, values, nulls, present, unmatched = _numbers(ws.warehouse.query(
                 f"select (select count(*) from {to_relation}), (select count(distinct t.{k}) from {to_relation} t), "
                 f"(select count(*) - count(t.{k}) from {to_relation} t), (select count(f.{c}) from {from_relation} f), "
                 f"(select count(*) from {from_relation} f where f.{c} is not null and not exists "
                 f"(select 1 from {to_relation} t where t.{k} = f.{c}))", (), _limits(ws, left)))
-        except ProjectError:  # a timeout or a table that went away: the next one
+        except Exception as error:  # noqa: BLE001 - a timeout, a table that went away, a value the warehouse can't compare
+            if _gone(error):
+                raise
             continue
         if values != rows - nulls or not present:
             continue
@@ -1250,16 +1299,32 @@ def suggestions(ws: Any) -> dict:
         if share < 0.5:
             continue
         existing = next((e for e in target.get("entities") or [] if _same(e.get("column"), match["name"])), None)
-        entity = str(existing.get("name")) if existing else _free(_entity_name(match["name"], target["name"]),
-                                                                    _taken(found, target["name"]))
+        entity = str(existing.get("name")) if existing else _free(
+            _entity_name(match["name"], target["name"]), {**{n: 1 for n in elements}, **_taken(found, target["name"])})
         why = "same name; every value matches" if unmatched == 0 else \
             f"same name; {share:.0%} of values match ({unmatched:,} don't)"
         found_links.append({"from": {"model": source["name"], "column": column["name"]},
                             "to": {"model": target["name"], "column": match["name"]}, "entity": entity,
                             "match": round(share, 4), "why": why, "toInSemanticLayer": bool(target.get("semanticModel"))})
     found_links.sort(key=lambda s: (-s["match"], s["from"]["model"], s["from"]["column"], s["to"]["model"]))
-    return {"suggestions": found_links, "queries": queries, "stopped": stopped,
-            "ms": int((time.monotonic() - started) * 1000)}
+    answer = {"suggestions": found_links, "queries": queries, "stopped": stopped,
+              "ms": int((time.monotonic() - started) * 1000)}
+    object.__setattr__(found, "_suggestions", (cache, answer))  # lives as long as this build's catalog
+    return answer
+
+
+def _cache_key(ws: Any) -> Any:
+    try:
+        return ws.warehouse.cache_key()
+    except Exception:  # noqa: BLE001 - a warehouse that can't say: one entry per catalog
+        return None
+
+
+def _gone(error: BaseException) -> bool:
+    """The page that asked went away (dashboard_api.Gone): stop, don't skip."""
+    from .dashboard_api import Gone
+
+    return isinstance(error, Gone)
 
 
 def _ancestors(models: Sequence[dict]) -> dict[str, set[str]]:
@@ -1287,13 +1352,43 @@ class Written:
     after: str
 
 
-def _project_of(ws: Any) -> tuple[Path, Any]:
+# Readers another module registers: read(ws, path) gives a project file's text, or None when there
+# is no such file. The cloud (PDC) registers one that reads the branch head from GitHub, so
+# POST /relationships/preview shows the diff where the project's folder isn't there (a bundle).
+READERS: list[Callable[[Any, str], str | None]] = []
+
+
+def register_reader(read: Callable[[Any, str], str | None]) -> None:
+    """Adds a reader of project files for workspaces that serve a bundle."""
+    READERS.append(read)
+
+
+def _local(ws: Any) -> tuple[Path, Any] | None:
+    """The project folder a workspace serves, with its Project; None for a bundle."""
     from . import curation
 
     root = curation.project_root(ws)
     if root is None or getattr(ws, "folder", None) is not None:
-        raise ProjectError("Relationships are saved from ml dev, in the project's folder.")
+        return None
     return root, curation._project(root)
+
+
+def _project_of(ws: Any) -> tuple[Path, Any]:
+    found = _local(ws)
+    if found is None:
+        raise ProjectError("Relationships are saved from ml dev, in the project's folder.")
+    return found
+
+
+def _read_elsewhere(ws: Any, path: str) -> str | None:
+    for read in READERS:
+        text = read(ws, path)
+        if text is not None:
+            checked(text, path)  # 100 KB at most, no anchors or aliases, wherever the file comes from
+            return text
+    if not READERS:
+        raise ProjectError("ml can't read this project's YAML files here, so it can't show the change.")
+    return None
 
 
 def _file_path(root: Path, project: Any, path: str) -> Path:
@@ -1310,15 +1405,20 @@ def _file_path(root: Path, project: Any, path: str) -> Path:
 
 
 def changes(ws: Any, change: Any, root: Path | None = None, project: Any = None) -> list[Written]:
-    """Each file the change edits, before and after, from the files on disk."""
+    """Each file the change edits, before and after: from the files on disk, or from
+    a registered reader where the workspace serves a bundle."""
     relationship_map = map(ws)
     parsed = resolved(relationship_map, change)
     if root is None:
-        root, project = _project_of(ws)
+        local = _local(ws)
+        root, project = local if local is not None else (None, None)
     written = []
     for edit in plan_files(relationship_map, parsed):
-        file = _file_path(root, project, edit.path)
-        before = read_file(file, edit.path) if file.exists() else None
+        if root is None:  # a bundle: the files come from a reader (the cloud's, at the branch head)
+            before = _read_elsewhere(ws, edit.path)
+        else:
+            file = _file_path(root, project, edit.path)
+            before = read_file(file, edit.path) if file.exists() else None
         if before is None and not edit.create:
             raise ProjectError(f"{edit.path} isn't there any more. Run ml build, then try again.")
         after = apply_to_text(before or "", parsed, edit.style, only=edit.models,
@@ -1331,9 +1431,13 @@ def changes(ws: Any, change: Any, root: Path | None = None, project: Any = None)
 def resolved(relationship_map: dict, change: Any) -> Change:
     """The change checked against the map, with what the page may leave out filled
     in: every column it names is one of its model's (catalog.json's); a link's
-    entity is the target column's own, else the one asked for (refused when it is
-    another table's key, with a free name), else one made from the column; date and
-    time columns become time dimensions. Pure, for the cloud's proposals too."""
+    entity is the target column's own, else the one asked for, else one made from
+    the column; a table new to the semantic layer gets a free name; date and time
+    columns become time dimensions. Names the build would refuse are refused here,
+    each with a free one: an entity named like another table's key or like a
+    dimension, a dimension named like an entity or like another kind of dimension,
+    and a semantic model's name twice (MetricFlow's rules). Pure, for the cloud's
+    proposals too."""
     parsed = parse_change(change)
     models = {m["name"]: m for m in relationship_map.get("models") or []}
     everything = {**{m["name"]: m for m in relationship_map.get("unmodelled") or []}, **models}
@@ -1343,7 +1447,7 @@ def resolved(relationship_map: dict, change: Any) -> Change:
 
         found = everything.get(model)
         if found is None:
-            raise _unknown_model(model, everything)
+            raise _not_addable(model, relationship_map) or _unknown_model(model, everything)
         columns = found.get("columns") or []
         match = next((c for c in columns if _same(c.get("name"), column)), None)
         if match is None:
@@ -1359,6 +1463,37 @@ def resolved(relationship_map: dict, change: Any) -> Change:
 
     taken = {str(e.get("name")): m["name"] for m in models.values() for e in m.get("entities") or []
              if e.get("type") in KEY_TYPES}
+    elements = _elements(models.values())
+    avoid = {**{name: 1 for name in elements}, **taken}
+    semantic = {str(m["semanticModel"]): m["name"] for m in models.values() if m.get("semanticModel")}
+
+    def entity_named(entity: str, owner: str, base: str) -> None:
+        """A new key's name: not another table's key, not a dimension's."""
+        if taken.get(entity, owner) != owner:
+            raise bad(f"{entity} is already the key of {taken[entity]}. Pick another name.", [_free(base, avoid)])
+        found = elements.get(entity)
+        if found is not None and found["kind"] == "dimension":
+            raise bad(f"{entity} is already a dimension of {found['where']}. Pick another name.", [_free(base, avoid)])
+
+    def dimensions_named(dimensions: Sequence[NewDimension]) -> None:
+        for dimension in dimensions:
+            name = dimension.name or dimension.column.lower()
+            found = elements.get(name)
+            if found is None:
+                continue
+            if found["kind"] == "entity":
+                raise bad(f"{name} is already an entity of {found['where']}. Give the dimension another name.",
+                          [_free(name, avoid)])
+            kind = "time" if dimension.time else "categorical"
+            if found["type"] != kind:
+                raise bad(f"{name} is already a {found['type']} dimension of {found['where']}. Give this one "
+                          "another name.", [_free(name, avoid)])
+
+    def model_named(new_model: NewModel, owner: str) -> None:
+        if semantic.get(new_model.name, owner) != owner:
+            raise bad(f"{new_model.name} is already a semantic model ({semantic[new_model.name]}). Pick another name.",
+                      [_free(new_model.name, semantic)])
+
     if parsed.kind == "unlink":
         column_of(parsed.source.model, parsed.source.column)
         return parsed
@@ -1368,33 +1503,57 @@ def resolved(relationship_map: dict, change: Any) -> Change:
         if new_model is not None:
             if new_model.key is not None:
                 column_of(model, new_model.key)
-            if new_model.entity and taken.get(new_model.entity, model) != model:
-                raise bad(f"{new_model.entity} is already the key of {taken[new_model.entity]}. Pick another name.",
-                          [_free(_entity_name(new_model.key or new_model.entity, model), taken)])
+            if new_model.entity:
+                entity_named(new_model.entity, model, _entity_name(new_model.key or new_model.entity, model))
+            model_named(new_model, model)
             new_model = replace(new_model, dimensions=timed(model, new_model.dimensions))
-        return replace(parsed, add=timed(model, parsed.add), new_model=new_model,
+            dimensions_named(new_model.dimensions)
+        add = timed(model, parsed.add)
+        dimensions_named(add)
+        return replace(parsed, add=add, new_model=new_model,
                        remove=tuple(str(column_of(model, c).get("name")) for c in parsed.remove))
     column_of(parsed.source.model, parsed.source.column)
     target_column = column_of(parsed.target.model, parsed.target.column)
     target = everything[parsed.target.model]
     own = next((e for e in target.get("entities") or [] if _same(e.get("column"), target_column.get("name"))), None)
     entity = parsed.entity
+    base = _entity_name(str(target_column.get("name")), parsed.target.model)
     if own is not None:
         if entity is not None and entity != own.get("name"):
             raise bad(f"{parsed.target.model}.{parsed.target.column} is already the {own.get('name')} entity, so "
                       "the link uses that name.", [str(own.get("name"))])
         entity = str(own.get("name"))
     elif entity is not None:
-        if taken.get(entity, parsed.target.model) != parsed.target.model:
-            raise bad(f"{entity} is already the key of {taken[entity]}. Pick another name.",
-                      [_free(_entity_name(str(target_column.get("name")), parsed.target.model), taken)])
+        entity_named(entity, parsed.target.model, base)
     else:
-        others = {name: owner for name, owner in taken.items() if owner != parsed.target.model}
-        entity = _free(_entity_name(str(target_column.get("name")), parsed.target.model), others)
+        entity = _free(base, avoid)
     new_model = parsed.new_model
+    if parsed.target.model not in models:  # the target joins the semantic layer: a free name unless one is given
+        new_model = new_model or NewModel(_free(_semantic_name(parsed.target.model), semantic))
+        model_named(new_model, parsed.target.model)
     if new_model is not None:
         new_model = replace(new_model, dimensions=timed(parsed.target.model, new_model.dimensions))
+        dimensions_named(new_model.dimensions)
     return replace(parsed, entity=entity, new_model=new_model)
+
+
+def _elements(models: Iterable[dict]) -> dict[str, dict]:
+    """The semantic layer's entity and dimension names, which MetricFlow keeps one
+    kind each (an entity, or a categorical or a time dimension): name → {"kind",
+    "type", "where": the semantic model}."""
+    found: dict[str, dict] = {}
+    for model in models:
+        where = str(model.get("semanticModel") or model.get("name"))
+        for entity in model.get("entities") or []:
+            name, kind = str(entity.get("name")), str(entity.get("type"))
+            if name not in found or (found[name]["kind"] == "entity" and found[name]["type"] == "foreign"
+                                     and kind in KEY_TYPES):  # named by the table that has it as its key
+                found[name] = {"kind": "entity", "type": kind, "where": where}
+        for dimension in model.get("dimensions") or []:
+            short = str(dimension.get("name")).split("__")[-1]
+            found.setdefault(short, {"kind": "dimension", "type": str(dimension.get("type") or "categorical"),
+                                     "where": where})
+    return found
 
 
 def preview(ws: Any, change: Any) -> dict:
@@ -1566,6 +1725,14 @@ def apply(project: Project | None, change: Any, *, ws: Any = None, base: dict | 
     changed since; a link's column is checked to be unique first. Returns the paths
     written. ml doesn't run dbt: the next build makes it true."""
     parsed = parse_change(change)
+    with _APPLYING:  # two saves in one ml dev never interleave their reads and writes
+        return _apply(project, parsed, ws, base)
+
+
+_APPLYING = threading.Lock()
+
+
+def _apply(project: Project | None, parsed: Change, ws: Any, base: dict | None) -> list[str]:
     opened = None
     if ws is None:
         from .workspace import Workspace
@@ -1580,6 +1747,8 @@ def apply(project: Project | None, change: Any, *, ws: Any = None, base: dict | 
             result = check(ws, parsed)
             if not result["toUnique"]:
                 raise ProjectError(result["warnings"][0])
+            if not result["typeMatch"]:
+                raise ProjectError(next(w for w in result["warnings"] if "can't match" in w))
         elif parsed.kind == "dimensions" and parsed.new_model is not None and parsed.new_model.key:
             result = check_key(ws, {"to": {"model": parsed.model, "column": parsed.new_model.key}})
             if not result["toUnique"]:
@@ -1595,14 +1764,39 @@ def apply(project: Project | None, change: Any, *, ws: Any = None, base: dict | 
         actual = yamlio.sha(item.before) if item.before is not None else None
         if expected != actual:
             raise Stale(item.path)
-    for item in written:  # every file is checked before any is written
-        _write(_file_path(root, project, item.path), item.after)
+    _write_all(root, project, written)  # every file is checked before any is written
     return [item.path for item in written]
 
 
-def _write(path: Path, text: str) -> None:
-    """Writes the file in one step (a reader sees the old text or the new), keeping
-    its permissions; a new file gets the ones open() would give it."""
+def _write_all(root: Path, project: Any, written: list[Written]) -> None:
+    """Writes every file or none: each new text goes to a temporary file beside its
+    target first; then they replace their targets, and a failure puts back the ones
+    already replaced."""
+    staged: list[tuple[Written, Path, str]] = []
+    try:
+        for item in written:
+            path = _file_path(root, project, item.path)
+            staged.append((item, path, _stage(path, item.after)))
+        done: list[tuple[Written, Path]] = []
+        try:
+            for item, path, temporary in staged:
+                oscompat.replace(temporary, path)  # rule 18: Windows retries a file another program holds
+                done.append((item, path))
+        except BaseException:
+            for item, path in reversed(done):
+                if item.before is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _write(path, item.before)
+            raise
+    finally:
+        for _, _, temporary in staged:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def _stage(path: Path, text: str) -> str:
+    """The text in a temporary file beside `path`, with the file's permissions (a new
+    file gets the ones open() would give it); returns the temporary file's path."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o777 if path.exists() else oscompat.new_file_mode()
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -1610,10 +1804,19 @@ def _write(path: Path, text: str) -> None:
         with os.fdopen(handle, "wb") as file:
             file.write(text.encode("utf-8"))
         os.chmod(temporary, mode)  # mkstemp makes it 0600
-        oscompat.replace(temporary, path)  # rule 18: Windows retries a file another program holds
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+    return temporary
+
+
+def _write(path: Path, text: str) -> None:
+    """Writes the file in one step: a reader sees the old text or the new."""
+    temporary = _stage(path, text)
+    try:
+        oscompat.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 # ---- routes (D15.4) ----------------------------------------------------------------------------------------------
@@ -1634,12 +1837,10 @@ def preview_route(ws: Any, body: Any = None) -> dict:
 def apply_route(ws: Any, body: Any = None) -> dict:
     """POST /relationships/apply (ml dev only): the change and the preview's files."""
     change = _change_of(body)
-    base = None
     files = body.get("files") if isinstance(body, dict) else None
-    if files is not None:
-        if not isinstance(files, list) or not all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in files):
-            raise bad('files is the preview\'s list: [{"path": …, "baseSha": …}].')
-        base = {f["path"]: f.get("baseSha") for f in files}
+    if not isinstance(files, list) or not all(isinstance(f, dict) and isinstance(f.get("path"), str) for f in files):
+        raise bad('Send the change with the preview\'s files: {"change": …, "files": [{"path": …, "baseSha": …}]}.')
+    base = {f["path"]: f.get("baseSha") for f in files}
     written = apply(None, change, ws=ws, base=base)
     return {"written": written, "next": NEXT}
 
