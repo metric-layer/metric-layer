@@ -1029,7 +1029,7 @@ def _child_main(args: argparse.Namespace, out) -> int:
             return 1
         try:
             plan = _plan(project, args, name)
-            source = _make_source(project, files[name], plan.settings)
+            source = _make_source(project, files[name], plan.settings, plan)
             _refuse_reloads(name, source, plan)
             made[name] = (source, plan)
         except _Refused as refused:
@@ -1125,10 +1125,10 @@ def _credentials(source: str, env: Mapping[str, str] | None = None) -> dict[str,
     return {key[len(prefix):]: value for key, value in env.items() if key.startswith(prefix) and value}
 
 
-def _make_source(project: Project, file: SourceFile, settings=None):
+def _make_source(project: Project, file: SourceFile, settings=None, plan: _Plan | None = None):
     """Imports the file (registered in sys.modules first: dlt's decorators need it)
     and returns its one source, called with its defaults and settings. A source of a
-    registered kind is made by that kind's make()."""
+    registered kind is made by that kind's make(), with this run's flags in its limits."""
     from dlt.common.configuration.exceptions import ConfigFieldMissingException
     from dlt.extract import DltResource, DltSource, SourceFactory
 
@@ -1137,7 +1137,7 @@ def _make_source(project: Project, file: SourceFile, settings=None):
         if kind is None:
             raise _Refused("source", f"No source kind {file.kind} is registered in this process.")
         try:
-            return kind.make(project, file, settings, _credentials(file.name), {})
+            return kind.make(project, file, settings, _credentials(file.name), _limits(plan))
         except ConfigFieldMissingException as error:
             raise _Refused("secret", _missing(file.name, error), before=True) from None
         except _Refused:
@@ -1188,6 +1188,19 @@ def _make_source(project: Project, file: SourceFile, settings=None):
         raise _failure(project, file.name, error) from None
     except BaseException as error:  # noqa: BLE001
         raise _failure(project, file.name, error) from None
+
+
+def _limits(plan: _Plan | None) -> dict:
+    """What a registered kind's make() gets as `limits`: this run's flags under "run", so a
+    kind can refuse what doesn't apply to it in its own words (Part 12, 12.5.3: a lake table
+    that loads new files refuses --start)."""
+    return {"run": {
+        "start": plan.start if plan else None,  # a backfill's first day (a date), or None
+        "end": plan.end if plan else None,  # and its last, inclusive
+        "lookback": plan.lookback if plan else None,  # a timedelta: --lookback, else the settings' lookback:
+        "full_refresh": bool(plan and plan.full_refresh),
+        "dev": bool(plan and plan.dev),
+    }}
 
 
 def _failure(project: Project, name: str, error: BaseException) -> _Refused:

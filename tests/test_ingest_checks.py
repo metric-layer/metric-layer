@@ -397,6 +397,57 @@ def test_the_registering_module_is_imported_again(project_copy, http, monkeypatc
         sys.modules.pop("listimpl", None)
 
 
+RUN_KIND = KIND.replace('ingest.register_source_kind("list", find, make)', "") + '''
+
+def make_noting(project, source, settings, credentials, limits):
+    """Writes the run's flags it was given next to the source, then makes it."""
+    import json
+
+    run = limits["run"]
+    noted = {"start": run["start"] and run["start"].isoformat(), "end": run["end"] and run["end"].isoformat(),
+             "lookback": run["lookback"] and run["lookback"].total_seconds(),
+             "full_refresh": run["full_refresh"], "dev": run["dev"]}
+    source.path.with_name(source.path.stem + ".run.json").write_text(json.dumps(noted), encoding="utf-8")
+    return make(project, source, settings, credentials, limits)
+
+
+ingest.register_source_kind("list", find, make_noting)
+'''
+
+
+def test_a_kinds_make_gets_the_runs_flags(project_copy, http, monkeypatch):
+    """limits["run"] (12.5.3): a kind can refuse what doesn't apply to it in its own words."""
+    folder = http.routes.parent / "site"
+    (folder / "runkind.py").write_text(RUN_KIND, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    import importlib
+
+    module = importlib.import_module("runkind")
+    noted = project_copy.ingestion / "lucky.run.json"
+    (project_copy.ingestion / "lucky.list").write_text("7\n", encoding="utf-8")
+
+    def flags(**options) -> dict:
+        noted.unlink(missing_ok=True)
+        try:
+            ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=lambda line: None, **options)
+        except ProjectError as refused:  # a backfill or a lookback: refused after make(), which noted them first
+            assert "has no incremental cursor ml can set" in str(refused)
+        return json.loads(noted.read_text(encoding="utf-8"))
+
+    try:
+        nothing = {"start": None, "end": None, "lookback": None, "full_refresh": False, "dev": False}
+        assert flags() == nothing
+        assert flags(full_refresh=True) == {**nothing, "full_refresh": True}
+        assert flags(dev=True) == {**nothing, "dev": True}
+        assert flags(start=date(2026, 1, 1), end=date(2026, 1, 31)) == {**nothing, "start": "2026-01-01",
+                                                                         "end": "2026-01-31"}
+        assert flags(lookback="2d") == {**nothing, "lookback": 172800.0}
+    finally:
+        ingest._kinds.pop("list", None)
+        ingest._registrants.discard(module.__name__)
+        sys.modules.pop("runkind", None)
+
+
 def test_describe_tables(project_copy, http):
     http.answer(rates("2026-12-17", "2026-12-18"))
     ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
