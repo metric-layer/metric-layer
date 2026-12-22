@@ -818,8 +818,10 @@ def test_query_grains_come_from_ranges(project, monkeypatch, capsys):
     from metric_layer.cli import main
 
     monkeypatch.chdir(project.root)
-    assert main(["query", "gross_adds", "--grain", "hour", "--last", "7"]) == 2
-    assert "--grain must be one of: day, week, month, quarter, year." in capsys.readouterr().err
+    from metric_layer import ranges
+
+    assert main(["query", "gross_adds", "--grain", "fortnight", "--last", "7"]) == 2  # hour is a grain (D11)
+    assert f"--grain must be one of: {', '.join(ranges.GRAINS)}." in capsys.readouterr().err
 
 
 def _flags(argv: list[str]) -> set[str]:
@@ -1579,14 +1581,18 @@ PART_11_WEB_MODULES = ["jobs.js", "exports.js", "overlays/compare.js", "overlays
 
 def test_the_page_imports_every_part_11_module_once():
     """W-2: plugins.js imports each Part 11 web module (each a stub that registers
-    nothing yet), and ml.js imports plugins.js once."""
+    nothing until its track fills it: PD1's comparison overlay and change cell, D12),
+    and ml.js imports plugins.js once."""
     from metric_layer import web
 
     plugins = (web.FOLDER / "plugins.js").read_text(encoding="utf-8")
     assert re.findall(r'^import "\./([^"]+)";$', plugins, re.M) == PART_11_WEB_MODULES
+    filled = {"overlays/compare.js": 'registerOverlay("compare"', "cells/change.js": 'registerCell("change"'}
     for name in PART_11_WEB_MODULES:
         text = (web.FOLDER / name).read_text(encoding="utf-8")
-        if "F0-seams-11" in text:  # still the stub: it registers nothing
+        if name in filled:
+            assert filled[name] in text, name
+        elif "F0-seams-11" in text:  # still the stub: it registers nothing
             assert text.rstrip().endswith("export {};"), name
         else:  # a filled module registers its controls, params, blocks or lists
             assert "register" in text, name

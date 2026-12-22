@@ -1364,6 +1364,8 @@ def _stat_compare_payload(run: BlockRun, metric: str, how: str, shown_range: _ra
                           value: object, where: dict, time: str) -> dict | None:
     engine = run.ws.engine()
     info = engine.metrics[metric]
+    if (engine.time_dimensions_of(metric).get(time) or info.base_grain) not in _ranges.SUBDAY:
+        shown_range = _ranges.days_of(shown_range)  # a range of hours shows a daily metric's whole days: compare those
     try:
         compared = _ranges.compare(shown_range, how, run.settings.today, now=run.settings.now,
                                    calendar=run.settings.calendar)
@@ -1534,14 +1536,15 @@ def _series_chart(run: BlockRun) -> dict:
                 for _, r in frame.iterrows() if len(frame) else ():
                     rows.setdefault(_period(r[column], grain, run.ws), {})[metric] = _number(r[metric])
     keys = [entry["key"] for entry in series]
-    ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted(p for p in rows if p)]
+    ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted((p for p in rows if p), key=_ranges.period_order)]
     max_rows = run.ws.limits.max_rows
     truncated = len(ordered) > max_rows
     partial = {}
     for grain in sorted(grains_used, key=_ranges.RANK.__getitem__):
         actual_last = actual_end or (data[1] if data else None)
         if start is not None and actual_last is not None and start <= actual_last:
-            span = _ranges.DateRange("span", "", start, actual_last, None, True, s.today)
+            span = s.range if _ranges.instants(s.range, start, actual_last) else \
+                _ranges.DateRange("span", "", start, actual_last, None, True, s.today)  # a range of hours: its own
             partial.update(_partial(span, grain, s.today, now=s.now, calendar=s.calendar))
         if predicted and query_end is not None and (actual_last is None or query_end > actual_last):
             ahead_start = actual_last + timedelta(days=1) if actual_last is not None else start
@@ -1567,7 +1570,8 @@ def _series_chart(run: BlockRun) -> dict:
 
 
 def _grain_word(grain: str) -> str:
-    return {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly", "year": "yearly"}.get(grain, grain)
+    return {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly",
+            "year": "yearly"}.get(grain, f"stored by {grain}")  # "Site visits is stored by hour" (12.2.11 rule 4)
 
 
 def _top_values(run: BlockRun, metric: str, by: str, start, end, where: dict, time: str, limit: int) -> list[str]:
@@ -2080,7 +2084,8 @@ def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> 
         start = found.start or (data[0] if data else None)
         last = _actual_end(found, today) or (data[1] if data else None)
         if start is not None and last is not None and start <= last:
-            span = _ranges.DateRange("span", "", start, last, None, True, today)
+            span = found if _ranges.instants(found, start, last) else \
+                _ranges.DateRange("span", "", start, last, None, True, today)  # a range of hours: its own
             result["partial"] = _partial(span, grain, today, now=ws.now(), calendar=ws.calendar)
         column = f"{METRIC_TIME}__{grain}"
         columns = list(result.get("columns") or [])

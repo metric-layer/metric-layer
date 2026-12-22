@@ -266,7 +266,8 @@ def test_every_block_renders(site, opened, name, scheme):
     o = opened(scheme=scheme)
     page = o.dashboard(site, name)
     cards = page.locator(".card")
-    assert cards.count() >= 5
+    blocks = page.evaluate(f"fetch('/api/dashboards/{name}').then((r) => r.json()).then((d) => d.blocks.length)")
+    assert cards.count() >= min(5, blocks)  # the template's Today (D11.9) has three blocks
     assert page.locator(".card[data-state=error]").all_inner_texts() == []
     assert page.locator(".error").count() == 0
     assert page.locator(".card[data-state=drawn]").count() == cards.count()
@@ -1152,17 +1153,25 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     assert re.fullmatch(re.escape(project["source"]["verb"]) + r" \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d", built), built
     top.locator(".built").hover()
     assert page.locator(".tip.dark").inner_text().endswith("ago") or page.locator(".tip.dark").inner_text() == "Just now"
-    # up to 6 dashboards are a list (2.5.7): a row under the bar, the one on screen marked
+    # up to 6 dashboards are a list (2.5.7): a row under the bar, the one on screen marked; past 6 a menu
     listed = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => d.title))")
-    assert 1 < len(listed) <= 6
-    row = page.get_by_role("navigation", name="Dashboards")
-    assert row.get_by_role("link").all_inner_texts() == listed
-    assert row.locator("[aria-current=page]").inner_text() == "Growth overview"
-    assert top.get_by_role("button", name="Dashboards").count() == 0  # no menu yet
-    assert row.get_by_role("link", name="Channels and brands").get_attribute("href") == "/dashboards/channels"
-    row.get_by_role("link", name="Channels and brands").click()
-    settle(page)
-    assert page.get_by_role("navigation", name="Dashboards").locator("[aria-current=page]").inner_text() == "Channels and brands"
+    assert len(listed) > 1
+    if len(listed) <= 6:
+        row = page.get_by_role("navigation", name="Dashboards")
+        assert row.get_by_role("link").all_inner_texts() == listed
+        assert row.locator("[aria-current=page]").inner_text() == "Growth overview"
+        assert top.get_by_role("button", name="Dashboards").count() == 0  # no menu yet
+        assert row.get_by_role("link", name="Channels and brands").get_attribute("href") == "/dashboards/channels"
+        row.get_by_role("link", name="Channels and brands").click()
+        settle(page)
+        assert page.get_by_role("navigation", name="Dashboards").locator("[aria-current=page]").inner_text() == "Channels and brands"
+    else:  # the template's Today makes 7 here (D11.9)
+        assert page.get_by_role("navigation", name="Dashboards").is_hidden()
+        top.get_by_role("button", name="Dashboards: Growth overview", exact=True).click()
+        assert page.get_by_role("option").count() == len(listed)
+        page.get_by_role("option", name="Channels and brands").click()
+        settle(page)
+        assert top.get_by_role("button", name="Dashboards: Channels and brands", exact=True).count() == 1
     assert page.url.endswith("/dashboards/channels") and page.locator("h1").inner_text() == "Channels and brands"
     # the theme: the system's until picked; the pick is saved and kept on a reload
     root = "document.getElementById('ml').shadowRoot.querySelector('.ml')"
@@ -1869,7 +1878,8 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
     nav = page.locator(".top nav")
     links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
-    assert links[:2] == ["Dashboards", "Metrics"] and links[-3:] == ["Jobs", "Editor", "MCP"] and "Exports" not in links
+    links = [link for link in links if link != "Dashboards"]  # a link up to 6 dashboards, a menu past 6
+    assert links[0] == "Metrics" and links[-3:] == ["Jobs", "Editor", "MCP"] and "Exports" not in links
     nav.get_by_role("link", name="Jobs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
@@ -1954,7 +1964,8 @@ def test_a_host_hands_propose_and_overrides_to_registered_pages(site, opened):
     assert seen["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
                                  "propose": "function", "writes": "propose", "apply": "function", "remove": "function", "saved": "function"}
     # Explore is in the nav when features.explore is on; Editor needs save_dashboard, which this role lacks
-    assert page.locator("#host .top nav a").all_inner_texts() == ["Dashboards", "Metrics", "Explore", "Jobs"]
+    assert [link for link in page.locator("#host .top nav a").all_inner_texts() if link != "Dashboards"] == [
+        "Metrics", "Explore", "Jobs"]  # Dashboards: a link up to 6 dashboards, a menu past 6
     assert page.locator("#host .top nav a", has_text="Explore").get_attribute("href") == "/acme/production/explore"
     page.evaluate("window.handle.navigate('/acme/production/editor')")
     page.locator("#host").get_by_text("Nothing here. Pick a dashboard above.").wait_for()
@@ -3141,10 +3152,13 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     o2 = opened()
     page2 = o2.page
 
+    total = []
+
     def more(body):
         first = body["dashboards"][0]
         body["dashboards"] += [{**first, "name": f"extra_{i}", "title": f"Extra {i}", "file": f"dashboards/extra_{i}.yml"} for i in range(7 - len(body["dashboards"]))]
         body["dashboards"][-1]["error"] = {"message": "dashboards/extra.yml, line 3:\nNo metric named nope."}
+        total.append(len(body["dashboards"]))
     _edit(page2, "**/api/dashboards", more)
     o2.dashboard(site, "growth")
     assert page2.get_by_role("navigation", name="Dashboards").is_hidden()
@@ -3152,7 +3166,7 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     assert menu.count() == 1 and page2.locator(".top").get_by_role("button", name="Dashboards: Dashboards").count() == 0
     menu.click()
     options = page2.get_by_role("option")
-    assert options.count() == 7 and "dashboards/channels.yml" in page2.get_by_role("option", name="Channels and brands").inner_text()
+    assert options.count() == total[-1] and "dashboards/channels.yml" in page2.get_by_role("option", name="Channels and brands").inner_text()
     assert "No metric named nope." in options.last.inner_text()  # a broken one says why
     page2.get_by_role("option", name="Channels and brands").click()
     settle(page2)
@@ -3166,6 +3180,7 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     page3 = o3.page
 
     def broken(body):
+        body["dashboards"] = body["dashboards"][:6]  # a list: the template's Today (D11.9) makes 7 here
         body["dashboards"][1]["error"] = {"message": "dashboards/x.yml, line 3:\nNo metric named nope."}
     _edit(page3, "**/api/dashboards", broken)
     o3.dashboard(site, "growth")
@@ -3261,7 +3276,8 @@ def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, 
     o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
     page = o.dashboard(site, "growth")
     assert page.evaluate(_REGISTERED) == [0, 0]
-    assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
+    assert page.locator(".card").count() > 0  # the nav's Dashboards: a link up to 6 dashboards, a menu past 6
+    assert page.locator(".top nav").inner_text().split("\n")[0] == "Dashboards"
     assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
     assert o.errors == []

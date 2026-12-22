@@ -1,0 +1,28 @@
+# Site visits by hour (Part 11, D11.9): the hourly sample and its time spine.
+version: 2
+models:
+  - name: fct_site_visits
+    semantic_model: {enabled: true, name: site_visits}
+    agg_time_dimension: visit_at
+    columns:
+      - name: visit_id
+        entity: {type: primary, name: visit}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: visit_at
+        granularity: hour
+        dimension: {type: time}
+    metrics:
+      - name: visits
+        label: Site visits
+        type: simple
+        agg: sum
+        expr: visits
+        config: {meta: {format: count}}
+
+  - name: metricflow_time_spine_hour
+    time_spine:
+      standard_granularity_column: ts_hour
+    columns:
+      - name: ts_hour
+        granularity: hour

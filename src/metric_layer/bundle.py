@@ -66,8 +66,8 @@ _WAREHOUSE = WAREHOUSE_FILE
 MAX_BUNDLE_JSON = 8 * 1024 * 1024
 MAX_METRICS_FILE = 32 * 1024 * 1024  # semantic_manifest.json, lineage.json, catalog.json, dbt Cloud's snapshot
 # What bundle.json says, in this order; build.json supplies most of it.
-ORDER = ("format", "ml_version", "built_at", "bundled_at", "project", "timezone", "today", "git", "environment",
-         "paths", "target", "warehouse", "metrics", "dashboards", "predictions", "data", "ingestion", "parts",
+ORDER = ("format", "ml_version", "built_at", "bundled_at", "project", "timezone", "today", "calendar", "git",
+         "environment", "paths", "target", "warehouse", "metrics", "dashboards", "predictions", "data", "ingestion", "parts",
          "exports", "files")
 
 

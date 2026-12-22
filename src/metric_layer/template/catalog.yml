@@ -4,5 +4,5 @@ version: 1
 featured: [gross_adds, spend, cpa, predicted_gross_adds]
 categories:
   Growth: [gross_adds, predicted_gross_adds, gross_billings]
-  Marketing: [spend, cpa, channel_count]
+  Marketing: [spend, cpa, channel_count, visits]
   Currencies: [spend_converted, exchange_rate]

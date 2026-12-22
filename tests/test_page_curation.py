@@ -2,7 +2,7 @@
 
 Run with:  uv run --with playwright pytest tests/test_page_curation.py -m browser
 
-`ml dev` serves a copy of the built template (8 metrics, 4 featured, 3 categories, 11 models
+`ml dev` serves a copy of the built template (9 metrics, 4 featured, 3 categories, 13 models
 and seeds) and a copy of the 500-metric big_catalog project, and Chromium opens them.
 ML_TODAY is 2026-12-18 (conftest). Every test runs at 1280 and 390 px, in light and in dark,
 and ends with no console error. As in test_page.py, when Playwright's package is newer than
@@ -155,29 +155,29 @@ def test_the_list_opens_on_featured_and_the_switch_changes_the_link_and_the_list
     listed(page, 4)
     assert set(names(page)) == FEATURED
     assert page.evaluate(f"{ROOT}.querySelector('link[data-ml-catalog]') !== null")
-    assert page.locator(".head .description").inner_text() == "8 metrics, 4 featured, in 3 categories."
-    assert squash(page.locator(".showing").inner_text()) == "Showing 4 of 8 metrics"
+    assert page.locator(".head .description").inner_text() == "9 metrics, 4 featured, in 3 categories."
+    assert squash(page.locator(".showing").inner_text()) == "Showing 4 of 9 metrics"
     switch = page.get_by_role("group", name="Which metrics to list")
     featured, everything = switch.get_by_role("button", name="Featured"), switch.get_by_role("button", name="All metrics")
-    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 8"]
+    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 9"]
     assert featured.get_attribute("aria-pressed") == "true" and everything.get_attribute("aria-pressed") == "false"
     assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing"]  # Currencies has nothing featured
     assert location(page) == "/metrics"
     assert theme(page) == o.scheme
 
     everything.click()
-    listed(page, 8)
+    listed(page, 9)
     assert location(page) == "/metrics?set=all"
     assert everything.get_attribute("aria-pressed") == "true"
     assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing", "Currencies"]
-    assert [squash(text) for text in page.locator(".category-heading").all_inner_texts()] == ["Growth 3", "Marketing 3", "Currencies 2"]
-    assert squash(page.locator(".showing").inner_text()) == "Showing 8 of 8 metrics"
+    assert [squash(text) for text in page.locator(".category-heading").all_inner_texts()] == ["Growth 3", "Marketing 4", "Currencies 2"]
+    assert squash(page.locator(".showing").inner_text()) == "Showing 9 of 9 metrics"
     # the server's order: catalog.yml's categories, and its listing inside each
     assert names(page)[:3] == ["gross_adds", "predicted_gross_adds", "gross_billings"]
     # a star on every row: filled for the featured ones, each saying where the setting comes from
     stars = page.locator(".catalog-table tr[data-name] .star")
-    assert stars.count() == 8
-    assert sorted(stars.evaluate_all("(all) => all.map((each) => each.getAttribute('aria-label'))")) == ["Featured"] * 4 + ["Not featured"] * 4
+    assert stars.count() == 9
+    assert sorted(stars.evaluate_all("(all) => all.map((each) => each.getAttribute('aria-label'))")) == ["Featured"] * 4 + ["Not featured"] * 5
     star = page.locator(".catalog-table tr[data-name='gross_adds'] .star")
     assert star.get_attribute("role") == "img" and star.get_attribute("title") == "Featured: set in catalog.yml"
     assert "on" in star.get_attribute("class").split()
@@ -187,13 +187,13 @@ def test_the_list_opens_on_featured_and_the_switch_changes_the_link_and_the_list
 
     # the choice is in the link: a reload draws All metrics again, and Back returns to Featured
     page.reload()
-    listed(page, 8)
+    listed(page, 9)
     assert page.get_by_role("button", name="All metrics").get_attribute("aria-pressed") == "true"
     page.get_by_role("group", name="Which metrics to list").get_by_role("button", name="Featured").click()
     listed(page, 4)
     assert location(page) == "/metrics"
     page.go_back()
-    listed(page, 8)
+    listed(page, 9)
     assert location(page) == "/metrics?set=all"
     assert o.errors == []
 
@@ -213,9 +213,9 @@ def test_nothing_featured_hides_the_switch_and_lists_every_metric(site, opened):
         route.fulfill(response=response, json=body)
     page.route("**/api/metrics?*", none)
     page.goto(f"{site}/metrics")
-    listed(page, 8)
+    listed(page, 9)
     assert page.get_by_role("group", name="Which metrics to list").count() == 0
-    assert page.locator(".head .description").inner_text() == "8 metrics, in 3 categories."
+    assert page.locator(".head .description").inner_text() == "9 metrics, in 3 categories."
     assert page.locator(".catalog-table .star.on").count() == 0
     assert o.errors == []
 
@@ -237,7 +237,7 @@ def test_the_list_opens_on_featured_again_when_the_project_starts_featuring(site
         route.fulfill(response=response, json=body)
     page.route("**/api/metrics?*", none)
     page.goto(f"{site}/metrics")
-    listed(page, 8)
+    listed(page, 9)
     page.evaluate("window.stillHere = true")
     page.unroute("**/api/metrics?*", none)
     tabs = page.get_by_role("navigation", name="Sections")
@@ -255,8 +255,8 @@ def test_the_list_opens_on_featured_again_when_the_project_starts_featuring(site
 def test_a_kind_tile_filters_and_a_second_click_clears(site, opened):
     o, page = opened, opened.page
     page.goto(f"{site}/metrics?set=all")
-    listed(page, 8)
-    assert tiles(page) == ["All 8", "Simple 7", "Ratio 1"]
+    listed(page, 9)
+    assert tiles(page) == ["All 9", "Simple 8", "Ratio 1"]
     group = page.get_by_role("group", name="Kind", exact=True)
     assert group.get_by_role("button", name="All").get_attribute("aria-pressed") == "true"
     assert all(box["height"] >= 44 for box in page.locator(".tiles .tile").evaluate_all("(all) => all.map((each) => each.getBoundingClientRect().toJSON())"))
@@ -265,10 +265,10 @@ def test_a_kind_tile_filters_and_a_second_click_clears(site, opened):
     listed(page, 1)
     assert names(page) == ["cpa"] and location(page) == "/metrics?set=all&kind=ratio"
     assert ratio.get_attribute("aria-pressed") == "true"
-    assert squash(page.locator(".showing").inner_text()) == "Showing 1 of 8 metrics"
-    assert tiles(page) == ["All 8", "Simple 7", "Ratio 1"]  # the counts don't follow the tiles' own filter
+    assert squash(page.locator(".showing").inner_text()) == "Showing 1 of 9 metrics"
+    assert tiles(page) == ["All 9", "Simple 8", "Ratio 1"]  # the counts don't follow the tiles' own filter
     ratio.click()
-    listed(page, 8)
+    listed(page, 9)
     assert location(page) == "/metrics?set=all" and ratio.get_attribute("aria-pressed") == "false"
 
     # the counts follow the Featured switch
@@ -285,7 +285,7 @@ def test_a_kind_tile_filters_and_a_second_click_clears(site, opened):
 def test_category_chips_filter_and_headings_go_while_searching(site, opened):
     o, page = opened, opened.page
     page.goto(f"{site}/metrics?set=all")
-    listed(page, 8)
+    listed(page, 9)
     assert page.locator(".catalog-table .category-chip").count() == 0  # the headings say it
     page.get_by_label("Search metrics").fill("spend")
     page.locator(".match-note").first.wait_for()
@@ -295,7 +295,7 @@ def test_category_chips_filter_and_headings_go_while_searching(site, opened):
     assert names(page)[0] == "spend"
     assert page.locator(".category-name").count() == 0
     assert page.locator(".catalog-table tr[data-name] .category-chip").count() == found["total"]
-    assert page.locator(".head .description").inner_text() == f'8 metrics · {found["total"]} match "spend"'
+    assert page.locator(".head .description").inner_text() == f'9 metrics · {found["total"]} match "spend"'
     # the switch and the tiles stay while searching
     assert page.get_by_role("group", name="Which metrics to list").count() == 1 and page.locator(".tiles .tile").count() >= 2
     chip = page.locator(".catalog-table tr[data-name='spend']").get_by_role("button", name="Category: Marketing")
@@ -588,7 +588,7 @@ def test_the_picker_opens_on_featured_and_the_keyboard_picks(site, opened):
     assert set(options(page)) == FEATURED and len(options(page)) == 4
     assert any("/api/metrics?featured=true&limit=50" in url for url in o.requests)
     switch = dialog.get_by_role("group", name="Which metrics to list")
-    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 8"]
+    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 9"]
     assert switch.get_by_role("button", name="Featured").get_attribute("aria-pressed") == "true"
     assert dialog.locator(".picker-heading").all_inner_texts() == ["Growth", "Marketing"]
     assert [squash(text) for text in dialog.locator(".kind-chip").all_inner_texts()] == ["All 4", "Simple 3", "Ratio 1"]
@@ -601,7 +601,7 @@ def test_the_picker_opens_on_featured_and_the_keyboard_picks(site, opened):
 
     # All metrics is one click away
     switch.get_by_role("button", name="All metrics").click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 8")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 9")
     assert dialog.locator(".picker-heading").all_inner_texts() == ["Growth", "Marketing", "Currencies"]
     assert options(page) == [metric["name"] for metric in api(site, "/metrics")["metrics"]]
     # a kind chip narrows, and clears
@@ -609,7 +609,7 @@ def test_the_picker_opens_on_featured_and_the_keyboard_picks(site, opened):
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 1")
     assert options(page) == ["cpa"]
     dialog.get_by_role("button", name="Ratio").click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 8")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 9")
 
     # the search asks the server; the arrows move the outline; Enter picks and closes; the focus returns
     search = dialog.get_by_label("Search metrics")
@@ -653,7 +653,7 @@ def test_the_pickers_format_lock_refuses_other_formats_and_says_why(site, opened
     dialog = page.get_by_role("dialog", name="Add to the left axis")
     dialog.get_by_role("option").first.wait_for()
     dialog.get_by_role("button", name="All metrics").click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 7")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 8")
     assert "channel_count" not in options(page)  # excluded
     formats = {metric["name"]: metric["format"] for metric in api(site, "/metrics")["metrics"]}
     locked = page.evaluate(f"[...{ROOT}.querySelectorAll('.metric-pop [role=option][aria-disabled=true]')].map((each) => each.dataset.name)")
@@ -699,15 +699,15 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     assert location(page) == "/models"
     found = api(site, "/models")
     counts = dict(found["facets"]["tableTypes"])
-    assert found["total"] == 11 and counts == {"fact": 4, "dimension": 3, "other": 4}
-    assert tiles(page) == ["All 11", "FACT 4", "DIM 3", "Other 4"]
-    assert squash(page.locator(".showing").inner_text()) == "Showing 11 of 11 models"
-    assert page.locator(".head .description").inner_text() == "8 dbt models and 3 seeds. FACT tables hold metrics; DIM tables are what they link to."
+    assert found["total"] == 13 and counts == {"fact": 5, "dimension": 3, "other": 5}
+    assert tiles(page) == ["All 13", "FACT 5", "DIM 3", "Other 5"]
+    assert squash(page.locator(".showing").inner_text()) == "Showing 13 of 13 models"
+    assert page.locator(".head .description").inner_text() == "10 dbt models and 3 seeds. FACT tables hold metrics; DIM tables are what they link to."
     labels = dict(page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr')].map((row) => [row.dataset.name, row.querySelector('.type-chip').textContent])"))
-    assert len(labels) == 11
+    assert len(labels) == 13
     facts = [name for name in labels if name.startswith("fct_")]
     dims = [name for name in labels if name.startswith("dim_")]
-    assert len(facts) == 4 and len(dims) == 3
+    assert len(facts) == 5 and len(dims) == 3
     assert all(labels[name] == "FACT" for name in facts) and all(labels[name] == "DIM" for name in dims)
     assert labels["metricflow_time_spine"] == "Other"
     row = page.locator(".models-table tr[data-name=fct_marketing]")
@@ -719,13 +719,13 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     # a tile filters; a second click clears
     fact = page.get_by_role("group", name="Table type").get_by_role("button", name="FACT")
     fact.click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 4")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 5")
     assert location(page) == "/models?type=fact" and fact.get_attribute("aria-pressed") == "true"
     assert sorted(page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr')].map((row) => row.dataset.name)")) == sorted(facts)
-    assert squash(page.locator(".showing").inner_text()) == "Showing 4 of 11 models"
-    assert tiles(page) == ["All 11", "FACT 4", "DIM 3", "Other 4"]
+    assert squash(page.locator(".showing").inner_text()) == "Showing 5 of 13 models"
+    assert tiles(page) == ["All 13", "FACT 5", "DIM 3", "Other 5"]
     fact.click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 11")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 13")
     assert location(page) == "/models"
     # the search, by name or semantic model
     page.get_by_label("Search models").fill("brand")

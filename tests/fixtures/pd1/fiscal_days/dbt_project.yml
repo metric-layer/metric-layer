@@ -1,0 +1,17 @@
+# A dbt project for tests/test_calendar.py: every day from 2000 to 2040 with the
+# columns of the template's ml_fiscal_columns() macro, which the test copies into
+# macros/ (so it checks the file ml ships) and compares with metric_layer.calendar.
+name: fiscal_days
+version: "1.0.0"
+profile: fiscal_days
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+target-path: "target"
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  fiscal_days:
+    +materialized: table

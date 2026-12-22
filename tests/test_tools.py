@@ -133,9 +133,11 @@ def test_query_metrics_time_dates_and_limits(workspace, ml_today):
     with pytest.raises(ProjectError, match="start must be a date like"):
         tools.query_metrics(workspace, "gross_adds", start="last week")
     with pytest.raises(ProjectError, match="grain must be one of"):
-        tools.query_metrics(workspace, "gross_adds", grain="hour")
+        tools.query_metrics(workspace, "gross_adds", grain="fortnight")
     with pytest.raises(ProjectError, match="isn't a time column"):
-        tools.query_metrics(workspace, "gross_adds", ["metric_time__hour"])
+        tools.query_metrics(workspace, "gross_adds", ["metric_time__fortnight"])
+    with pytest.raises(ProjectError, match=r"^Gross adds is stored by day, so it can't be shown by hour\. "):
+        tools.query_metrics(workspace, "gross_adds", grain="hour")  # hour is a grain (D11): the metric's refusal
 
 
 def test_filters_are_values_from_the_warehouse_never_text(workspace):

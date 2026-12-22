@@ -364,7 +364,11 @@ def test_grain_allowed():
     assert not grain_allowed(resolve("this_month", D(2026, 12, 3)), "quarter")
     assert grain_allowed(resolve("previous_month", D(2027, 3, 15)), "month")  # a 28-day February
     assert grain_allowed(resolve("previous_quarter", D(2026, 4, 2)), "quarter")  # 90 days
-    assert grain_allowed(resolve("all", TODAY), "year") and not grain_allowed(week, "hour")
+    assert grain_allowed(resolve("all", TODAY), "year")
+    # D11.6 rule 3 and 12.2.11 rule 3: hours for 31 days or less, minutes 16 hours, seconds 16 minutes
+    assert grain_allowed(week, "hour") and not grain_allowed(resolve("last_90_days", TODAY), "hour")
+    assert not grain_allowed(week, "minute") and not grain_allowed(week, "second")
+    assert not grain_allowed(resolve("all", TODAY), "hour")  # open: no length to check
 
 
 def test_dates_outside_1900_to_2199_are_refused_not_crashed():

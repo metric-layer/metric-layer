@@ -24,7 +24,7 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -37,7 +37,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from . import literals, planner
 from .dialects import compile_client, quote_alias
 from .files import ProjectError, suggestion
-from .ranges import GRAINS, period_start
+from .ranges import FISCAL, GRAINS, RANK, SUBDAY, fiscal_grain_refusal, fits, grain_label, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
 if TYPE_CHECKING:
@@ -283,9 +283,28 @@ class Engine:
         self.manifest = manifest
         self.locked = locked or bool(getattr(self.warehouse, "locked", False))
         parsed = _parse_manifest(manifest)
+        # The fiscal grains the build's time spine declares (D11.4's custom granularities).
+        self.custom_grains = frozenset(
+            g.name for spine in (getattr(parsed.project_configuration, "time_spines", None) or [])
+            for g in (getattr(spine, "custom_granularities", None) or []))
+        # The finest grain of the build's time spines: running totals and offsets can't be
+        # shown finer than it (12.2.11 rule 11, V-EC6).
+        config = parsed.project_configuration
+        spine_grains = {_value(s.primary_column.time_granularity) for s in getattr(config, "time_spines", None) or []}
+        spine_grains |= {_value(t.grain) for t in getattr(config, "time_spine_table_configurations", None) or []}
+        self.finest_spine = min((g for g in spine_grains if g in RANK), key=RANK.__getitem__, default=None)
+        # The project's fiscal calendar (calendar.Calendar), set by whoever serves the
+        # engine (Workspace.engine): D11.6 rule 5 needs it; None leaves the rule out.
+        self.calendar = None
         self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
-        self._lookup = SemanticManifestLookup(parsed)
-        self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
+        try:
+            self._lookup = SemanticManifestLookup(parsed)
+            self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect, getattr(self.warehouse, "timezone", None)))
+        except Exception as error:  # a manifest pydantic reads and MetricFlow refuses: a metric named twice, say
+            if not (type(error).__module__ or "").startswith(("metricflow", "dbt_semantic_interfaces")):
+                raise
+            raise ProjectError(f"{manifest.name} can't be served by MetricFlow ({_first_line(error)})"
+                               "\nRun ml build again.") from None
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
         # serves requests on many threads: compiling takes turns, running doesn't.
         self._compiling = threading.Lock()
@@ -595,15 +614,28 @@ class Engine:
         base, _, grain = name.rpartition("__")
         if name.startswith("metric_time") and name != "metric_time" and not (base == "metric_time" and grain in GRAINS):
             raise ProjectError(f"{name} isn't a time column. Use metric_time__ with one of: {', '.join(GRAINS)}.")
+        if grain in FISCAL and base in {t for m in metrics for t in self.time_dimensions_of(m)} \
+                and grain not in self.custom_grains:
+            raise ProjectError(f"{grain_label(grain)} needs fiscal columns in the project's daily time spine. Add "
+                               "{{ ml_fiscal_columns('date_day') }} to its select and the custom_granularities in "
+                               "docs/calendars.md.")
+        if grain in FISCAL and self.calendar is not None and (refusal := fiscal_grain_refusal(grain, self.calendar)):
+            raise ProjectError(refusal)  # the template's spine has the columns; the calendar may not have the grain
         for metric in metrics:
             times = self.time_dimensions_of(metric)
             if name in times:
                 continue
             if grain in GRAINS and base in times:
                 stored = times[base]
-                if GRAINS.index(grain) < GRAINS.index(stored):
-                    label = self.metrics[metric].label
-                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by {grain}. Use grain: {stored}.")
+                label = self.metrics[metric].label
+                if RANK[grain] < RANK[stored]:
+                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
+                                       f"{grain.replace('_', ' ')}. Use grain: {stored}.")
+                if grain in FISCAL and RANK[stored] > RANK["day"] and self.calendar is not None \
+                        and not fits(stored, grain, self.calendar):  # D11.6 rule 5; no calendar known: MetricFlow's
+                    finer = "week or month" if stored == "week" else stored
+                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
+                                       f"{grain.replace('_', ' ')}. Use grain: {finer}.")
                 continue
             known = self.dimensions(metric) + self.entities(metric) + list(self.entity_paths(metric).values())
             if name not in known:
@@ -616,7 +648,23 @@ class Engine:
         limit and time."""
         if isinstance(metrics, str):
             metrics = [metrics]
+        for name in metrics:
+            self._check_spine(name)
         return planner.plan(self, metrics, group_by, **options)
+
+    def _check_spine(self, name: str) -> None:
+        """12.2.11 rule 11, V-EC6: MetricFlow runs a running total or an offset only with
+        a time spine as fine as its metric is stored by, whatever grain is asked for
+        ("This query requires a time spine with granularity SECOND or smaller…"). ml
+        says which spine, in its own words."""
+        info = self.metrics.get(name)
+        if info is None or not info.needs_time or self.finest_spine is None:
+            return
+        stored = self.time_dimensions_of(name).get("metric_time") or info.base_grain
+        if stored in RANK and RANK[stored] < RANK[self.finest_spine]:
+            raise ProjectError(f"{info.label} is {info.time_note or 'a running total'} stored by {stored}, so it needs "
+                               f"a time spine by {stored}. This project's finest time spine is by {self.finest_spine}; "
+                               "docs/calendars.md shows how to add one.")
 
     def _compile(self, part: planner.Part) -> str:
         return self._explain(part).sql
@@ -722,7 +770,7 @@ class Engine:
         elif plan.limit == 0:  # MetricFlow reads limit 0 as no limit; ml as no rows
             frame = frame.iloc[0:0]
         frame = frame.reset_index(drop=True)
-        frame.attrs["notes"] = list(plan.notes)
+        frame.attrs["notes"] = [*plan.notes, *_clock_hours(frame, plan, self)]
         frame.attrs["sql"] = statements
         frame.attrs["requests"] = [{"metrics": list(p.metrics), "grain": p.grain, "reason": p.reason}
                                    for p in plan.parts]
@@ -881,8 +929,10 @@ def _parse_manifest(manifest: Path):
     integration applies: dbt's file leaves count and median metrics, and the older
     measures format, for the reader to convert. A bundle's manifest is someone
     else's file, so its size is checked before the transforms run. A file that
-    can't be read (gone, not UTF-8, not JSON, not a manifest) raises what reading
-    it raised, which the dashboard API answers as a build to redo (409)."""
+    can't be read (gone, not UTF-8, not JSON or cut short while dbt writes it, not
+    a manifest) is a ProjectError, so whoever loads the metrics treats the build as
+    not built: the dashboard API's 409, the MCP page's status. Its first line says
+    why, which the 409 quotes; the second, what to do."""
     import json
 
     from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
@@ -892,6 +942,15 @@ def _parse_manifest(manifest: Path):
         raw = json.loads(manifest.read_bytes().decode("utf-8"))
     except RecursionError:
         raise ProjectError(f"{manifest.name} nests too deeply to be dbt's metrics. Run ml build again.") from None
+    except OSError as error:  # gone between the check and the read, a folder, no permission
+        raise ProjectError(f"{manifest.name} can't be opened ({error.strerror or type(error).__name__})"
+                           "\nRun ml build again.") from None
+    except UnicodeDecodeError as error:
+        raise ProjectError(f"{manifest.name} isn't UTF-8 text ({_first_line(error)})\nRun ml build again.") from None
+    except ValueError as error:  # json's JSONDecodeError: a file cut short while dbt writes it, say
+        raise ProjectError(f"{manifest.name} is cut short or isn't JSON ({_first_line(error)})"
+                           "\nRun ml build again.") from None
+
     def count(items: object) -> int:
         return len(items) if isinstance(items, list) else 0  # the wrong type is pydantic's to refuse
 
@@ -901,12 +960,20 @@ def _parse_manifest(manifest: Path):
     for count_of, what in ((count(metrics), "metrics"), (measures, "measures")):
         if count_of > MAX_MANIFEST_ITEMS:
             raise ProjectError(f"{manifest.name} has {count_of:,} {what}; ml serves at most {MAX_MANIFEST_ITEMS:,}.")
-    parsed = PydanticSemanticManifest.parse_obj(raw)  # not a manifest: pydantic's ValidationError
+    try:
+        parsed = PydanticSemanticManifest.parse_obj(raw)
+    except ValueError as error:  # not a manifest: pydantic's ValidationError
+        raise ProjectError(f"{manifest.name} isn't dbt's metrics ({_first_line(error)})\nRun ml build again.") from None
     try:
         return transform_dbt_generated_manifest(parsed)
     except Exception as error:  # a manifest from another dbt
-        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
-        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
+        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({_first_line(error)}). Run ml build again.") \
+            from None
+
+
+def _first_line(error: BaseException) -> str:
+    """The first line of what an error says, at most 300 characters."""
+    return (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
 
 
 def _ordered(sql: str, order_by: Sequence[str], limit: int | None) -> str:
@@ -955,10 +1022,62 @@ def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataF
     return frame
 
 
-def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:
-    """A one-number part: the rows of the range's last period, without the time column."""
+def _clock_hours(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> list[str]:
+    """V27: a time stored without a zone is the project's clock time, so the hour a
+    fall-back night repeats is one hour in the data. Says so when a result by hour,
+    minute or second holds that hour."""
+    zone = getattr(engine.warehouse, "timezone", None)
+    if not zone or not len(frame):
+        return []
+    from zoneinfo import ZoneInfo
+
+    tz, notes = ZoneInfo(zone), []
+    for column in plan.group_by:
+        if column.rpartition("__")[2] not in SUBDAY or column not in frame.columns:
+            continue
+        values = frame[column].dropna()
+        if not len(values) or not pd.api.types.is_datetime64_any_dtype(values) or values.dt.tz is not None:
+            continue  # instants keep the two hours apart
+        hours = set(values.dt.floor("h"))
+        for night, hour in _fall_backs(values.min().date(), values.max().date(), tz):
+            if pd.Timestamp(datetime.combine(night, hour)) in hours:
+                labels = [engine.metrics[m].label for m in plan.metrics if m in engine.metrics] or ["The data"]
+                who = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+                verb = "is" if len(labels) == 1 else "are"
+                notes.append(f"{who} {verb} stored as clock time, without a time zone, so the two "
+                             f"{hour:%H:%M} hours of {night.day} {night:%b} show as one.")
+    return notes
+
+
+def _fall_backs(first: date, last: date, tz) -> list[tuple[date, time]]:
+    """The days from `first` to `last` whose clocks go back, each with the hour that
+    repeats (01:00 in Los Angeles, 02:00 in Berlin)."""
+    found, day = [], first
+    while day <= last:
+        start = datetime.combine(day, time(0), tzinfo=tz).astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz).astimezone(timezone.utc)
+        moment = start
+        while end - start > timedelta(hours=24) and moment < end:
+            later = moment + timedelta(hours=1)
+            if later.astimezone(tz).utcoffset() < moment.astimezone(tz).utcoffset():
+                found.append((day, later.astimezone(tz).time().replace(minute=0, second=0, tzinfo=None)))
+                break
+            moment = later
+        day += timedelta(days=1)
+    return found
+
+
+def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | datetime | None) -> pd.DataFrame:
+    """A one-number part: the rows of the range's last period, without the time column.
+    By hour, minute or second `keep_on` is that period's first instant, compared on
+    UTC's clock (the two 01:00s of a fall-back night are two periods)."""
     column = part.keep_last
-    if len(frame):
+    if len(frame) and isinstance(keep_on, datetime):
+        stamps = pd.to_datetime(frame[column])
+        if stamps.dt.tz is None:  # clock time: the zone's
+            stamps = stamps.dt.tz_localize(keep_on.tzinfo, ambiguous="NaT", nonexistent="NaT")
+        frame = frame[stamps.dt.tz_convert("UTC") == pd.Timestamp(keep_on).tz_convert("UTC")]
+    elif len(frame):
         days = pd.to_datetime(frame[column]).dt.date
         frame = frame[days == keep_on]
     frame = frame.drop(columns=[column])

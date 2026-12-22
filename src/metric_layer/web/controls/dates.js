@@ -27,6 +27,7 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 export function rangeDays(range, { today, dataRange }) {
   const data = dataRange || {};
   if (range.phrase === "all" || (range.start == null && range.end == null)) return data.first && data.last ? rangeLabel(data.first, data.last, today) : "";
+  if (range.times) return range.times; // hours, minutes and seconds: "14:16 – 14:30" (the payload's, 12.2.11)
   return rangeLabel(range.start, range.end, today);
 }
 
@@ -86,8 +87,12 @@ function openEditor(ctx, button, options, about) {
   const toDate = units.slice(1); // the finest unit has no "to date"
   const presets = options.presets || [];
 
-  const form = { mode: null, dir: "last", n: 30, unit: first, include: true, which: "this", punit: (usable[2] || usable[0] || { unit: first }).unit,
-    tunit: (toDate[1] || toDate[0] || { unit: first }).unit, op: "between", d1: null, d2: null };
+  // Hours, minutes and seconds lead the list when a metric is stored by them (D11.9); the
+  // defaults stay days, months and months, as they are without them.
+  const named = (list, name, otherwise) => (list.find((unit) => unit.unit === name) || otherwise || { unit: first }).unit;
+  const form = { mode: null, dir: "last", n: 30, unit: named(usable, "days"), include: true, which: "this",
+    punit: named(usable, "months", usable[2] || usable[0]), tunit: named(toDate, "months", toDate[1] || toDate[0]),
+    op: "between", d1: null, d2: null };
   let phrase = options.range.phrase;
   let asOf = options.asOf || null;
   // The preview knows what it resolved (`key`: the phrase and the as-of day), so Apply never

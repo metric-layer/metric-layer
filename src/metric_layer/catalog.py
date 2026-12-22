@@ -1022,7 +1022,7 @@ def describe(ws: Workspace, name: str) -> dict:
     model = definition.get("model") or {}
     place = curation.resolve(ws, [name], catalog=catalog).metrics.get(name)
     labels = {m["name"]: m.get("label") or m["name"] for m in catalog.metrics}
-    grains = _grains(info)
+    grains = _grains(ws, info)
     dimensions = []
     for dimension in engine.dimensions(name):
         if dimension.startswith("metric_time"):
@@ -1071,12 +1071,16 @@ def describe(ws: Workspace, name: str) -> dict:
     }
 
 
-def _grains(info: Any) -> list[str]:
+def _grains(ws: Workspace, info: Any) -> list[str]:
+    """The grains a metric can be shown by, as list_dimensions has them: those
+    ranges.grains_from allows for its stored grain and the project's calendar (D11.6
+    rule 5) that ranges.available_grains offers the project (Part 11 item 6). A
+    calendar-year project gets no fiscal grains."""
     from . import ranges
 
     base = getattr(info, "base_grain", None) or "day"
-    order = list(ranges.GRAINS)
-    return order[order.index(base):] if base in order else order
+    offered = ranges.available_grains(ws)
+    return [g for g in ranges.grains_from(base, ws.calendar) if g in offered]
 
 
 def _dimension_type(engine: Any, dimension: str) -> str | None:
