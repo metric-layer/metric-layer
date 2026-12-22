@@ -588,6 +588,13 @@ def _wipe_working_folders(project: Project, names: Iterable[str]) -> None:
 
 def _nothing_changed(project: Project, target: Target, results: list[SourceResult]) -> str:
     if target.type != "duckdb":
+        failed = next((r for r in results if not r.ok and r.source != PROCESS), None)
+        if failed is not None and failed.report.get("kind") == "check":
+            # Snowflake loads in place, so the checks run after the load (D22.7's atomic: false path).
+            why = ("atomic is off" if not target.settings.get("atomic", True)
+                   else "all-or-nothing Snowflake ingests aren't built yet in this branch")
+            return (f"The new rows are already in {raw_schema(target, failed.source)} because {why}; "
+                    "fix the source and ingest again.")
         loaded = [r.source for r in results if r.ok and r.source != PROCESS]
         if not loaded:
             return NOTHING_CHANGED
