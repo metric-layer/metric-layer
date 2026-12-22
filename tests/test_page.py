@@ -310,18 +310,33 @@ def test_every_block_renders(site, opened, name, scheme):
     assert page.evaluate("getComputedStyle(document.getElementById('ml').shadowRoot.querySelector('.ml')).getPropertyValue('--theme').trim()") == scheme
 
 
+
+def _served_value(page, dashboard: str = "growth", index: int = 0) -> float:
+    """A stat block's value as the server answers it with the file's defaults, so tests compare
+    the page with the data rather than with a figure the demo may change."""
+    return page.evaluate(
+        "([d, i]) => fetch(`/api/dashboards/${d}/blocks/${i}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})"
+        ".then((r) => r.json()).then((data) => data.value)", [dashboard, index])
+
+
+def _grouped(value: float) -> str:
+    return f"{round(value):,}"
+
+
 def test_growth_draws_what_the_boards_show(site, opened):
     page = opened().dashboard(site, "growth")
     stats = page.locator(".b-stat")
     assert stats.count() == 4
     first = stats.nth(0)
     assert first.locator(".stat-head").inner_text().split("\n") == ["Gross adds", "20 Sep – 18 Dec"]
-    assert first.locator(".stat-value").inner_text() == "725,212"
+    total = _grouped(_served_value(page))
+    assert first.locator(".stat-value").inner_text() == total
     assert first.locator("svg.spark path").count() == 1
     assert first.locator("svg.spark circle:not(.whole)").count() == 1  # the week to date: an open marker
     assert "vs previous 90 days" in first.locator(".change").inner_text()
     assert "22 Jun – 19 Sep" in first.inner_text()
-    assert stats.nth(1).locator(".stat-value").inner_text() == "$18.8M"  # stats are compact
+    spend = _served_value(page, "growth", 1)
+    assert stats.nth(1).locator(".stat-value").inner_text() == f"${spend / 1e6:.1f}M"  # stats are compact
     assert stats.nth(2).locator(".stat-note").inner_text() == "Spend ÷ gross adds"
     # a predicted metric: dashed outline, the Predicted key, the forecast window and both held-out errors
     predicted = stats.nth(3)
@@ -342,23 +357,25 @@ def test_growth_draws_what_the_boards_show(site, opened):
     table = page.locator(".b-table")
     assert table.locator("thead th").all_inner_texts()[0] == "Brand"
     assert table.locator("tbody tr").count() == 5
-    assert table.locator("tbody tr").first.locator("th").inner_text() == "Ember"  # sort: -gross_adds
+    adds = [float(t.replace(",", "")) for t in table.locator("tbody tr td:nth-of-type(2)").all_inner_texts()]
+    assert adds == sorted(adds, reverse=True)  # sort: -gross_adds
     assert table.locator("tbody svg.spark").count() == 5
     assert table.locator("tbody td.predicted").count() == 5 and table.locator("thead .key.dash").count() == 1
     assert table.locator("tfoot th").inner_text() == "Total"
-    assert table.locator("tfoot td").nth(1).inner_text() == "725,212"  # the stat and the total agree
-    assert table.locator("tbody td").nth(2).inner_text() == "$5,346,762"  # tables are full, not compact
+    assert table.locator("tfoot td").nth(1).inner_text() == total  # the stat and the total agree
+    assert re.fullmatch(r"\$\d{1,3}(,\d{3})+", table.locator("tbody td").nth(2).inner_text())  # tables are full, not compact
     # a header sorts the rows on the page
     table.get_by_role("button", name="CPA").click()
     assert table.locator("thead th[aria-sort=descending]").inner_text().startswith("CPA")
-    assert table.locator("tbody tr").first.locator("th").inner_text() == "Aurora"
+    cpas = [float(t.replace("$", "").replace(",", "")) for t in table.locator("tbody tr td:nth-of-type(4)").all_inner_texts()]
+    assert len(cpas) == 5 and cpas == sorted(cpas, reverse=True)
     table.get_by_role("button", name="Brand", exact=True).click()
     assert [r.split("\t")[0].strip() for r in table.locator("tbody tr").all_inner_texts()] == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
 
     bars = page.locator(".b-bar .bar-row")
     assert bars.count() == 5
     assert bars.first.locator(".bar-label").inner_text() == "Social · 3 channels"
-    assert bars.first.locator(".bar-value").inner_text() == "267,647"
+    assert re.fullmatch(r"\d{1,3}(,\d{3})+", bars.first.locator(".bar-value").inner_text())  # counts are full
     assert bars.first.locator(".bar-fill").evaluate("(n) => n.style.width") == "100%"
 
     # the footnote: the file's text, the forecast's line and where the numbers come from
@@ -729,7 +746,7 @@ def test_the_error_card_and_the_empty_state(site, opened):
     assert page.locator(".card[data-state=drawn]").count() == 7
     assert page.locator(".b-table .empty").inner_text() == "No data in this range."
     assert page.locator(".b-bar .empty").inner_text() == "No data in this range."
-    assert page.locator(".b-stat .stat-value").first.inner_text() == "725,212"
+    assert page.locator(".b-stat .stat-value").first.inner_text() == _grouped(_served_value(page))
     # the browser logs the 422 itself; the page adds nothing of its own
     assert [e for e in o.errors if "422" not in e] == []
 
@@ -983,7 +1000,7 @@ def test_click_to_filter_from_a_table_row_and_a_bar(site, opened):
     settle(page)
     assert query(page) == "?f.channel__group_name=Social"
     assert page.locator(".bar-row").count() == 1 and "picked" in page.locator(".bar-row").get_attribute("class")
-    assert page.locator(".b-stat .stat-value").first.inner_text() != "725,212"
+    assert page.locator(".b-stat .stat-value").first.inner_text() != _grouped(_served_value(page))
     assert o.errors == []
 
 
@@ -2094,13 +2111,14 @@ def test_download_csv_saves_the_rows_the_block_shows(site, opened):
     rows = _rows(data)
     assert name == "growth-gross-adds-2026-09-20_2026-12-18.csv"
     assert rows[0] == ["Metric", "Value", "From", "To", "Compared value", "Change"]
-    assert rows[1][:4] == ["Gross adds", "725212", "2026-09-20", "2026-12-18"] and float(rows[1][5]) > 0
+    assert rows[1][:4] == ["Gross adds", str(round(_served_value(page))), "2026-09-20", "2026-12-18"] and float(rows[1][5]) > 0
     # a bar: the by label, the metric, the sublabel's metric. Headers are labels: the description's
     # `metrics` doesn't list the sublabel's metric yet, so the page asks the metric's own page for it
     label = page.evaluate("fetch('/api/metrics/channel_count').then((r) => r.json()).then((m) => m.label)")
     assert label and label != "channel_count"
+    shown = page.locator(".b-bar .bar-row").first.locator(".bar-value").inner_text().replace(",", "")
     rows = _rows(_download_csv(page, page.locator(".b-bar"))[1])
-    assert rows[0] == ["Channel group", "Gross adds", label] and rows[1] == ["Social", "267647", "3"]
+    assert rows[0] == ["Channel group", "Gross adds", label] and rows[1] == ["Social", shown, "3"]
     # a table's file follows the header a person clicked: the rows the block shows, in its order
     table_card = page.locator(".b-table")
     table_card.get_by_role("button", name="Spend").click()  # largest first
