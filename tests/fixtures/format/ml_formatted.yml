@@ -1,0 +1,12 @@
+# An ml project.
+version: 1
+name: acme
+timezone: Europe/London   # "today" for date ranges
+# where it builds
+warehouse:
+  type: DuckDB
+  path: data/warehouse.duckdb
+targets:
+  prod: {type: snowflake, schema: ANALYTICS}
+pipeline: ./pipeline
+dashboards: ./dashboards

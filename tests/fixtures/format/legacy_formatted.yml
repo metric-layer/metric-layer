@@ -1,0 +1,46 @@
+semantic_models:
+  - name: transactions
+    description: Every transaction.
+    model: ref('transactions')
+    defaults:
+      agg_time_dimension: ts
+    entities:
+      - name: transaction
+        type: primary
+        expr: id_transaction
+      - name: customer
+        type: foreign
+        expr: id_customer
+    measures:
+      - name: transaction_amount
+        description: The amount of each transaction.
+        agg: sum
+        expr: amount
+    dimensions:
+      - name: ts
+        type: time
+        type_params:
+          time_granularity: day
+      - name: is_large
+        type: categorical
+        expr: amount > 100
+metrics:
+  - name: transaction_amount
+    label: Transaction amount
+    type: simple
+    type_params:
+      measure: transaction_amount
+
+  - name: large_share
+    type: ratio
+    type_params:
+      numerator: large_amount
+      denominator: transaction_amount
+saved_queries:
+  - name: daily_amount
+    query_params:
+      metrics: [transaction_amount]
+      group_by: ["TimeDimension('metric_time', 'day')"]
+    exports:
+      - name: daily_amount
+        config: {export_as: table}

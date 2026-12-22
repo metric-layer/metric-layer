@@ -32,7 +32,9 @@ Two things ruamel doesn't do on its own, and every writer needs:
   it (ruamel stores them with the item before it).
 
 F0-seams-11 created this module complete; CC1 owns it from then on and adds
-KEY_ORDERS for `ml format`. Writers keep calling these functions unchanged.
+KEY_ORDERS and the two functions `ml format` uses (yamlformat.py): read_for_format()
+reads a file in any style, and dump_formatted() writes it in the template's.
+Writers keep calling the others unchanged.
 """
 
 from __future__ import annotations
@@ -42,8 +44,9 @@ import io
 import re
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import Any, Sequence
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import Any, Mapping, Sequence
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedBase, CommentedMap, CommentedSeq, LineCol
@@ -59,11 +62,35 @@ from ruamel.yaml.tokens import CommentToken
 
 from .files import ALIASES_REFUSED, FileError
 
-__all__ = ["load", "dump", "newline", "set_in", "move_block", "sha"]
+__all__ = ["load", "dump", "newline", "set_in", "move_block", "sha", "KEY_ORDERS", "read_for_format", "dump_formatted"]
 
 MERGE_REFUSED = "YAML merge keys (<<) aren't allowed. Write the settings out."
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 _NULLS = ("~", "null", "Null", "NULL", "")
+
+# The key order of each kind of mapping ml format puts in order (contract Part 12,
+# NEW-21.3). Keys a kind doesn't list stay after the listed ones, in their order.
+KEY_ORDERS: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "dbt_model": ("name", "description", "config", "semantic_model", "agg_time_dimension", "time_spine",
+                  "derived_semantics", "columns", "metrics"),
+    "dbt_column": ("name", "description", "data_type", "granularity", "entity", "dimension"),
+    "dbt_metric": ("name", "label", "description", "type", "agg", "expr", "agg_params", "numerator", "denominator",
+                   "window", "grain_to_date", "input_metrics", "metrics", "type_params", "filter", "config"),
+    "semantic_model": ("name", "label", "description", "model", "defaults", "primary_entity", "entities", "measures",
+                       "dimensions"),
+    "entity": ("name", "type", "expr"),
+    "measure": ("name", "label", "description", "agg", "expr", "agg_params", "non_additive_dimension"),
+    "dimension": ("name", "label", "description", "type", "type_params", "expr"),
+    "saved_query": ("name", "label", "description", "query_params", "exports"),
+    "ml.yml": ("version", "name", "timezone", "warehouse", "targets", "target", "profiles", "pipeline", "predictions",
+               "dashboards", "ingestion", "queries", "formats", "catalog", "plans", "calendar"),
+    "job": ("title", "steps", "schedule", "timezone", "on_push", "after", "environments", "retries", "timeout"),
+    "dashboard": ("version", "title", "description", "filters", "dates", "grain", "compare", "time", "refresh", "blocks"),
+    "format_rule": ("match", "format", "decimals", "currency", "scale", "pattern"),
+    "catalog.yml": ("version", "featured", "categories"),
+    "ingestion": ("version", "lake", "tables", "start", "lookback", "schema", "freshness", "checks"),
+    "lake_table": ("path", "format", "load", "cursor", "primary_key", "columns", "csv"),
+})
 
 
 @dataclass
@@ -285,23 +312,76 @@ def load(text: str, name: str = "") -> CommentedMap:
     ruamel's errors become FileError with the line (`name` is the file's path,
     for the message), and so does a file this module can't give back unchanged
     (see the module's docstring)."""
+    data, style, body, above = _read(text, name)
+    if not isinstance(data, (CommentedMap, CommentedSeq)):
+        return data  # a lone scalar: nothing to edit
+    written = _body(data, style)
+    if written != body:
+        _refuse(name, body, written, style, above)
+    return data
+
+
+def read_for_format(text: str, name: str = "", aliases: bool = False) -> Any:
+    """The data of `text` for `ml format`: as load() reads it, except that the
+    file needn't be written in ml's style (that is what formatting changes) and its
+    line endings may be mixed (dump_formatted() writes "\n"). With `aliases`
+    (dbt's own YAML), anchors, aliases and merge keys are kept; otherwise they are
+    refused, as in every ml file. Errors are FileErrors with the line."""
+    data, _, _, _ = _read(text, name, aliases=aliases, any_newlines=True)
+    return data
+
+
+def dump_formatted(data: Any) -> str:
+    """The text of data from read_for_format() in the template's style: mappings
+    indented 2 spaces, lists 4 with the dash at 2, "\n" line endings, one line break
+    at the end. Comments, quotes, flow style, spellings, a byte order mark and the
+    lines around "---" and "..." stay."""
+    style = _kept(data, _STYLE)
+    if style is None:
+        return dump(data)
+    house = replace(style, mapping=2, sequence=4, offset=2, newline="\n", final_newline=True)
+    text = style.head + _body(data, house) + style.tail
+    return style.bom + text
+
+
+class _OpenComposer(_Composer):
+    """Keeps anchors and aliases: dbt's own YAML may use them, and ml format leaves them."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        return Composer.compose_node(self, parent, index)
+
+
+class _OpenConstructor(_Constructor):
+    def flatten_mapping(self, node: Any) -> Any:  # merge keys stay, as dbt wrote them
+        return RoundTripConstructor.flatten_mapping(self, node)
+
+
+def _read(text: str, name: str, aliases: bool = False, any_newlines: bool = False) -> tuple[Any, _Style, str, int]:
+    """(the data, how the file is written, its text without the lines around "---"
+    and "...", how many lines come before that text)."""
     style = _Style()
     if text.startswith("\ufeff"):
         style.bom, text = "\ufeff", text[1:]
-    text = _one_newline(text, style, name)
+    if any_newlines:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    else:
+        text = _one_newline(text, style, name)
     style.head, body, style.tail = _frame(text)
     above = style.head.count("\n")  # lines before the body, for error messages
     style.final_newline = body == "" or body.endswith("\n")
     yaml = _yaml()
+    if aliases:
+        yaml.Composer, yaml.Constructor = _OpenComposer, _OpenConstructor
     try:
         data = yaml.load(body)
     except _Refusal as error:
         raise FileError(name, error.line + 1 + above, error.message) from None
     except DuplicateKeyError as error:
-        first = error.context_mark.line + 1 + above if error.context_mark else None
-        second = (error.problem_mark.line + 1 if error.problem_mark else 1) + above
         key = _duplicate_key(error)
-        where = f"lines {first} and {second}" if first else f"line {second}"
+        first = _first_key_line(body.split("\n"), key, error)
+        first = first + 1 + above if first is not None else None
+        second = (error.problem_mark.line + 1 if error.problem_mark else 1) + above
+        where = f"lines {first} and {second}" if first and first != second else f"line {second}"
         raise FileError(name, second, f"Duplicate key {key} on {where}.") from None
     except MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
@@ -314,7 +394,7 @@ def load(text: str, name: str = "") -> CommentedMap:
         if all(not line.strip() or line.lstrip().startswith("#") for line in body.split("\n")):
             style.empty = body  # comments and blank lines: written back as they are
     elif not isinstance(data, (CommentedMap, CommentedSeq)):
-        return data  # a lone scalar: nothing to edit
+        return data, style, body, above  # a lone scalar
     else:
         votes = {"mapping": Counter(), "sequence": Counter(), "offset": Counter()}
         _inspect(yaml.constructor.root, data, body.split("\n"), votes, 0, "root")
@@ -322,10 +402,20 @@ def load(text: str, name: str = "") -> CommentedMap:
         style.votes = votes
         _normalize(data)
     _keep(data, _STYLE, style)
-    written = _body(data, style)
-    if written != body:
-        _refuse(name, body, written, style, above)
-    return data
+    return data, style, body, above
+
+
+def _first_key_line(lines: list[str], key: str, error: DuplicateKeyError) -> int | None:
+    """The line the key was first written on: ruamel names the mapping's first line."""
+    start, problem = error.context_mark, error.problem_mark
+    if start is None or problem is None:
+        return None
+    written = re.compile(r"(?:- )?" + re.escape(key) + r"""\s*:|["']""" + re.escape(key) + r"""["']\s*:""")
+    for number in range(start.line, problem.line):
+        line = lines[number] if number < len(lines) else ""
+        if written.match(line, min(problem.column, len(line))) and line[:problem.column].strip(" -") == "":
+            return number
+    return start.line
 
 
 def _duplicate_key(error: DuplicateKeyError) -> str:
@@ -759,15 +849,18 @@ def _set_pre(seq: CommentedSeq, text: str) -> None:
 # ---- the two edits ---------------------------------------------------------------------
 
 
-def set_in(data: Any, path: Sequence[str | int], value: Any) -> None:
+def set_in(data: Any, path: Sequence[str | int], value: Any, order: Sequence[str] | None = None) -> None:
     """Sets data[path[0]][path[1]]… to `value`, changing as little as it can.
 
     Missing mappings on the way are made (a null one is replaced). A new key goes
     after the mapping's last key and before the blank line and comment lines that
-    follow it; an index equal to a list's length appends. Comments stay where they
-    were: replacing a value keeps the comment on its line (a | or > value ends the
-    line itself, so a comment on the line goes with the old value), and the text
-    after a replaced block stays after the new value."""
+    follow it; with `order` (one of KEY_ORDERS, the kind of the mapping that gets
+    the key), it goes where `ml format` puts it instead: before the first key that
+    comes after it, with the comment lines above that key staying above it. An
+    index equal to a list's length appends. Comments stay where they were:
+    replacing a value keeps the comment on its line (a | or > value ends the line
+    itself, so a comment on the line goes with the old value), and the text after a
+    replaced block stays after the new value."""
     if not path:
         raise ValueError("set_in needs a path.")
     node = data
@@ -780,7 +873,7 @@ def set_in(data: Any, path: Sequence[str | int], value: Any) -> None:
             shown = ".".join(str(part) for part in path[: depth + 1])
             raise TypeError(f"{shown} holds a {type(child).__name__}, not a mapping or a list.")
         node = child
-    _assign(node, path[-1], value)
+    _assign(node, path[-1], value, order)
 
 
 def _get(node: Any, key: str | int) -> Any:
@@ -807,7 +900,7 @@ def _commented(value: Any) -> Any:
     return value
 
 
-def _assign(node: CommentedMap | CommentedSeq, key: str | int, value: Any) -> None:
+def _assign(node: CommentedMap | CommentedSeq, key: str | int, value: Any, order: Sequence[str] | None = None) -> None:
     value = _commented(value)
     if isinstance(node, CommentedSeq):
         if not isinstance(key, int):
@@ -835,11 +928,42 @@ def _assign(node: CommentedMap | CommentedSeq, key: str | int, value: Any) -> No
     if not node:
         node[key] = value
         return
+    position = _position(list(node.keys()), key, order) if order else len(node)
+    if position < len(node):
+        _insert(node, position, key, value)
+        return
     last = _last(node)
     text, column = _take(node, last)
     first, middle, above = _split(text)
     node[key] = value
     _put(node, last, first + "\n" if first else "", column)
+    if middle or above:
+        _put(node, key, _join("", middle, above))
+
+
+def _position(keys: list, key: str, order: Sequence[str]) -> int:
+    """Where `ml format` puts a new key among `keys`: before the first key that comes
+    after it in `order` (keys `order` doesn't list come after every listed one)."""
+    if key not in order:
+        return len(keys)  # an unlisted key goes after everything, in the order written
+    rank = order.index(key)
+    for index, existing in enumerate(keys):
+        if existing not in order or order.index(existing) > rank:
+            return index
+    return len(keys)
+
+
+def _insert(node: CommentedMap, position: int, key: str, value: Any) -> None:
+    """Puts a new key before the key at `position`. The comment lines and blank
+    lines above that key stay above it, so they go after the new value."""
+    if position == 0:
+        node.insert(0, key, value)
+        return
+    before = list(node.keys())[position - 1]
+    text, column = _take(node, before)
+    first, middle, above = _split(text)
+    node.insert(position, key, value)
+    _put(node, before, first + "\n" if first else "", column)
     if middle or above:
         _put(node, key, _join("", middle, above))
 

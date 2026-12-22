@@ -1,0 +1,37 @@
+# Orders and their customers.
+version: 2
+models:
+  - name: fct_orders
+    description: One row per order.
+    semantic_model: {enabled: true, name: orders}
+    agg_time_dimension: ordered_at
+
+    columns:
+      - name: order_id
+        entity: {type: primary, name: order}
+      - name: ordered_at
+        granularity: day
+        dimension:
+          type: time
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+    metrics:
+      - name: orders
+        label: Orders
+        type: simple
+        agg: sum
+        # 1 per row: the sum is a count
+        expr: "1"
+      - name: revenue
+        type: simple
+        agg: sum
+        expr: amount
+        config:
+          meta: {format: currency}
+
+  - name: dim_customers
+    semantic_model: {enabled: true}
+    columns:
+      - name: customer_id
+        # the key every fact joins on
+        entity: {type: primary, name: customer}

@@ -1,0 +1,18 @@
+version: 1
+title: Spend
+description: Spend by brand and channel group.
+
+# Filters people can pick from.
+filters:
+  - brand__name
+  - {dimension: channel__group_name, label: Channel}
+dates: last_90_days
+grain: week
+blocks:
+  - line: [spend, cpa]
+    title: Spend per week
+    grain: week
+  - stat: spend
+
+  - table: [spend, gross_adds]
+    by: brand__name

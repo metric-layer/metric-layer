@@ -1,0 +1,12 @@
+# ingestion/events.yml: a data-lake source.
+version: 1
+lake:
+  url: s3://acme-lake/events/
+tables:
+  orders:
+    path: warehouse/orders
+    format: iceberg
+    load: cursor
+    cursor: updated_at
+    primary_key: [order_id]
+lookback: 2d
