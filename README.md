@@ -2,17 +2,19 @@
 
 One local data project: a dbt pipeline, metrics, predictions made from those metrics, and dashboards written as short files. Everything runs on your machine on DuckDB. Open source, Apache 2.0.
 
-> **Status: early MVP.** It works end to end on sample data. Nothing is published to PyPI yet, so install it from GitHub. The plan and what's left are in [docs/mvp.md](https://github.com/metric-layer/metric-layer/blob/main/docs/mvp.md).
+> **Status: early MVP.** It works end to end on sample data. The plan and what's left are in [docs/mvp.md](https://github.com/metric-layer/metric-layer/blob/main/docs/mvp.md).
 
 ## Try it
 
 ```bash
-uv tool install git+https://github.com/metric-layer/metric-layer   # installs the ml command
+curl -LsSf https://metric-layer.github.io/install.sh | sh   # installs the ml command
 ml setup my-project
 cd my-project
 ml build
 ml dev                       # http://localhost:4000
 ```
+
+That line is for macOS and Linux; on Windows, see [docs/windows.md](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md).
 
 `ml setup` creates a project with sample marketing data for five brands. `ml build` runs it in three steps:
 

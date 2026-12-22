@@ -87,8 +87,18 @@ def _installed(calls: list[str]) -> str:
 
 
 @RUNS
-def test_it_installs_the_release_from_pypi_by_default(tmp_path):
-    done, calls = _install(tmp_path)
+def test_it_installs_the_release_from_github_by_default_and_never_asks_pypi(tmp_path):
+    # Until metric-layer is ours on PyPI, whatever PyPI has under that name is someone else's.
+    done, calls = _install(tmp_path, pypi="200")
+    assert done.returncode == 0, done.stderr
+    assert _installed(calls) == GIT
+    assert not any(call.startswith("pypi ") for call in calls)
+    assert "ml 0.2.0" in done.stdout
+
+
+@RUNS
+def test_ml_from_pypi_installs_the_release_from_pypi(tmp_path):
+    done, calls = _install(tmp_path, ML_FROM="pypi")
     assert done.returncode == 0, done.stderr
     assert _installed(calls) == "metric-layer==0.2.0"
     assert any("https://pypi.org/pypi/metric-layer/0.2.0/json" in call for call in calls)
@@ -98,7 +108,7 @@ def test_it_installs_the_release_from_pypi_by_default(tmp_path):
 
 @RUNS
 def test_a_version_pypi_doesnt_have_yet_comes_from_github_with_one_line(tmp_path):
-    done, calls = _install(tmp_path, pypi="404")
+    done, calls = _install(tmp_path, pypi="404", ML_FROM="pypi")
     assert done.returncode == 0, done.stderr
     assert "  v0.2.0 isn't on PyPI yet; installing from GitHub instead.\n" in done.stdout
     assert _installed(calls) == GIT
@@ -108,7 +118,7 @@ def test_a_version_pypi_doesnt_have_yet_comes_from_github_with_one_line(tmp_path
 def test_any_other_pypi_answer_leaves_it_to_uv(tmp_path):
     # PyPI down or the network gone: uv tries PyPI itself and says what's wrong, in its own words.
     for answer in ("down", "503"):
-        done, calls = _install(tmp_path, pypi=answer)
+        done, calls = _install(tmp_path, pypi=answer, ML_FROM="pypi")
         assert done.returncode == 0, done.stderr
         assert _installed(calls) == "metric-layer==0.2.0"
         assert "GitHub" not in done.stdout
@@ -124,10 +134,10 @@ def test_ml_from_git_installs_from_github_without_asking_pypi(tmp_path):
 
 @RUNS
 def test_extras_and_a_branch_or_commit(tmp_path):
-    done, calls = _install(tmp_path, ML_EXTRAS="snowflake")
+    done, calls = _install(tmp_path, ML_FROM="pypi", ML_EXTRAS="snowflake")
     assert _installed(calls) == "metric-layer[snowflake]==0.2.0"
     # A branch or a commit is never on PyPI: PyPI says 404, and it comes from GitHub.
-    done, calls = _install(tmp_path, pypi="404", ML_EXTRAS="snowflake", ML_VERSION="0ee1fbc")
+    done, calls = _install(tmp_path, pypi="404", ML_FROM="pypi", ML_EXTRAS="snowflake", ML_VERSION="0ee1fbc")
     assert done.returncode == 0, done.stderr
     assert _installed(calls) == "metric-layer[snowflake] @ git+https://github.com/metric-layer/metric-layer@0ee1fbc"
 
@@ -159,7 +169,7 @@ def test_without_uv_it_runs_uvs_installer_and_finds_uv_where_that_put_it(tmp_pat
     done, calls = _install(tmp_path, with_uv=False, **env)
     assert done.returncode == 0, done.stderr
     assert "Installing uv, the Python package manager ml uses (astral.sh/uv)..." in done.stdout
-    assert calls[0] == "uv-installer" and _installed(calls) == "metric-layer==0.2.0"
+    assert calls[0] == "uv-installer" and _installed(calls) == GIT
     [ran] = [call[len("ran "):] for call in calls if call.startswith("ran ")]
     assert Path(ran).resolve() == expected.resolve()
 

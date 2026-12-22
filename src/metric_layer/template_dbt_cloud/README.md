@@ -1,11 +1,10 @@
 # __NAME__
 
 A data project made with [`ml setup --dbt-cloud`](https://github.com/metric-layer/metric-layer): its metrics
-come from a dbt Cloud environment's Semantic Layer. To run it, install `ml` once (it needs
-[uv](https://docs.astral.sh/uv/)):
+come from a dbt Cloud environment's Semantic Layer. To run it, install `ml` once:
 
 ```bash
-uv tool install git+https://github.com/metric-layer/metric-layer
+curl -LsSf https://metric-layer.github.io/install.sh | sh
 ```
 
 Then, in this folder, with a dbt Cloud service token that has the Semantic Layer Only and Metadata Only

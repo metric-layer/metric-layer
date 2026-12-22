@@ -2,7 +2,7 @@
 # Serves the newest ml release's installers from this site (contracts.md 2.10.3; Part 11, D20.5).
 #
 # It asks GitHub for metric-layer/metric-layer's newest release (releases/latest: never a draft or a
-# pre-release, and never a tag without a release, which exists only after its PyPI publish), and
+# pre-release, and never a tag without a release), and
 # downloads install.sh and install.ps1 from that release's tag. Each must install that very release by
 # default, or nothing is served. It never steps back: a release older than the version served here
 # (an older line's fix, published later and marked latest) changes nothing, and the run fails saying

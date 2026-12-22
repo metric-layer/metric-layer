@@ -1,9 +1,9 @@
 # __NAME__
 
-A data project made with [`ml setup`](https://github.com/metric-layer/metric-layer). To run it, install `ml` once (it needs [uv](https://docs.astral.sh/uv/)):
+A data project made with [`ml setup`](https://github.com/metric-layer/metric-layer). To run it, install `ml` once:
 
 ```bash
-uv tool install git+https://github.com/metric-layer/metric-layer
+curl -LsSf https://metric-layer.github.io/install.sh | sh
 ```
 
 Then, in this folder:

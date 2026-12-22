@@ -134,6 +134,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
           . "$env:GITHUB_WORKSPACE\tests\fixtures\windows\fresh.ps1" -Folder (Join-Path $env:RUNNER_TEMP 'profile-from-github') -Shell $shell
+          $env:ML_FROM = 'pypi'
           $env:ML_VERSION = '${{ github.sha }}'
           $out = & $shell -NoProfile -ExecutionPolicy ByPass -c "Get-Content -Raw '$env:GITHUB_WORKSPACE\install.ps1' | Invoke-Expression; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; ml --version" *>&1 | Out-String
           $status = $LASTEXITCODE

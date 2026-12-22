@@ -59,7 +59,6 @@ systems):
 
 ```
 curl -LsSf https://metric-layer.github.io/install.sh | ML_EXTRAS=lake sh
-pip install "metric-layer[lake]"          # or this, in your own environment
 ```
 
 Without it, `ml ingest` says: `Lake sources need the lake extra. Re-run the installer with ML_EXTRAS=lake.`

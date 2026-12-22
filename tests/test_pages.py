@@ -206,3 +206,4 @@ def test_the_site_page_shows_both_install_lines():
     page = (ROOT / "pages" / "index.html").read_text(encoding="utf-8")
     assert "curl -LsSf https://metric-layer.github.io/install.sh | sh" in page
     assert 'powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"' in page
+    assert "PyPI" not in page  # ml isn't there yet

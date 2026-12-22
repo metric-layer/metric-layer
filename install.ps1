@@ -1,7 +1,7 @@
 # Installs ml, the metric-layer command, with uv. Safe to run again to upgrade.
 # Usage: powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"
 #
-# Optional variables: ML_VERSION (a tag, branch or commit), ML_FROM (pypi or git), ML_EXTRAS
+# Optional variables: ML_VERSION (a tag, branch or commit), ML_FROM (git or pypi), ML_EXTRAS
 # (snowflake), ML_PYTHON (the Python uv uses), ML_SOURCE (a local folder, for CI and testing a
 # branch), ML_NO_MODIFY_PATH (keep the uv installer from changing PATH). See docs/windows.md.
 #
@@ -16,7 +16,8 @@ function Install-Ml {
   $ErrorActionPreference = 'Continue'
   $PSNativeCommandUseErrorActionPreference = $false
   $Version = if ($env:ML_VERSION) { $env:ML_VERSION } else { 'v0.2.0' }
-  $From = if ($env:ML_FROM) { $env:ML_FROM } else { 'pypi' }
+  # GitHub, until metric-layer is ours on PyPI: before that, anyone could publish under the name there.
+  $From = if ($env:ML_FROM) { $env:ML_FROM } else { 'git' }
   $Repo = 'https://github.com/metric-layer/metric-layer'
   $OnWindows = $env:OS -eq 'Windows_NT'
 

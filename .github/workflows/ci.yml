@@ -218,7 +218,7 @@ jobs:
           if [ "$code" -ne 130 ] && [ "$code" -ne 0 ]; then exit 1; fi
           if curl -fsS -o /dev/null "$base/api/health" 2>/dev/null; then echo "Port $port still answers."; exit 1; fi
       - name: With no ML_SOURCE, a version PyPI doesn't have installs from GitHub
-        # D20.5: install.sh asks PyPI first (ML_FROM=pypi, its default). A commit is never there, so it
+        # D20.5: with ML_FROM=pypi, install.sh asks PyPI first. A commit is never there, so it
         # installs this very commit from GitHub and says so in one line. The same clean HOME and PATH,
         # without ML_SOURCE; uv is there from the first step.
         working-directory: /tmp/ml-smoke
@@ -228,7 +228,7 @@ jobs:
           status=0
           env -i HOME=/tmp/ml-smoke/home LANG="${LANG:-C.UTF-8}" \
             PATH=/tmp/ml-smoke/home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
-            ML_VERSION="$COMMIT" sh "$GITHUB_WORKSPACE/install.sh" > from-github.log 2>&1 || status=$?
+            ML_FROM=pypi ML_VERSION="$COMMIT" sh "$GITHUB_WORKSPACE/install.sh" > from-github.log 2>&1 || status=$?
           cat from-github.log
           if [ "$status" -ne 0 ]; then echo "::error title=smoke::install.sh from GitHub failed with exit code $status."; exit 1; fi
           grep -q "isn't on PyPI yet; installing from GitHub instead." from-github.log \

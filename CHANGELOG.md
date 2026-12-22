@@ -1,13 +1,17 @@
 # Changelog
 
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
-a release that reaches PyPI also gets a GitHub release, whose notes are its section here.
+its GitHub release has its section here as the notes.
 
 ## 0.2.0
 
-The first release on PyPI. Install it with `uv tool install metric-layer`, or with the installer:
+The first public release, on GitHub. Install it with:
 `curl -LsSf https://metric-layer.github.io/install.sh | sh` on macOS and Linux,
 `powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"` on Windows.
+
+### Not proven yet
+
+Snowflake and dbt Cloud support were built and tested without a real account of either.
 
 ### Added
 
@@ -49,19 +53,27 @@ The first release on PyPI. Install it with `uv tool install metric-layer`, or wi
 - **MCP while `ml dev` runs**: `ml dev` also serves the AI tools at `http://localhost:4000/mcp`, and
   its MCP page shows what to add to Claude, with your paths, and a live log of every call.
   ([MCP](https://github.com/metric-layer/metric-layer/blob/main/docs/mcp.md))
+- **Data-lake sources**: a settings file, with no Python, loads Parquet, CSV, JSON Lines, Iceberg or
+  Delta from S3, Google Cloud Storage, Azure or a folder (the `lake` extra).
+  ([lake](https://github.com/metric-layer/metric-layer/blob/main/docs/lake.md))
+- **Relationships and new models**: the Relationships page shows how your tables join and writes the
+  YAML for a link, and `ml generate` writes staging models, semantic models and marts.
+  ([relationships](https://github.com/metric-layer/metric-layer/blob/main/docs/relationships.md))
+- **Exports**: dbt saved queries become tables or views at every build, and `ml dev` downloads each
+  as CSV. ([exports](https://github.com/metric-layer/metric-layer/blob/main/docs/exports.md))
+- **Comparisons and calendars**: charts and tables compare with an earlier period, and metrics show by
+  hour, minute, second or fiscal period.
+  ([comparisons](https://github.com/metric-layer/metric-layer/blob/main/docs/comparisons.md),
+  [calendars](https://github.com/metric-layer/metric-layer/blob/main/docs/calendars.md))
+- **dbt Cloud's Semantic Layer**: a `dbt_cloud` target and `ml dbt-cloud sync` read metrics from a dbt
+  Cloud environment. ([dbt Cloud](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt-cloud.md))
 - **`ml format`**: every YAML file ml reads in one style, comments kept.
   ([format](https://github.com/metric-layer/metric-layer/blob/main/docs/format.md))
 - **Windows**: ml runs natively on Windows 10 and 11.
   ([Windows](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md))
 - **Installers**: `install.sh` (macOS and Linux) and `install.ps1` (Windows) install uv if needed,
-  then ml from PyPI; a version PyPI doesn't have yet comes from GitHub, with a line saying so, and
-  `ML_FROM=git` always installs from GitHub. On Windows shells (Git Bash, MSYS2, Cygwin),
+  then ml from this repository. On Windows shells (Git Bash, MSYS2, Cygwin),
   `install.sh` gives the PowerShell line.
-
-## 0.2.0rc1
-
-The release candidate of 0.2.0, published to TestPyPI only, to try the release before PyPI. It
-holds the changes listed under 0.2.0.
 
 ## 0.1.0
 

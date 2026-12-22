@@ -9,9 +9,9 @@ ml's short install address: `https://metric-layer.github.io/install.sh` for macO
 release of metric-layer/metric-layer (`gh api repos/metric-layer/metric-layer/releases/latest`: never
 a draft or a pre-release, and never a tag without a release). It downloads `install.sh` and
 `install.ps1` from that release's tag; when they changed, the workflow commits them and deploys the
-site (`index.html` and the two installers), using only this repository's own token. The package's
-release workflow creates the GitHub release only after the version is on PyPI, so this address never
-serves an installer whose version PyPI doesn't have.
+site (`index.html` and the two installers), using only this repository's own token. The installers
+get ml from its GitHub repository at that release's tag. Once ml is on PyPI, the package's release
+workflow makes the GitHub release only after the PyPI publish.
 
 The run fails, says why, and changes nothing when:
 

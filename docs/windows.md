@@ -28,7 +28,7 @@ The installer reads these variables, all optional:
 | Variable | Default | Meaning |
 |---|---|---|
 | `ML_VERSION` | the release the script came from | A tag, a branch or a commit. |
-| `ML_FROM` | `pypi` | `git` installs from GitHub instead of PyPI. If the version isn't on PyPI yet, the installer uses GitHub by itself. |
+| `ML_FROM` | `git` | Where ml comes from: this project's GitHub. `pypi` is for later: ml isn't published on PyPI yet. |
 | `ML_EXTRAS` | none | `snowflake` for Snowflake targets. |
 | `ML_PYTHON` | `3.12`; on Windows on Arm, the x64 Python | The Python uv uses. |
 | `ML_SOURCE` | none | A folder with ml's source, to install a branch you checked out. |

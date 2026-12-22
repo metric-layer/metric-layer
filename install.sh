@@ -1,11 +1,12 @@
 #!/bin/sh
 # Installs ml, the metric-layer command, with uv. Safe to run again to upgrade.
-# Optional variables: ML_VERSION (a tag, branch or commit), ML_FROM (pypi or git), ML_EXTRAS
+# Optional variables: ML_VERSION (a tag, branch or commit), ML_FROM (git or pypi), ML_EXTRAS
 # (snowflake, lake), ML_PYTHON (the Python uv uses), ML_SOURCE (a local folder, for CI and testing a
 # branch), ML_NO_MODIFY_PATH (leave the shell's PATH alone when installing uv).
 set -eu
 ML_VERSION="${ML_VERSION:-v0.2.0}"
-ML_FROM="${ML_FROM:-pypi}"
+# GitHub, until metric-layer is ours on PyPI: before that, anyone could publish under the name there.
+ML_FROM="${ML_FROM:-git}"
 ML_PYTHON="${ML_PYTHON:-3.12}"
 REPO="https://github.com/metric-layer/metric-layer"
 

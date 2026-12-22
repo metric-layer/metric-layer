@@ -41,13 +41,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Snowflake targets: pip install "metric-layer[snowflake]", or ML_EXTRAS=snowflake for install.sh.
+# Snowflake targets: ML_EXTRAS=snowflake for install.sh.
 snowflake = [
     "dbt-snowflake>=1.12.6,<1.13",
     "snowflake-connector-python[pandas]>=5.4,<6",
     "dlt[snowflake]>=1.33,<2",
 ]
-# Data-lake sources (S3, Google Cloud Storage, Azure; Parquet): pip install "metric-layer[lake]".
+# Data-lake sources (S3, Google Cloud Storage, Azure; Parquet): ML_EXTRAS=lake for install.sh.
 lake = ["dlt[s3,gs,az,parquet]>=1.33,<2"]
 
 [project.urls]
