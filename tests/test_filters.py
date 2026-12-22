@@ -436,3 +436,106 @@ def test_requests_are_checked(project):
                           ({"filters": {"brand__name": {"op": "in", "values": [], "blank": True}}}, "blank only")):
         with pytest.raises(BadRequest, match=message):
             filters.parse_request(body, dashboard)
+
+
+# ---- on a dashboard (D13.1-D13.6): needs PD2's wiring in P1-api's files ---------------------------
+
+
+def _wired() -> bool:
+    from metric_layer import dashboard_api
+
+    return hasattr(dashboard_api, "_builder")
+
+
+wired = pytest.mark.skipif(not _wired(), reason="needs PD2's dashboard wiring in P1-api's files")
+
+
+@pytest.fixture(scope="session")
+def orders_board(orders_project):
+    shutil.copy(FIXTURES / "orders_dashboard.yml", orders_project.dashboards / "orders.yml")
+    return orders_project
+
+
+def _block(ws, index: int, **request) -> dict:
+    from metric_layer import dashboard_api
+
+    return dashboard_api.block(ws, "orders", index, request)
+
+
+def _stat(result: dict) -> float:
+    value = result.get("value")
+    return 0.0 if value is None else float(value)
+
+
+BASE = "c.group_name <> 'Display' and o.amount >= 100"
+
+
+@wired
+def test_describe_lists_every_kind(orders_board):
+    from metric_layer import dashboard_api
+
+    ws = workspace(orders_board)
+    try:
+        found = {f["dimension"]: f for f in dashboard_api.describe(ws, "orders")["filters"]}
+        kinds = [f["kind"] for f in found.values()]
+        assert kinds == ["category", "category", "number", "metric", "segment", "builder"]
+        assert found[X]["exclude"] is True and "not_in" in found[X]["ops"]
+        amount = found["order__amount"]
+        assert (amount["op"], amount["default"], amount["ops"]) == ("between", [100, None], list(filters.NUMBER_OPS))
+        metric = next(f for f in found.values() if f["kind"] == "metric")
+        assert (metric["label"], metric["metric"], metric["by"], metric["op"], metric["value"]) == (
+            "Busy brands", "orders", "brand", ">=", 0)
+        segment = next(f for f in found.values() if f["kind"] == "segment")
+        assert (segment["label"], segment["default"]) == ("Social or big orders", "off")
+        builder = found["+filter"]
+        assert builder["label"] == "+ Filter" and {"order__amount", "order__is_paid", "brand"} <= {
+            o["dimension"] for o in builder["options"]}
+    finally:
+        ws.close()
+
+
+@wired
+def test_a_dashboards_filters_apply_in_its_blocks(orders_board):
+    ws = workspace(orders_board)
+    try:
+        assert _stat(_block(ws, 0)) == rows(ws, BASE)  # exclude and number defaults
+        on = _block(ws, 0, segments=[4])
+        assert _stat(on) == rows(ws, f"{BASE} and (c.group_name = 'Social' or o.amount >= 250)")
+        plus = _block(ws, 0, where={"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]})
+        assert _stat(plus) == rows(ws, f"{BASE} and o.is_paid")
+        picked = _block(ws, 0, filters={"order__amount": {"op": "between", "values": [None, 50]}})
+        assert _stat(picked) == rows(ws, "c.group_name <> 'Display' and o.amount <= 50")
+        table = _block(ws, 1)
+        kept = sum(float(row["orders"]) for row in table["rows"])
+        assert kept == rows(ws, f"{BASE} and (c.group_name in ('Social', 'Paid Search') or o.amount >= 250)")
+    finally:
+        ws.close()
+
+
+@wired
+def test_a_metric_condition_on_a_dashboard(orders_board):
+    ws = workspace(orders_board)
+    try:
+        nothing = _block(ws, 0, conditions=[{"filter": 3, "values": [10**6]}])
+        assert _stat(nothing) == 0
+        assert "No brand has Orders ≥ 1,000,000 in this range." in nothing["notes"]
+        assert any(query.get("purpose") == "condition" for query in nothing.get("queries", []))
+        every = _block(ws, 0, conditions=[{"filter": 3, "values": [0]}])
+        assert _stat(every) == rows(ws, BASE)
+        top = _block(ws, 1, conditions=[{"filter": 3, "values": [10]}])
+        assert len(top["rows"]) <= 5
+    finally:
+        ws.close()
+
+
+@wired
+def test_notes_when_a_filter_doesnt_apply(orders_board):
+    ws = workspace(orders_board)
+    try:
+        gross = _block(ws, 2, segments=[4], filters={"order__amount": {"op": ">=", "values": [5]}})
+        assert "Social or big orders doesn't apply to Gross adds." in gross["notes"]
+        assert any(note.endswith("doesn't apply to Gross adds.") and "amount" in note.lower() for note in gross["notes"])
+        quiet = _block(ws, 2)
+        assert not [note for note in quiet["notes"] if "doesn't apply" in note]  # the file's defaults: no note
+    finally:
+        ws.close()

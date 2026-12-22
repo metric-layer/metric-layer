@@ -1147,7 +1147,7 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
     notes: list[str] = []
     usable = set(filter_names(ws, metric)[0])
     for dimension in picks:
-        if dimension not in usable and (dimension in changed or dimension in request.filters):
+        if dimension not in usable and dimension in changed:  # only a pick that isn't the file's default (2.4.4)
             notes.append(f"{names[dimension]} doesn't apply to {label}.")
     clauses = Clauses(where_clauses(ws, metric, {d: v for d, v in picks.items() if d in usable},
                                     template=template, literal=literal))
