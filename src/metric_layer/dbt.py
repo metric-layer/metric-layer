@@ -200,14 +200,30 @@ def _write_snowflake_profile(project: Project, target: Target, settings: Snowfla
 
 
 def run_dbt(context: BuildContext, args: list[str]) -> Counter:
-    """Runs one dbt command and returns how many models, seeds and tests ran."""
+    """Runs one dbt command and returns how many models, seeds and tests ran. A
+    build that writes in place (Snowflake: `context.wrote`) learns whether dbt
+    replaced any table, even when the command failed."""
     project = context.project
     command = [str(dbt_executable()), *args, *state_args(context, args), *dbt_args(context)]
-    done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True,
-                          text=True, encoding="utf-8", errors="replace")
+    results_file = project.dbt_target / "run_results.json"
+    results_file.unlink(missing_ok=True)  # a stale file would speak for this run
+    try:
+        done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+    except BaseException:  # stopped while dbt ran: it may have replaced tables
+        if hasattr(context, "wrote"):
+            context.wrote = True
+        raise
+    try:
+        results = json.loads(results_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        results = {}
+    if hasattr(context, "wrote") and any(
+        r.get("status") == "success" and str(r.get("unique_id", "")).split(".")[0] in ("model", "seed", "snapshot")
+        for r in results.get("results", []) if isinstance(r, dict)
+    ):
+        context.wrote = True
     if done.returncode != 0:
         output = (done.stdout + done.stderr).strip().splitlines()
         raise DbtError("dbt failed:\n" + "\n".join(output[-25:]))
-
-    results = json.loads((project.dbt_target / "run_results.json").read_text(encoding="utf-8"))
     return Counter(r["unique_id"].split(".")[0] for r in results.get("results", []))

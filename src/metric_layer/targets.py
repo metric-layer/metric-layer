@@ -55,6 +55,7 @@ REQUIRED = ("account", "user", "role", "warehouse", "database", "schema")
 DEFAULTS = {"authenticator": "key_pair", "threads": 8, "statement_timeout": 300, "pool": 4}
 NUMBERS = ("threads", "statement_timeout", "pool")
 SECRET_FIELDS = ("private_key", "private_key_passphrase", "token", "password")
+WORKLOAD_IDENTITY_PROVIDERS = ("AWS", "AZURE", "GCP", "OIDC")
 
 
 @dataclass(frozen=True)
@@ -285,6 +286,7 @@ class SnowflakeSettings:
     query_tag: str = "ml"
     atomic: bool = True  # D23: build into copies of the schemas and swap them in when every step passed
     keep_previous: bool = True  # D23: keep the replaced schemas as <name>__ML_PREV until the next build
+    workload_identity_provider: str | None = None  # workload_identity (D43): AWS, AZURE, GCP or OIDC; OIDC needs token
 
     @classmethod
     def from_env(
@@ -302,14 +304,15 @@ class SnowflakeSettings:
                 values[name] = value
             elif base.get(name) not in (None, ""):
                 values[name] = base[name]
-        missing = [prefix + name.upper() for name in REQUIRED if not values.get(name)]
-
         authenticator = str(values.get("authenticator") or "key_pair")
         if authenticator not in AUTHENTICATORS:
             raise ProjectError(
                 f"{prefix}AUTHENTICATOR must be one of: {', '.join(AUTHENTICATORS)}.{suggestion(authenticator, AUTHENTICATORS)}"
             )
         values["authenticator"] = authenticator
+        # A workload identity names its Snowflake user itself (D43.3): no <prefix>USER needed.
+        required = tuple(n for n in REQUIRED if not (n == "user" and authenticator == "workload_identity"))
+        missing = [prefix + name.upper() for name in required if not values.get(name)]
         secrets: dict[str, str | None] = {
             "private_key": env.get(prefix + "PRIVATE_KEY") or None,
             "private_key_passphrase": env.get(prefix + "PRIVATE_KEY_PASSPHRASE") or None,
@@ -318,12 +321,19 @@ class SnowflakeSettings:
         }
         key_path = env.get(prefix + "PRIVATE_KEY_PATH")
         if key_path and not secrets["private_key"]:
+            # Never echo the value in an error: it may be the key itself, pasted into the wrong variable.
             try:
                 secrets["private_key"] = Path(key_path).expanduser().read_text(encoding="utf-8")
             except OSError as error:
-                raise ProjectError(  # never echo the value: it may be the key itself, pasted into the wrong variable
+                raise ProjectError(
                     f"{prefix}PRIVATE_KEY_PATH can't be read ({error.strerror}). It holds a file's path; "
                     f"put the key's text in {prefix}PRIVATE_KEY instead.") from None
+            except UnicodeDecodeError:  # a DER or other binary key
+                raise ProjectError(f"{prefix}PRIVATE_KEY_PATH isn't a PEM text file (a DER key?). Convert it with "
+                                   "openssl pkcs8 -topk8 -inform DER (docs/snowflake.md).") from None
+            except (RuntimeError, ValueError):  # a ~user/ that can't be resolved, a NUL in the path
+                raise ProjectError(f"{prefix}PRIVATE_KEY_PATH can't be read. It holds a file's path; "
+                                   f"put the key's text in {prefix}PRIVATE_KEY instead.") from None
         needs = {
             "key_pair": ("private_key", f"{prefix}PRIVATE_KEY_PATH (or {prefix}PRIVATE_KEY)"),
             "pat": ("token", f"{prefix}TOKEN"),
@@ -332,6 +342,18 @@ class SnowflakeSettings:
         }.get(authenticator)
         if needs and not secrets[needs[0]]:
             missing.append(needs[1])
+        if authenticator == "workload_identity":
+            provider = str(env.get(prefix + "WORKLOAD_IDENTITY_PROVIDER") or base.get("workload_identity_provider") or "")
+            provider = provider.strip().upper()
+            if not provider:
+                missing.append(prefix + "WORKLOAD_IDENTITY_PROVIDER")
+            elif provider not in WORKLOAD_IDENTITY_PROVIDERS:
+                raise ProjectError(f"{prefix}WORKLOAD_IDENTITY_PROVIDER must be AWS, AZURE, GCP or OIDC, not {provider[:40]!r}.")
+            else:
+                values["workload_identity_provider"] = provider
+                if provider == "OIDC" and not secrets["token"]:
+                    missing.append(prefix + "TOKEN")
+            values.setdefault("user", "")
         if missing:
             listed = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
             raise ProjectError(f"Snowflake needs {listed}. Set them in your environment (settings may also go in ml.yml; secrets never do).")
@@ -439,24 +461,10 @@ def dbt_cloud_settings(target: Target, env: Mapping[str, str] | None = None) -> 
     return DbtCloudSettings.from_env(env, base=target.settings)
 
 
-def _from_env(env: Mapping[str, str], prefix: str, base: Mapping[str, object]) -> SnowflakeSettings:
-    """SnowflakeSettings.from_env, with every way a key file can fail to read said
-    as a ProjectError that never repeats the variable's value: a DER or other binary
-    file, a ~user/ path that can't be resolved, a NUL in the path."""
-    try:
-        return SnowflakeSettings.from_env(env, prefix, base=base)
-    except UnicodeDecodeError:
-        raise ProjectError(f"{prefix}PRIVATE_KEY_PATH isn't a PEM text file (a DER key?). Convert it with "
-                           "openssl pkcs8 -topk8 -inform DER (docs/snowflake.md).") from None
-    except (RuntimeError, ValueError):
-        raise ProjectError(f"{prefix}PRIVATE_KEY_PATH can't be read. It holds a file's path; "
-                           f"put the key's text in {prefix}PRIVATE_KEY instead.") from None
-
-
 def builder_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
     """The identity builds use: always SNOWFLAKE_*."""
     env = os.environ if env is None else env
-    return _from_env(env, "SNOWFLAKE_", target.settings)
+    return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
 
 
 def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
@@ -467,12 +475,12 @@ def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> Sno
     reader see the same "today"; SNOWFLAKE_READER_TIMEZONE wins for the reader."""
     env = os.environ if env is None else env
     if not has_reader_variables(env):
-        return _from_env(env, "SNOWFLAKE_", target.settings)
+        return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
     base = dict(target.settings)
     for name in ("timezone", "query_tag"):
         if env.get(f"SNOWFLAKE_{name.upper()}"):
             base[name] = env[f"SNOWFLAKE_{name.upper()}"]
-    return _from_env(env, "SNOWFLAKE_READER_", base)
+    return SnowflakeSettings.from_env(env, "SNOWFLAKE_READER_", base=base)
 
 
 # ---- what a command says about its target, and `ml targets` (track P4) ------------------

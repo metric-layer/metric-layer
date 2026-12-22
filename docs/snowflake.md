@@ -165,6 +165,9 @@ Which identity signs in:
 ml build --target snowflake
 ```
 
+Under its first line it says where it builds, as whom, and where each setting came from:
+`Target snowflake · ANALYTICS.ML_DEV as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)`.
+
 What happens:
 
 1. ml writes `data/dbt/profiles.yml` for this run. It holds only `env_var()`
@@ -187,7 +190,9 @@ What happens:
 
 **A Snowflake build writes in place.** There is no new file to swap in, as there is
 on DuckDB, so a build that fails half-way can leave some new tables next to old ones.
-The metrics `ml dev` serves stay those of the last build that passed. All-or-nothing
+The metrics `ml dev` serves stay those of the last build that passed, and the build
+says so instead of `Nothing was changed.`:
+`Some tables in ANALYTICS.ML_DEV were already rebuilt; ml dev still serves the last build's metrics. Fix the problem and build again.` All-or-nothing
 Snowflake builds (building into copies of the schemas, then swapping them) are
 planned as a separate step.
 

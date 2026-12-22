@@ -1191,3 +1191,151 @@ def test_the_wrappers_name_metricflows_columns_on_snowflake(engines):
     assert "AS gross_adds" in sql  # unquoted: Snowflake stores it as GROSS_ADDS, which the wrapper names
     SnowflakeWarehouse(SnowflakeSettings("a", "u", "r", "w", "D", "S", authenticator="pat", token="t"),
                        connect=lambda **k: FakeConnection(snowflake_result())).sql(wrapped)  # one SELECT
+
+
+# ---- N22 (Part 11, D43): workload identity with OIDC and no SNOWFLAKE_USER ---------------------------
+
+OIDC = {
+    "SNOWFLAKE_ACCOUNT": "placeholder-0000",
+    "SNOWFLAKE_ROLE": "ML_READER",
+    "SNOWFLAKE_WAREHOUSE": "ML_WH",
+    "SNOWFLAKE_DATABASE": "ANALYTICS",
+    "SNOWFLAKE_SCHEMA": "ML_PROD",
+    "SNOWFLAKE_AUTHENTICATOR": "workload_identity",
+    "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "OIDC",
+    "SNOWFLAKE_TOKEN": "oidc-token-value",
+}
+
+
+def test_workload_identity_with_oidc_needs_no_user(tmp_path):
+    """N22: these variables, with no SNOWFLAKE_USER, give the dbt profile and the
+    reader's SnowflakeSettings for OIDC, as the cloud's keyless runs set them."""
+    from snowflake.connector import ConnectionConfig
+
+    from metric_layer.targets import builder_settings, describe, reader_settings
+
+    (tmp_path / "ml.yml").write_text("name: demo\n")
+    project = load_project(tmp_path)
+    target = project.target("snowflake", env=OIDC)
+    reader = reader_settings(target, OIDC)
+    assert (reader.user, reader.authenticator, reader.workload_identity_provider, reader.token) == (
+        "", "workload_identity", "OIDC", "oidc-token-value")
+    builder = builder_settings(target, OIDC)
+    output = snowflake.profile_output(builder)
+    assert output["authenticator"] == "workload_identity" and output["workload_identity_provider"] == "OIDC"
+    assert output["token"] == "{{ env_var('DBT_ENV_SECRET_SNOWFLAKE_TOKEN') }}" and "user" not in output
+    moved = snowflake.dbt_env(builder, OIDC)
+    assert moved["DBT_ENV_SECRET_SNOWFLAKE_TOKEN"] == "oidc-token-value" and "SNOWFLAKE_TOKEN" not in moved
+    assert "SNOWFLAKE_USER" not in moved
+    kwargs = snowflake.connect_kwargs(reader, timezone="UTC")
+    assert (kwargs["authenticator"], kwargs["workload_identity_provider"], kwargs["token"]) == (
+        "WORKLOAD_IDENTITY", "OIDC", "oidc-token-value")
+    assert "user" not in kwargs
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert ConnectionConfig.from_kwargs(**kwargs)._extra == {}
+    # The cloud builds the same settings itself (D43.3), with no variables at all.
+    cloud = SnowflakeSettings(account="placeholder-0000", user="", role="ML_READER", warehouse="ML_WH",
+                              database="ANALYTICS", schema="ML_PROD", authenticator="workload_identity",
+                              workload_identity_provider="OIDC", token="oidc-token-value", statement_timeout=60)
+    assert snowflake.connect_kwargs(cloud)["workload_identity_provider"] == "OIDC"
+    assert describe(target, reader=True, env=OIDC).startswith(
+        "Target snowflake · ANALYTICS.ML_PROD as the OIDC workload identity (")
+    with pytest.raises(ProjectError, match="SNOWFLAKE_TOKEN"):
+        SnowflakeSettings.from_env({k: v for k, v in OIDC.items() if k != "SNOWFLAKE_TOKEN"})
+    with pytest.raises(ProjectError, match="SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"):
+        SnowflakeSettings.from_env({k: v for k, v in OIDC.items() if k != "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER"})
+    with pytest.raises(ProjectError, match="must be AWS, AZURE, GCP or OIDC"):
+        SnowflakeSettings.from_env({**OIDC, "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "okta"})
+    gcp = SnowflakeSettings.from_env({**OIDC, "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "gcp", "SNOWFLAKE_TOKEN": ""})
+    assert gcp.workload_identity_provider == "GCP" and gcp.token is None  # GCP takes the workload's own token
+
+
+def test_dbt_parses_the_oidc_profile_offline(sf_project, tmp_path):
+    """N22's profile, as dbt reads it: parse passes with no user and no connection."""
+    from metric_layer.targets import builder_settings
+
+    env = {**OIDC, "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "HTTPS_PROXY": "http://127.0.0.1:9"}
+    target = sf_project.project.target("snowflake", env=OIDC)
+    settings = builder_settings(target, OIDC)
+    context = SnowflakeBuild(sf_project.project, target, today=TODAY, timezone="UTC", settings=settings)
+    guard = tmp_path / "dbt_guarded.py"
+    guard.write_text(GUARD)
+    args = dbt.dbt_args(context)
+    args[args.index("--target-path") + 1] = str(tmp_path / "target")
+    done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *args],
+                          env=dbt.dbt_env(context, base=env), capture_output=True, text=True,
+                          cwd=sf_project.project.pipeline)
+    assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
+    profile = (sf_project.project.data / "dbt" / "profiles.yml").read_text()
+    assert "workload_identity_provider: OIDC" in profile and "user:" not in profile
+    assert "oidc-token-value" not in profile
+
+
+# ---- what a build says (2.1's origin line; 2.9 and rule 10's ending) ------------------------------------
+
+
+def test_ml_build_names_its_snowflake_target(sf_project, monkeypatch, capsys):
+    from argparse import Namespace
+
+    from metric_layer import build as build_module
+
+    monkeypatch.setattr(build_module, "build", lambda *a, **k: {})
+    monkeypatch.setattr("metric_layer.project.find_project", lambda *a, **k: sf_project.project)
+    for name, value in sf_project.env.items():
+        monkeypatch.setenv(name, value)
+    build_module.run(Namespace(select=None, exclude=None, target="snowflake", bundle=None, test=False))
+    out = capsys.readouterr().out
+    assert "  Building demo (snowflake · snowflake)\n\n  Target snowflake · ANALYTICS.ML_DEV as ML_BUILD_SVC" in out
+    assert "(all from SNOWFLAKE_* variables)" in out
+
+
+def test_a_failed_snowflake_build_says_what_it_already_changed(sf_project, monkeypatch):
+    """Rule 10: "Nothing was changed." only when that is true. After dbt or a
+    prediction replaced a table in place, the build says so instead (2.9)."""
+    from metric_layer import build as build_module
+
+    contexts = []
+
+    def begin(project, target, **kwargs):
+        contexts.append(SnowflakeBuild(project, target, settings=sf_project.settings,
+                                       connect=lambda **k: FakeConnection(), **kwargs))
+        return contexts[-1]
+
+    def steps(project, target, context, *args, **kwargs):
+        context.wrote = writes
+        raise build_module.ProjectError("pipeline/models/fct_x.sql failed")
+
+    monkeypatch.setattr(build_module, "begin_build", begin)
+    monkeypatch.setattr(build_module, "_steps", steps)
+    for writes, ending in ((False, "Nothing was changed."),
+                           (True, "Some tables in ANALYTICS.ML_DEV were already rebuilt; ml dev still serves the "
+                                  "last build's metrics. Fix the problem and build again.")):
+        with pytest.raises(ProjectError) as failed:
+            build_module.build(sf_project.project, say=lambda line: None, target=sf_project.target, env=sf_project.env)
+        assert str(failed.value).endswith(ending)
+        assert ("Nothing was changed." in str(failed.value)) == (not writes)
+        assert getattr(failed.value, "changed", False) == writes  # so ml build's run() adds nothing either
+
+
+def test_dbt_says_whether_it_replaced_a_table(sf_project, monkeypatch):
+    """Even a failed dbt command tells the build whether a model or seed was built."""
+    context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
+                             settings=sf_project.settings)
+    statuses = []
+
+    def fake_run(command, **kwargs):
+        results = {"results": [{"unique_id": unique_id, "status": status} for unique_id, status in statuses]}
+        (sf_project.project.dbt_target / "run_results.json").write_text(json.dumps(results))
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(dbt.subprocess, "run", fake_run)
+    monkeypatch.setattr(dbt, "dbt_executable", lambda: Path("/bin/false"))
+    statuses[:] = [("model.pipeline.fct_marketing", "error"), ("test.pipeline.t", "pass")]
+    with pytest.raises(dbt.DbtError):
+        dbt.run_dbt(context, ["build"])
+    assert context.wrote is False and context.changes() is None
+    statuses[:] = [("seed.pipeline.sample_brands", "success"), ("model.pipeline.fct_marketing", "error")]
+    with pytest.raises(dbt.DbtError):
+        dbt.run_dbt(context, ["build"])
+    assert context.wrote is True and "were already rebuilt" in context.changes()
