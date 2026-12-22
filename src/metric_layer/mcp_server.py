@@ -384,7 +384,7 @@ def read_log(project: Project, limit: int = 100) -> list[dict]:
             except ValueError:
                 continue
             if isinstance(entry, dict):
-                found.append(entry)
+                found.append(_plain(entry))  # an older line's surrogate or Infinity stays sendable
                 if len(found) >= limit:
                     return found
     return found

@@ -461,6 +461,11 @@ def test_numbers_json_cant_hold_never_break_the_log(project_copy):
     assert entries[0]["arguments"] == {"limit": "Infinity"}
     assert entries[1]["arguments"] == {"metrics": ["spend"], "limit": "inf", "x": ["nan"]}
     json.dumps(entries, allow_nan=False)  # what the page's JSON response needs
+    with open(path, "a", encoding="utf-8") as file:  # json.dumps escapes a lone surrogate as \\ud800
+        file.write(json.dumps({"tool": "get_dashboard", "arguments": {"name": "\ud800"}, "ok": False}) + "\n")
+    newest = read_log(project_copy)[0]
+    assert newest["arguments"] == {"name": "?"}
+    json.dumps(newest, ensure_ascii=False).encode("utf-8")
 
 
 def test_the_live_log_follows_the_file_whoever_writes_it(tmp_path):
