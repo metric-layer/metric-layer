@@ -103,6 +103,7 @@ def write(project: Project, target: Target, dbt_manifest: dict, engine: Any) -> 
     field null rather than failing the build."""
     semantic = _semantic_manifest(engine, project)
     data = build_catalog(semantic, dbt_manifest or {}, engine, project=project)
+    _final_relations(data, target)
     for name, writer in list(_SECTIONS.items()):
         try:
             data[name] = writer(project, target, dbt_manifest, engine)
@@ -117,6 +118,33 @@ def write(project: Project, target: Target, dbt_manifest: dict, engine: Any) -> 
     temporary.write_text(text, encoding="utf-8", newline="\n")
     temporary.replace(out)
     return str(out)
+
+
+def _final_relations(data: dict, target: Any) -> None:
+    """An all-or-nothing Snowflake build (D23) runs dbt in copies of its schemas
+    (ML_PROD__ML_B<id>), which the swap renames: models name the schema they will
+    be served from."""
+    if getattr(target, "type", None) != "snowflake":
+        return
+    try:
+        from .targets import schema_names
+
+        names = schema_names(target)
+    except Exception:  # noqa: BLE001 - names that can't be made leave the relations as dbt wrote them
+        return
+
+    def final(relation: str) -> str:
+        parts = []
+        for part in relation.split("."):
+            bare = part.strip('"')
+            if names.build_id_of(bare):
+                part = f'"{names.final(bare)}"' if part.startswith('"') else names.final(bare)
+            parts.append(part)
+        return ".".join(parts)
+
+    for model in data.get("models") or []:
+        if isinstance(model.get("relation"), str):
+            model["relation"] = final(model["relation"])
 
 
 def _semantic_manifest(engine: Any, project: Project | None) -> dict:

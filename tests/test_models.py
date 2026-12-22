@@ -248,3 +248,25 @@ def test_the_open_route_answers_422_with_the_path(project_copy, monkeypatch):
         workspace.close()
     status, body = error_body(failed.value)
     assert status == 422 and body["path"].endswith(str(Path("pipeline", "models", "dim_brands.sql")))
+
+
+def test_an_all_or_nothing_snowflake_build_names_the_final_schemas(monkeypatch):
+    """D23: dbt builds into copies (ML_PROD__ML_B<id>) that the swap renames, so
+    catalog.json's relations name the schemas the build will be served from."""
+    from metric_layer import targets
+
+    class Target:
+        type = "snowflake"
+
+    real = targets.schema_names
+    monkeypatch.setattr(targets, "schema_names", lambda target: real({"schema": "ML_PROD", "database": "ANALYTICS"}))
+    data = {"models": [{"relation": "ANALYTICS.ML_PROD__ML_B1A2B3C4D.fct_marketing"},
+                       {"relation": '"ANALYTICS"."ML_PROD__ML_B1A2B3C4D_PREDICTIONS"."predicted"'},
+                       {"relation": "ANALYTICS.ML_PROD_RAW_RATES.rates"}, {"relation": None}]}
+    catalog._final_relations(data, Target())
+    assert [m["relation"] for m in data["models"]] == [
+        "ANALYTICS.ML_PROD.fct_marketing", '"ANALYTICS"."ML_PROD_PREDICTIONS"."predicted"',
+        "ANALYTICS.ML_PROD_RAW_RATES.rates", None]
+    duck = {"models": [{"relation": '"warehouse"."main"."x__ml_b1a2b3c4d"'}]}
+    catalog._final_relations(duck, type("T", (), {"type": "duckdb"})())
+    assert duck["models"][0]["relation"] == '"warehouse"."main"."x__ml_b1a2b3c4d"'  # DuckDB builds swap files, not schemas
