@@ -1402,3 +1402,53 @@ def test_no_dbt_run_sees_the_dbt_cloud_token(tmp_path):
     context = SimpleNamespace(timezone="UTC", warehouse_path=None, raw_path=None)
     env = dbt.dbt_env(context, base={"PATH": "/usr/bin", "DBT_CLOUD_TOKEN": "dbtc-secret", "DBT_CLOUD_HOST": "h"})
     assert "DBT_CLOUD_TOKEN" not in env and env["DBT_CLOUD_HOST"] == "h"
+
+
+# ---- a dbt project that quotes its table names (2.9, G152) ------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def quoted_project(tmp_path_factory, key):
+    """The template with dbt's `quoting: {identifier: true}`, parsed against a Snowflake
+    target the way ml does it, every connection blocked."""
+    from metric_layer.predictions import load_predictions, write_dbt_files
+    from metric_layer.scaffold import create_project
+
+    root = create_project(tmp_path_factory.mktemp("quoted") / "demo", zone="UTC")
+    dbt_project = root / "pipeline" / "dbt_project.yml"
+    dbt_project.write_text(dbt_project.read_text() + "\nquoting:\n  identifier: true\n")
+    project = load_project(root)
+    env = {**BASE, **method_env("key_pair", key)}
+    target = project.target("snowflake", env=env)
+    settings = SnowflakeSettings.from_env(env, base=target.settings)
+    write_dbt_files(project, load_predictions(project), [], target)
+    context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings)
+    guard = tmp_path_factory.mktemp("quoted_guard") / "dbt_guarded.py"
+    guard.write_text(GUARD)
+    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+                                        "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
+    done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],
+                          env=child, capture_output=True, text=True, cwd=root / "pipeline")
+    assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
+    return SimpleNamespace(project=project, settings=settings, manifest=project.dbt_target / "semantic_manifest.json")
+
+
+def test_a_project_that_quotes_its_table_names_keeps_working(quoted_project):
+    """No session setting changes how names resolve (2.9): MetricFlow reads the quoted,
+    lower-case tables dbt made, and the SQL ml wraps around it names MetricFlow's
+    columns as Snowflake stores them, through dialects.quote_alias."""
+    from metric_layer.engine import Engine
+    from metric_layer.warehouse import _one_select
+    from metric_layer.workspace import FileStore, Workspace
+
+    settings = quoted_project.settings
+    assert "QUOTED_IDENTIFIERS_IGNORE_CASE" not in snowflake.connect_kwargs(settings)["session_parameters"]
+    warehouse = SnowflakeWarehouse(settings, connect=refuse_connect)
+    engine = Engine(quoted_project.manifest, warehouse)
+    sql = "\n".join(engine.sql(["gross_adds"], ["brand__name"], start=date(2026, 12, 1), end=date(2026, 12, 7)))
+    assert 'ANALYTICS.ML_DEV."fct_marketing"' in sql and 'ANALYTICS.ML_DEV."dim_brands"' in sql
+    workspace = Workspace(quoted_project.manifest, warehouse, FileStore(quoted_project.project.dashboards), "demo")
+    values = workspace._values_sql("brand__name")
+    assert values.startswith('select distinct cast("BRAND__NAME" as varchar) as v from (')
+    assert 'ANALYTICS.ML_DEV."dim_brands"' in values and values.endswith('where "BRAND__NAME" is not null')
+    _one_select(values)  # serving accepts it as one SELECT
