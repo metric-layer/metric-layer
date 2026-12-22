@@ -171,7 +171,7 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
         "  · exchange_rates has no data yet, so this build uses its offline sample.",
         "    Run ml ingest for the European Central Bank's latest rates.",
     ]
-    assert sum("✓" in line for line in lines) == 3 and blocked == []
+    assert sum("✓" in line for line in lines) == 4 and blocked == []  # the fourth: the template's export
     assert info["ingestion"] == [
         {"source": "exchange_rates", "sample": True, "loaded_at": info["ingestion"][0]["loaded_at"],
          "tables": {"rates": info["ingestion"][0]["tables"]["rates"]},
@@ -193,7 +193,7 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
     # A second build finds data and says nothing about samples.
     again: list[str] = []
     build(project, say=again.append)
-    assert len(again) == 3 and all("✓" in line for line in again)
+    assert len(again) == 4 and all("✓" in line for line in again)
 
 
 def test_a_source_with_no_data_and_no_sample_stops_the_build(project_copy):

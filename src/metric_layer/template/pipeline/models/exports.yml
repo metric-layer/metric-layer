@@ -1,0 +1,21 @@
+# Saved queries with exports: ml build writes each export as a table (or view) in the
+# warehouse, for spreadsheets, BI tools and reverse ETL; ml export writes them again on
+# the current build. ml dev's Exports page downloads them as CSV. See docs/exports.md.
+saved_queries:
+  - name: kpis_by_week
+    label: Weekly KPIs by brand
+    description: Gross adds, spend and CPA by week and brand, for spreadsheets and BI tools.
+    query_params:
+      metrics: [gross_adds, spend, cpa]
+      group_by:
+        - "TimeDimension('metric_time', 'week')"
+        - "Dimension('brand__name')"
+    exports:
+      - name: kpis_weekly
+        config:
+          export_as: table             # table or view, as in dbt
+          schema: exports              # optional; DuckDB: schema exports; Snowflake: <SCHEMA>_EXPORTS
+          alias: kpis_weekly           # optional; defaults to the export's name
+    config:
+      meta:
+        ml_dates: last_13_weeks        # optional: ml's range grammar, resolved at build time

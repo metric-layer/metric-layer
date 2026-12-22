@@ -1146,7 +1146,8 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     features = project.get("features", {})
     # Registered pages (Jobs, D24) come before MCP, which is last as in the cloud's sidebar.
     expected = (["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else [])
-                + (["Jobs"] if features.get("jobs") else []) + (["MCP"] if features.get("mcp") else []))
+                + (["Jobs"] if features.get("jobs") else []) + (["Exports"] if features.get("exports") else [])
+                + (["MCP"] if features.get("mcp") else []))
     assert top.locator("nav").inner_text().split("\n") == expected
     assert top.locator(".pill").inner_text() == project["source"]["label"]
     built = top.locator(".built").inner_text()
@@ -1757,7 +1758,7 @@ registerPage({ path: "/models", title: "Models", nav: { parent: "/metrics", labe
   seen.pages.push({ path: "/models", rest: ctx.rest });
   main.replaceChildren(text("h1", "test-page", "Models page"));
 } });
-registerPage({ path: "/exports", title: "Exports", nav: true, feature: "exports", render: (main) => main.replaceChildren(text("h1", "test-page", "Exports page")) });
+registerPage({ path: "/later", title: "Later", nav: true, feature: "later", render: (main) => main.replaceChildren(text("h1", "test-page", "Later page")) });
 registerPage({ path: "/editor", title: "Editor", nav: true, action: "save_dashboard", render: (main) => main.replaceChildren(text("h1", "test-page", "Editor page")) });
 registerMetricSection("backtest", (metric, ctx) => {
   seen.section.push({ metric: metric.name, ...hostOf(ctx) });
@@ -1799,7 +1800,7 @@ def _with_plugin(page) -> None:
     # ml dev answers its own pages' paths with index.html; a track's server module adds its page's
     # path the same way (its routes(ctx)). Here the test does, for the plug-in's pages.
     home = lambda route: route.fulfill(response=route.fetch(url=route.request.url.split("/", 3)[0] + "//" + route.request.url.split("/", 3)[2] + "/"))  # noqa: E731
-    for path in ("jobs", "jobs/*", "models", "exports", "editor"):
+    for path in ("jobs", "jobs/*", "models", "later", "editor"):
         page.route(f"**/{path}", home)
 
 
@@ -1875,11 +1876,12 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     assert table_card.locator(".test-plan").inner_text() == "Plan for rows"
     assert seen()["tab"][0] == {"purpose": "rows", "sql": "string", "features": "object"}
 
-    # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
+    # pages: Jobs in the top bar (its feature is on); Later (its feature is off) isn't there. (Its page was
+    # /exports, feature exports, until the template's build had an export and turned that feature on.)
     nav = page.locator(".top nav")
     links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
     links = [link for link in links if link != "Dashboards"]  # a link up to 6 dashboards, a menu past 6
-    assert links[0] == "Metrics" and links[-3:] == ["Jobs", "Editor", "MCP"] and "Exports" not in links
+    assert links[0] == "Metrics" and links[-3:] == ["Jobs", "Editor", "MCP"] and "Later" not in links
     nav.get_by_role("link", name="Jobs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
@@ -1890,7 +1892,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     page.goto(f"{site}/jobs/run-7")  # a path under the page's own
     page.locator(".test-page").wait_for()
     assert page.evaluate("window.seen.pages.at(-1).rest") == "/run-7"
-    page.goto(f"{site}/exports")
+    page.goto(f"{site}/later")
     page.get_by_text("Nothing here. Pick a dashboard above.").wait_for()
     # a page with a parent is a tab of it
     page.goto(f"{site}/metrics")

@@ -288,6 +288,11 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
     built_at = (info.get("built_at") or _built_at(ws)) if built else None
     synced = info.get("source") == "dbt_cloud" or getattr(ws, "kind", None) == "dbt_cloud"
     target = info.get("target") or _target(served_target)
+    offered = {"changeColors": True, **dict(features or {})}  # Q-EC1 answered (round 5): on by default
+    if info.get("exports") and offered.get("exports") is not False:
+        # The Exports view (D30.3): on when the build recorded exports, unless the server says no
+        # (in the cloud, a role that may not explore). ml dev's features are fixed at start; builds aren't.
+        offered["exports"] = True
     return {
         "name": ws.name,
         "mlVersion": __version__,
@@ -304,7 +309,7 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
         "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
         "samples": _samples(info.get("ingestion")),
         "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
-        "features": {"changeColors": True, **dict(features or {})},  # Q-EC1 answered (round 5): on by default
+        "features": offered,
         "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
         "units": _ranges.units(ws, _ranges.available_grains(ws)),
         "source": {"kind": "dbt_cloud" if synced else "build",

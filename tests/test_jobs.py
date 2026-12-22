@@ -977,9 +977,9 @@ def test_ml_run_build_builds_the_project_for_real(project_copy, monkeypatch, cap
     before = (project_copy.root / "data" / "build.json").stat().st_mtime_ns
     assert run_ml("both", "--events", str(tmp_path / "e.jsonl")) == 0
     out = capsys.readouterr().out
-    assert "  ── 1/2  ml build\n  ✓ 1/3  pipeline" in out
-    assert "  ── 2/2  ml build --select fct_marketing+\n  ✓ 1/3  pipeline     " in out
-    assert "models (--select fct_marketing+)" in out and "  ✓ 3/3  check" in out
+    assert "  ── 1/2  ml build\n  ✓ 1/4  pipeline" in out
+    assert "  ── 2/2  ml build --select fct_marketing+\n  ✓ 1/4  pipeline     " in out
+    assert "models (--select fct_marketing+)" in out and "  ✓ 3/4  check" in out and "  ✓ 4/4  exports" in out
     assert (project_copy.root / "data" / "build.json").stat().st_mtime_ns > before
     events = events_of(tmp_path / "e.jsonl")
     assert [e["ok"] for e in events if e["event"] == "step_finished"] == [True, True]

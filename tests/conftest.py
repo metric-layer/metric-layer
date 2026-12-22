@@ -88,7 +88,7 @@ def project(tmp_path_factory) -> Project:
     lines: list[str] = []
     build(loaded, say=lines.append)
     steps = [line for line in lines if re.match(r"  [✓✗] \d+/\d+  ", line)]  # other lines may come (2.2's sample note)
-    assert len(steps) == 3 and all("✓" in line for line in steps)
+    assert len(steps) == 4 and all("✓" in line for line in steps)  # the template's export is the fourth (D30.1)
     return loaded
 
 
