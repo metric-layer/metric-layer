@@ -43,6 +43,20 @@ models:
         numerator: spend
         denominator: gross_adds
         config: {meta: {format: currency}}
+      - name: channel_count
+        label: Channels
+        description: Channels with marketing on a day, counted once each
+        type: simple
+        agg: count_distinct
+        expr: channel_name
+        config: {meta: {format: count}}
+      - name: gross_billings
+        label: Gross billings
+        description: What new customers were billed
+        type: simple
+        agg: sum
+        expr: gross_billings
+        config: {meta: {format: currency}}
 
   - name: dim_brands
     semantic_model: {enabled: true, name: brands}

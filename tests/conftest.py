@@ -103,11 +103,6 @@ WEEKLY_METRICS = """\
           - name: gross_adds
             alias: prev
             offset_window: 7 days
-      - name: channel_count
-        label: Channels
-        type: simple
-        agg: count_distinct
-        expr: channel_name
       - name: gross_adds_total
         label: Gross adds, all time
         type: cumulative
@@ -1211,7 +1206,7 @@ MESSY_EDITS = {
         ("version: 1\nname: ", "name: "),  # version moves below name
     ],
     "dashboards/growth.yml": [
-        ("version: 1\ntitle: Growth overview\n", "title: Growth overview\nversion: 1\n"),
+        ("version: 2\ntitle: Growth overview\n", "title: Growth overview\nversion: 2\n"),
     ],
 }
 

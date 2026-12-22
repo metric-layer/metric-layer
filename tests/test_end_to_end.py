@@ -114,7 +114,9 @@ def test_a_custom_method_and_removing_predictions(tmp_path):
     build(loaded, say=lambda line: None)
     engine = Engine(loaded.manifest, loaded.warehouse)
     by_day = engine.query(["predicted_gross_adds"], ["metric_time__day", "brand"])
-    assert by_day.groupby("brand")["predicted_gross_adds"].nunique().max() == 1  # flat per brand
+    days = by_day["metric_time__day"].map(lambda value: str(value)[:10])
+    for fit in (by_day[days <= "2026-12-18"], by_day[days > "2026-12-18"]):  # the held-out fit, then the one ahead (2.4.9)
+        assert fit.groupby("brand")["predicted_gross_adds"].nunique().max() == 1  # flat per brand
 
     folder = loaded.pipeline / "models" / "predictions"
     assert folder.exists()
@@ -171,11 +173,11 @@ def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):
 def test_server_filters_only_with_real_values(project):
     ws = Workspace.for_project(project)
     described = dashboard_api.describe(ws, "growth")
-    brands = next(f for f in described["filters"] if f["name"] == "brand__name")["values"]
+    brands = next(f for f in described["filters"] if f["dimension"] == "brand__name")["values"]
     assert brands == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
 
     table = dashboard_api.block(ws, "growth", 5, {"dates": "all"})["rows"]
-    aurora = dashboard_api.block(ws, "growth", 0, {"filters": {"brand__name": "Aurora"}, "dates": "all"})["rows"][0]["gross_adds"]
+    aurora = dashboard_api.block(ws, "growth", 0, {"filters": {"brand__name": "Aurora"}, "dates": "all"})["value"]
     assert aurora == next(r["gross_adds"] for r in table if r["brand__name"] == "Aurora")
 
     with pytest.raises(ProjectError):
@@ -185,7 +187,7 @@ def test_server_filters_only_with_real_values(project):
 def test_filters_that_do_not_apply_are_reported(project):
     result = dashboard_api.block(Workspace.for_project(project), "growth", 3, {"filters": {"channel__group_name": "Social"}})
     assert result["notes"] == ["Channel group doesn't apply to Predicted gross adds."]
-    assert result["preset"] == "next_14_days"
+    assert result["range"]["phrase"] == "next_14_days"  # a predicted stat shows the days ahead (2.4.2 rule 3)
 
 
 def test_query_command(project, capsys, monkeypatch):

@@ -289,3 +289,147 @@ def test_an_empty_semantic_layer(project, tmp_path):
     with pytest.raises(ProjectError, match=r"No metrics yet\. Add one in pipeline/models/ \(docs/metrics\.md\)\."):
         engine.query(["gross_adds"])
     engine.close()
+
+
+def test_count_metrics_in_dbts_current_format(project_copy, raw):
+    """V-CC7: `agg: count` in dbt's current YAML once crashed MetricFlow at query
+    time. The engine reads the manifest with dbt's own transforms (count becomes a
+    sum), so it builds and counts right; no line error is needed."""
+    from metric_layer.build import build
+
+    metrics = project_copy.pipeline / "models" / "metrics.yml"
+    text = metrics.read_text(encoding="utf-8")
+    marker = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
+    metrics.write_text(text.replace(marker, "        config: {meta: {format: currency}}\n"
+                                    "      - {name: rows_counted, label: Rows, type: simple, agg: count, expr: fact_id}\n"
+                                    "\n  - name: dim_brands"), encoding="utf-8")
+    build(project_copy, say=lambda line: None)
+    ws = Workspace.for_project(project_copy)
+    try:
+        frame = ws.engine().query(["rows_counted"], ["brand__name"], start=date(2026, 12, 12), end=TODAY)
+        [(count,)] = raw(project_copy.warehouse, "select count(*) from main.fct_marketing where brand_name = 'Aurora' "
+                                                 "and date between '2026-12-12' and '2026-12-18'")
+        assert frame.set_index("brand__name")["rows_counted"]["Aurora"] == count
+        assert ws.engine().metrics["rows_counted"].agg == "sum"
+    finally:
+        ws.close()
+
+
+def test_names_two_joins_away_get_their_entity_path():
+    """12.2.5: MetricFlow refuses a two-hop name as it is; the template names the
+    last hop and the path, and mentions() still finds the filter."""
+    from metric_layer.planner import mentions, template_text
+
+    entities = {"brand", "channel", "channel_group", "fact"}
+    assert template_text("brand__name", entities) == "{{ Dimension('brand__name') }}"
+    assert template_text("brand", entities) == "{{ Entity('brand') }}"
+    assert template_text("channel__channel_group__owner", entities) == \
+        "{{ Dimension('channel_group__owner', entity_path=['channel']) }}"
+    assert template_text("channel__channel_group", entities) == "{{ Entity('channel_group', entity_path=['channel']) }}"
+    assert template_text("a__b__c__d", entities) == "{{ Dimension('c__d', entity_path=['a', 'b']) }}"
+    for name in ("brand__name", "channel__channel_group__owner", "channel__channel_group"):
+        clause = template_text(name, entities) + " in ('x', 'y')"
+        assert mentions(clause, name) and not mentions(clause, "brand__region")
+    with pytest.raises(ProjectError):
+        template_text("brand'); drop", entities)
+
+
+def test_time_range_quotes_columns_as_the_warehouse_spells_them(engine, monkeypatch):
+    """Snowflake folds MetricFlow's unquoted aliases to upper case, so the check
+    step's wrapper quotes them through dialects.quote_alias (P4's review)."""
+    seen = []
+
+    class Snowflake:
+        dialect = "snowflake"
+
+        def sql(self, text):
+            seen.append(text)
+            return pd.DataFrame({"low": [None], "high": [None]})
+
+    monkeypatch.setattr(engine, "warehouse", Snowflake())
+    monkeypatch.setattr(engine, "sql", lambda metrics, group_by: ["select 1"])
+    assert engine.time_range("gross_adds") is None
+    assert seen == ['select min("METRIC_TIME__DAY"), max("METRIC_TIME__DAY") from (select 1) q '
+                    'where "GROSS_ADDS" is not null']
+
+
+class ProtocolOnly:
+    """An engine with exactly EngineAPI's members (12.5.2 item 7): the planner
+    must plan with nothing else."""
+
+    from metric_layer.engine import Capabilities as _Capabilities
+
+    capabilities = _Capabilities()
+
+    def __init__(self):
+        from types import SimpleNamespace
+
+        info = lambda label, grain: SimpleNamespace(label=label, base_grain=grain, needs_time=False,  # noqa: E731
+                                                    one_of=None, time_note=None, predicted=False)
+        self.metrics = {"gross_adds": info("Gross adds", "day"), "visits": info("Visits", "week")}
+        self.time_dimensions = {"metric_time__day", "metric_time__week"}
+
+    def check_metric(self, name):
+        if name not in self.metrics:
+            raise ProjectError(f"No metric named {name}.")
+
+    def dimensions(self, metric):
+        return ["brand__name", f"metric_time__{self.metrics[metric].base_grain}"]
+
+    def entities(self, metric):
+        return ["brand"]
+
+    def row_entities(self, metric):
+        return set()
+
+    def dimension_label(self, name):
+        return name
+
+    def check_dimension(self, name, metrics):
+        base, _, grain = name.rpartition("__")
+        if base == "metric_time":
+            for metric in metrics:
+                stored = self.metrics[metric].base_grain
+                if ["day", "week", "month", "quarter", "year"].index(grain) < ["day", "week", "month", "quarter", "year"].index(stored):
+                    raise ProjectError(f"{metric} is stored by {stored}.")
+
+    def time_dimensions_of(self, metric):
+        return {"metric_time": self.metrics[metric].base_grain}
+
+    def is_time_column(self, name, metrics=()):
+        return name.startswith("metric_time")
+
+    def min_grain(self, metric):
+        return self.metrics[metric].base_grain
+
+    def template(self, name):
+        return "{{ Dimension('%s') }}" % name
+
+    def literal(self, value):
+        return "'%s'" % value
+
+    def compile(self, metrics, group_by=(), **options):
+        raise AssertionError("the planner never compiles")
+
+    def query(self, metrics, group_by=(), **options):
+        raise AssertionError("the planner never queries")
+
+    def shared_dimensions(self, metrics, mode="all"):
+        return []
+
+
+def test_the_planner_needs_only_the_engine_api():
+    from metric_layer import planner
+    from metric_layer.engine import EngineAPI
+
+    fake = ProtocolOnly()
+    assert isinstance(fake, EngineAPI)
+    plan = planner.plan(fake, ["gross_adds", "visits"], ["metric_time__week"], start=date(2026, 12, 3),
+                        end=date(2026, 12, 18), order_by=["-gross_adds"], limit=5)
+    assert [p.metrics for p in plan.parts] == [("gross_adds",), ("visits",)]  # one base grain per request
+    daily, weekly = plan.parts
+    assert "{{ TimeDimension('metric_time', 'day') }} >= '2026-12-03'" in daily.where
+    assert "{{ TimeDimension('metric_time', 'week') }} >= '2026-11-30'" in weekly.where  # the week holding 3 Dec
+    assert plan.order_by == ("-gross_adds", "metric_time__week") and plan.limit == 5
+    with pytest.raises(ProjectError, match="Can't order by spend: it isn't in this query."):
+        planner.plan(fake, ["gross_adds"], ["brand__name"], order_by=["-spend"])

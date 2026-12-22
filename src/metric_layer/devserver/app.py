@@ -29,10 +29,17 @@ X-Request-Id, which error bodies repeat as requestId.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import secrets
+import subprocess
+import sys
+import time
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Sequence
 from urllib.parse import quote
 
@@ -64,6 +71,29 @@ REPORTED = "_ml_reported"  # set on an error whose traceback ml dev has printed,
 STOPPED = "ml dev stopped before this finished. Start it again, then reload the page."
 
 
+class Logbook:
+    """What GET /api/logs gives (the old app's Download logs, F82): the last 500
+    lines of ml dev's own log and the last 50 failed requests, kept in memory;
+    nothing leaves the machine."""
+
+    LINES, FAILED = 500, 50
+
+    def __init__(self) -> None:
+        self.lines: deque[str] = deque(maxlen=self.LINES)
+        self.failed: deque[dict] = deque(maxlen=self.FAILED)
+
+    def line(self, text: str) -> None:
+        self.lines.append(text)
+
+    def request(self, request: Request, status: int, body: dict) -> None:
+        self.failed.append({
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "requestId": request_id(request), "method": request.method, "path": request.url.path,
+            "body": getattr(request.state, "json_body", None), "status": status, "response": body,
+        })
+        self.line(f"{time.strftime('%H:%M:%S')}  {request.method} {request.url.path}   {status} {body.get('code', '')}")
+
+
 @dataclass
 class Context:
     """One project the app serves, as the hooks see it."""
@@ -80,6 +110,7 @@ class Context:
     features: dict[str, bool] = field(default_factory=dict)
     served_target: object | None = None  # the Target served (None: the project's default, or a bundle)
     build_command: str | None = None  # what builds it: "ml build", "ml build --target prod"; None for a bundle
+    logbook: Logbook = field(default_factory=Logbook)  # GET /api/logs
 
     @property
     def mcp_path(self) -> str:
@@ -171,6 +202,9 @@ def _only_project_errors(error: BaseException) -> ProjectError | None:
 def _project_routes(ctx: Context) -> list[BaseRoute]:
     """/health, the modules' routes, then a 501 for each row no module serves."""
     routes: list[BaseRoute] = [Route(ctx.api + "/health", _health([ctx]), methods=["GET"])]
+    if ctx.local:
+        routes += [Route(ctx.api + "/logs", _logs(ctx), methods=["GET"]),
+                   Route(ctx.api + "/open", _open(ctx), methods=["POST"])]
     for module in _modules(ctx):
         routes += module.routes(ctx)
     served = {(method, route.path) for route in routes if isinstance(route, Route) for method in route.methods or ()}
@@ -181,7 +215,95 @@ def _project_routes(ctx: Context) -> list[BaseRoute]:
             routes.append(Route(ctx.api + row.path, _not_yet(row), methods=[row.method]))
     for feature, (method, path) in FEATURES.items():
         ctx.features[feature] = ctx.local and (method, ctx.api + path) in served
+    # Green and red changes by whether up is good: on, by the user's answer to Q-EC1 (round 5).
+    ctx.features["changeColors"] = True
+    ctx.features["explore"] = importlib.util.find_spec("metric_layer.explore") is not None
     return routes
+
+
+def _logs(ctx: Context):
+    async def logs(request: Request) -> Response:
+        target = (dashboard_api._build_info(ctx.workspace).get("target") or {}).get("label") \
+            or (ctx.served_target.label if ctx.served_target is not None else "local · duckdb")
+        body = {"mlVersion": dashboard_api.__version__, "project": ctx.name, "target": target,
+                "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "lines": list(ctx.logbook.lines), "failedRequests": list(ctx.logbook.failed)}
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
+    return logs
+
+
+class OpenFailed(ProjectError):
+    """No editor could open the file: 422 with its path, so the page offers Copy path."""
+
+    def __init__(self, path: Path):
+        super().__init__("Couldn't open an editor.")
+        self.path = str(path)
+
+
+def _open(ctx: Context):
+    """POST /open {"dashboard": "growth"} or {"metric": "gross_adds"}: names go
+    through the store or the metrics, so no path from the browser is ever opened."""
+
+    async def open_file(request: Request) -> Response:
+        from starlette.concurrency import run_in_threadpool
+
+        from .dashboards import _json_body
+
+        try:
+            body = await _json_body(request)
+            path = await run_in_threadpool(_file_for, ctx, body)
+            await run_in_threadpool(_editor, path)
+        except Exception as error:  # noqa: BLE001 (the error table answers)
+            return error_response(request, error)
+        return JSONResponse({"opened": True, "path": str(path)}, headers={"Cache-Control": "no-store"})
+
+    return open_file
+
+
+def _file_for(ctx: Context, body: object) -> Path:
+    if not isinstance(body, dict) or len([k for k in body if k in ("dashboard", "metric")]) != 1 or \
+            set(body) - {"dashboard", "metric"}:
+        raise dashboard_api.BadRequest('Send {"dashboard": "growth"} or {"metric": "gross_adds"}.')
+    ws = ctx.workspace
+    if "dashboard" in body:
+        name = body["dashboard"]
+        if not isinstance(name, str) or name not in ws.store.names():
+            raise dashboard_api.NotFound(f"No dashboard named {dashboard_api.clip(name)}.")
+        folder = getattr(ws.store, "folder", None)
+        if folder is None or getattr(ws.store, "read_only", False) or ws.store.info(name).origin != "file":
+            raise ProjectError(f"{name} isn't a file here, so there's nothing to open.")
+        return Path(folder) / f"{name}.yml"
+    name = body["metric"]
+    engine = dashboard_api._engine(ws)
+    if not isinstance(name, str) or name not in engine.metrics:
+        raise dashboard_api.NotFound(f"No metric named {dashboard_api.clip(name)}.")
+    if getattr(ws, "kind", None) == "dbt_cloud":
+        raise ProjectError("This metric is defined in dbt Cloud.")
+    file = engine.definition(name)["model"]["file"]
+    if not file or ctx.project is None:
+        raise ProjectError(f"ml can't tell which file defines {name}. Run ml build, then try again.")
+    return ctx.project.root / file
+
+
+def _editor(path: Path) -> None:
+    """macOS `open -t`, Linux `xdg-open`, Windows the file's own program."""
+    if sys.platform == "darwin":
+        command = ["open", "-t", str(path)]
+    elif sys.platform.startswith("win"):
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]  # noqa: S606
+            return
+        except OSError:
+            raise OpenFailed(path) from None
+    else:
+        command = ["xdg-open", str(path)]
+    try:
+        finished = subprocess.run(command, capture_output=True, timeout=10, check=False)  # noqa: S603
+    except (OSError, subprocess.SubprocessError):
+        raise OpenFailed(path) from None
+    if finished.returncode != 0:
+        raise OpenFailed(path)
 
 
 def _modules(ctx: Context) -> list:
@@ -261,19 +383,54 @@ def request_id(request: Request) -> str | None:
 
 def error_response(request: Request, error: BaseException) -> JSONResponse:
     """The JSON body of the error table (dashboard_api.error_body). A bug in ml
-    prints its traceback in the terminal, as ml dev always has."""
+    prints its traceback in the terminal, as ml dev always has. Each failed
+    request is kept for GET /api/logs."""
     status, body = error_body(error)
     if status == 500:
         import traceback
 
         traceback.print_exception(error)
     body["requestId"] = request_id(request)
+    _record(request, status, body)
     return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
+def _record(request: Request, status: int, body: dict) -> None:
+    contexts = getattr(request.app.state, "contexts", None) if "app" in request.scope else None
+    path = request.url.path
+    for ctx in sorted(contexts or [], key=lambda c: len(c.api), reverse=True):
+        if path == ctx.api or path.startswith(ctx.api + "/"):
+            ctx.logbook.request(request, status, body)
+            return
+
+
+def _page_on_reload(request: Request) -> bool:
+    """A browser's reload or deep link to a path only the page's router knows
+    (/explore, a page a plugin registered like /jobs or /models/fct_orders): the
+    page answers, as it does for its listed paths, and ml.js reads the path. Only
+    for a browser's navigation (Accept: text/html), never under /api or /assets,
+    for a file's name, or for the MCP endpoint (its own middleware decides)."""
+    if request.method not in ("GET", "HEAD") or "text/html" not in request.headers.get("accept", ""):
+        return False
+    path = request.url.path
+    if path in ("/api", "/assets") or path.startswith(("/api/", "/assets/")):
+        return False
+    if "." in path.rstrip("/").rsplit("/", 1)[-1]:  # favicon.ico, robots.txt, a script: not a page
+        return False
+    contexts = getattr(request.app.state, "contexts", None) or []
+    if any(path == ctx.mcp_path or path.startswith(ctx.mcp_path + "/") for ctx in contexts):
+        return False
+    if len(contexts) > 1:  # several projects: only under one of their pages
+        return any(path.startswith(ctx.base + "/") for ctx in contexts)
+    return True
+
+
 async def _http_error(request: Request, error: HTTPException) -> Response:
-    """No route (404) or the wrong method (405): JSON under /api, text elsewhere."""
+    """No route (404) or the wrong method (405): JSON under /api, text elsewhere.
+    A 404 that is a browser's reload of a page path gets the page (_page_on_reload)."""
     headers = dict(error.headers or {})
+    if error.status_code == 404 and _page_on_reload(request):
+        return FileResponse(INDEX, media_type="text/html", headers={"Cache-Control": "no-cache"})
     if not request.url.path.startswith("/api/"):
         text = {404: "Not found", 405: "Method not allowed"}.get(error.status_code, error.detail)
         return PlainTextResponse(text, status_code=error.status_code, headers=headers)
@@ -352,7 +509,13 @@ class _RequestId:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
-                MutableHeaders(scope=message)["X-Request-Id"] = rid
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-Id"] = rid
+                # No other site may frame ml dev's pages (the F0-web review's SEC-2); its own
+                # page may (Part 11's frame routes set their own policy and keep it).
+                if "content-security-policy" not in headers:
+                    headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+                    headers["X-Frame-Options"] = "SAMEORIGIN"
             await send(message)
 
         try:
@@ -374,6 +537,8 @@ class _LocalOnly:
     def __init__(self, app, port: int):
         self.app = app
         self.hosts = {f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}"}
+        if port == 80:  # browsers leave the default port out (the F0-web review's SEC-3)
+            self.hosts |= {"localhost", "127.0.0.1", "[::1]"}
         self.origins = {f"http://{host}" for host in self.hosts}
         self.port = port
 

@@ -298,7 +298,15 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
     names = ", ".join(ctx.name for ctx in contexts)
     labels = [f"bundle {bundle}" if bundle else _target_label(ctx) for ctx in contexts]
     same = len(set(labels)) == 1
-    lines = ["", f"  ml dev · {names} ({labels[0]})" if same else f"  ml dev · {names}", ""]
+    lines = ["", f"  ml dev · {names} ({labels[0]})" if same else f"  ml dev · {names}"]
+    for ctx in contexts:  # a Snowflake target: where it reads, as whom, and where each setting came from (2.1)
+        target = ctx.served_target
+        if target is not None and getattr(target, "type", None) == "snowflake":
+            from ..targets import describe
+
+            who = "" if len(contexts) == 1 else f"{ctx.name}: "
+            lines.append(f"  {who}{describe(target, reader=True)}")
+    lines.append("")
     if len(contexts) == 1:
         ctx = contexts[0]
         lines.append(f"  Dashboards  {url}")

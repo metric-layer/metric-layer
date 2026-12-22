@@ -1,5 +1,5 @@
 """The dashboards page's API: plain functions over a Workspace, and the table of
-its routes.
+its routes (contract 2.5.4).
 
 `ml dev` serves these functions over HTTP (devserver/) and Metric Layer Cloud
 serves the same ones from its own server, so a dashboard behaves the same
@@ -10,9 +10,12 @@ NotBuilt 409, a FileError (a problem in a dashboard file) and any other
 ProjectError (a value that isn't in the data) 422.
 
 The page asks for one block at a time, by dashboard name and block number, with
-the filter values people picked. The block is read from the file here, so the
-browser never sends metric names or SQL, and each value it picks must be one the
-warehouse holds: the checks are the ones the AI tools use, in tools.py.
+the dates, grain, comparison and filter values people picked. The block is read
+from the file here, so the browser never sends metric names or SQL, and each value
+it picks must be one the warehouse holds. Every date is resolved by
+metric_layer.ranges and every number comes from the engine, so stats, lines and
+tables agree (2.4.2 rule 7). Each answer carries the facts of its status line:
+the rows returned, the server's milliseconds and each query's purpose and time.
 
 Dashboard files are read on every request, so saving a file changes the page on
 the next load. The metrics reload when `ml build` writes new ones.
@@ -22,20 +25,31 @@ from __future__ import annotations
 
 import difflib
 import importlib
+import inspect
 import json
+import math
+import re
 import reprlib
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
+import sys
+import threading
+import time as clock
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal, Mapping, Sequence
 
-from . import __version__
-from .dashboards import DATE_PRESETS, Block, Dashboard, FileError, check_dashboard, date_range, parse_dashboard
+from . import __version__, chartopts, summary
+from . import ranges as _ranges
+from .dashboards import (
+    Block, Dashboard, FileError, Filter, check_dashboard, columns_of, filter_kind, limit_of, min_version,
+    parse_dashboard, sort_of, stack_of,
+)
 from .project import ProjectError
 from .workspace import Workspace, read_text
 
 INTERNAL = "Something went wrong in ml. The terminal running ml dev has the details."
 MAX_DEPTH = 64  # how deeply a request's JSON may nest; the page's nests 3 deep
+METRIC_TIME = "metric_time"
 
 
 # ---- errors ------------------------------------------------------------------------
@@ -63,6 +77,19 @@ class NotImplementedYet(ProjectError):
     """A route of ROUTES whose function another track hasn't written yet: 501."""
 
 
+class Gone(Exception):
+    """The page that asked went away: the block stops before its next query."""
+
+
+CANCEL = threading.local()  # .event: set by the server when the asking page has gone
+
+
+def _check_gone() -> None:
+    event = getattr(CANCEL, "event", None)
+    if event is not None and event.is_set():
+        raise Gone()
+
+
 def error_body(error: BaseException) -> tuple[int, dict]:
     """The status and JSON body for an error, the same for every server. Anything
     that isn't a ProjectError is a bug in ml: its details stay in the terminal."""
@@ -80,6 +107,9 @@ def error_body(error: BaseException) -> tuple[int, dict]:
         body["file"], body["line"] = error.file, error.line
     elif isinstance(error, ProjectError):
         status, body["code"] = 422, "invalid_value"
+        for key in ("path",):  # extra facts a route gives with its error (POST /open's path)
+            if getattr(error, key, None):
+                body[key] = getattr(error, key)
     else:
         status, body = 500, {"error": INTERNAL, "code": "internal"}
     if getattr(error, "suggestions", None):
@@ -109,318 +139,28 @@ class Route:
     audit: bool = False
 
 
-# ---- what the page shows (today's routes) -----------------------------------------------
+def lazy(reference: str, method: str, path: str, parameters: Sequence[str] = ()) -> Callable[..., dict]:
+    """A route function that lives in a module another track writes
+    ("metric_layer.explore:run"): it answers 501 until that module exists."""
+    module, _, name = reference.partition(":")
 
-
-def project_info(ws: Workspace, features: dict | None = None, served_target: object | None = None,
-                 build_command: str | None = None) -> dict:
-    """The project's name, target and build, for the top bar. `features` is what
-    the server offers; the page's mount() options win over it. What the build
-    recorded (build.json) wins over what this machine can tell. `served_target`
-    is the Target served, for before its first build; `build_command` builds it
-    ("ml build --target prod"), for the page to say. Two keys beyond 2.5.4's: built is
-    false with olderBuild when an older ml built the project (2.1), and
-    buildCommand (null in the cloud, whose bundles are built)."""
-    built = is_built(ws)
-    info = _build_info(ws) if built else {}
-    data = info.get("data") if isinstance(info.get("data"), dict) else None
-    return {
-        "name": ws.name,
-        "mlVersion": __version__,
-        "target": info.get("target") or _target(served_target),
-        "built": built,
-        "olderBuild": older_build(ws),
-        "buildCommand": build_command,
-        "builtAt": (info.get("built_at") or _built_at(ws)) if built else None,
-        "today": ws.today().isoformat(),
-        "timezone": info.get("timezone") or ws.timezone,
-        "weekStart": "monday",
-        "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
-        "samples": _samples(info.get("ingestion")),
-        "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
-        "features": dict(features or {}),
-    }
-
-
-def _samples(ingestion: object) -> list[str]:
-    """The sources still on their offline samples, from build.json's ingestion."""
-    if not isinstance(ingestion, list):
-        return []
-    return [str(i["source"]) for i in ingestion if isinstance(i, dict) and i.get("sample") and i.get("source")]
-
-
-def _target(target: object | None) -> dict:
-    if target is None:
-        return {"name": "local", "type": "duckdb", "label": "local · duckdb"}
-    return {"name": target.name, "type": target.type, "label": target.label}
-
-
-def list_dashboards(ws: Workspace) -> dict:
-    """Every dashboard by name and title, built or not. A dashboard with a problem
-    is listed with its error and line; it never blanks the list. Before the first
-    build only the files' own format is checked, since there are no metrics yet,
-    and the same while the build can't be read (describe then says why)."""
-    engine = None
-    if is_built(ws):
+    def call(ws: Workspace, **arguments: Any) -> dict:
         try:
-            engine = _engine(ws)
-        except NotBuilt:
-            pass
-    found = []
-    for name in ws.store.names():
-        where = ws.store.where(name)
-        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": False,
-                 "version": None, "error": None}
-        try:
-            about = ws.store.info(name)
-        except Exception as error:  # a store row that can't be read is that dashboard's problem
-            entry["error"] = {"message": f"{where}: its details can't be read ({clip(error, 120)}).", "line": None}
-        else:
-            entry.update(origin=about.origin, editable=about.editable,
-                         version=about.version.version if about.version else None)
-        try:
-            dashboard = _parse(ws.store.read(name) or "", name, where)
-            entry["title"] = dashboard.title
-            if engine is not None:
-                check_dashboard(dashboard, engine)
-        except FileError as error:
-            entry["error"] = {"message": str(error), "line": error.line}
-        except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
-            unreadable = _unreadable(where, error)
-            entry["error"] = {"message": str(unreadable), "line": unreadable.line}
-        except ProjectError as error:
-            entry["error"] = {"message": str(error), "line": None}
-        found.append(entry)
-    return {"dashboards": found}
+            function = getattr(importlib.import_module(module), name)
+        except (ImportError, AttributeError):
+            raise NotImplementedYet(f"{method} {path} isn't built yet in this branch.") from None
+        return function(ws, **arguments)
+
+    kind = inspect.Parameter.KEYWORD_ONLY
+    call.__signature__ = inspect.Signature(
+        [inspect.Parameter("ws", inspect.Parameter.POSITIONAL_ONLY), *(inspect.Parameter(p, kind, default=None)
+                                                                       for p in parameters)])
+    call.__name__ = name
+    call.reference = reference
+    return call
 
 
-def describe(ws: Workspace, name: str, version: int | None = None, build_command: str | None = None) -> dict:
-    """What the page needs to draw a dashboard: its title, file, filters with
-    their values, date presets, blocks and the labels and formats of its metrics.
-    `build_command` is what a 409 says to run (ml dev fills it)."""
-    dashboard = _dashboard(ws, name, version, build_command)
-    engine = _engine(ws)
-    used = {m for b in dashboard.blocks for m in b.metrics}
-    return {
-        "project": ws.name,
-        "name": dashboard.name,
-        "title": dashboard.title,
-        "file": dashboard.file,
-        "dates": dashboard.dates,
-        "datePresets": [p for p in DATE_PRESETS if p != "next_14_days"],
-        "today": ws.today().isoformat(),
-        "filters": [
-            {"name": f, "label": engine.dimension_label(f), "values": ws.values(f)}
-            for f in dashboard.filters
-        ],
-        "blocks": [
-            {"index": i, "type": b.type, "metrics": b.metrics, "title": b.title, "label": b.label, "by": b.by,
-             "byLabel": engine.dimension_label(b.by) if b.by else None, "grain": b.grain, "dates": b.dates}
-            for i, b in enumerate(dashboard.blocks)
-        ],
-        "metrics": {
-            m: {"label": engine.metrics[m].label, "format": engine.metrics[m].format,
-                "predicted": engine.metrics[m].predicted}
-            for m in sorted(used)
-        },
-    }
-
-
-# The block request of contracts.md 2.5.4. Every key is optional; a missing one
-# (or null) means the file's default.
-REQUEST_KEYS = ("dates", "grain", "compare", "filters", "asOf", "version", "refresh")
-
-
-@dataclass(frozen=True)
-class BlockRun:
-    """What a block type's run function gets: the dashboard and the block, read
-    from the file, and the request, checked. `start` and `end` are the date
-    range's first and last day (None for an open end); `filters` holds the values
-    people picked, by dimension, each already one of the dashboard's filters."""
-
-    ws: Workspace
-    dashboard: Dashboard
-    block: Block
-    index: int
-    preset: str
-    start: date | None
-    end: date | None
-    filters: dict[str, list[str]]
-
-
-RUNS: dict[str, Callable[[BlockRun], dict]] = {}
-
-
-def register_block(type: str, run: Callable[[BlockRun], dict]) -> None:
-    """Adds a block type, so a new type (track P7) plugs in without editing this
-    file. run(BlockRun) returns the block's JSON, with "notes" (a list of text)."""
-    RUNS[type] = run
-
-
-def block(ws: Workspace, name: str, index: int, request: dict | None = None, build_command: str | None = None) -> dict:
-    """One block's rows for a request like
-    {"dates": "last_30_days", "filters": {"brand__name": ["Aurora", "Bolt"]}}.
-    A filter value may also be one string, and "", null or [] means All. asOf
-    moves "today"; grain and compare must be ones the dashboard offers."""
-    request = _request(request)
-    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"), build_command)
-    if not 0 <= index < len(dashboard.blocks):
-        count = len(dashboard.blocks)
-        raise NotFound(f"{name} has no block {index}. It has {count} block{'s' * (count != 1)}, 0 to {count - 1}.")
-    dates = request.get("dates")
-    if dates is not None and (not isinstance(dates, str) or dates not in DATE_PRESETS):
-        close = difflib.get_close_matches(dates, DATE_PRESETS, n=3) if isinstance(dates, str) else []
-        hint = f" Did you mean {close[0]}?" if close else ""
-        raise BadRequest(f"{shown(dates)} isn't a date range. Use one of: {', '.join(DATE_PRESETS)}.{hint}", close)
-    if request.get("grain") is not None:
-        raise BadRequest(f"{name} doesn't offer a grain switch: each block keeps the grain in its file.")
-    if request.get("compare") not in (None, "none"):
-        raise BadRequest(f"{name} doesn't offer comparisons.")
-    if request.get("refresh") not in (None, True, False):
-        raise BadRequest("refresh is true or false.")
-    today = ws.today(_day(request.get("asOf"), "asOf"))
-    picked = _picked(request.get("filters"), dashboard)
-
-    block = dashboard.blocks[index]
-    run = RUNS.get(block.type)
-    if run is None:
-        raise NotImplementedYet(f"{block.type} blocks aren't built yet in this branch.")
-    preset = block.dates or dates or dashboard.dates
-    start, end = date_range(preset, today)
-    return run(BlockRun(ws, dashboard, block, index, preset, start, end, picked))
-
-
-def _metric_rows(run: BlockRun) -> dict:
-    """stat, line, table and bar: the block's metrics for the date range, by time
-    (line) or by the block's dimension (table, bar). A picked filter that doesn't
-    apply to a metric is left out for that metric, with a note."""
-    ws, block = run.ws, run.block
-    engine = _engine(ws)
-    group_by = {"stat": [], "line": [f"metric_time__{block.grain}"]}.get(block.type, [block.by])
-    merged, notes = None, []
-    for metric in block.metrics:
-        filters = {}
-        for dimension, values in run.filters.items():
-            if dimension not in engine.dimensions(metric):
-                notes.append(f"{engine.dimension_label(dimension)} doesn't apply to {engine.metrics[metric].label}.")
-                continue
-            filters[dimension] = values
-        where = ws.where(metric, filters)
-        frame = engine.query(metric, group_by, start=run.start, end=run.end, where=where)
-        merged = frame if merged is None else (
-            merged.merge(frame, on=group_by, how="outer") if group_by else merged.join(frame)
-        )
-    if group_by:
-        merged = merged.sort_values(group_by[0])
-    rows = json.loads(merged.to_json(orient="records", date_format="iso"))
-    return {"preset": run.preset, "groupBy": group_by, "rows": rows, "notes": notes}
-
-
-for _type in ("stat", "line", "table", "bar"):
-    register_block(_type, _metric_rows)
-
-
-# ---- routes other tracks fill in -------------------------------------------------------
-# Each has its contract's signature (contracts.md 2.5.4) and answers 501 until then.
-
-
-def block_sql(ws: Workspace, name: str, index: int, request: dict | None = None) -> dict:
-    """What a block would run: its MetricFlow requests and SQL."""
-    raise NotImplementedYet("POST /dashboards/{name}/blocks/{index}/sql isn't built yet in this branch.")
-
-
-def values(ws: Workspace, dimension: str, search: str | None = None, limit: int | None = None) -> dict:
-    """A dimension's values, searched in the warehouse."""
-    raise NotImplementedYet("GET /values/{dimension} isn't built yet in this branch.")
-
-
-def metrics(ws: Workspace) -> dict:
-    """Every metric, for the Metrics page."""
-    raise NotImplementedYet("GET /metrics isn't built yet in this branch.")
-
-
-def metric(ws: Workspace, name: str) -> dict:
-    """One metric with its definition and model."""
-    raise NotImplementedYet("GET /metrics/{name} isn't built yet in this branch.")
-
-
-def lineage(ws: Workspace, name: str) -> dict:
-    """What a metric is made from: semantic models, dbt models and sources."""
-    raise NotImplementedYet("GET /metrics/{name}/lineage isn't built yet in this branch.")
-
-
-def queries(ws: Workspace) -> dict:
-    """The project's named queries."""
-    raise NotImplementedYet("GET /queries isn't built yet in this branch.")
-
-
-def explore(ws: Workspace, body: dict | None = None) -> dict:
-    """The Metrics page's explorer: metrics by name, split and filtered."""
-    raise NotImplementedYet("POST /explore isn't built yet in this branch.")
-
-
-def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
-    """The SQL an explore would run."""
-    raise NotImplementedYet("POST /explore/sql isn't built yet in this branch.")
-
-
-def ranges(ws: Workspace, phrase: str | None = None, as_of: str | None = None) -> dict:
-    """A date phrase, resolved to its first and last day."""
-    raise NotImplementedYet("GET /ranges isn't built yet in this branch.")
-
-
-BOTH, LOCAL = "local and cloud", "local"
-
-ROUTES: list[Route] = [
-    Route("GET", "/health", None, BOTH),
-    Route("GET", "/project", project_info, BOTH),
-    Route("GET", "/dashboards", list_dashboards, BOTH),
-    Route("GET", "/dashboards/{name}", describe, BOTH),
-    Route("POST", "/dashboards/{name}/blocks/{index}", block, BOTH),
-    Route("POST", "/dashboards/{name}/blocks/{index}/sql", block_sql, BOTH),
-    Route("GET", "/values/{dimension}", values, BOTH),
-    Route("GET", "/metrics", metrics, BOTH),
-    Route("GET", "/metrics/{name}", metric, BOTH),
-    Route("GET", "/metrics/{name}/lineage", lineage, BOTH),
-    Route("GET", "/queries", queries, BOTH),
-    Route("POST", "/explore", explore, BOTH),
-    Route("POST", "/explore/sql", explore_sql, BOTH),
-    Route("GET", "/ranges", ranges, BOTH),
-    Route("GET", "/events", None, LOCAL),
-    Route("POST", "/open", None, LOCAL),
-    Route("GET", "/mcp/tools", None, LOCAL),
-    Route("POST", "/mcp/call", None, LOCAL),
-    Route("GET", "/mcp/log", None, LOCAL),
-    Route("DELETE", "/mcp/log", None, LOCAL),
-    Route("GET", "/logs", None, LOCAL),
-]
-EXPLORE = {"/dashboards/{name}/blocks/{index}/sql", "/metrics", "/metrics/{name}", "/metrics/{name}/lineage",
-           "/queries", "/explore", "/explore/sql"}
-ROUTES = [Route(r.method, r.path, r.function, r.where, "explore" if r.path in EXPLORE else "view") for r in ROUTES]
-
-
-def routes() -> list[Route]:
-    """The route table, after every module that registers rows has run
-    (extensions.load): what ml dev and the cloud's page API serve. Call this, not
-    ROUTES, when building a server (12.5.1 item 2: loaded from the entry points,
-    never at import)."""
-    from . import extensions
-
-    extensions.load()
-    return ROUTES
-
-
-def register_route(route: Route) -> None:
-    """Adds a row from another module without editing this file (track P1-api and
-    Parts 11 and 12); a row with the same method and path is replaced."""
-    for i, row in enumerate(ROUTES):
-        if (row.method, row.path) == (route.method, route.path):
-            ROUTES[i] = route
-            return
-    ROUTES.append(route)
-
-
-# ---- helpers ---------------------------------------------------------------------------
+# ---- the build ---------------------------------------------------------------------------
 
 
 def is_built(ws: Workspace) -> bool:
@@ -464,14 +204,25 @@ def _built_at(ws: Workspace) -> str | None:
 
 def _engine(ws: Workspace):
     """The workspace's metrics. A build that can't be read (cut short while dbt
-    writes it, or written by another ml) is NotBuilt, with the first line of why,
-    never the file's text. Anything else is a bug, and stays one."""
+    writes it, from another ml, or one MetricFlow refuses, such as a metric named
+    twice) is NotBuilt, with the first line of why, never the file's text."""
     try:
         return ws.engine()
-    except Exception as error:
-        if not _unreadable_build(error):
+    except ProjectError as error:
+        if isinstance(error, (NotBuilt, FileError)):
             raise
         raise NotBuilt(f"The last build can't be read ({_why(error)}). Run ml build.") from None
+    except Exception as error:
+        if not (_unreadable_build(error) or _metricflow_error(error)):
+            raise
+        raise NotBuilt(f"The last build can't be read ({_why(error)}). Run ml build.") from None
+
+
+def _metricflow_error(error: BaseException) -> bool:
+    """An error MetricFlow raised reading a manifest pydantic accepted: two metrics
+    with one name, a measure it can't place (the F0-web review's note)."""
+    module = type(error).__module__ or ""
+    return module.startswith(("metricflow", "dbt_semantic_interfaces", "metricflow_semantic_interfaces"))
 
 
 def _unreadable_build(error: BaseException) -> bool:
@@ -488,11 +239,1993 @@ def _unreadable_build(error: BaseException) -> bool:
     return isinstance(error, tuple(kinds))
 
 
+def _warehouse_unreadable(error: BaseException) -> bool:
+    """A database error opening or reading the warehouse itself (a lock another
+    program holds, a file cut short), not a metric's SQL: the F0-web review's ROB-2."""
+    if type(error).__name__ in ("IOException", "SerializationException"):
+        return True
+    text = str(error)
+    return any(mark in text for mark in ("Could not set lock", "Could not read enough bytes", "not a valid DuckDB",
+                                         "database file", "Conflicting lock"))
+
+
 def _why(error: BaseException) -> str:
     if isinstance(error, OSError):
         return error.strerror or type(error).__name__
     lines = str(error).strip().splitlines()
-    return clip(lines[0], 120) if lines else type(error).__name__
+    return clip(lines[0], 160) if lines else type(error).__name__
+
+
+def _reading(ws: Workspace, function: Callable[[], Any]) -> Any:
+    """Runs a read of the warehouse, turning a warehouse that can't be opened or
+    read into a 409 that says why, with no traceback."""
+    from .warehouse import DatabaseError
+
+    try:
+        return function()
+    except DatabaseError as error:
+        if not _warehouse_unreadable(error):
+            raise
+        raise NotBuilt(f"The last build can't be read ({_why(error)}). Close the program using it, or run ml build.") \
+            from None
+
+
+# ---- what the page shows: the project and the list ----------------------------------------
+
+
+def project_info(ws: Workspace, features: dict | None = None, served_target: object | None = None,
+                 build_command: str | None = None) -> dict:
+    """The project's name, target and build, for the top bar. `features` is what
+    the server offers; the page's mount() options win over it. What the build
+    recorded (build.json) wins over what this machine can tell. `served_target`
+    is the Target served, for before its first build; `build_command` builds it
+    ("ml build --target prod"), for the page to say."""
+    built = is_built(ws)
+    info = _build_info(ws) if built else {}
+    data = info.get("data") if isinstance(info.get("data"), dict) else None
+    built_at = (info.get("built_at") or _built_at(ws)) if built else None
+    synced = info.get("source") == "dbt_cloud" or getattr(ws, "kind", None) == "dbt_cloud"
+    target = info.get("target") or _target(served_target)
+    return {
+        "name": ws.name,
+        "mlVersion": __version__,
+        "target": target,
+        "built": built,
+        "olderBuild": older_build(ws),
+        "buildCommand": build_command,
+        "builtAt": built_at,
+        "today": ws.today().isoformat(),
+        "timezone": info.get("timezone") or ws.timezone,
+        "weekStart": "monday",
+        "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
+        "samples": _samples(info.get("ingestion")),
+        "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
+        "features": {"changeColors": True, **dict(features or {})},  # Q-EC1 answered (round 5): on by default
+        "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
+        "units": [{"unit": u + "s", "label": u + "s", "available": True} for u in _ranges.UNITS],
+        "source": {"kind": "dbt_cloud" if synced else "build",
+                   "label": (target or {}).get("label") if isinstance(target, dict) else None,
+                   "verb": "Synced" if synced else "Built", "at": built_at},
+    }
+
+
+def _samples(ingestion: object) -> list[str]:
+    """The sources still on their offline samples, from build.json's ingestion."""
+    if not isinstance(ingestion, list):
+        return []
+    return [str(i["source"]) for i in ingestion if isinstance(i, dict) and i.get("sample") and i.get("source")]
+
+
+def _target(target: object | None) -> dict:
+    if target is None:
+        return {"name": "local", "type": "duckdb", "label": "local · duckdb"}
+    return {"name": target.name, "type": target.type, "label": target.label}
+
+
+def list_dashboards(ws: Workspace) -> dict:
+    """Every dashboard by name and title, built or not. A dashboard with a problem
+    is listed with its error and line; it never blanks the list. Before the first
+    build only the files' own format is checked, since there are no metrics yet,
+    and the same while the build can't be read (describe then says why)."""
+    engine = None
+    if is_built(ws):
+        try:
+            engine = _engine(ws)
+        except NotBuilt:
+            pass
+    found = []
+    for name in ws.store.names():
+        where = ws.store.where(name)
+        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": False,
+                 "version": None, "kind": "blocks", "error": None}
+        try:
+            about = ws.store.info(name)
+        except Exception as error:  # a store row that can't be read is that dashboard's problem
+            entry["error"] = {"message": f"{where}: its details can't be read ({clip(error, 120)}).", "line": None}
+        else:
+            entry.update(origin=about.origin, editable=about.editable,
+                         version=about.version.version if about.version else None)
+        try:
+            dashboard = _parse(ws.store.read(name) or "", name, where)
+            entry["title"], entry["kind"] = dashboard.title, dashboard.kind
+            if engine is not None:
+                check_dashboard(dashboard, engine)
+        except FileError as error:
+            entry["error"] = {"message": str(error), "line": error.line}
+        except (OSError, ValueError) as error:  # a folder named like a dashboard, or not UTF-8 text
+            unreadable = _unreadable(where, error)
+            entry["error"] = {"message": str(unreadable), "line": unreadable.line}
+        except ProjectError as error:
+            entry["error"] = {"message": str(error), "line": None}
+        found.append(entry)
+    return {"dashboards": found}
+
+
+# ---- describe -------------------------------------------------------------------------------
+
+
+def describe(ws: Workspace, name: str, version: int | None = None, build_command: str | None = None) -> dict:
+    """What the page needs to draw a dashboard (2.5.4): its title and file, the
+    date presets resolved, the grain and comparison options, the filters with
+    their values, the blocks with their options and summaries, and the labels,
+    formats and forecasts of its metrics. `build_command` is what a 409 says to
+    run (ml dev fills it)."""
+    dashboard = _dashboard(ws, name, version, build_command)
+    engine = _engine(ws)
+    today = ws.today()
+    info = _build_info(ws)
+    store = _store_info(ws, name)
+    data = _data_range(ws)
+    used = list(dict.fromkeys(m for b in dashboard.blocks
+                              for m in [*(getattr(b, "metrics", ()) or ()), getattr(b, "sublabel", None)] if m))
+    page = _page_range(dashboard, None, today)
+    followed = any(_follows_grain(b) for b in dashboard.blocks)
+
+    def preset(phrase: str) -> dict:
+        try:
+            found = _ranges.resolve(phrase, today)
+        except _ranges.RangeError as error:
+            raise FileError(dashboard.file, dashboard.lines.get("dates", 1), str(error)) from None
+        return {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end),
+                "grains": [g for g in dashboard.grains if _ranges.grain_allowed(found, g)]}
+
+    blocks = []
+    for index, block in enumerate(dashboard.blocks):
+        blocks.append(_describe_block(ws, engine, dashboard, block, index, today, page))
+    return {
+        "project": ws.name,
+        "name": dashboard.name,
+        "title": dashboard.title,
+        "description": dashboard.description,
+        "file": dashboard.file,
+        "origin": store["origin"],
+        "editable": store["editable"],
+        "version": version if version is not None else store["version"],
+        "kind": dashboard.kind,
+        "formatVersion": dashboard.version,
+        "minMl": "0.2" if min_version(dashboard) >= 2 else "0.1",
+        "today": today.isoformat(),
+        "dataRange": {"first": _iso(data[0]), "last": _iso(data[1])} if data else None,
+        "dates": {"default": dashboard.dates, "presets": [preset(p) for p in dashboard.presets]},
+        "grain": {"default": dashboard.grain, "options": list(dashboard.grains), "followed": followed,
+                  "labels": {g: grain_label(g) for g in dashboard.grains}},
+        "compare": {"default": dashboard.compare, "options": list(_ranges.COMPARE)},
+        "time": dashboard.time,
+        "colors": dashboard.colors,
+        "changeColors": dashboard.change_colors,
+        "filters": [_describe_filter(ws, engine, f) for f in dashboard.filter_specs],
+        "blocks": blocks,
+        "metrics": {m: _metric_payload(ws, engine, m, info) for m in used if m in engine.metrics},
+        "provenance": _provenance(ws, dashboard),
+        "freshness": _freshness(ws, dashboard),
+    }
+
+
+GRAIN_LABELS = {"hour": "Hour", "day": "Day", "week": "Week", "month": "Month", "quarter": "Quarter", "year": "Year",
+                "fiscal_month": "Fiscal month", "fiscal_quarter": "Fiscal quarter", "fiscal_year": "Fiscal year"}
+# How long results and filter values are reused when neither the person, the URL
+# nor the file says: metric-layer-ai's freshness defaults (Q-ED5, round 5; 12.4.8).
+# The result cache that applies them, and the refresh: keys, are track P7's.
+DEFAULT_REFRESH = "1d"
+DEFAULT_VALUES_REFRESH = "1mo"
+MAX_WINDOW = 20  # characters of a window a request names ("6h", "1mo", "live")
+
+
+def grain_label(grain: str) -> str:
+    """A grain as the grain switch names it: Day, Week, Fiscal quarter."""
+    return GRAIN_LABELS.get(grain, str(grain).replace("_", " ").capitalize())
+
+
+def _freshness(ws: Workspace, dashboard: Dashboard) -> dict:
+    """The windows for the freshness editor (2.4.10, 12.4.8): what applies when the
+    person and the URL choose nothing, the file's own (refresh:, values_refresh:)
+    and the defaults (the environment's, then 1 day and 1 month)."""
+    extra = dashboard.extra or {}
+    own, values = extra.get("refresh"), extra.get("values_refresh")
+    default = getattr(ws, "default_refresh", None) or DEFAULT_REFRESH
+    return {"refresh": own or default, "valuesRefresh": values or DEFAULT_VALUES_REFRESH,
+            "fileRefresh": own, "fileValuesRefresh": values,
+            "defaults": {"refresh": default, "valuesRefresh": DEFAULT_VALUES_REFRESH}}
+
+
+def _store_info(ws: Workspace, name: str) -> dict:
+    try:
+        about = ws.store.info(name)
+    except Exception:  # noqa: BLE001 (the list says what's wrong with it)
+        return {"origin": "file", "editable": False, "version": None}
+    return {"origin": about.origin, "editable": about.editable,
+            "version": about.version.version if about.version else None}
+
+
+def _describe_filter(ws: Workspace, engine, spec: Filter) -> dict:
+    values = _reading(ws, lambda: ws.values(spec.dimension))
+    return {
+        "dimension": spec.dimension,
+        "label": spec.label or engine.dimension_label(spec.dimension),
+        "kind": filter_kind(engine, spec.dimension),
+        "select": spec.select,
+        "default": list(spec.default),
+        "blank": spec.blank,
+        "values": values,
+        "truncated": len(values) >= _max_values(),
+        "ops": _filter_ops(),
+        "exclude": False,
+        **{key: value for key, value in spec.extra.items()},
+    }
+
+
+def _filter_ops() -> list[str]:
+    """The operators a category filter's picks can use here: D13's once Part 11's
+    filters module writes them (PD2), else in alone, so the page offers Exclude
+    only where the server applies it."""
+    return ["in", "not_in", "is_null", "is_not_null"] if operators_built() else ["in"]
+
+
+def _max_values() -> int:
+    from .workspace import MAX_VALUES
+
+    return MAX_VALUES
+
+
+def _describe_block(ws: Workspace, engine, dashboard: Dashboard, block: Block, index: int, today: date,
+                    page: _ranges.DateRange) -> dict:
+    """A block's options as the page draws them, with its summary for the file's
+    defaults. A block of a type another module adds gives what it has."""
+    found = {"index": index, "key": str(index), "type": block.type, "metrics": list(getattr(block, "metrics", []))}
+    if not isinstance(block, Block):
+        for key, value in vars(block).items():
+            if key not in found and key != "line" and _plain(value):
+                found[key] = value
+        found.setdefault("span", None)
+        found.setdefault("height", None)
+        found["summary"] = ""
+        return found
+    chart = dict(block.chart or {})
+    found.update({
+        "label": block.label, "title": block.title, "subtitle": block.subtitle,
+        "sparkline": block.sparkline, "compare": block.compare or ("page" if block.type == "stat" else None),
+        "note": block.note, "dates": block.dates, "grain": block.grain, "time": block.time or dashboard.time,
+        "filters": block.filters, "by": block.by,
+        "byLabel": _by_label(engine, block.by),
+        "span": None, "height": None,
+    })
+    if block.type == "table":
+        found["columns"] = [_column_payload(engine, c) for c in columns_of(block)]
+        found["totals"] = block.totals is not False
+        found["sort"] = sort_of(block)
+        found["limit"] = limit_of(block)
+    if block.type == "bar":
+        found.update(sort=sort_of(block), limit=limit_of(block), sublabel=block.sublabel)
+    if block.type in chartopts.TIME_CHARTS:
+        found.update(stack=stack_of(block), limit=limit_of(block), sort=sort_of(block),
+                     yZero=block.y_zero is not False if block.type != "column" else None,
+                     forecastStyle=(block.forecast_style or "dashed") if block.type == "line" else None)
+    if block.type == "footnote":
+        found.update(text=block.text, forecastNote=block.forecast_note is not False)
+    if chart:
+        found["chart"] = _camel(chart)
+    if block.extra:
+        found["extra"] = block.extra
+    try:
+        block_range = _ranges.resolve(block.dates, today) if block.dates else page
+        grain = block.grain or dashboard.grain
+        compare = _stat_compare(block, dashboard.compare) if block.type == "stat" else "none"
+        metric = engine.metrics.get(block.metrics[0]) if block.type == "stat" and block.metrics else None
+        if metric is not None and metric.predicted and not block.dates:  # a predicted stat shows the days ahead
+            block_range = _days_ahead(*forecast_window(ws, engine, block.metrics[0], today), today) or block_range
+            compare = "none" if block.compare in (None, "page") else compare
+        compared = _ranges.compare(block_range, compare, today) if compare != "none" else None
+        filters = {f.dimension: list(f.default) for f in dashboard.filter_specs if f.default}
+        found["summary"] = summary.block_summary(engine, block, range=block_range, grain=grain, compare=compared,
+                                                 filters=filters, where=None, as_of=None)
+    except ProjectError:
+        found["summary"] = ""
+    return found
+
+
+def _plain(value: object) -> bool:
+    try:
+        json.dumps(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _camel(mapping: Mapping) -> dict:
+    """Option names as the payloads spell them: right_type -> rightType."""
+    def camel(key: str) -> str:
+        head, *rest = key.split("_")
+        return head + "".join(word.capitalize() for word in rest)
+
+    return {camel(str(k)): v for k, v in mapping.items()}
+
+
+def _by_label(engine, by: object) -> str | list[str] | None:
+    if isinstance(by, str):
+        return engine.dimension_label(by)
+    if isinstance(by, list):
+        return [engine.dimension_label(b) for b in by]
+    return None
+
+
+def _column_payload(engine, column: dict) -> dict:
+    kind = column.get("kind")
+    metric = column.get("metric")
+    info = engine.metrics.get(metric) if metric else None
+    found = {"key": column["key"], "kind": kind, "metric": metric,
+             "label": column.get("label") or (info.label if info else column["key"])}
+    if kind == "sparkline":
+        found.update(grain=column["grain"], periods=column["periods"])
+    elif info is not None:
+        found.update(format=info.format, predicted=info.predicted)
+    for key, value in column.items():
+        found.setdefault(key, value)
+    return found
+
+
+def _metric_payload(ws: Workspace, engine, name: str, info: dict | None = None) -> dict:
+    """A metric as describe and the Metrics page show it: label, format, the
+    forecast facts of a predicted metric (2.4.9) and which way is good (12.2.8)."""
+    metric = engine.metrics[name]
+    found = {
+        "label": metric.label, "format": metric.format, "decimals": metric.decimals, "currency": metric.currency,
+        "oneOf": dict(metric.one_of) if metric.one_of else None, "predicted": metric.predicted,
+        "predicts": metric.predicts, "baseGrain": metric.base_grain, "needsTime": metric.needs_time,
+        "kind": metric.kind,
+    }
+    _with_good(found, ws, engine, name)
+    if metric.predicted:
+        forecast = _forecast_info(ws, name, info)
+        found.update(
+            method=forecast.get("method"),
+            heldOutError=forecast.get("held_out_error"),
+            heldOutTotalError=forecast.get("held_out_total_error"),
+            forecast={"heldOutFirst": forecast.get("held_out_first"), "aheadFirst": forecast.get("ahead_first"),
+                      "last": forecast.get("last")},
+            heldOutTrainedThrough=forecast.get("held_out_trained_through"),
+            trainedThrough=forecast.get("trained_through"),
+        )
+    return found
+
+
+# The one word list the guess uses (Part 12, 12.2.8), down words first. P7-api's
+# formats.GOOD_WORDS holds it once formats.py is merged; this is the same list.
+GOOD_WORDS = {"down": ("cost", "spend", "cpa", "cac", "churn", "refund", "error", "latency"),
+              "up": ("revenue", "profit", "margin", "sales", "gross_adds", "conversion", "user")}
+
+
+def _matches(parts: list[str], word: str) -> bool:
+    """A word matches a part it starts (refunds, churned); gross_adds matches two
+    parts in a row."""
+    pieces = word.split("_")
+    return any(all(parts[i + j].startswith(piece) for j, piece in enumerate(pieces))
+               for i in range(len(parts) - len(pieces) + 1))
+
+
+def guess_good(name: str, label: str = "") -> str | None:
+    """Which way is good, guessed from a metric's name where nobody said (Q-EC1,
+    round 5): the name split at underscores, down words checked first, so
+    revenue_churn and cost_per_user guess down, net_revenue and conversions up,
+    and exchange_rate nothing."""
+    words = getattr(_formats(), "GOOD_WORDS", None) or GOOD_WORDS
+    parts = [part for part in str(name).lower().split("_") if part]
+    for good in ("down", "up"):
+        if any(_matches(parts, word) for word in words.get(good, ())):
+            return good
+    return None
+
+
+def _formats():
+    try:
+        return importlib.import_module(".formats", __package__)
+    except ImportError:
+        return None
+
+
+def _good(ws: Workspace, engine, name: str) -> str | None:
+    return _good_from(ws, engine, name)[0]
+
+
+def _with_good(found: dict, ws: Workspace, engine, name: str) -> dict:
+    """`good`, and `goodGuessed: true` when nobody set it and it came from the
+    metric's name (P1-page's request; absent when an admin set it)."""
+    good, guessed = _good_from(ws, engine, name)
+    found["good"] = good
+    if guessed:
+        found["goodGuessed"] = True
+    return found
+
+
+def _good_from(ws: Workspace, engine, name: str) -> tuple[str | None, bool]:
+    """Which way is good for a metric (12.2.8), and whether it was guessed: what
+    P7's formats module resolves (an override, the metric's meta, formats.yml's
+    rules, then the guess) when it is merged; until then the metric's own meta
+    (admins set it), then the guess from its name. `neutral` turns the guess off:
+    never coloured. A predicted metric takes its metric's."""
+    module = _formats()
+    provenance = getattr(module, "provenance", None) if module is not None else None
+    if provenance is not None:
+        try:
+            entry = (provenance(ws, name) or {}).get("good") or {}
+        except ProjectError:
+            entry = {}
+        value = entry.get("value")
+        if value in ("up", "down"):
+            return value, entry.get("from") == "guess"
+        if value == "neutral" or entry:
+            return None, False
+    metric = engine.metrics.get(name)
+    if metric is None:
+        return None, False
+    source = engine.metrics.get(metric.predicts) if metric.predicts else None
+    for info in (metric, source):
+        good = (info.meta or {}).get("good") if info is not None else None
+        if good in ("up", "down"):
+            return good, False
+        if good == "neutral":
+            return None, False
+    target = source or metric
+    guessed = guess_good(target.name, target.label)
+    return guessed, guessed is not None
+
+
+def _forecast_info(ws: Workspace, name: str, info: dict | None = None) -> dict:
+    """build.json's record of the prediction that makes a metric, or {}."""
+    info = info if info is not None else _build_info(ws)
+    for entry in info.get("predictions") or []:
+        if isinstance(entry, dict) and entry.get("name") == name:
+            return entry
+    return {}
+
+
+def _data_range(ws: Workspace) -> tuple[date, date] | None:
+    data = _build_info(ws).get("data")
+    if not isinstance(data, dict):
+        return None
+    try:
+        return date.fromisoformat(str(data.get("first"))), date.fromisoformat(str(data.get("last")))
+    except ValueError:
+        return None
+
+
+def _provenance(ws: Workspace, dashboard: Dashboard) -> str:
+    """`dashboards/growth.yml · local · duckdb · built 18 Dec, 11:40` (in the cloud:
+    `… · production · built 18 Dec, 11:40 from main@47b7927`)."""
+    info = _build_info(ws)
+    parts = [dashboard.file]
+    target = info.get("target") if isinstance(info.get("target"), dict) else {}
+    parts.append(str(info.get("environment") or target.get("label") or "local · duckdb"))
+    built = info.get("built_at") or _built_at(ws)
+    if built:
+        try:
+            moment = datetime.fromisoformat(str(built))
+            zone = info.get("timezone") or ws.timezone
+            if zone and moment.tzinfo is not None:
+                from zoneinfo import ZoneInfo
+
+                moment = moment.astimezone(ZoneInfo(zone))
+            text = f"built {moment.day} {moment.strftime('%b')}, {moment.strftime('%H:%M')}"
+        except ValueError:
+            text = f"built {built}"
+        git = info.get("git") if isinstance(info.get("git"), dict) else {}
+        if info.get("environment") and git.get("sha"):
+            text += f" from {git.get('branch') or 'commit'}@{str(git['sha'])[:7]}"
+        parts.append(text)
+    return " · ".join(parts)
+
+
+# ---- block requests -------------------------------------------------------------------------
+
+# The block request of contracts.md 2.5.4. Every key is optional; a missing one
+# (or null) means the file's default.
+REQUEST_KEYS = ("dates", "grain", "compare", "filters", "asOf", "version", "refresh", "where", "conditions",
+                "segments")
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What one block runs with: the request over the file's defaults."""
+
+    today: date  # the as-of date, or today
+    as_of: date | None
+    range: _ranges.DateRange  # the block's range: pinned, or the page's
+    grain: str  # the block's grain: pinned, or the page's
+    compare: str  # none, previous_period or previous_year: the stat's own, or the page's
+    filters: dict[str, object]  # the page filters that apply to this block, with their picks
+    changed: frozenset[str]  # filters whose pick isn't the file's default
+    refresh: bool = False
+
+
+@dataclass
+class BlockRun:
+    """What a block type's run function gets: the dashboard and the block, read
+    from the file, and the request, checked. `start` and `end` are the range's
+    first and last day (None for an open end); `filters` holds the values people
+    picked, by dimension, each one of the dashboard's filters that applies to the
+    block. `settings` has everything else (grain, comparison, as-of)."""
+
+    ws: Workspace
+    dashboard: Dashboard
+    block: Any
+    index: int
+    preset: str
+    start: date | None
+    end: date | None
+    filters: dict[str, list[str]]
+    settings: Settings | None = None
+    sql: bool = False  # a SQL view: compile each query instead of running it
+    queries: list[dict] = field(default_factory=list)  # each query's purpose and time (or SQL)
+    added_notes: list[str] = field(default_factory=list)  # notes the queries and filters gave
+    shown: _ranges.DateRange | None = None  # the range a block showed, when not the page's (a forecast window)
+    planner: dict | None = None  # how the planner split a request, when it did (NEW-22.3)
+
+    def query(self, purpose: str, metrics: Sequence[str], group_by: Sequence[str] = (), **options) -> Any:
+        """Runs (or, for the SQL view, compiles) one engine query, recording its
+        purpose and time for the status line."""
+        return _query(self, purpose, metrics, group_by, **options)
+
+
+RUNS: dict[str, Callable[[BlockRun], dict]] = {}
+ENRICHERS: list[tuple[tuple[str, ...], Callable[[BlockRun, dict], None]]] = []
+
+
+def register_block(type: str, run: Callable[[BlockRun], dict]) -> None:  # noqa: A002
+    """Adds a block type, so a new type (track P7) plugs in without editing this
+    file. run(BlockRun) returns the block's JSON, with "notes" (a list of text)."""
+    RUNS[type] = run
+
+
+def register_enricher(block_types: str | Sequence[str], function: Callable[[BlockRun, dict], None]) -> None:
+    """After a block's own result is ready, `function(run, result)` may add keys,
+    row fields, notes and queries (with their purpose) to it (Part 11: comparisons,
+    bands, targets)."""
+    types = (block_types,) if isinstance(block_types, str) else tuple(block_types)
+    ENRICHERS.append((types, function))
+
+
+def block(ws: Workspace, name: str, index: int, request: dict | None = None, build_command: str | None = None) -> dict:
+    """One block's answer for a request like {"dates": "last_10_weeks", "grain":
+    "week", "compare": "previous_period", "filters": {"brand__name": ["Aurora"]}}.
+    A filter value may also be one string, and "", null or [] means All. asOf moves
+    "today"; grain and compare must be ones the dashboard offers."""
+    request = _request(request)
+    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"), build_command)
+    return run_block(ws, dashboard, _block_at(dashboard, name, index), request, index)
+
+
+def block_sql(ws: Workspace, name: str, index: int, request: dict | None = None,
+              build_command: str | None = None) -> dict:
+    """What a block would run, for the same request: each query's purpose, its
+    MetricFlow request in words and its SQL (2.5.4)."""
+    request = _request(request)
+    dashboard = _dashboard(ws, name, _whole(request.get("version"), "version"), build_command)
+    found = run_block(ws, dashboard, _block_at(dashboard, name, index), request, index, sql=True)
+    return {"queries": found["queries"]}
+
+
+def _block_at(dashboard: Dashboard, name: str, index: int) -> Any:
+    if not 0 <= index < len(dashboard.blocks):
+        count = len(dashboard.blocks)
+        span = f", 0 to {count - 1}" if count else ""
+        raise NotFound(f"{name} has no block {index}. It has {count} block{'s' * (count != 1)}{span}.")
+    return dashboard.blocks[index]
+
+
+def run_block(ws: Workspace, dashboard: Dashboard, block: Any, request: dict | None = None, index: int = 0,
+              sql: bool = False) -> dict:
+    """Runs one block of a dashboard with a request (public: Explore runs its
+    blocks through here, Part 12's 12.5.2 item 11). A build that lands while the
+    block runs would mix two builds in one answer (the F0-web review's ROB-3), so
+    a block whose data changed underneath it runs once more."""
+    request = _request(request)
+    engine = _engine(ws)
+    run = _run(ws, engine, dashboard, block, request, index, sql)
+    started = clock.perf_counter()
+    for attempt in range(2):
+        before = _stamp(ws)
+        result = _reading(ws, lambda: _execute(run))
+        if sql or attempt or _stamp(ws) == before:
+            break
+        run = _run(ws, _engine(ws), dashboard, block, request, index, sql)
+    result["ms"] = round((clock.perf_counter() - started) * 1000)
+    return result
+
+
+def _stamp(ws: Workspace) -> object:
+    """What changes when a build lands: the workspace's own data stamp, else the
+    built metrics' time and the warehouse's stamp."""
+    own = getattr(ws, "_data_stamp", None)
+    try:
+        if callable(own):
+            return own()
+        stamp = getattr(ws.warehouse, "stamp", None)
+        manifest = ws.manifest.stat().st_mtime_ns if ws.manifest.exists() else None
+        return manifest, stamp() if callable(stamp) else None
+    except Exception:  # noqa: BLE001 (a stamp that can't be read: no rerun)
+        return None
+
+
+def _run(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: dict, index: int, sql: bool) -> BlockRun:
+    settings = _settings(ws, engine, dashboard, block, request)
+    picked = {k: v for k, v in settings.filters.items()}
+    return BlockRun(ws, dashboard, block, index, settings.range.phrase, settings.range.start, settings.range.end,
+                    picked, settings, sql)
+
+
+def _execute(run: BlockRun) -> dict:
+    block = run.block
+    runner = RUNS.get(block.type)
+    if runner is None:
+        raise NotImplementedYet(f"{block.type} blocks aren't built yet in this branch.")
+    run.queries.clear()
+    run.added_notes.clear()
+    run.planner = None
+    result = runner(run)
+    result.setdefault("type", block.type)
+    for types, enrich in ENRICHERS:
+        if block.type in types:
+            enrich(run, result)
+    notes = list(dict.fromkeys([*result.get("notes", []), *run.added_notes]))
+    result["notes"] = notes
+    result.setdefault("truncated", False)
+    result["queries"] = [*run.queries, *result.get("queries", [])] if not run.sql else list(run.queries)
+    result.setdefault("rows", 0)
+    if run.planner is not None and not run.sql:
+        result["planner"] = run.planner
+    if run.settings is not None and "summary" not in result and isinstance(block, Block):
+        result["summary"] = _summary(run)
+    return result
+
+
+def _summary(run: BlockRun) -> str:
+    s = run.settings
+    engine = run.ws.engine()
+    compared = None
+    if run.block.type == "stat" and s.compare != "none" and run.shown is None:
+        try:
+            compared = _ranges.compare(s.range, s.compare, s.today)
+        except _ranges.RangeError:
+            compared = None
+    try:
+        return summary.block_summary(engine, run.block, range=run.shown or s.range, grain=s.grain, compare=compared,
+                                     filters=s.filters, where=None, as_of=s.as_of)
+    except ProjectError:
+        return ""
+
+
+def _query(run: BlockRun, purpose: str, metrics: Sequence[str], group_by: Sequence[str] = (), **options) -> Any:
+    import pandas as pd
+
+    _check_gone()
+    engine = run.ws.engine()
+    metrics = list(dict.fromkeys(metrics))
+    group_by = list(dict.fromkeys(group_by))
+    if run.sql:
+        requests = getattr(engine, "requests", None)
+        if requests is None:  # an engine without MetricFlow's parts (dbt Cloud): its compiled text
+            run.queries.append({"purpose": purpose, "metrics": metrics,
+                                "request": {"metrics": metrics, "groupBy": group_by, "where": [],
+                                            "start": _iso(options.get("start")), "end": _iso(options.get("end"))},
+                                "sql": engine.compile(metrics, group_by, **options), "plan": None})
+            requests = lambda *args, **kwargs: []  # noqa: E731
+        for part, explained in requests(metrics, group_by, **options):
+            run.queries.append({
+                "purpose": purpose, "metrics": list(part.metrics),
+                "request": {"metrics": list(part.metrics), "groupBy": list(part.group_by), "where": list(part.where),
+                            "start": _iso(options.get("start")), "end": _iso(options.get("end")),
+                            "orderBy": list(part.order_by), "limit": part.limit},
+                "sql": explained.sql, "plan": _plan_tree(engine, explained, part)})
+        frame = pd.DataFrame(columns=[*group_by, *metrics])
+        frame.attrs["notes"] = []
+        return frame
+    started = clock.perf_counter()
+    frame = engine.query(metrics, group_by, **options)
+    run.queries.append({"purpose": purpose, "ms": round((clock.perf_counter() - started) * 1000)})
+    run.added_notes.extend(frame.attrs.get("notes", []))
+    requests = frame.attrs.get("requests") or []
+    if len(requests) > 1 and (run.planner is None or len(requests) > run.planner["requests"]):
+        run.planner = {"requests": len(requests), "why": _split_why(engine, requests),
+                       "joinOn": list(frame.attrs.get("join_on") or [])}
+    return frame
+
+
+GRAIN_WORDS = {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly", "year": "yearly"}
+
+
+def _split_why(engine, requests: list[dict]) -> str:
+    """Why one query became several MetricFlow requests, for the SQL view's note:
+    "Gross adds is daily and Predicted visits is weekly." (NEW-22.3)."""
+    def label(request: dict) -> str:
+        name = request["metrics"][0]
+        return engine.metrics[name].label if name in engine.metrics else name
+
+    grains = {}
+    for request in requests:
+        grains.setdefault(request.get("grain"), request)
+    if len(grains) > 1:
+        words = [f"{label(r)} is {GRAIN_WORDS.get(g, str(g))}" for g, r in grains.items()]
+        return " and ".join(words[:2]) + "."
+    running = next((r for r in requests if r.get("reason") == "running"), None)
+    if running is not None:
+        return f"{label(running)} adds up over time, so it is read by {running.get('grain') or 'day'}."
+    return f"{label(requests[-1])} has filters of its own."
+
+
+def _request(request: object) -> dict:
+    """The block request, refusing shapes the page never sends."""
+    if request is None:
+        return {}
+    if too_deep(request):
+        raise BadRequest("The request is nested too deeply.")
+    if not isinstance(request, dict):
+        raise BadRequest('The request must be a JSON object, like {"dates": "last_30_days"}.')
+    for key in request:
+        if key not in REQUEST_KEYS:
+            close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
+            hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
+            raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
+    asked = request.get("refresh")
+    if asked not in (None, True, False) and not (isinstance(asked, str) and 0 < len(asked) <= MAX_WINDOW):
+        raise BadRequest("refresh is true, false, or the person's window, like 6h.")
+    return request
+
+
+def _today(ws: Workspace, request: dict) -> tuple[date, date | None]:
+    as_of = _day(request.get("asOf"), "asOf")
+    if as_of is not None and not _ranges.FIRST_DAY <= as_of <= _ranges.LAST_DAY:
+        raise BadRequest(f"asOf must be a date from {_ranges.FIRST_DAY} to {_ranges.LAST_DAY}, like 2026-12-18.")
+    return ws.today(as_of), as_of
+
+
+def _phrase(value: object, key: str = "dates") -> _ranges.Spec:
+    if not isinstance(value, str):
+        raise BadRequest(f"{key} must be a date range, like last_30_days. {_ranges.EXAMPLES}")
+    try:
+        return _ranges.parse(value)
+    except _ranges.RangeError as error:
+        raise BadRequest(str(error), error.suggestions) from None
+
+
+def _page_range(dashboard: Dashboard, request: dict | None, today: date) -> _ranges.DateRange:
+    value = (request or {}).get("dates")
+    phrase = _phrase(value) if value is not None else dashboard.dates
+    try:
+        return _ranges.resolve(phrase, today)
+    except _ranges.RangeError as error:
+        if value is None:  # the file's own default
+            raise FileError(dashboard.file, dashboard.lines.get("dates", 1), str(error)) from None
+        raise BadRequest(str(error), error.suggestions) from None
+
+
+def _stat_compare(block: Any, page: str) -> str:
+    own = getattr(block, "compare", None) if getattr(block, "type", None) == "stat" else None
+    return page if own in (None, "page") else own
+
+
+def _follows_grain(block: Any) -> bool:
+    """Whether a block shows the page's grain: a time chart, or a stat's
+    sparkline, without a grain of its own."""
+    if getattr(block, "grain", None) is not None:
+        return False
+    chart = getattr(block, "chart", None) or {}
+    return getattr(block, "type", None) in chartopts.TIME_CHARTS and chartopts.x_dimension(chart) is None
+
+
+def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: dict) -> Settings:
+    today, as_of = _today(ws, request)
+    page = _page_range(dashboard, request, today)
+    pinned = getattr(block, "dates", None)
+    try:
+        block_range = _ranges.resolve(pinned, today) if pinned else page
+    except _ranges.RangeError as error:  # the file's pinned range: its error, on the block's line
+        raise FileError(dashboard.file, getattr(block, "line", 1), str(error)) from None
+    grain = request.get("grain")
+    if grain is None:
+        grain = dashboard.grain
+    elif grain not in dashboard.grains:
+        close = difflib.get_close_matches(str(grain), dashboard.grains, n=1)
+        raise BadRequest(f"{dashboard.name} offers the grains {', '.join(dashboard.grains)}, not {shown(grain)}.", close)
+    grain = getattr(block, "grain", None) or grain
+    compare = request.get("compare")
+    if compare is None:
+        compare = dashboard.compare
+    elif compare not in _ranges.COMPARE:
+        close = difflib.get_close_matches(str(compare), _ranges.COMPARE, n=1)
+        raise BadRequest(f"compare is one of {', '.join(_ranges.COMPARE)}, not {shown(compare)}.", close)
+    picks, changed = _picked(request.get("filters"), dashboard, request)
+    scope = getattr(block, "filters", None)
+    if scope is not None:
+        picks = {k: v for k, v in picks.items() if k in scope}
+    return Settings(today, as_of, block_range, grain, _stat_compare(block, compare), picks, frozenset(changed),
+                    request.get("refresh") is True)
+
+
+def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
+        -> tuple[dict[str, object], set[str]]:
+    """The filter values to apply: each filter's file default, then what the
+    request picks ("", null and [] are All), read by Part 11's
+    filters.parse_request (D13.3's one parser). A filter the dashboard doesn't
+    have is a 400, unless its pick is All: a page that kept a pick from before the
+    file changed can still choose All (the F0-web review's stale filter)."""
+    from . import filters as filtering
+
+    specs = {f.dimension: f for f in dashboard.filter_specs}
+    picked: dict[str, object] = {d: list(f.default) for d, f in specs.items() if f.default}
+    changed: set[str] = set()
+    if filters is not None and not isinstance(filters, dict):
+        raise BadRequest('filters maps dimension names to values, like {"brand__name": ["Aurora"]}.')
+    kept = {d: v for d, v in (filters or {}).items() if d in specs or not _is_all(v)}
+    body = {key: (request or {}).get(key) for key in ("where", "conditions", "segments")}
+    found = filtering.parse_request({**body, "filters": kept if filters is not None else None}, dashboard)
+    for dimension in kept:
+        chosen = found.filters.get(dimension, [])
+        spec = specs[dimension]
+        if spec.select == "one" and isinstance(chosen, list) and len(chosen) != 1:
+            raise BadRequest(f"{spec.label or dimension} takes one value.")
+        if isinstance(chosen, list) and len(chosen) > _max_values():
+            raise BadRequest(f"Pick at most {_max_values()} values of {dimension}.")
+        if chosen:
+            picked[dimension] = chosen
+        else:
+            picked.pop(dimension, None)
+        if (chosen or []) != list(spec.default):
+            changed.add(dimension)
+    return _with_blank(picked, specs), changed
+
+
+def _is_all(value: object) -> bool:
+    """A pick of All: "", null, [] or a list of empty strings."""
+    if value in (None, "", []):
+        return True
+    return isinstance(value, list) and all(v == "" for v in value)
+
+
+def operators_built() -> bool:
+    """Whether Part 11's filters module writes operators (not_in, blank, numbers):
+    not while it is F0-seams-11's stub."""
+    try:
+        module = importlib.import_module(".filters", __package__)
+    except ImportError:
+        return False
+    return getattr(module, "STUB", None) is None and hasattr(module, "where_clauses")
+
+
+def _with_blank(picked: dict[str, object], specs: Mapping[str, Filter]) -> dict[str, object]:
+    """A default with blank: true keeps rows with no value too (12.2.5): D13's
+    shape, which the filters module writes."""
+    for dimension, values in list(picked.items()):
+        spec = specs.get(dimension)
+        if spec is not None and spec.blank and isinstance(values, list) and values == list(spec.default):
+            picked[dimension] = {"op": "in", "values": values, "blank": True}
+    return picked
+
+
+def _filterable(engine, metric: str) -> set[str]:
+    """What a metric can be filtered by: its category dimensions and the entities
+    that name a thing (2.4.4)."""
+    rows = engine.row_entities(metric)
+    names = {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
+    return names | {e for e in engine.entities(metric) if e not in rows}
+
+
+def _where(run: BlockRun, metrics: Sequence[str]) -> dict[str, list[str]]:
+    """Each metric's filter clauses: the page filters that apply to it, written by
+    the workspace. A filter that doesn't apply is skipped for that metric, with a
+    note when it holds a pick other than the file's default (2.4.4)."""
+    engine = run.ws.engine()
+    found: dict[str, list[str]] = {}
+    labels = {f.dimension: f.label for f in run.dashboard.filter_specs}
+    for metric in dict.fromkeys(metrics):
+        usable = _filterable(engine, metric)
+        own = {}
+        for dimension, values in run.filters.items():
+            if dimension in usable:
+                own[dimension] = values
+            elif dimension in run.settings.changed:
+                label = labels.get(dimension) or engine.dimension_label(dimension)
+                run.added_notes.append(f"{label} doesn't apply to {engine.metrics[metric].label}.")
+        found[metric] = run.ws.where(metric, own) if own else []
+    return found
+
+
+# ---- the block types ------------------------------------------------------------------------
+
+
+def _iso(day: object) -> str | None:
+    if day is None:
+        return None
+    if isinstance(day, datetime):
+        return day.date().isoformat()
+    if isinstance(day, date):
+        return day.isoformat()
+    try:
+        import pandas as pd
+
+        if pd.isna(day):
+            return None
+        return pd.Timestamp(day).date().isoformat()
+    except (TypeError, ValueError):
+        return str(day)
+
+
+def _number(value: object) -> float | int | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return int(number) if number.is_integer() and abs(number) < 2**53 else number
+
+
+def _text(value: object) -> str | None:
+    if value is None:
+        return None
+    try:
+        import pandas as pd
+
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(value, (date, datetime)):
+        return _iso(value)
+    return str(value)
+
+
+def _range_payload(found: _ranges.DateRange, **extra: object) -> dict:
+    payload = {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end)}
+    payload.update({k: v for k, v in extra.items() if v is not None})
+    return payload
+
+
+def _actual_end(found: _ranges.DateRange, today: date) -> date | None:
+    """Ranges end today for actuals (2.4.2 rule 2)."""
+    if found.end is None or found.end > today:
+        if found.start is None or found.start <= today:
+            return today
+    return found.end
+
+
+def _forecast_window(run: BlockRun, metric: str) -> tuple[date | None, date | None]:
+    return forecast_window(run.ws, run.ws.engine(), metric, run.settings.today)
+
+
+def forecast_window(ws: Workspace, engine, metric: str, today: date) -> tuple[date | None, date | None]:
+    """A predicted metric's days ahead (2.4.2 rule 3): from the first predicted
+    period that starts after today to the last day of its last period, so a
+    weekly prediction sums whole weeks ahead, never the held-out week holding
+    today. (None, None) when nothing is predicted after today."""
+    entry = _forecast_info(ws, metric)
+    info = engine.metrics.get(metric)
+    grain = entry.get("grain") or (info.base_grain if info is not None else "day")
+    grain = grain if grain in _ranges.GRAINS else "day"
+    last = _parse_day(entry.get("last")) or engine.last_day(metric)
+    if last is None:
+        return None, None
+    end = _ranges.period_end(last, grain)
+    try:
+        first = _ranges.period_start(today + timedelta(days=1), grain)
+        if first <= today:
+            first = _ranges.shift(first, grain, 1)
+    except (_ranges.RangeError, OverflowError):
+        return None, None
+    held_out = _parse_day(entry.get("held_out_first"))
+    if held_out is not None and first < held_out:
+        first = held_out
+    if first > end:
+        return None, None
+    return first, end
+
+
+def _days_ahead(start: date | None, end: date | None, today: date) -> _ranges.DateRange | None:
+    """The forecast window as a range: "Next 14 days" when it starts tomorrow;
+    None when nothing is ahead."""
+    if start is None or end is None or end < start:
+        return None
+    days = (end - start).days + 1
+    if start == today + timedelta(days=1) and days <= _ranges.MAX_COUNT:
+        return _ranges.resolve(f"next_{days}_days", today)
+    return _ranges.resolve(f"between_{start.isoformat()}_{end.isoformat()}", today)
+
+
+NOTHING_AHEAD = {"phrase": None, "label": "No days ahead", "start": None, "end": None}
+
+
+def _parse_day(value: object) -> date | None:
+    try:
+        return date.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def _forecast_payload(run: BlockRun, metric: str, keys: Sequence[str]) -> dict:
+    entry = _forecast_info(run.ws, metric)
+    names = {"heldOutError": "held_out_error", "heldOutTotalError": "held_out_total_error", "method": "method",
+             "heldOutTrainedThrough": "held_out_trained_through", "trainedThrough": "trained_through",
+             "heldOutFirst": "held_out_first", "aheadFirst": "ahead_first", "last": "last"}
+    return {key: entry.get(names[key]) for key in keys}
+
+
+def _method_label(method: object) -> str:
+    text = str(method or "forecast")
+    return text[:-3].replace("_", " ") if text.endswith(".py") else text.replace("_", " ")
+
+
+def _stat(run: BlockRun) -> dict:
+    """One number for the range, its comparison and its sparkline (2.5.4)."""
+    engine = run.ws.engine()
+    block, s = run.block, run.settings
+    [metric] = block.metrics
+    info = engine.metrics[metric]
+    time = block.time or run.dashboard.time
+    where = _where(run, [metric])
+    if info.predicted and not block.dates:
+        start, end = _forecast_window(run, metric)
+        shown_range = _days_ahead(start, end, s.today)
+        if shown_range is None:  # its forecast ends before tomorrow (an asOf past it)
+            run.added_notes.append(f"{info.label} has no days ahead of {_ranges.span(s.today, s.today)}.")
+            return {"type": "stat", "range": dict(NOTHING_AHEAD), "value": None, "compare": None,
+                    "sparkline": None, "rows": 0,
+                    "forecast": _forecast_payload(run, metric, ("heldOutError", "heldOutTotalError", "method",
+                                                                "heldOutTrainedThrough", "trainedThrough"))}
+    else:
+        start, end = s.range.start, (s.range.end if info.predicted else _actual_end(s.range, s.today))
+        shown_range = s.range
+    run.shown = shown_range if shown_range is not s.range else None
+    frame = run.query("rows", [metric], [], start=start, end=end, where=where, time=time)
+    value = _number(frame[metric].iloc[0]) if len(frame) and metric in frame else None
+    result: dict = {"type": "stat", "range": _range_payload(shown_range), "value": value, "compare": None,
+                    "sparkline": None, "forecast": None, "rows": 1}
+    if info.predicted:
+        result["forecast"] = _forecast_payload(run, metric, ("heldOutError", "heldOutTotalError", "method",
+                                                             "heldOutTrainedThrough", "trainedThrough"))
+    how = s.compare
+    if info.predicted and block.compare in (None, "page"):
+        how = "none"  # comparisons are off for predicted metrics unless the block sets one (rule 12)
+    if how != "none":
+        result["compare"] = _stat_compare_payload(run, metric, how, shown_range, value, where, time)
+    if block.sparkline:
+        result["sparkline"] = _sparkline(run, metric, block.sparkline, shown_range, where, time)
+    return result
+
+
+def _stat_compare_payload(run: BlockRun, metric: str, how: str, shown_range: _ranges.DateRange,
+                          value: object, where: dict, time: str) -> dict | None:
+    engine = run.ws.engine()
+    info = engine.metrics[metric]
+    try:
+        compared = _ranges.compare(shown_range, how, run.settings.today)
+    except _ranges.RangeError as error:
+        run.added_notes.append(str(error))
+        return None
+    if compared is None:
+        run.added_notes.append(_ranges.OPEN_RANGE)
+        return None
+    target, label = metric, f"vs {compared.label}"
+    if info.predicted and info.predicts in engine.metrics:  # the actual metric over the comparison range
+        target = info.predicts
+        label = f"vs actual {_ranges.span(compared.start, compared.end, run.settings.today)}"
+        where = _where(run, [target])
+    frame = run.query("compare", [target], [], start=compared.start, end=compared.end, where=where, time=time)
+    previous = _number(frame[target].iloc[0]) if len(frame) and target in frame else None
+    change, kind = _change(value, previous, info.format)
+    good, guessed = _good_from(run.ws, engine, metric)
+    direction = None
+    if change is not None and good is not None:
+        if abs(change) < (0.0005 if kind == "ratio" else 0.00005):
+            direction = "same"
+        else:
+            direction = "better" if (change > 0) == (good == "up") else "worse"
+    found = {"how": how, "label": label, "range": {"start": _iso(compared.start), "end": _iso(compared.end)},
+             "value": previous, "change": change, "changeKind": kind, "direction": direction,
+             "caption": summary.compare_text(compared)}
+    if guessed and direction in ("better", "worse"):
+        found["guessed"] = True
+    return found
+
+
+def _change(current: object, previous: object, format: str) -> tuple[float | None, str]:
+    """(current − previous) / |previous|, empty when previous is 0 or missing; for
+    percent metrics the difference in points (2.4.3)."""
+    if format == "percent":
+        if current is None or previous is None:
+            return None, "points"
+        return round(float(current) - float(previous), 6), "points"
+    if current is None or previous in (None, 0):
+        return None, "ratio"
+    return round((float(current) - float(previous)) / abs(float(previous)), 6), "ratio"
+
+
+def _grain_for(engine, metrics: Sequence[str], grain: str, time: str) -> str:
+    """The grain a group of metrics is shown by: the one asked for, unless a metric
+    is stored by a coarser one (2.4.2 rule 8)."""
+    finest = _ranges.GRAINS.index(grain)
+    for metric in metrics:
+        stored = engine.time_dimensions_of(metric).get(time) or engine.metrics[metric].base_grain
+        finest = max(finest, _ranges.GRAINS.index(stored) if stored in _ranges.GRAINS else finest)
+    return _ranges.GRAINS[finest]
+
+
+def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.DateRange, where: dict, time: str,
+               by: Sequence[str] = ()) -> Any:
+    """`periods` periods of `grain`, ending in the period holding the range's end:
+    {"grain", "points": [[period, value]], "partial": {...}}, or, with `by`, a
+    mapping from each row's values to its points."""
+    import pandas as pd
+
+    engine = run.ws.engine()
+    s = run.settings
+    grain = _grain_for(engine, [metric], options["grain"], time)
+    data = _data_range(run.ws)
+    end = shown.end or (data[1] if data else s.today)
+    if not engine.metrics[metric].predicted:
+        end = min(end, s.today)
+    last = _ranges.period_start(end, grain)
+    start = _ranges.shift(last, grain, -(int(options["periods"]) - 1))
+    column = f"{time}__{grain}"
+    frame = run.query("sparkline", [metric], [column, *by], start=start, end=end, where=where, time=time)
+    span = _ranges.DateRange(f"between_{start}_{end}", "", start, end, grain, start <= s.today <= end, s.today)
+    partial = _partial(span, grain, s.today)
+    if not by:
+        points = [[_iso(r[column]), _number(r[metric])] for _, r in frame.sort_values(column).iterrows()] \
+            if len(frame) else []
+        return {"grain": grain, "points": points, "partial": partial}
+    rows: dict[tuple, list] = {}
+    if len(frame):
+        for _, r in frame.sort_values(column).iterrows():
+            key = tuple(_text(r[d]) for d in by)
+            rows.setdefault(key, []).append([_iso(r[column]), _number(r[metric])])
+    del pd
+    return rows
+
+
+def _partial(span: _ranges.DateRange, grain: str, today: date) -> dict:
+    """The periods of a span that are partial or hold today: {period: {days, of, toDate}}."""
+    found = {}
+    for bucket in _ranges.buckets(span, grain, today):
+        if bucket.partial or bucket.to_date:
+            found[bucket.start.isoformat()] = {"days": bucket.days, "of": bucket.of, "toDate": bucket.to_date}
+    return found
+
+
+def _series_chart(run: BlockRun) -> dict:
+    """line, area and column: metrics over time (or along a dimension), split by
+    `by`, with predicted metrics running on to their last day and a right axis."""
+    engine = run.ws.engine()
+    block, s = run.block, run.settings
+    chart = block.chart or {}
+    x = chartopts.x_dimension(chart)
+    if x is not None:
+        return _dimension_chart(run, x)
+    time = block.time or run.dashboard.time
+    right = list(chart.get("right", ()))
+    left = [m for m in block.metrics if m not in right]
+    data = _data_range(run.ws)
+    start = s.range.start or (data[0] if data else None)
+    predicted = [m for m in block.metrics if engine.metrics[m].predicted]
+    query_end = s.range.end
+    if predicted and (s.range.end is None or s.range.end == s.today):
+        lasts = [d for m in predicted if (d := _forecast_window(run, m)[1])]
+        if lasts:
+            query_end = max([*(d for d in [s.range.end] if d), *lasts])
+    actual_end = _actual_end(s.range, s.today)
+    rows: dict[str, dict] = {}
+    series: list[dict] = []
+    grains_used = set()
+    for metrics, axis in ((left, "left"), (right, "right")):
+        if not metrics:
+            continue
+        kind = block.type if axis == "left" else chart.get("right_type", block.type)
+        stack = stack_of(block) if axis == "left" else chart.get("right_stack", False)
+        split = block.by if axis == "left" else chart.get("right_by")
+        if run.dashboard.version == 1 and block.type == "line":
+            split = None  # version 1 lines ignored by
+        for metric in metrics:
+            info = engine.metrics[metric]
+            grain = _grain_for(engine, [metric], s.grain, time)
+            if grain != s.grain:
+                run.added_notes.append(f"{info.label} is {_grain_word(grain)}, so it is shown by {grain}.")
+            grains_used.add(grain)
+            end = query_end if info.predicted else actual_end
+            column = f"{time}__{grain}"
+            where = _where(run, [metric])
+            if split:
+                values = _top_values(run, metric, split, start, end, where, time, limit_of(block) or 10)
+                frame = run.query("rows", [metric], [column, split], start=start, end=end, where=where, time=time)
+                for value in values:
+                    key = f"{metric}|{value}"
+                    series.append({"key": key, "metric": metric, "label": value, "value": value,
+                                   "predicted": info.predicted, "axis": axis, "type": kind, "stack": stack})
+                for _, r in frame.iterrows() if len(frame) else ():
+                    value = _text(r[split])
+                    if value in values:
+                        rows.setdefault(_iso(r[column]), {})[f"{metric}|{value}"] = _number(r[metric])
+            else:
+                purpose = "forecast" if info.predicted else "rows"
+                frame = run.query(purpose, [metric], [column], start=start, end=end, where=where, time=time)
+                label = info.label
+                if info.predicted:
+                    method = _forecast_info(run.ws, metric).get("method")
+                    label = f"Predicted · {_method_label(method)}" if method else info.label
+                series.append({"key": metric, "metric": metric, "label": label, "predicted": info.predicted,
+                               "axis": axis, "type": kind, "stack": stack})
+                for _, r in frame.iterrows() if len(frame) else ():
+                    rows.setdefault(_iso(r[column]), {})[metric] = _number(r[metric])
+    keys = [entry["key"] for entry in series]
+    ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted(p for p in rows if p)]
+    max_rows = run.ws.limits.max_rows
+    truncated = len(ordered) > max_rows
+    partial = {}
+    for grain in sorted(grains_used, key=_ranges.GRAINS.index):
+        actual_last = actual_end or (data[1] if data else None)
+        if start is not None and actual_last is not None and start <= actual_last:
+            span = _ranges.DateRange("span", "", start, actual_last, None, True, s.today)
+            partial.update(_partial(span, grain, s.today))
+        if predicted and query_end is not None and (actual_last is None or query_end > actual_last):
+            ahead_start = actual_last + timedelta(days=1) if actual_last is not None else start
+            if ahead_start is not None and ahead_start <= query_end:
+                span = _ranges.DateRange("span", "", ahead_start, query_end, None, False, s.today)
+                for period, facts in _partial(span, grain, s.today).items():
+                    partial.setdefault(period, facts)  # the bucket holding today keeps the actuals' days
+    result = {
+        "type": block.type,
+        "range": _range_payload(s.range, queryEnd=_iso(query_end) if query_end != s.range.end else None),
+        "grain": s.grain if len(grains_used) <= 1 and s.grain in grains_used else
+        (sorted(grains_used, key=_ranges.GRAINS.index)[-1] if grains_used else s.grain),
+        "series": series, "rows": ordered[:max_rows], "partial": partial, "today": s.today.isoformat(),
+        "forecast": None, "truncated": truncated,
+    }
+    labels = {p: label for p in rows if (label := _ranges.period_label(_parse_day(p), result["grain"]))}
+    if labels:
+        result["labels"] = labels
+    if predicted:
+        result["forecast"] = _forecast_payload(run, predicted[0], ("heldOutError", "heldOutFirst", "aheadFirst", "last"))
+    result["rowCount"] = len(ordered[:max_rows])  # the status line's count: rows here are the periods
+    return result
+
+
+def _grain_word(grain: str) -> str:
+    return {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly", "year": "yearly"}.get(grain, grain)
+
+
+def _top_values(run: BlockRun, metric: str, by: str, start, end, where: dict, time: str, limit: int) -> list[str]:
+    """The `limit` values of `by` with the largest totals of the metric, from the
+    engine (a ratio's total is a ratio of totals)."""
+    frame = run.query("totals", [metric], [by], start=start, end=end, where=where, time=time,
+                      order_by=[f"-{metric}"], limit=limit + 1)
+    values = [_text(v) for v in frame[by]] if len(frame) else []
+    if len(values) > limit:
+        label = run.ws.engine().dimension_label(by).lower()
+        run.added_notes.append(f"Showing the {limit} {label} values with the largest totals.")
+    return [v for v in values[:limit] if v is not None]
+
+
+def _dimension_chart(run: BlockRun, x: str) -> dict:
+    """A chart along a dimension (12.2.2): one point or column per value, sorted
+    and cut; each axis is one query, joined on the x axis."""
+    engine = run.ws.engine()
+    block, s = run.block, run.settings
+    chart = block.chart or {}
+    right = list(chart.get("right", ()))
+    left = [m for m in block.metrics if m not in right]
+    time = block.time or run.dashboard.time
+    sort = sort_of(block)
+    limit = limit_of(block)
+    rows: dict[str, dict] = {}
+    series = []
+    for metrics, axis in ((left, "left"), (right, "right")):
+        if not metrics:
+            continue
+        kind = block.type if axis == "left" else chart.get("right_type", block.type)
+        end = _actual_end(s.range, s.today)
+        frame = run.query("rows", metrics, [x], start=s.range.start, end=end, where=_where(run, metrics), time=time)
+        for metric in metrics:
+            info = engine.metrics[metric]
+            series.append({"key": metric, "metric": metric, "label": info.label, "predicted": info.predicted,
+                           "axis": axis, "type": kind, "stack": stack_of(block) if axis == "left" else False})
+        for _, r in frame.iterrows() if len(frame) else ():
+            entry = rows.setdefault(_text(r[x]), {"x": _text(r[x])})
+            for metric in metrics:
+                entry[metric] = _number(r[metric])
+    found = [r for r in rows.values() if r["x"] is not None]
+    key = sort.lstrip("-") if sort else None
+    descending = bool(sort and sort.startswith("-"))
+    if key:
+        column = "x" if key == x else key
+        present = [r for r in found if r.get(column) is not None]
+        missing = [r for r in found if r.get(column) is None]
+        present.sort(key=lambda r: (r[column] if column != "x" else str(r[column])), reverse=descending)
+        found = present + missing
+    truncated = limit is not None and len(found) > limit
+    found = found[:limit] if limit is not None else found
+    return {"type": block.type, "range": _range_payload(s.range),
+            "x": {"kind": "dimension", "name": x, "label": engine.dimension_label(x)},
+            "series": series, "rows": found, "rowCount": len(found), "truncated": truncated,
+            "sort": {"key": key, "descending": descending} if key else None}
+
+
+def _table(run: BlockRun) -> dict:
+    """Metrics split by dimensions (or one row of totals), with sparkline
+    columns, predicted columns showing the days ahead, totals from the engine and
+    the file's sort and limit (2.5.4)."""
+    engine = run.ws.engine()
+    block, s = run.block, run.settings
+    time = block.time or run.dashboard.time
+    by = block.by if isinstance(block.by, list) else [block.by] if block.by else []
+    columns = columns_of(block)
+    metric_columns = [c for c in columns if c["kind"] == "metric"]
+    actual = [c["metric"] for c in metric_columns if not engine.metrics[c["metric"]].predicted or block.dates]
+    ahead = [c["metric"] for c in metric_columns if c["metric"] not in actual]
+    sort = sort_of(block)
+    key = sort.lstrip("-") if sort else None
+    descending = bool(sort and sort.startswith("-"))
+    limit = limit_of(block) or 100
+    max_rows = run.ws.limits.max_rows
+    end = _actual_end(s.range, s.today)
+    rows: dict[tuple, dict] = {}
+    order: list[tuple] = []
+    truncated = False
+    if actual:
+        options = {}
+        if key in actual or key in by:
+            options = {"order_by": [sort], "limit": min(limit, max_rows) + 1}
+        frame = run.query("rows", actual, by, start=s.range.start, end=end, where=_where(run, actual), time=time,
+                          **options)
+        for _, r in frame.iterrows() if len(frame) else ():
+            ident = tuple(_text(r[d]) for d in by)
+            rows[ident] = {d: _text(r[d]) for d in by} | {m: _number(r[m]) for m in actual}
+            order.append(ident)
+    windows = {}
+    for metric in ahead:
+        start, last = _forecast_window(run, metric)
+        windows[metric] = (start, last)
+        if start is None:
+            run.added_notes.append(f"{engine.metrics[metric].label} has no days ahead of "
+                                   f"{_ranges.span(s.today, s.today)}.")
+            continue
+        frame = run.query("forecast", [metric], by, start=start, end=last, where=_where(run, [metric]), time=time)
+        for _, r in frame.iterrows() if len(frame) else ():
+            ident = tuple(_text(r[d]) for d in by)
+            if ident not in rows:
+                if actual:
+                    continue  # rows are the actuals' rows; a value with no actuals isn't added
+                rows[ident] = {d: _text(r[d]) for d in by}
+                order.append(ident)
+            rows[ident][metric] = _number(r[metric])
+    found = [rows[i] for i in dict.fromkeys(order)]
+    if key and not (key in actual or key in by):  # sorted by a column the engine didn't sort: blanks last
+        present = [r for r in found if r.get(key) is not None]
+        missing = [r for r in found if r.get(key) is None]
+        present.sort(key=lambda r: r[key], reverse=descending)
+        found = present + missing
+    truncated = len(found) > min(limit, max_rows)
+    found = found[: min(limit, max_rows)]
+    for column in columns:
+        if column["kind"] == "sparkline" and (found or run.sql):
+            metric = column["metric"]
+            options = {"grain": column["grain"], "periods": column["periods"]}
+            points = _sparkline(run, metric, options, s.range, _where(run, [metric]), time, by=by) if by else \
+                {(): _sparkline(run, metric, options, s.range, _where(run, [metric]), time)["points"]}
+            for row in found:
+                row[column["key"]] = points.get(tuple(row.get(d) for d in by), [])
+    totals = None
+    if block.totals is not False and by:
+        totals = {}
+        if actual:
+            frame = run.query("totals", actual, [], start=s.range.start, end=end, where=_where(run, actual), time=time)
+            totals.update({m: _number(frame[m].iloc[0]) if len(frame) else None for m in actual})
+        for metric in ahead:
+            start, last = windows[metric]
+            if start is None:
+                totals[metric] = None
+                continue
+            frame = run.query("totals", [metric], [], start=start, end=last, where=_where(run, [metric]), time=time)
+            totals[metric] = _number(frame[metric].iloc[0]) if len(frame) else None
+    payload_columns = [{"key": d, "kind": "dimension", "label": engine.dimension_label(d)} for d in by]
+    for column in columns:
+        entry = _column_payload(engine, column)
+        if column["metric"] in windows:
+            start, last = windows[column["metric"]]
+            entry["range"] = {"start": _iso(start), "end": _iso(last)} if start else None
+        payload_columns.append(entry)
+    return {"type": "table", "range": _range_payload(s.range), "by": by, "columns": payload_columns, "rows": found,
+            "totals": totals, "sort": {"key": key, "descending": descending} if key else None,
+            "rowCount": len(found), "truncated": truncated}
+
+
+def _bar(run: BlockRun) -> dict:
+    """One metric by one dimension, sorted and cut, with a sublabel metric."""
+    engine = run.ws.engine()
+    block, s = run.block, run.settings
+    [metric] = block.metrics
+    by = block.by
+    time = block.time or run.dashboard.time
+    sort = sort_of(block)
+    limit = min(limit_of(block) or 20, run.ws.limits.max_rows)
+    info = engine.metrics[metric]
+    start, end = (_forecast_window(run, metric) if info.predicted and not block.dates
+                  else (s.range.start, _actual_end(s.range, s.today)))
+    if info.predicted and not block.dates and start is None:
+        run.added_notes.append(f"{info.label} has no days ahead of {_ranges.span(s.today, s.today)}.")
+        return {"type": "bar", "range": dict(NOTHING_AHEAD), "by": by, "rows": [], "rowCount": 0, "truncated": False}
+    order = {"desc": [f"-{metric}"], "asc": [metric], "label": [by]}[sort]
+    frame = run.query("rows", [metric], [by], start=start, end=end, where=_where(run, [metric]), time=time,
+                      order_by=order, limit=limit + 1)
+    rows = [{by: _text(r[by]), metric: _number(r[metric])} for _, r in frame.iterrows()] if len(frame) else []
+    truncated = len(rows) > limit
+    rows = rows[:limit]
+    if block.sublabel:
+        other = block.sublabel
+        label = engine.metrics[other].label
+        found = run.query("rows", [other], [by], start=start, end=end, where=_where(run, [other]), time=time)
+        values = {_text(r[by]): _number(r[other]) for _, r in found.iterrows()} if len(found) else {}
+        for row in rows:
+            value = values.get(row[by])
+            word = label[:1].lower() + label[1:]
+            if value == 1 and word.endswith("s"):
+                word = word[:-1]
+            text = f"{value:,} {word}" if isinstance(value, int) else (f"{value} {word}" if value is not None else None)
+            row["sublabel"] = {"metric": other, "value": value, "text": text}
+    return {"type": "bar", "range": _range_payload(s.range), "by": by, "rows": rows, "rowCount": len(rows),
+            "truncated": truncated}
+
+
+def _footnote(run: BlockRun) -> dict:
+    """Its text, then a line per predicted metric on the dashboard (unless
+    forecast_note: false) and where the numbers come from."""
+    engine = run.ws.engine()
+    lines = []
+    if run.block.forecast_note is not False:
+        seen = []
+        for block in run.dashboard.blocks:
+            for metric in getattr(block, "metrics", None) or ():
+                if metric in engine.metrics and engine.metrics[metric].predicted and metric not in seen:
+                    seen.append(metric)
+        for metric in seen:
+            line = _forecast_line(run.ws, engine, metric, run.settings.today)
+            if line:
+                lines.append(line)
+    return {"type": "footnote", "text": run.block.text, "forecasts": lines,
+            "provenance": _provenance(run.ws, run.dashboard), "rowCount": 0, "summary": ""}
+
+
+def _forecast_line(ws: Workspace, engine, metric: str, today: date) -> str | None:
+    """`Predicted gross adds is a weekday average, trained on data up to 18 Dec. Over
+    the 14 held-out days, each day was off by 6.9% on average, and the total by 0.4%.`"""
+    entry = _forecast_info(ws, metric)
+    if not entry:
+        return None
+    label = engine.metrics[metric].label
+    method = _method_label(entry.get("method"))
+    article = "an" if method[:1].lower() in "aeiou" else "a"
+    trained = _parse_day(entry.get("trained_through"))
+    text = f"{label} is {article} {method}"
+    if trained:
+        text += f", trained on data up to {_ranges.span(trained, trained, today)}"
+    text += "."
+    error, total = entry.get("held_out_error"), entry.get("held_out_total_error")
+    count, grain = entry.get("holdout"), entry.get("grain") or "day"
+    if isinstance(error, (int, float)) and isinstance(count, int):
+        text += f" Over the {count} held-out {grain}{'s' * (count != 1)}, each {grain} was off by {error:.1%} on average"
+        text += f", and the total by {total:.1%}." if isinstance(total, (int, float)) else "."
+    return text
+
+
+for _type, _function in (("stat", _stat), ("line", _series_chart), ("area", _series_chart),
+                         ("column", _series_chart), ("table", _table), ("bar", _bar), ("footnote", _footnote)):
+    register_block(_type, _function)
+
+
+# ---- values, metrics, dimensions, explore, ranges ----------------------------------------------
+
+
+def values(ws: Workspace, dimension: str, search: str | None = None, limit: int | None = None,
+           stats: str | None = None, refresh: str | None = None) -> dict:
+    """A dimension's values, searched in the warehouse with bound parameters: only
+    names that are dimensions or filterable entities of some metric (2.4.4). Adds
+    `blank` when rows have no value, and marks values that can't be filters.
+    `refresh` is the person's window for filter values (12.4.8), which track P7's
+    cache reads."""
+    if refresh is not None and not 0 < len(refresh) <= MAX_WINDOW:
+        raise BadRequest("refresh is the person's window for filter values, like 1h or build.")
+    engine = _engine(ws)
+    usable: set[str] = set()
+    for metric in engine.metrics:
+        try:
+            usable |= _filterable(engine, metric)
+        except ProjectError:
+            continue
+    if dimension not in usable:
+        close = difflib.get_close_matches(str(dimension), sorted(usable), n=3)
+        hint = f" Did you mean {close[0]}?" if close else ""
+        raise NotFound(f"{clip(dimension)} isn't a dimension any metric can be filtered by.{hint}", close)
+    if stats not in (None, "", "false"):
+        from . import filters as filtering
+
+        return filtering.stats(ws, dimension)  # D13.4's statistics, Part 11's filters module
+    if limit is not None:
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise BadRequest("limit must be a whole number from 1 to 200.")
+        if not 1 <= limit <= _max_values():
+            raise BadRequest(f"limit must be a whole number from 1 to {_max_values()}.")
+    if search is not None and len(search) > 200:
+        raise BadRequest("search is at most 200 characters.")
+    wanted = limit or _max_values()
+    found = _reading(ws, lambda: ws.values(dimension, search or None, wanted))
+    return {"dimension": dimension, "label": engine.dimension_label(dimension), "values": found,
+            "truncated": len(found) >= wanted, "blank": _reading(ws, lambda: _has_blank(ws, engine, dimension)),
+            "usable": {v: False for v in found if not _usable(v)}}
+
+
+def _usable(value: str) -> bool:
+    """Whether a value can be written into a filter: no template delimiters,
+    backslash or line break (12.2.5; the one writer refuses the rest)."""
+    from .planner import quote
+
+    try:
+        quote(value)
+    except ProjectError:
+        return False
+    return True
+
+
+def _has_blank(ws: Workspace, engine, dimension: str) -> bool:
+    """Whether rows have no value of the dimension (or empty text, Q-EC10): one
+    bound query, or the values list where the engine runs none of ml's own."""
+    capabilities = getattr(engine, "capabilities", None)
+    if capabilities is not None and not capabilities.bound_sql:
+        return "" in ws.values(dimension)
+    sql = engine.compile([], [dimension])
+    text = (f'select 1 as found from ({sql}) q where "{dimension}" is null '
+            f"or cast(\"{dimension}\" as varchar) = '' limit 1")
+    query = getattr(ws, "_query", None)
+    frame = query(text, []) if callable(query) else ws.warehouse.sql(text)
+    return len(frame) > 0
+
+
+def metrics(ws: Workspace, search: str | None = None, tag: str | None = None, group: str | None = None,
+            model: str | None = None, kind: str | None = None, format: str | None = None,  # noqa: A002
+            certified: str | None = None, predicted: str | None = None, plan: str | None = None,
+            featured: str | None = None, category: str | None = None, limit: int | None = None,
+            cursor: str | None = None) -> dict:
+    """Every metric, for the Metrics page, filtered by the catalog's search (Part 11's
+    D25) when it is built, else by text in the name or label."""
+    engine = _engine(ws)
+    info = _build_info(ws)
+    names = list(engine.metrics)
+    facets = None
+    filters = {k: v for k, v in dict(tag=tag, group=group, model=model, kind=kind, format=format,
+                                     certified=certified, predicted=predicted, plan=plan, featured=featured,
+                                     category=category).items() if v not in (None, "")}
+    from . import catalog
+
+    options = {**filters, **({"limit": limit} if limit else {}), **({"cursor": cursor} if cursor else {})}
+    searched = catalog.search(ws, search or "", **options)  # Part 11's catalog (D25), a substring stub until PD5
+    names = [m.get("name") for m in searched.metrics if m.get("name") in engine.metrics]
+    facets = getattr(searched, "facets", None) or None
+    used = _dashboards_using(ws)
+    found = [_metric_entry(ws, engine, n, info, used) for n in names]
+    result: dict = {"metrics": found, "total": searched.total, "nextCursor": searched.next_cursor}
+    if facets:
+        result["facets"] = facets
+    return result
+
+
+def _dashboards_using(ws: Workspace) -> dict[str, list[str]]:
+    used: dict[str, list[str]] = {}
+    for name in ws.store.names():
+        try:
+            dashboard = _parse(ws.store.read(name) or "", name, ws.store.where(name))
+        except (ProjectError, OSError, ValueError):
+            continue
+        for block in dashboard.blocks:
+            for metric in getattr(block, "metrics", None) or ():
+                if name not in used.setdefault(metric, []):
+                    used[metric].append(name)
+    return used
+
+
+def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> dict:
+    metric = engine.metrics[name]
+    rows = engine.row_entities(name)
+    dimensions = []
+    for dimension in engine.dimensions(name):
+        if dimension.startswith("metric_time") or dimension.split("__")[0] in rows:
+            continue
+        kind = "time" if dimension in engine.time_dimensions else "category"
+        dimensions.append({"name": dimension, "label": engine.dimension_label(dimension), "kind": kind})
+    for entity in engine.entities(name):
+        if entity not in rows:
+            dimensions.append({"name": entity, "label": f"{engine.dimension_label(entity)} key", "kind": "entity"})
+    forecast = _forecast_info(ws, name, info) if metric.predicted else {}
+    base = metric.base_grain
+    return _with_good({
+        "name": name, "label": metric.label, "description": metric.description, "format": metric.format,
+        "currency": metric.currency, "kind": metric.kind, "agg": metric.agg, "predicted": metric.predicted,
+        "predicts": metric.predicts, "heldOutError": forecast.get("held_out_error"), "baseGrain": base,
+        "grains": list(_ranges.GRAINS[_ranges.GRAINS.index(base):]) if base in _ranges.GRAINS else list(_ranges.GRAINS),
+        "dimensions": dimensions, "dashboards": used.get(name, []),
+    }, ws, engine, name)
+
+
+def metric(ws: Workspace, name: str) -> dict:
+    """One metric with its definition and model."""
+    engine = _engine(ws)
+    if name not in engine.metrics:
+        close = difflib.get_close_matches(str(name), list(engine.metrics), n=3)
+        hint = f" Did you mean {close[0]}?" if close else ""
+        raise NotFound(f"No metric named {clip(name)}.{hint}", close)
+    entry = _metric_entry(ws, engine, name, _build_info(ws), _dashboards_using(ws))
+    entry.update(engine.definition(name))
+    return entry
+
+
+def lineage(ws: Workspace, name: str) -> dict:
+    """What a metric is made from: semantic models, dbt models and sources (P7)."""
+    raise NotImplementedYet("GET /metrics/{name}/lineage isn't built yet in this branch.")
+
+
+def queries(ws: Workspace) -> dict:
+    """The project's named queries (P7)."""
+    raise NotImplementedYet("GET /queries isn't built yet in this branch.")
+
+
+def dimensions(ws: Workspace, metrics: str | None = None, mode: str | None = None) -> dict:
+    """The dimensions the chosen metrics share, grouped by join path (12.2.7)."""
+    engine = _engine(ws)
+    names = [m for m in (metrics or "").split(",") if m]
+    if not names:
+        raise BadRequest("metrics names one or more metrics, like ?metrics=gross_adds,spend.")
+    for name in names:
+        if name not in engine.metrics:
+            close = difflib.get_close_matches(name, list(engine.metrics), n=1)
+            raise NotFound(f"No metric named {clip(name)}.{' Did you mean ' + close[0] + '?' if close else ''}", close)
+    if mode not in (None, "", "all", "any"):
+        raise BadRequest("mode is all or any.")
+    found = engine.shared_dimensions(names, mode or "all")
+    groups: dict[str, dict] = {}
+    counts = {"category": 0, "time": 0, "entity": 0}
+    for item in found:
+        key = "time" if item.kind == "time" else ".".join(item.path) or item.name
+        group = groups.setdefault(key, {"key": key, "label": "Time" if item.kind == "time" else
+                                        " › ".join(engine.dimension_label(p) for p in item.path) or item.label,
+                                        "path": [] if item.kind == "time" else list(item.path), "dimensions": []})
+        entry = {"name": item.name, "label": item.label, "kind": item.kind}
+        if item.kind == "time":
+            base = item.base_grain or "day"
+            entry.update(baseGrain=base, grains=list(_ranges.GRAINS[_ranges.GRAINS.index(base):]))
+        if (mode or "all") == "any":
+            entry["metrics"] = list(item.metrics)
+        group["dimensions"].append(entry)
+        counts[item.kind] = counts.get(item.kind, 0) + 1
+    ordered = sorted(groups.values(), key=lambda g: (g["key"] != "time", g["label"]))
+    return {"metrics": names, "groups": ordered, "counts": counts}
+
+
+EXPLORE_KEYS = ("metrics", "by", "dates", "grain", "filters", "limit", "orderBy", "asOf", "where")
+
+
+def _explore_request(ws: Workspace, body: object) -> dict:
+    body = _request_shape(body, EXPLORE_KEYS, '{"metrics": ["cpa"], "by": ["brand__name"], "dates": "last_30_days"}')
+    metrics = body.get("metrics")
+    if isinstance(metrics, str):
+        metrics = [metrics]
+    if not isinstance(metrics, list) or not metrics or not all(isinstance(m, str) for m in metrics):
+        raise BadRequest('metrics is a list of metric names, like ["cpa"].')
+    by = body.get("by") or []
+    by = [by] if isinstance(by, str) else by
+    if not isinstance(by, list) or not all(isinstance(b, str) for b in by):
+        raise BadRequest('by is a list of dimension names, like ["brand__name"].')
+    today, as_of = _today(ws, body)
+    phrase = _phrase(body["dates"]) if body.get("dates") is not None else _ranges.parse("last_90_days")
+    found = _ranges.resolve(phrase, today)
+    order = body.get("orderBy") or []
+    order = [order] if isinstance(order, str) else order
+    if not isinstance(order, list) or not all(isinstance(o, str) for o in order):
+        raise BadRequest('orderBy is a list of column names, - for descending, like ["-spend"].')
+    limit = body.get("limit", 200)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise BadRequest("limit must be a whole number from 1.")
+    grain = body.get("grain")
+    if grain is not None and grain not in _ranges.GRAINS:
+        raise BadRequest(f"grain must be one of: {', '.join(_ranges.GRAINS)}.")
+    from . import filters as filtering
+
+    parsed = filtering.parse_request({"filters": body.get("filters"), "where": body.get("where")})
+    return {"metrics": metrics, "by": by, "range": found, "grain": grain, "filters": dict(parsed.filters),
+            "order": order, "limit": limit, "today": today, "where": parsed.where}
+
+
+def _request_shape(body: object, keys: Sequence[str], example: str) -> dict:
+    if body is None:
+        raise BadRequest(f"The body must be a JSON object, like {example}.")
+    if too_deep(body):
+        raise BadRequest("The request is nested too deeply.")
+    if not isinstance(body, dict):
+        raise BadRequest(f"The body must be a JSON object, like {example}.")
+    for key in body:
+        if key not in keys:
+            close = difflib.get_close_matches(str(key), keys, n=1)
+            hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(keys)}."
+            raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
+    return body
+
+
+def explore(ws: Workspace, body: dict | None = None) -> dict:
+    """The Metrics page's explorer: metrics by name, split and filtered, through
+    tools.query_metrics, so names are checked exactly as for AI; locally also a
+    small metric query API for scripts."""
+    from . import tools
+
+    asked = _explore_request(ws, body)
+    found = asked["range"]
+    options = dict(group_by=asked["by"], grain=asked["grain"], start=_iso(found.start),
+                   end=_iso(_actual_end(found, asked["today"])), filters=asked["filters"], limit=asked["limit"])
+    parameters = inspect.signature(tools.query_metrics).parameters
+    if asked["where"] and "where" not in parameters:
+        raise BadRequest("where in an explore isn't built yet in this branch.")
+    if asked["order"]:
+        if "order_by" not in parameters:
+            started = clock.perf_counter()
+            return _explore_facts(ws, _explore_frame(ws, asked), asked, started)
+        options["order_by"] = asked["order"]
+    if asked["where"] and "where" in parameters:
+        options["where"] = asked["where"]
+    started = clock.perf_counter()
+    result = _reading(ws, lambda: tools.query_metrics(ws, asked["metrics"], **options))
+    result = dict(result)
+    result["range"] = _range_payload(found)
+    result.setdefault("notes", [])
+    engine = _engine(ws)
+    result["summary"] = summary.query_summary(engine, asked["metrics"], asked["by"], grain=asked["grain"],
+                                              range=found, filters=asked["filters"], where=asked["where"],
+                                              order_by=asked["order"], limit=asked["limit"])
+    return _explore_facts(ws, result, asked, started)
+
+
+def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> dict:
+    """What the explorer shows besides the rows, as blocks have it: the partial
+    periods and their labels when time is a column, and the status line's rows, ms
+    and queries."""
+    ms = round((clock.perf_counter() - started) * 1000)
+    result["rowCount"] = len(result.get("rows") or [])
+    result["ms"] = ms
+    result["queries"] = [{"purpose": "rows", "ms": ms}]
+    grain, found, today = asked["grain"], asked["range"], asked["today"]
+    result["partial"] = {}
+    if grain:
+        data = _data_range(ws)
+        start = found.start or (data[0] if data else None)
+        last = _actual_end(found, today) or (data[1] if data else None)
+        if start is not None and last is not None and start <= last:
+            span = _ranges.DateRange("span", "", start, last, None, True, today)
+            result["partial"] = _partial(span, grain, today)
+        column = f"{METRIC_TIME}__{grain}"
+        columns = list(result.get("columns") or [])
+        if column in columns:
+            at = columns.index(column)
+            labels = {}
+            for row in result.get("rows") or []:
+                period = _parse_day(row[at]) if isinstance(row, (list, tuple)) else None
+                label = _ranges.period_label(period, grain) if period else None
+                if label:
+                    labels[period.isoformat()] = label
+            if labels:
+                result["labels"] = labels
+    return result
+
+
+def _explore_frame(ws: Workspace, asked: dict) -> dict:
+    """An explore with orderBy, before query_metrics takes order_by: the engine
+    sorts (blanks last) and cuts, with the same checks of names and values."""
+    engine = _engine(ws)
+    found = asked["range"]
+    group_by = list(asked["by"])
+    if asked["grain"]:
+        group_by.insert(0, f"{METRIC_TIME}__{asked['grain']}")
+    where = {}
+    picked = {str(d): v if isinstance(v, list) else [v] for d, v in asked["filters"].items()}
+    for metric in asked["metrics"]:
+        engine.check_metric(metric)
+        try:  # every filter applies to every metric, as for query_metrics
+            where[metric] = ws.where(metric, picked) if picked else []
+        except ProjectError as error:
+            if len(asked["metrics"]) > 1 and "can't be filtered" in str(error):
+                raise ProjectError(f"{error} Query {metric} on its own, without that filter.") from error
+            raise
+    limit = min(asked["limit"], ws.limits.max_rows)
+    frame = _reading(ws, lambda: engine.query(asked["metrics"], group_by, start=found.start,
+                                              end=_actual_end(found, asked["today"]), where=where,
+                                              order_by=asked["order"], limit=limit + 1))
+    columns = list(frame.columns)
+    rows = [[_cell(v) for v in row] for row in frame.head(limit).itertuples(index=False)]
+    return {"columns": columns, "rows": rows, "truncated": len(frame) > limit, "range": _range_payload(found),
+            "notes": list(frame.attrs.get("notes", [])),
+            "summary": summary.query_summary(engine, asked["metrics"], asked["by"], grain=asked["grain"], range=found,
+                                             filters=asked["filters"], where=None, order_by=asked["order"],
+                                             limit=asked["limit"])}
+
+
+def _cell(value: object) -> object:
+    if isinstance(value, (datetime, date)):
+        return _iso(value)
+    try:
+        import pandas as pd
+
+        if isinstance(value, pd.Timestamp):
+            return _iso(value)
+    except ImportError:
+        pass
+    number = _number(value) if not isinstance(value, str) else None
+    if number is not None:
+        return number
+    return _text(value)
+
+
+def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
+    """The SQL an explore would run."""
+    asked = _explore_request(ws, body)
+    engine = _engine(ws)
+    found = asked["range"]
+    group_by = list(asked["by"])
+    if asked["grain"]:
+        group_by.insert(0, f"{METRIC_TIME}__{asked['grain']}")
+    where = {}
+    for metric in asked["metrics"]:
+        engine.check_metric(metric)
+        usable = _filterable(engine, metric)
+        own = {d: v for d, v in asked["filters"].items() if d in usable}
+        where[metric] = _reading(ws, lambda m=metric, o=own: ws.where(m, o)) if own else []
+    queries_found = []
+    end = _actual_end(found, asked["today"])
+    for part, explained in engine.requests(asked["metrics"], group_by, start=found.start, end=end, where=where,
+                                           order_by=asked["order"], limit=asked["limit"]):
+        queries_found.append({"purpose": "rows", "metrics": list(part.metrics),
+                              "request": {"metrics": list(part.metrics), "groupBy": list(part.group_by),
+                                          "where": list(part.where), "start": _iso(found.start), "end": _iso(end),
+                                          "orderBy": list(part.order_by), "limit": part.limit},
+                              "sql": explained.sql, "plan": _plan_tree(engine, explained, part)})
+    return {"queries": queries_found}
+
+
+def _plan_tree(engine, explained, part) -> dict | None:
+    """queryplan.tree of MetricFlow's plan, with the where-clauses ml added and why
+    (Part 12, 12.5.2 item 2); null until the query plan view is built, and on an
+    engine without plans."""
+    capabilities = getattr(engine, "capabilities", None)
+    if capabilities is not None and not capabilities.plan:
+        return None
+    try:
+        queryplan = importlib.import_module(".queryplan", __package__)
+    except ImportError:
+        return None
+    tree = getattr(queryplan, "tree", None)
+    context_type = getattr(queryplan, "PlanContext", None)
+    if tree is None or context_type is None:
+        return None
+    why = {clause: "exact days" for clause in part.where if "TimeDimension(" in clause}
+    why.update({clause: "a filter" for clause in part.where if clause not in why})
+    context = context_type(labels={m: engine.metrics[m].label for m in part.metrics if m in engine.metrics},
+                           expressions={}, relations={}, ml_where=why)
+    try:
+        return tree(explained.plan, context)
+    except Exception:  # noqa: BLE001 (the plan is a view; the SQL still shows)
+        return None
+
+
+def ranges(ws: Workspace, phrase: str | None = None, as_of: str | None = None) -> dict:
+    """A date phrase, resolved to its first and last day (2.5.4's GET /ranges)."""
+    if phrase is None or not phrase.strip():
+        raise BadRequest(f"phrase names a date range, like last_30_days. {_ranges.EXAMPLES}")
+    today, _ = _today(ws, {"asOf": as_of})
+    try:
+        found = _ranges.resolve(phrase, today)
+    except _ranges.RangeError as error:
+        raise BadRequest(str(error), error.suggestions) from None
+    data = _data_range(ws) if is_built(ws) else None
+    return {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end),
+            "days": found.days(), "describe": found.describe(data),
+            "grains": [g for g in _ranges.GRAINS if _ranges.grain_allowed(found, g)]}
+
+
+
+# ---- the table of routes ---------------------------------------------------------------------
+
+BOTH, LOCAL = "local and cloud", "local"
+_EXPLORES = "metric_layer.explore"
+
+ROUTES: list[Route] = [
+    Route("GET", "/health", None, BOTH),
+    Route("GET", "/project", project_info, BOTH),
+    Route("GET", "/dashboards", list_dashboards, BOTH),
+    Route("GET", "/dashboards/{name}", describe, BOTH),
+    Route("POST", "/dashboards/{name}/blocks/{index}", block, BOTH),
+    Route("POST", "/dashboards/{name}/blocks/{index}/sql", block_sql, BOTH, "explore"),
+    Route("GET", "/values/{dimension}", values, BOTH),
+    Route("GET", "/metrics", metrics, BOTH, "explore"),
+    Route("GET", "/metrics/{name}", metric, BOTH, "explore"),
+    Route("GET", "/metrics/{name}/lineage", lineage, BOTH, "explore"),
+    Route("GET", "/queries", queries, BOTH, "explore"),
+    Route("POST", "/explore", explore, BOTH, "explore"),
+    Route("POST", "/explore/sql", explore_sql, BOTH, "explore"),
+    Route("GET", "/ranges", ranges, BOTH),
+    Route("GET", "/dimensions", dimensions, BOTH),
+    # Part 12's Explore, saved explores and the layout editor (12.2.1, 12.2.3, 12.2.4):
+    # 501 until track XC writes their modules.
+    Route("POST", "/explore/block", lazy(f"{_EXPLORES}:run", "POST", "/explore/block", ["body"]), BOTH, "explore"),
+    Route("POST", "/explore/block/sql", lazy(f"{_EXPLORES}:sql", "POST", "/explore/block/sql", ["body"]), BOTH,
+          "explore"),
+    Route("POST", "/dashboards", lazy("metric_layer.layout_edit:create", "POST", "/dashboards", ["body"]), BOTH,
+          "save_dashboard"),
+    Route("POST", "/dashboards/{name}/layout",
+          lazy("metric_layer.layout_edit:edit", "POST", "/dashboards/{name}/layout", ["name", "body"]), BOTH,
+          "save_dashboard"),
+    Route("GET", "/explores", lazy(f"{_EXPLORES}:list_explores", "GET", "/explores", ["saved", "shared", "limit", "cursor"]),
+          BOTH, "explore"),
+    Route("GET", "/explores/{id}", lazy(f"{_EXPLORES}:get_explore", "GET", "/explores/{id}", ["id"]), BOTH, "explore"),
+    Route("DELETE", "/explores/{id}", lazy(f"{_EXPLORES}:delete_explore", "DELETE", "/explores/{id}", ["id"]), BOTH,
+          "explore"),
+    Route("POST", "/explores/recent", lazy(f"{_EXPLORES}:record_recent", "POST", "/explores/recent", ["body"]), BOTH,
+          "explore"),
+    Route("POST", "/explores", lazy(f"{_EXPLORES}:save_explore", "POST", "/explores", ["body"]), BOTH,
+          "save_dashboard"),
+    Route("PATCH", "/explores/{id}", lazy(f"{_EXPLORES}:edit_explore", "PATCH", "/explores/{id}", ["id", "body"]), BOTH,
+          "save_dashboard"),
+    Route("GET", "/events", None, LOCAL),
+    Route("POST", "/open", None, LOCAL),
+    Route("GET", "/mcp/tools", None, LOCAL),
+    Route("POST", "/mcp/call", None, LOCAL),
+    Route("GET", "/mcp/log", None, LOCAL),
+    Route("DELETE", "/mcp/log", None, LOCAL),
+    Route("GET", "/logs", None, LOCAL),
+]
+
+
+def routes() -> list[Route]:
+    """The route table, after every module that registers rows has run
+    (extensions.load): what ml dev and the cloud's page API serve. Call this, not
+    ROUTES, when building a server (12.5.1 item 2: loaded from the entry points,
+    never at import)."""
+    from . import extensions
+
+    extensions.load()
+    return ROUTES
+
+
+def register_route(route: Route) -> None:
+    """Adds a row from another module without editing this file (Parts 11 and
+    12); a row with the same method and path is replaced."""
+    for i, row in enumerate(ROUTES):
+        if (row.method, row.path) == (route.method, route.path):
+            ROUTES[i] = route
+            return
+    ROUTES.append(route)
+
+
+# ---- helpers ---------------------------------------------------------------------------
 
 
 def clip(text: object, limit: int = 60) -> str:
@@ -603,43 +2336,3 @@ def _dashboard(ws: Workspace, name: str, version: int | None = None, command: st
     dashboard = _parse(text, name, where)
     check_dashboard(dashboard, _engine(ws))  # the metrics' problems aren't the file's
     return dashboard
-
-
-def _request(request: object) -> dict:
-    """The block request, refusing shapes the page never sends."""
-    if request is None:
-        return {}
-    if too_deep(request):
-        raise BadRequest("The request is nested too deeply.")
-    if not isinstance(request, dict):
-        raise BadRequest('The request must be a JSON object, like {"dates": "last_30_days"}.')
-    for key in request:
-        if key not in REQUEST_KEYS:
-            close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
-            hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
-            raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
-    return request
-
-
-def _picked(filters: object, dashboard: Dashboard) -> dict[str, list[str]]:
-    """The filter values people picked, as lists. Each dimension must be one of
-    the dashboard's filters; whether each value is in the data is checked later,
-    by Workspace.where."""
-    if filters is None:
-        return {}
-    if not isinstance(filters, dict):
-        raise BadRequest('filters maps dimension names to values, like {"brand__name": ["Aurora"]}.')
-    picked = {}
-    for dimension, value in filters.items():
-        if dimension not in dashboard.filters:
-            close = difflib.get_close_matches(str(dimension), dashboard.filters, n=3)
-            known = ", ".join(dashboard.filters) or "none"
-            raise BadRequest(f"{dashboard.name} has no filter {clip(dimension)}. Its filters: {known}.", close)
-        chosen = value if isinstance(value, list) else [] if value is None else [value]
-        if not all(isinstance(v, str) for v in chosen):
-            raise BadRequest(f"The values of {dimension} must be text, like [\"Aurora\"].")
-        chosen = [v for v in chosen if v != ""]
-        if chosen:
-            picked[dimension] = chosen
-    return picked
-

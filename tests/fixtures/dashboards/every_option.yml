@@ -1,0 +1,132 @@
+# Every block type and every option of contract 2.4.5 and Part 12's 12.2.2, at least
+# once, on the template's metrics. The page's browser test renders every block of this
+# file with no error card; tests/test_web.py runs each through the page API.
+# (Not here yet: `blank: true` on a filter, which writes D13's operators: Part 11's PD2.)
+version: 2
+title: Every option
+description: One of everything a dashboard file can say.
+
+filters:
+  - brand__name
+  - dimension: channel__group_name
+    label: Channel
+    default: [Social, Paid Search]
+  - dimension: brand
+    label: Brand key
+  - dimension: channel__name
+    select: one
+    default: Facebook
+
+dates:
+  default: last_10_weeks
+  presets: [last_7_days, last_30_days, last_10_weeks, previous_month, this_quarter, year_to_date, all]
+grain:
+  default: week
+  options: [day, week, month, quarter]
+compare: previous_year
+time: metric_time
+colors: {Aurora: series-1, cpa: "#737B87"}
+change_colors: true
+
+blocks:
+  - stat: gross_adds
+    label: Gross adds
+    sparkline: {grain: week, periods: 8}
+    compare: previous_period
+    note: Every channel, every brand
+  - stat: spend
+    sparkline: true
+    compare: page
+  - stat: cpa
+    sparkline: month
+    compare: none
+    filters: []
+  - stat: predicted_gross_adds
+    label: Next 14 days
+  - stat: gross_billings
+    dates: previous_month
+    compare: previous_year
+
+  - line: [gross_adds, predicted_gross_adds]
+    title: Actual and predicted
+    subtitle: Dashed is predicted.
+    forecast_style: area
+    y_zero: false
+    legend: true
+    grid: {x: false, y: true}
+    axes: true
+    labels: false
+    decimals: 0
+    ticks: 6
+    opacity: 0.9
+  - line: cpa
+    by: brand__name
+    limit: 3
+    colors: {Ember: series-4}
+    grain: day
+  - line: [gross_adds, cpa]
+    right: [cpa]
+    decimals: {left: 0, right: 2}
+    ticks: {left: 5, right: 4}
+    opacity: {left: 1, right: 0.7}
+  - area: gross_adds
+    by: channel__group_name
+    stack: percent
+    legend: false
+    time: fact__date
+  - area: [gross_adds, gross_billings]
+    stack: false
+  - column: spend
+    by: brand__name
+    right: [cpa]
+    right_type: line
+    right_by: brand__name
+    grid: false
+  - column: gross_adds
+    x: channel__group_name
+    sort: -gross_adds
+    limit: 4
+    labels: percent
+  - column: spend
+    x: brand__name
+    right: [cpa]
+    right_type: area
+    right_stack: false
+    sort: brand__name
+    dates: last_30_days
+    axes: {x: true, y: false}
+
+  - table:
+      - {sparkline: gross_adds, label: Weekly gross adds, grain: week, periods: 6}
+      - gross_adds
+      - {metric: spend, label: Ad spend}
+      - cpa
+      - {metric: predicted_gross_adds, label: Next 14 days}
+    by: brand__name
+    title: By brand
+    totals: true
+    sort: -spend
+    limit: 10
+    decimals: 1
+  - table: [gross_adds, spend, cpa, gross_billings]
+    by: [channel__group_name, channel__name]
+    totals: false
+    sort: channel__name
+    filters: [brand__name]
+  - table: [gross_adds, cpa]
+
+  - bar: gross_adds
+    by: channel__group_name
+    sublabel: channel_count
+    sort: label
+    limit: 3
+    colors: each
+  - bar: spend
+    by: brand__name
+    sort: asc
+    labels: true
+    decimals: 0
+  - footnote: |
+      Every option, once. The forecast line below is automatic.
+  - footnote: No forecast line under this one.
+    forecast_note: false

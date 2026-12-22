@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,7 @@ from metric_layer.scaffold import create_project
 from metric_layer.workspace import FileStore, Workspace
 
 BASE = "http://127.0.0.1:4000"
-BLOCKS = 7  # the template's growth.yml
+BLOCKS = 8  # the template's growth.yml
 
 
 @pytest.fixture
@@ -116,29 +117,32 @@ def test_health_and_project(client, project):
     assert info["name"] == project.name and info["built"] is True
     assert info["target"] == {"name": "local", "type": "duckdb", "label": "local · duckdb"}
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", info["builtAt"])
-    # Only what is really served shows on the page: the MCP endpoint (P2), not yet the stubs.
-    assert info["features"] == {"openFile": False, "events": False, "mcp": True, "logs": False}
+    # What ml dev really serves; MCP is P2's, Explore Part 12's XC (not built yet here).
+    assert info["features"] == {"openFile": True, "events": True, "mcp": True, "logs": True, "changeColors": True,
+                                "explore": False}
 
 
 def test_dashboards_describe_and_every_block(client):
     listing = client.get("/api/dashboards").json()["dashboards"]
-    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml",
-            "origin": "file", "editable": True, "version": None, "error": None} in listing
+    assert {"channels", "growth"} <= {d["name"] for d in listing} and all(d["error"] is None for d in listing)
+    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "origin": "file",
+            "editable": True, "version": None, "kind": "blocks", "error": None} in listing
 
     described = client.get("/api/dashboards/growth").json()
     assert described["title"] == "Growth overview" and described["file"] == "dashboards/growth.yml"
-    assert described["dates"] == "last_90_days"
-    assert described["datePresets"] == ["last_30_days", "last_90_days", "all"]
-    brands = next(f for f in described["filters"] if f["name"] == "brand__name")
+    assert described["dates"]["default"] == "last_90_days"
+    assert described["dates"]["presets"][0] == {"phrase": "last_7_days", "label": "Last 7 days", "start": "2026-12-12",
+                                                "end": "2026-12-18", "grains": ["day", "week"]}
+    brands = next(f for f in described["filters"] if f["dimension"] == "brand__name")
     assert brands["label"] == "Brand" and brands["values"] == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
-    assert [b["type"] for b in described["blocks"]] == ["stat", "stat", "stat", "stat", "line", "table", "bar"]
+    assert [b["type"] for b in described["blocks"]] == ["stat", "stat", "stat", "stat", "line", "table", "bar", "footnote"]
     assert described["metrics"]["predicted_gross_adds"]["predicted"] is True
 
     for index in range(BLOCKS):
         answer = client.post(f"/api/dashboards/growth/blocks/{index}", json={"dates": "last_30_days"})
         assert answer.status_code == 200, answer.text
         assert answer.headers["cache-control"] == "no-store"
-        assert set(answer.json()) == {"preset", "groupBy", "rows", "notes"}
+        assert {"type", "notes", "truncated", "rows", "ms", "queries"} <= set(answer.json())
     # Today's body, one value as a string, still works; so do lists, and "" or [] for All.
     one = client.post("/api/dashboards/growth/blocks/0", json={"dates": "all", "filters": {"brand__name": "Aurora"}}).json()
     two = client.post("/api/dashboards/growth/blocks/0", json={"dates": "all", "filters": {"brand__name": ["Aurora", "Bolt"]}}).json()
@@ -146,11 +150,11 @@ def test_dashboards_describe_and_every_block(client):
     none = client.post("/api/dashboards/growth/blocks/0", json={"dates": "all", "filters": {"brand__name": []}}).json()
     table = client.post("/api/dashboards/growth/blocks/5", json={"dates": "all"}).json()["rows"]
     by_brand = {r["brand__name"]: r["gross_adds"] for r in table}
-    assert one["rows"][0]["gross_adds"] == by_brand["Aurora"]
-    assert two["rows"][0]["gross_adds"] == by_brand["Aurora"] + by_brand["Bolt"]
-    assert every["rows"] == none["rows"] and every["rows"][0]["gross_adds"] == sum(by_brand.values())
+    assert one["value"] == by_brand["Aurora"]
+    assert two["value"] == by_brand["Aurora"] + by_brand["Bolt"]
+    assert every["value"] == none["value"] == sum(by_brand.values())
     # No body at all means the file's defaults.
-    assert client.post("/api/dashboards/growth/blocks/0").json()["preset"] == "last_90_days"
+    assert client.post("/api/dashboards/growth/blocks/0").json()["range"]["phrase"] == "last_90_days"
 
 
 def test_percent_decoded_names(client):
@@ -210,13 +214,15 @@ def test_400_for_requests_the_page_never_sends(client):
     cases = [
         (b"{", "The body isn't JSON."),
         (b"[1, 2]", "The request must be a JSON object"),
-        (b'{"dates": "last_30_dayz"}', "'last_30_dayz' isn't a date range"),
-        (b'{"dates": 30}', "30 isn't a date range"),
+        (b'{"dates": "last_30_dayz"}', '"last_30_dayz" isn\'t a date range'),
+        (b'{"dates": 30}', "dates must be a date range"),
         (b'{"sort": "x"}', "Unknown setting sort in the request."),
-        (b'{"grain": "week"}', "growth doesn't offer a grain switch"),
-        (b'{"compare": "previous_period"}', "growth doesn't offer comparisons."),
+        (b'{"grain": "year"}', "growth offers the grains day, week, month, not 'year'."),
+        (b'{"compare": "yesterday"}', "compare is one of none, previous_period, previous_year"),
+        (b'{"asOf": "0001-01-01"}', "asOf must be a date from 1900-01-01 to 2199-12-31"),
+        (b'{"asOf": "9999-12-31", "dates": "next_14_days"}', "asOf must be a date from 1900-01-01"),
         (b'{"asOf": "18 Dec"}', "asOf must be a date like 2026-12-18"),
-        (b'{"refresh": "yes"}', "refresh is true or false."),
+        (b'{"refresh": 5}', "refresh is true, false, or the person's window, like 6h."),
         (b'{"version": "3"}', "version must be a whole number"),
         (b"[" * 100_000 + b"]" * 100_000, "The body is nested too deeply."),
         (b'{"dates": ' + b"[" * 100 + b"]" * 100 + b"}", "The body is nested too deeply."),  # 3.14 reads it all
@@ -266,11 +272,16 @@ def test_the_contracts_request_is_accepted(client, project):
 
     from metric_layer.engine import Engine
 
-    as_of = date.today() - timedelta(days=40)
+    # ROB-1: an asOf in the past ends a to-date range there, so later days don't count
+    as_of = date(2026, 10, 1)
     moved = client.post("/api/dashboards/growth/blocks/0", json={"dates": "last_30_days", "asOf": as_of.isoformat()})
     engine = Engine(project.manifest, project.warehouse)
-    expected = engine.query(["gross_adds"], [], start=as_of - timedelta(days=29))["gross_adds"].sum()
-    assert moved.json()["rows"][0]["gross_adds"] == expected
+    expected = engine.query(["gross_adds"], [], start=as_of - timedelta(days=29), end=as_of)["gross_adds"].sum()
+    assert moved.json()["value"] == expected
+    assert moved.json()["range"] == {"phrase": "last_30_days", "label": "Last 30 days", "start": "2026-09-02",
+                                     "end": "2026-10-01"}
+    line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_30_days", "asOf": as_of.isoformat()}).json()
+    assert max(r["period"] for r in line["rows"] if r["gross_adds"] is not None) == "2026-10-01"
     version = client.post("/api/dashboards/growth/blocks/0", json={"version": 2})
     assert version.status_code == 404 and "has no version 2" in version.json()["error"]
 
@@ -284,7 +295,8 @@ def test_a_block_type_runs_through_the_registry(client, monkeypatch):
 
     monkeypatch.setitem(dashboard_api.RUNS, "stat", run)
     answer = client.post("/api/dashboards/growth/blocks/0", json={"dates": "all", "filters": {"brand__name": "Aurora"}})
-    assert answer.json() == {"type": "custom", "notes": []}
+    assert {k: answer.json()[k] for k in ("type", "notes", "queries", "truncated")} == \
+        {"type": "custom", "notes": [], "queries": [], "truncated": False}
     [block_run] = seen
     assert (block_run.dashboard.name, block_run.index, block_run.block.type) == ("growth", 0, "stat")
     assert (block_run.preset, block_run.start, block_run.end) == ("all", None, None)
@@ -317,7 +329,7 @@ def test_405_says_which_method(client):
     assert wrong.status_code == 405
     assert wrong.json()["code"] == "method_not_allowed"
     assert wrong.headers["allow"] == "POST"
-    assert client.post("/api/dashboards", json={}).status_code == 405
+    assert client.put("/api/dashboards", json={}).status_code == 405
     assert client.delete("/api/dashboards/growth").status_code == 405
     # A path served for two methods names both.
     both = client.put("/api/mcp/log", json={})
@@ -529,8 +541,9 @@ def test_409_before_the_first_build(fresh):
         info = client.get("/api/project").json()
         assert info["built"] is False and info["builtAt"] is None
         listing = client.get("/api/dashboards").json()["dashboards"]
-        assert ("growth", "Growth overview", None) in [(d["name"], d["title"], d["error"]) for d in listing]
-        assert all(d["error"] is None for d in listing)
+        found = [(d["name"], d["title"], d["error"]) for d in listing]
+        assert {("channels", "Channels and brands", None), ("growth", "Growth overview", None)} <= set(found)
+        assert all(error is None for _, _, error in found)
         for answer in (client.get("/api/dashboards/growth"), client.post("/api/dashboards/growth/blocks/0", json={})):
             assert answer.status_code == 409
             assert answer.json()["code"] == "not_built" and answer.json()["error"] == "Not built yet. Run ml build."
@@ -602,8 +615,8 @@ def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
                 assert len(error) < 200
             listing = client.get("/api/dashboards")
             assert listing.status_code == 200
-            listed = [(d["name"], d["error"]) for d in listing.json()["dashboards"]]
-            assert ("growth", None) in listed and all(error is None for _, error in listed)
+            found = [(d["name"], d["error"]) for d in listing.json()["dashboards"]]
+            assert {("channels", None), ("growth", None)} <= set(found) and all(e is None for _, e in found)
 
 
 def test_a_bug_loading_the_metrics_is_a_500(project, monkeypatch, capfd):
@@ -635,8 +648,11 @@ def test_500_keeps_the_details_in_the_terminal(project, capfd):
 
 
 def test_501_for_routes_not_built_yet(client):
-    for method, path in [("GET", "/api/metrics"), ("GET", "/api/values/brand__name"), ("POST", "/api/explore"),
-                         ("GET", "/api/ranges"), ("GET", "/api/events"), ("POST", "/api/open"), ("GET", "/api/logs")]:
+    for method, path in [("GET", "/api/metrics/gross_adds/lineage"), ("GET", "/api/queries"),
+                         ("POST", "/api/explore/block"), ("POST", "/api/explore/block/sql"), ("POST", "/api/dashboards"),
+                         ("POST", "/api/dashboards/growth/layout"), ("GET", "/api/explores"),
+                         ("GET", "/api/explores/x"), ("DELETE", "/api/explores/x"), ("POST", "/api/explores/recent"),
+                         ("POST", "/api/explores"), ("PATCH", "/api/explores/x")]:
         answer = client.request(method, path, json={} if method == "POST" else None)
         assert answer.status_code == 501, path
         assert answer.json()["code"] == "not_implemented"
@@ -686,7 +702,7 @@ def test_the_app_serves_exactly_the_route_table(project):
     with TestClient(cloud, base_url=BASE) as client:
         assert client.post("/api/dashboards/growth/blocks/0", json={}).status_code == 200
         assert client.get("/api/project").json()["features"] == {"openFile": False, "events": False, "mcp": False,
-                                                                 "logs": False}
+                                                                 "logs": False, "changeColors": True, "explore": False}
         assert client.get("/api/events").status_code == 404
     # Rows with a function are served by it, not by a stub.
     app = create_app(ws, project=project, port=4000)
@@ -696,7 +712,7 @@ def test_the_app_serves_exactly_the_route_table(project):
             assert endpoints[(row.method, "/api" + row.path)] == row.function.__name__, row
     # Every function row has the workspace first and the contract's arguments.
     for row in ROUTES:
-        assert row.method in ("GET", "POST", "DELETE") and row.path.startswith("/")
+        assert row.method in ("GET", "POST", "DELETE", "PATCH") and row.path.startswith("/")
         if row.function is not None:
             assert row.function.__code__.co_varnames[0] == "ws", row
 
@@ -841,6 +857,8 @@ def test_every_module_the_page_imports_exists():
 
 def test_the_page_never_builds_html_from_text():
     for path in web.FOLDER.rglob("*.js"):
+        if "vendor" in path.relative_to(web.FOLDER).parts:  # third-party code the page vendors as it ships (ECharts)
+            continue
         text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))  # comments may name what the code avoids
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
             assert unsafe not in text, f"{path.name} uses {unsafe}"
@@ -866,7 +884,7 @@ def start_ml_dev(root: Path, port: int) -> subprocess.Popen:
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
 
 
 def wait_for(port: int, process: subprocess.Popen) -> dict:
@@ -949,7 +967,7 @@ def start_slow_ml_dev(project, port: int) -> subprocess.Popen:
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
 
 
 def ask_in_background(url: str) -> list:
@@ -1032,7 +1050,7 @@ def test_the_ml_dev_command_stops_on_ctrl_c(project):
         sys.exit(main(["dev", "--port", "{port}"]))
     """)
     process = subprocess.Popen([sys.executable, "-c", code], cwd=project.root, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                               stderr=subprocess.PIPE, encoding="utf-8")
     try:
         wait_for(port, process)
         answers = ask_in_background(f"http://127.0.0.1:{port}/api/dashboards")
@@ -1068,7 +1086,7 @@ def test_serve_as_a_library_leaves_the_process_alone(project):
         time.sleep(5)
         print("still here", flush=True)
     """)
-    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     try:
         wait_for(port, process)
         process.send_signal(signal.SIGINT)
@@ -1095,7 +1113,7 @@ def test_a_bug_prints_one_traceback(project):
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     try:
         wait_for(port, process)
         request = urllib.request.Request(f"http://127.0.0.1:{port}/api/mcp/call", data=b"{}", method="POST",
@@ -1228,3 +1246,686 @@ def test_run_reads_the_command_line(fresh, monkeypatch):
     assert calls[-1][0][0].root == fresh.root
     with pytest.raises(ProjectError, match="either a bundle or projects"):
         run(argparse.Namespace(projects=[str(fresh.root)], bundle="b", port=4000))
+
+
+# ---- the page API's routes and payloads (2.5.4) -------------------------------------------
+
+
+def test_describe_and_blocks_have_the_contracts_shapes(client):
+    described = client.get("/api/dashboards/growth").json()
+    assert {"name", "title", "description", "file", "origin", "editable", "version", "kind", "today", "dataRange",
+            "dates", "grain", "compare", "filters", "blocks", "metrics", "provenance"} <= set(described)
+    assert described["grain"] == {"default": "day", "options": ["day", "week", "month"], "followed": True,
+                                  "labels": {"day": "Day", "week": "Week", "month": "Month"}}
+    assert described["compare"] == {"default": "previous_period", "options": ["none", "previous_period", "previous_year"]}
+    assert described["dataRange"]["last"] == "2026-12-18"  # the build's data range (build.json)
+    predicted = described["metrics"]["predicted_gross_adds"]
+    assert predicted["forecast"] == {"heldOutFirst": "2026-12-05", "aheadFirst": "2026-12-19", "last": "2027-01-01"}
+    assert (predicted["heldOutTrainedThrough"], predicted["trainedThrough"]) == ("2026-12-04", "2026-12-18")
+    assert predicted["method"] == "weekday_average" and 0 <= predicted["heldOutError"] < 1
+    stat = described["blocks"][0]
+    assert stat["sparkline"] == {"grain": "week", "periods": 12} and stat["compare"] == "page"
+    assert stat["summary"] == ("Gross adds, last 90 days (20 Sep – 18 Dec), compared with the previous 90 days "
+                               "(22 Jun – 19 Sep).")
+    assert described["blocks"][7]["type"] == "footnote" and described["provenance"].startswith("dashboards/growth.yml · ")
+
+    answer = client.post("/api/dashboards/growth/blocks/0", json={}).json()
+    assert answer["range"] == {"phrase": "last_90_days", "label": "Last 90 days", "start": "2026-09-20",
+                               "end": "2026-12-18"}
+    compare = answer["compare"]
+    assert compare["how"] == "previous_period" and compare["label"] == "vs previous 90 days"
+    assert compare["range"] == {"start": "2026-06-22", "end": "2026-09-19"}
+    assert compare["change"] == pytest.approx((answer["value"] - compare["value"]) / abs(compare["value"]), abs=1e-6)
+    assert [q["purpose"] for q in answer["queries"]] == ["rows", "compare", "sparkline"]
+    assert all(isinstance(q["ms"], int) for q in answer["queries"]) and answer["rows"] == 1
+    points = answer["sparkline"]["points"]
+    assert len(points) == 12 and points[-1][0] == "2026-12-14"
+    assert answer["sparkline"]["partial"] == {"2026-12-14": {"days": 5, "of": 7, "toDate": True}}
+
+
+def test_stats_lines_and_tables_agree_through_the_api(client):
+    """2.4.2 rule 7: for one range and filters, the stat equals the table's total;
+    an additive stat equals its line's buckets at any grain; CPA is a ratio of
+    totals. 5 Nov (a Thursday) to 9 Dec (a Wednesday) cuts weeks and months."""
+    body = {"dates": "between_2026-11-05_2026-12-09", "compare": "none"}
+    stat = client.post("/api/dashboards/growth/blocks/0", json=body).json()["value"]
+    spend = client.post("/api/dashboards/growth/blocks/1", json=body).json()["value"]
+    cpa = client.post("/api/dashboards/growth/blocks/2", json=body).json()["value"]
+    table = client.post("/api/dashboards/growth/blocks/5", json=body).json()
+    assert table["totals"]["gross_adds"] == stat and table["totals"]["spend"] == spend
+    assert table["totals"]["cpa"] == pytest.approx(cpa) and cpa == pytest.approx(spend / stat)
+    assert sum(r["gross_adds"] for r in table["rows"]) == stat
+    for grain in ("day", "week", "month"):
+        line = client.post("/api/dashboards/growth/blocks/4", json={**body, "grain": grain}).json()
+        assert line["grain"] == grain
+        assert sum(r["gross_adds"] or 0 for r in line["rows"]) == stat, grain
+    week = client.post("/api/dashboards/growth/blocks/4", json={**body, "grain": "week"}).json()
+    assert week["partial"]["2026-11-02"] == {"days": 4, "of": 7, "toDate": False}  # 5 – 8 Nov
+    assert week["partial"]["2026-12-07"] == {"days": 3, "of": 7, "toDate": False}  # 7 – 9 Dec
+    # a filter that applies to every block: the same agreement
+    aurora = {**body, "filters": {"brand__name": ["Aurora"]}}
+    one = client.post("/api/dashboards/growth/blocks/0", json=aurora).json()["value"]
+    rows = client.post("/api/dashboards/growth/blocks/5", json=aurora).json()["rows"]
+    assert [r["brand__name"] for r in rows] == ["Aurora"] and rows[0]["gross_adds"] == one
+
+
+def test_predicted_metrics_see_ahead(client):
+    stat = client.post("/api/dashboards/growth/blocks/3", json={}).json()
+    assert stat["range"]["phrase"] == "next_14_days" and stat["compare"] is None
+    assert set(stat["forecast"]) == {"heldOutError", "heldOutTotalError", "method", "heldOutTrainedThrough",
+                                     "trainedThrough"}
+    line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_10_weeks", "grain": "week"}).json()
+    assert line["range"]["queryEnd"] == "2027-01-01" and line["today"] == "2026-12-18"
+    assert [s["key"] for s in line["series"]] == ["gross_adds", "predicted_gross_adds"]
+    assert line["series"][1]["label"] == "Predicted · weekday average" and line["series"][1]["predicted"] is True
+    actual = [r["period"] for r in line["rows"] if r["gross_adds"] is not None]
+    ahead = [r["period"] for r in line["rows"] if r["predicted_gross_adds"] is not None]
+    assert actual[-1] == "2026-12-14" and ahead[-1] == "2026-12-28"  # actuals stop at today's week
+    assert line["partial"]["2026-12-14"]["toDate"] and line["partial"]["2026-12-28"] == {"days": 5, "of": 7,
+                                                                                          "toDate": False}
+    table = client.post("/api/dashboards/growth/blocks/5", json={}).json()
+    column = next(c for c in table["columns"] if c["key"] == "predicted_gross_adds")
+    assert column["predicted"] is True and column["range"] == {"start": "2026-12-19", "end": "2027-01-01"}
+    assert table["totals"]["predicted_gross_adds"] == pytest.approx(stat["value"])
+
+
+def test_the_sql_view(client):
+    answer = client.post("/api/dashboards/growth/blocks/0/sql", json={"dates": "last_30_days"}).json()
+    assert [q["purpose"] for q in answer["queries"]] == ["rows", "compare", "sparkline"]
+    rows = answer["queries"][0]
+    assert rows["metrics"] == ["gross_adds"] and "select" in rows["sql"].lower()
+    assert any("TimeDimension('metric_time', 'day')" in w for w in rows["request"]["where"])
+    assert rows["plan"] is None
+
+
+def test_values_metrics_dimensions_and_ranges(client):
+    values = client.get("/api/values/brand__name?search=or").json()
+    assert values == {"dimension": "brand__name", "label": "Brand", "values": ["Aurora"], "truncated": False,
+                      "blank": False, "usable": {}}
+    assert client.get("/api/values/brand").json()["values"][0] == "Aurora"  # an entity's keys
+    assert client.get("/api/values/fact").status_code == 404  # it names single rows
+    started = time.monotonic()
+    assert client.get("/api/values/a" + "_" * 60 + "%21").status_code == 404  # SEC-1: fast, whatever the name
+    assert time.monotonic() - started < 2
+    assert client.get("/api/values/brand__name?limit=0").status_code == 400
+    assert client.get("/api/values/brand__name?stats=true").status_code == 400
+
+    metrics = client.get("/api/metrics").json()["metrics"]
+    gross = next(m for m in metrics if m["name"] == "gross_adds")
+    assert {"growth", "channels"} <= set(gross["dashboards"]) and gross["baseGrain"] == "day"
+    assert {d["name"] for d in gross["dimensions"]} >= {"brand__name", "brand", "channel__group_name"}
+    assert [m["name"] for m in client.get("/api/metrics?search=BILL").json()["metrics"]] == ["gross_billings"]
+    cpa = client.get("/api/metrics/cpa").json()
+    assert cpa["definition"]["type"] == "ratio" and (cpa["definition"]["numerator"], cpa["definition"]["denominator"]) == \
+        ("spend", "gross_adds")
+    assert cpa["model"]["semanticModel"] == "marketing" and "fct_marketing" in cpa["model"]["relation"]
+    assert client.get("/api/metrics/cpaa").json()["suggestions"] == ["cpa"]
+    spend = next(m for m in metrics if m["name"] == "spend")
+    assert spend["good"] == "down"  # guessed from its name (Q-EC1)
+
+    found = client.get("/api/ranges?phrase=last%2010%20weeks").json()
+    assert found == {"phrase": "last_10_weeks", "label": "Last 10 weeks", "start": "2026-10-12", "end": "2026-12-18",
+                     "days": 68, "describe": "Last 10 weeks · 12 Oct – 18 Dec",
+                     "grains": ["day", "week", "month"]}
+    assert client.get("/api/ranges?phrase=this_month&as_of=2027-03-31").json()["start"] == "2027-03-01"
+    bad = client.get("/api/ranges?phrase=last%2030%20dayz")
+    assert bad.status_code == 400 and bad.json()["suggestions"][0] == "last_30_days"
+
+
+def test_explore(client):
+    body = {"metrics": ["cpa", "gross_adds"], "by": ["brand__name"], "dates": "last_30_days"}
+    found = client.post("/api/explore", json=body).json()
+    assert found["columns"] == ["brand__name", "cpa", "gross_adds"] and len(found["rows"]) == 5
+    assert found["range"]["phrase"] == "last_30_days" and found["summary"].startswith("CPA and gross adds by brand")
+    ordered = client.post("/api/explore", json={**body, "orderBy": ["-gross_adds"], "limit": 2}).json()
+    assert len(ordered["rows"]) == 2 and ordered["truncated"] is True
+    adds = [row[ordered["columns"].index("gross_adds")] for row in ordered["rows"]]
+    assert adds == sorted(adds, reverse=True)
+    sql = client.post("/api/explore/sql", json=body).json()
+    assert "select" in sql["queries"][0]["sql"].lower()
+    assert client.post("/api/explore", json={"metrics": "nope"}).status_code == 422
+    assert client.post("/api/explore", json={"metricz": ["cpa"]}).status_code == 400
+
+
+def test_the_review_findings(client, project_copy):
+    """The F0-web review: an as-of in the past ends to-date ranges there (ROB-1);
+    dates at the ends of the calendar are 400s (SEC-4, ROB-5); All clears a pick
+    the file no longer has; a title YAML reads as a date stays text (SEC-5)."""
+    for as_of in ("0001-01-01", "9999-12-31", "1899-12-31"):
+        answer = client.post("/api/dashboards/growth/blocks/0", json={"asOf": as_of})
+        assert answer.status_code == 400 and answer.json()["code"] == "bad_request", as_of
+    stale = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"channel__name": ""}})
+    assert stale.status_code == 200
+    assert client.post("/api/dashboards/growth/blocks/0", json={"filters": {"channel__name": "Email"}}).status_code == 400
+    (project_copy.dashboards / "dated.yml").write_text(
+        "version: 2\ntitle: 2026-12-18\nblocks:\n  - stat: spend\n    label: 2026-12-18\n"
+        "  - line: spend\n    title: .nan\n", encoding="utf-8")
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    with TestClient(app, base_url=BASE) as copy:
+        described = copy.get("/api/dashboards/dated")
+        assert described.status_code == 200
+        assert described.json()["blocks"][0]["label"] == "2026-12-18" and described.json()["title"] == "2026-12-18"
+
+
+def test_frames_and_port_80(client, project):
+    """SEC-2: no other site may frame ml dev's pages. SEC-3: on port 80 the
+    browser's bare host works."""
+    for answer in (client.get("/"), client.get("/api/project"), client.get("/assets/ml.js"),
+                   client.get("/api/dashboards/nope")):
+        assert answer.headers["content-security-policy"] == "frame-ancestors 'self'"
+        assert answer.headers["x-frame-options"] == "SAMEORIGIN"
+    app = create_app(Workspace.for_project(project), project=project, port=80)
+    with TestClient(app, base_url="http://localhost") as plain:
+        assert plain.get("/api/project").status_code == 200
+        assert plain.post("/api/dashboards/growth/blocks/0", json={}, headers={"Origin": "http://localhost"}).status_code == 200
+        assert plain.get("/api/project", headers={"Host": "evil.example"}).status_code == 421
+
+
+def test_logs_keep_failed_requests_and_open_the_file(client, project, monkeypatch):
+    bad = client.post("/api/dashboards/growth/blocks/0", json={"dates": "last 30 dayz"})
+    logs = client.get("/api/logs").json()
+    assert logs["project"] == project.name and logs["target"] == "local · duckdb"
+    failed = logs["failedRequests"][-1]
+    assert failed["requestId"] == bad.headers["x-request-id"] and failed["status"] == 400
+    assert failed["body"] == {"dates": "last 30 dayz"} and failed["path"] == "/api/dashboards/growth/blocks/0"
+    assert any("/api/dashboards/growth/blocks/0" in line for line in logs["lines"])
+
+    from metric_layer.devserver import app as app_module
+
+    opened = []
+    monkeypatch.setattr(app_module, "_editor", lambda path: opened.append(path))
+    answer = client.post("/api/open", json={"dashboard": "growth"}).json()
+    assert answer["opened"] and opened == [project.dashboards / "growth.yml"]
+    assert client.post("/api/open", json={"dashboard": "../ml"}).status_code == 404
+    assert client.post("/api/open", json={"path": "/etc/passwd"}).status_code == 400
+
+    def fails(path):
+        raise app_module.OpenFailed(path)
+
+    monkeypatch.setattr(app_module, "_editor", fails)
+    failed_open = client.post("/api/open", json={"dashboard": "growth"})
+    assert failed_open.status_code == 422 and failed_open.json()["error"] == "Couldn't open an editor."
+    assert failed_open.json()["path"] == str(project.dashboards / "growth.yml")
+
+
+def test_a_manifest_metricflow_refuses_never_blanks_the_list(project, tmp_path):
+    """A metric named twice in the built metrics (the F0-web review's note): the
+    list still lists every dashboard; describe says the build can't be read."""
+    manifest = json.loads(project.manifest.read_text(encoding="utf-8"))
+    manifest["metrics"].append(dict(manifest["metrics"][0]))
+    copy = tmp_path / "semantic_manifest.json"
+    copy.write_text(json.dumps(manifest), encoding="utf-8")
+    ws = Workspace(copy, project.warehouse, FileStore(project.dashboards, "dashboards"), project.name)
+    with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
+        listing = client.get("/api/dashboards")
+        assert listing.status_code == 200 and {"growth", "channels"} <= {d["name"] for d in listing.json()["dashboards"]}
+        described = client.get("/api/dashboards/growth")
+        assert described.status_code == 409 and described.json()["error"].startswith("The last build can't be read (")
+
+
+def test_a_warehouse_another_program_holds_is_a_409(project_copy):
+    """ROB-2: DuckDB's lock held by another program, then let go."""
+    code = ("import duckdb, sys, time; c = duckdb.connect(sys.argv[1]); print('ready', flush=True); "
+            "sys.stdin.readline()")
+    holder = subprocess.Popen([sys.executable, "-c", code, str(project_copy.warehouse)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, encoding="utf-8")
+    try:
+        assert holder.stdout.readline().strip() == "ready"
+        ws = Workspace.for_project(project_copy)
+        with TestClient(create_app(ws, project=project_copy, port=4000), base_url=BASE) as client:
+            held = client.post("/api/dashboards/growth/blocks/0", json={})
+            assert held.status_code == 409, held.json()
+            assert held.json()["error"].startswith("The last build can't be read (")
+            assert "Close the program using it, or run ml build." in held.json()["error"]
+    finally:
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        holder.wait(timeout=10)
+
+
+def test_a_block_that_a_build_lands_under_runs_again(project, monkeypatch):
+    """ROB-3: a build swapped in while a block ran: the block runs once more, so
+    one answer never mixes two builds."""
+    ws = Workspace.for_project(project)
+    stamps = iter([1, 2, 2, 2])
+    monkeypatch.setattr(dashboard_api, "_stamp", lambda ws: next(stamps))
+    calls = []
+    real = dashboard_api._execute
+    monkeypatch.setattr(dashboard_api, "_execute", lambda run: calls.append(1) or real(run))
+    dashboard_api.block(ws, "growth", 1, {})
+    assert len(calls) == 2
+
+
+def test_a_page_that_went_away_stops_its_block(project, monkeypatch):
+    """ROB-4: the block stops before its next query once the page is gone."""
+    import threading
+
+    ws = Workspace.for_project(project)
+    gone = threading.Event()
+    gone.set()
+    dashboard_api.CANCEL.event = gone
+    try:
+        with pytest.raises(dashboard_api.Gone):
+            dashboard_api.block(ws, "growth", 0, {})
+    finally:
+        dashboard_api.CANCEL.event = None
+
+
+def test_the_watcher_turns_changes_into_events(project, capsys):
+    from metric_layer.devserver.app import Context
+
+    ctx = Context(Workspace.for_project(project), project, project.name, 4000, "/api", "", True, False, True)
+    hub = events_module.Hub(ctx)
+    sent = []
+    hub.send = lambda event, data: sent.append((event, data))
+    before = events_module.snapshot(project.root)
+    assert "dashboards/growth.yml" in before and "data/build.json" in before
+    assert not any(p.startswith(("pipeline/target/", "data/warehouse")) for p in before)
+    events_module.handle(ctx, hub, ["dashboards/growth.yml", "pipeline/models/fct_marketing.sql", "jobs.yml",
+                                    "ml.yml", "pipeline/target/manifest.json"])
+    kinds = [event for event, _ in sent]
+    assert kinds == ["dashboard-changed", "needs-build", "needs-restart"]
+    assert sent[0][1]["name"] == "growth" and sent[1][1] == {"paths": ["pipeline/models/fct_marketing.sql"],
+                                                             "message": "pipeline/ changed. Run ml build to apply."}
+    out = capsys.readouterr().out
+    assert re.search(r"\d\d:\d\d:\d\d  dashboards/growth\.yml changed   reloaded", out)
+    assert "pipeline/ changed   run ml build to apply" in out and "jobs.yml changed   ml jobs lists them" in out
+    sent.clear()
+    events_module.handle(ctx, hub, ["data/build.json", "data/raw.duckdb"])
+    assert [event for event, _ in sent] == ["built"] and hub.pending is None
+    assert events_module.changes({"a": (1, 1), "b": (1, 1)}, {"a": (2, 1), "c": (1, 1)}) == ["a", "b", "c"]
+    seen = []
+    events_module.register_watch("formats.yml", lambda path, c: seen.append(path) or "catalog-changed")
+    try:
+        sent.clear()
+        events_module.handle(ctx, hub, ["formats.yml"])
+        assert seen == ["formats.yml"] and sent[0][0] == "catalog-changed"
+    finally:
+        events_module.WATCHES.pop()
+
+
+def test_the_events_stream_says_hello(project):
+    app = create_app(Workspace.for_project(project), project=project, port=4000)
+    with TestClient(app, base_url=BASE) as client:
+        with client.stream("GET", "/api/events") as stream:
+            assert stream.headers["content-type"].startswith("text/event-stream")
+            lines = stream.iter_lines()
+            assert next(lines) == "event: hello"
+            assert json.loads(next(lines)[len("data: "):])["builtAt"]
+            events_module.publish("mcp-call", {"tool": "list_metrics"}, project=project.name)
+            assert next(lines) == ""
+            assert next(lines) == "event: mcp-call"
+
+
+def test_ml_query_matches_the_pages_line(project, monkeypatch, capsys):
+    """6.5's done-when: `ml query gross_adds --dates last_10_weeks --grain week`
+    gives the page's line."""
+    monkeypatch.chdir(project.root)
+    from metric_layer.cli import main
+
+    assert main(["query", "gross_adds", "--dates", "last_10_weeks", "--grain", "week", "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    ws = Workspace.for_project(project)
+    line = dashboard_api.block(ws, "growth", 4, {"dates": "last_10_weeks", "grain": "week"})
+    page = {r["period"]: r["gross_adds"] for r in line["rows"] if r["gross_adds"] is not None}
+    assert {r["metric_time__week"]: r["gross_adds"] for r in data["rows"]} == page
+    assert data["summary"] == "Gross adds, weekly, last 10 weeks (12 Oct – 18 Dec)."
+
+
+def test_every_option_runs(project_copy):
+    """tests/fixtures/dashboards/every_option.yml: every block type and option of
+    2.4.5 and 12.2.2 parses, passes the checks and answers through the page API."""
+    fixture = Path(__file__).parent / "fixtures" / "dashboards" / "every_option.yml"
+    shutil.copy(fixture, project_copy.dashboards / "every_option.yml")
+    ws = Workspace.for_project(project_copy)
+    described = dashboard_api.describe(ws, "every_option")
+    assert len(described["blocks"]) == 20
+    types = set()
+    for block in described["blocks"]:
+        answer = dashboard_api.block(ws, "every_option", block["index"], {})
+        sql = dashboard_api.block_sql(ws, "every_option", block["index"], {})
+        types.add(answer["type"])
+        assert answer["type"] == block["type"] and isinstance(answer["notes"], list), block
+        assert json.dumps(answer) and (block["type"] == "footnote" or sql["queries"]), block
+    assert types == {"stat", "line", "area", "column", "table", "bar", "footnote"}
+
+
+@pytest.mark.parametrize("value", ['x{{ "\\x27" }} or 1=1 --', '{{ "%c" % 39 }}', "{# c #}", "{% raw %}x{% endraw %}"])
+def test_template_text_in_a_pick_is_refused(client, value, capsys, project, monkeypatch):
+    """Part 11's rule 22 in 2.4.4's writer: a pick holding a template delimiter is
+    a 422, never filter text; the same through ml query --filter."""
+    answer = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": [value]}})
+    assert answer.status_code == 422 and answer.json()["code"] == "invalid_value"
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(project.root)
+    assert main(["query", "gross_adds", "--filter", f"brand__name={value}"]) == 1
+    capsys.readouterr()
+    for safe in ("O'Brien", "50% off", "#1 brand"):  # quotes, percents and hashes are values like any other
+        refused = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": [safe]}})
+        assert refused.status_code == 422 and "isn't a value of" in refused.json()["error"]
+
+
+def test_a_block_says_when_the_planner_split_it(weekly_project):
+    """NEW-22.3: a table of a daily and a weekly metric runs as two MetricFlow
+    requests, joined; the block says so and why."""
+    ws = Workspace.for_project(weekly_project)
+    try:
+        engine = ws.engine()
+        weekly = next(n for n, m in engine.metrics.items() if m.base_grain == "week")
+        (weekly_project.dashboards / "split.yml").write_text(
+            f"version: 2\nblocks:\n  - table: [gross_adds, {weekly}]\n    by: brand__name\n    dates: previous_4_weeks\n"
+            "  - table: [gross_adds, gross_adds_7d]\n    by: brand__name\n", encoding="utf-8")
+        answer = dashboard_api.block(ws, "split", 0, {})
+        label = engine.metrics[weekly].label
+        assert answer["planner"] == {"requests": 2, "why": f"Gross adds is daily and {label} is weekly.",
+                                     "joinOn": ["brand__name"]}
+        running = dashboard_api.block(ws, "split", 1, {"dates": "last_30_days"})["planner"]
+        assert running["requests"] == 2 and running["why"] == ("Gross adds, 7-day total adds up over time, "
+                                                               "so it is read by day.")
+        assert "planner" not in dashboard_api.block(ws, "growth", 1, {})
+    finally:
+        (weekly_project.dashboards / "split.yml").unlink(missing_ok=True)
+        ws.close()
+
+
+def test_which_way_is_good_says_when_it_was_guessed(project, monkeypatch):
+    """12.2.8 with Q-EC1's answer: an admin's `good` wins and isn't marked; where
+    nobody set it, ml guesses from the name and says so (goodGuessed, and guessed
+    on a stat's direction); `neutral` turns a wrong guess off; a name with no
+    listed word stays neutral; a predicted metric takes its metric's."""
+    from dataclasses import replace
+
+    ws = Workspace.for_project(project)
+    engine = ws.engine()
+    monkeypatch.setitem(engine.metrics, "gross_adds", replace(engine.metrics["gross_adds"], meta={"good": "down"}))
+    monkeypatch.setitem(engine.metrics, "gross_billings", replace(engine.metrics["gross_billings"],
+                                                                  meta={"good": "neutral"}))
+    described = dashboard_api.describe(ws, "growth")["metrics"]
+    assert described["gross_adds"]["good"] == "down" and "goodGuessed" not in described["gross_adds"]  # set wins
+    assert described["predicted_gross_adds"]["good"] == "down" and "goodGuessed" not in described["predicted_gross_adds"]
+    assert described["spend"]["good"] == "down" and described["spend"]["goodGuessed"] is True  # guessed
+    listed = {m["name"]: m for m in dashboard_api.metrics(ws)["metrics"]}
+    assert listed["channel_count"]["good"] is None and "goodGuessed" not in listed["channel_count"]  # no listed word
+    assert listed["gross_billings"]["good"] is None and "goodGuessed" not in listed["gross_billings"]  # neutral
+    detail = dashboard_api.metric(ws, "cpa")
+    assert detail["good"] == "down" and detail["goodGuessed"] is True
+    spend = dashboard_api.block(ws, "growth", 1, {"dates": "last_30_days"})["compare"]
+    assert spend["direction"] in ("better", "worse") and spend["guessed"] is True
+    adds = dashboard_api.block(ws, "growth", 0, {"dates": "last_30_days"})["compare"]
+    assert adds["direction"] in ("better", "worse") and "guessed" not in adds
+    for name, good in (("revenue_churn", "down"), ("cost_per_user", "down"), ("net_revenue", "up"),
+                       ("conversions", "up"), ("exchange_rate", None), ("refund_rate", "down"), ("gross_adds", "up")):
+        assert dashboard_api.guess_good(name) == good, name
+    assert dashboard_api.project_info(ws)["features"]["changeColors"] is True
+    assert dashboard_api.project_info(ws, features={"changeColors": False})["features"]["changeColors"] is False
+
+
+# ---- the P1-api review's findings (one test each, F2 to F14) ---------------------------------
+
+
+def test_f2_a_weekly_prediction_shows_whole_weeks_ahead(weekly_project):
+    ws = Workspace.for_project(weekly_project)
+    try:
+        engine = ws.engine()
+        weekly = next(n for n, m in engine.metrics.items() if m.base_grain == "week" and m.predicted)
+        (weekly_project.dashboards / "ahead.yml").write_text(
+            f"version: 2\nblocks:\n  - stat: {weekly}\n  - table: [{weekly}]\n    by: brand__name\n", encoding="utf-8")
+        stat = dashboard_api.block(ws, "ahead", 0, {})
+        assert stat["range"]["start"] == "2026-12-21"  # the Monday after today, not the held-out week of 14 Dec
+        end = date.fromisoformat(stat["range"]["end"])
+        assert end.weekday() == 6  # a whole week
+        ahead = engine.query([weekly], [], start=date(2026, 12, 21), end=end)[weekly].iloc[0]
+        assert stat["value"] == pytest.approx(ahead)
+        table = dashboard_api.block(ws, "ahead", 1, {})
+        assert table["totals"][weekly] == pytest.approx(ahead)
+        assert next(c for c in table["columns"] if c["key"] == weekly)["range"] == {"start": "2026-12-21",
+                                                                                   "end": end.isoformat()}
+    finally:
+        (weekly_project.dashboards / "ahead.yml").unlink(missing_ok=True)
+        ws.close()
+
+
+def test_f3_ml_query_as_of_ends_actuals_there(project, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(project.root)
+    ws = Workspace.for_project(project)
+    page = dashboard_api.block(ws, "growth", 0, {"dates": "all", "asOf": "2026-10-01"})["value"]
+    for args in (["--dates", "all", "--as-of", "2026-10-01"], ["--as-of", "2026-10-01"]):
+        assert main(["query", "gross_adds", *args, "--format", "json"]) == 0
+        assert json.loads(capsys.readouterr().out)["rows"][0]["gross_adds"] == page
+
+
+def test_f4_f5_explore_refuses_what_it_cant_apply(client):
+    tree = {"all": [{"dimension": "brand__name", "op": "in", "values": ["Aurora"]}]}
+    refused = client.post("/api/explore", json={"metrics": ["gross_adds"], "where": tree})
+    assert refused.status_code == 400 and "isn't built yet" in refused.json()["error"]
+    body = {"metrics": ["gross_adds", "predicted_gross_adds"], "filters": {"channel__group_name": ["Social"]}}
+    for extra in ({}, {"orderBy": ["-gross_adds"]}):
+        answer = client.post("/api/explore", json={**body, **extra})
+        assert answer.status_code == 422, extra
+        assert "Query predicted_gross_adds on its own, without that filter." in answer.json()["error"]
+
+
+def test_f6_operators_wait_for_the_filters_module(client, project_copy):
+    picked = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": {"op": "not_in",
+                                                                                              "values": ["Aurora"]}}})
+    assert picked.status_code == 400 and "aren't built yet" in picked.json()["error"]
+    odd = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": {"Aurora": 1}}})
+    assert odd.status_code == 400
+    (project_copy.dashboards / "blank.yml").write_text(
+        "version: 2\nfilters:\n  - dimension: brand__name\n    default: [Aurora]\n    blank: true\n"
+        "blocks:\n  - stat: spend\n", encoding="utf-8")
+    ws = Workspace.for_project(project_copy)
+    listed = {d["name"]: d for d in dashboard_api.list_dashboards(ws)["dashboards"]}
+    assert listed["blank"]["error"]["line"] == 3
+    assert listed["blank"]["error"]["message"].endswith("blank: true isn't built yet in this branch.")
+
+
+def test_f7_partial_flags_follow_the_actuals_then_the_forecast(client):
+    line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_10_weeks", "grain": "week"}).json()
+    assert line["partial"]["2026-12-14"] == {"days": 5, "of": 7, "toDate": True}  # 2.5.4's example
+    assert line["partial"]["2026-12-28"] == {"days": 5, "of": 7, "toDate": False}  # cut by the forecast's last day
+    past = client.post("/api/dashboards/growth/blocks/4",
+                       json={"dates": "all", "asOf": "2026-10-31", "grain": "week"}).json()
+    assert past["partial"]["2026-10-26"] == {"days": 6, "of": 7, "toDate": True}
+    assert "2026-12-14" not in past["partial"]
+
+
+def test_f8_a_build_landing_mid_block_reruns_it_without_a_data_stamp(project, monkeypatch):
+    """ROB-3 on a workspace with no data stamp of its own: the built metrics' time
+    and the warehouse's stamp say a build landed, and the block runs once more."""
+    from types import SimpleNamespace
+
+    ws = Workspace.for_project(project)
+    bare = SimpleNamespace(manifest=ws.manifest, warehouse=ws.warehouse)  # a workspace without a stamp of its own
+    assert dashboard_api._stamp(bare) == (ws.manifest.stat().st_mtime_ns, ws.warehouse.stamp())
+    stamps = iter(["old", "new", "new", "new"])
+    monkeypatch.setattr(dashboard_api, "_stamp", lambda ws: next(stamps))
+    calls = []
+    real = dashboard_api._execute
+    monkeypatch.setattr(dashboard_api, "_execute", lambda run: calls.append(1) or real(run))
+    dashboard_api.block(ws, "growth", 1, {})
+    assert len(calls) == 2
+
+
+def test_f9_nan_and_infinity_are_not_json(client):
+    for text in (b'{"dates": NaN}', b'{"dates": Infinity}', b'{"dates": -Infinity}'):
+        answer = client.post("/api/dashboards/growth/blocks/0", content=text, headers={"Content-Type": "application/json"})
+        assert answer.status_code == 400 and answer.json()["error"] == "The body isn't JSON."
+    assert client.get("/api/logs").status_code == 200
+
+
+def test_f10_describe_says_what_each_block_says(client):
+    described = client.get("/api/dashboards/growth").json()["blocks"]
+    assert "compared with" not in described[5]["summary"]  # only stats compare (2.4.3)
+    assert described[3]["summary"].startswith("Predicted gross adds, next 14 days (19 Dec 2026 – 1 Jan 2027)")
+    block = client.post("/api/dashboards/growth/blocks/3", json={}).json()
+    assert block["summary"] == described[3]["summary"]
+
+
+def test_f11_a_version_one_line_split_by_a_dimension_reads_and_ignores_it(project_copy):
+    (project_copy.dashboards / "old_line.yml").write_text(
+        "version: 1\nblocks:\n  - line: [gross_adds, spend]\n    by: brand__name\n", encoding="utf-8")
+    ws = Workspace.for_project(project_copy)
+    answer = dashboard_api.block(ws, "old_line", 0, {})
+    assert [s["key"] for s in answer["series"]] == ["gross_adds", "spend"]  # as version 1 showed it
+
+
+def test_f12_a_predicted_stat_past_its_forecast(client):
+    for as_of in ("2027-01-05", "2199-12-31"):
+        answer = client.post("/api/dashboards/growth/blocks/3", json={"asOf": as_of})
+        assert answer.status_code == 200, as_of
+        found = answer.json()
+        assert found["value"] is None and found["range"] == {"phrase": None, "label": "No days ahead", "start": None,
+                                                              "end": None}
+        assert found["notes"][0].startswith("Predicted gross adds has no days ahead of")
+
+
+def test_f13_dates_in_a_file_that_cant_resolve_name_the_line(project_copy):
+    (project_copy.dashboards / "far.yml").write_text(
+        "version: 2\ndates:\n  default: last_30_days\n  presets: [last_999_years]\nblocks:\n  - stat: spend\n"
+        "  - stat: gross_adds\n    dates: last_999_years\n", encoding="utf-8")
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    with TestClient(app, base_url=BASE) as client:
+        described = client.get("/api/dashboards/far")
+        assert described.status_code == 422 and described.json()["line"] == 2
+        pinned = client.post("/api/dashboards/far/blocks/1", json={})
+        assert pinned.status_code == 422 and pinned.json()["code"] == "file_error" and pinned.json()["line"] == 7
+
+
+def test_f14_the_sql_view_shows_every_query(client):
+    table = client.post("/api/dashboards/growth/blocks/5/sql", json={}).json()["queries"]
+    assert "sparkline" in [q["purpose"] for q in table]
+    purposes = {q["purpose"] for q in client.post("/api/dashboards/growth/blocks/6/sql", json={}).json()["queries"]}
+    assert purposes <= {"rows", "compare", "totals", "sparkline", "forecast"}
+
+
+def test_f1_an_entity_filter_works_on_every_block(client):
+    """The review's F1: channels.yml filters by the brand entity (its values are
+    brand keys); every block answers, and a key picks what the name picks."""
+    for index in range(5):
+        answer = client.post(f"/api/dashboards/channels/blocks/{index}", json={"filters": {"brand": ["Aurora"]}})
+        assert answer.status_code == 200, (index, answer.json())
+    by_key = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand": ["Aurora"]}}).json()
+    by_name = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand__name": ["Aurora"]}}).json()
+    assert by_key["rows"] == by_name["rows"]
+
+
+# ---- what the page needs (P1-page's requests, 22 Dec) --------------------------------------------------
+
+
+def test_a_reload_of_a_page_path_gets_the_page(client, project):
+    """A browser's reload or deep link to /explore or a page a plugin registers
+    (/jobs, /models/fct_marketing) gets index.html, as the listed paths do; /api,
+    /assets, file names and requests that aren't a browser's keep their 404s."""
+    browser = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+    for path in ("/explore", "/jobs", "/models/fct_marketing", "/dashboards/growth/extra", "/mcp"):
+        page = client.get(path, headers=browser)
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html"), path
+        assert '<script type="module" src="/assets/start.js">' in page.text
+    assert client.head("/explore", headers=browser).status_code == 200
+    for path in ("/api/nope", "/assets/nope.js", "/favicon.ico", "/robots.txt", "/api"):
+        assert client.get(path, headers=browser).status_code == 404, path
+    assert client.get("/api/nope", headers=browser).json()["code"] == "not_found"
+    assert client.get("/explore").status_code == 404  # not a browser's navigation
+    assert client.post("/explore", json={}).status_code == 404
+    wrong = client.get("/api/dashboards/growth/blocks/0", headers=browser)  # a wrong method stays a 405
+    assert wrong.status_code == 405 and wrong.headers["allow"] == "POST"
+    off = create_app(Workspace.for_project(project), project=project, port=4000, mcp=False)
+    with TestClient(off, base_url=BASE) as plain:
+        assert plain.get("/mcp", headers=browser).status_code == 404  # no MCP endpoint, no MCP page
+        assert plain.get("/explore", headers=browser).status_code == 200
+
+
+def test_a_reload_under_one_of_several_projects(project, tmp_path):
+    other = create_project(tmp_path / "other")
+    app = create_app([Workspace.for_project(project), Workspace.for_project(load_project(other))],
+                     project=[project, load_project(other)], port=4000)
+    browser = {"Accept": "text/html"}
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get(f"/p/{project.name}/explore", headers=browser).status_code == 200
+        assert client.get("/p/other/jobs", headers=browser).status_code == 200
+        assert client.get("/explore", headers=browser).status_code == 404  # outside every project's pages
+
+
+def test_describe_has_what_the_page_reads(client):
+    found = client.get("/api/dashboards/growth").json()
+    assert found["grain"]["labels"] == {"day": "Day", "week": "Week", "month": "Month"}
+    assert found["freshness"] == {"refresh": "1d", "valuesRefresh": "1mo", "fileRefresh": None,
+                                  "fileValuesRefresh": None, "defaults": {"refresh": "1d", "valuesRefresh": "1mo"}}
+    brand = found["filters"][0]
+    assert brand["ops"] == (["in", "not_in", "is_null", "is_not_null"] if dashboard_api.operators_built() else ["in"])
+    assert brand["exclude"] is False
+    bar = next(b for b in found["blocks"] if b["type"] == "bar")
+    assert bar["sublabel"] == "channel_count" and found["metrics"]["channel_count"]["label"] == "Channels"
+    assert dashboard_api.grain_label("fiscal_quarter") == "Fiscal quarter" and dashboard_api.grain_label("hour") == "Hour"
+
+
+def test_requests_carry_the_persons_windows(client):
+    """The block request's refresh is true (run it now), false, or the person's
+    window; /values takes the person's window for filter values (12.4.8)."""
+    assert client.post("/api/dashboards/growth/blocks/0", json={"refresh": "6h"}).status_code == 200
+    assert client.post("/api/dashboards/growth/blocks/0", json={"refresh": True}).status_code == 200
+    for bad in (5, "", "x" * 21, ["6h"]):
+        answer = client.post("/api/dashboards/growth/blocks/0", json={"refresh": bad})
+        assert answer.status_code == 400 and "refresh is true, false, or the person's window" in answer.json()["error"]
+    assert client.get("/api/values/brand__name", params={"refresh": "1h"}).status_code == 200
+    assert client.get("/api/values/brand__name", params={"refresh": "x" * 21}).status_code == 400
+
+
+def test_explore_answers_partial_periods_and_timings(client):
+    found = client.post("/api/explore", json={"metrics": ["gross_adds"], "by": ["brand__name"], "grain": "week",
+                                              "dates": "last_30_days"}).json()
+    assert found["columns"][0] == "metric_time__week"
+    assert found["partial"]["2026-11-16"] == {"days": 4, "of": 7, "toDate": False}
+    assert found["partial"]["2026-12-14"]["toDate"] is True
+    assert found["rowCount"] == len(found["rows"]) and isinstance(found["ms"], int)
+    assert found["queries"] == [{"purpose": "rows", "ms": found["ms"]}] and "labels" not in found
+    plain = client.post("/api/explore", json={"metrics": ["gross_adds"], "by": ["brand__name"]}).json()
+    assert plain["partial"] == {} and plain["rowCount"] == 5
+    ordered = client.post("/api/explore", json={"metrics": ["spend"], "by": ["brand__name"], "orderBy": ["-spend"],
+                                                "limit": 2}).json()
+    assert ordered["rowCount"] == 2 and ordered["queries"][0]["purpose"] == "rows"
+
+
+SNOWFLAKE_TARGET = """
+targets:
+  prod:
+    type: snowflake
+    account: acme-analytics
+    user: ML_BUILD_SVC
+    role: ML_BUILDER
+    warehouse: ML_WH
+    database: ANALYTICS
+    schema: ML_PROD
+"""
+
+
+def test_a_snowflake_target_says_where_it_reads(project_copy, capsys, monkeypatch):
+    """2.1: ml dev and ml query print targets.describe(target, reader=True) for a
+    Snowflake target (no connection: the line reads variables only)."""
+    monkeypatch.setenv("SNOWFLAKE_SCHEMA", "ML_PR_7")
+    ml = project_copy.root / "ml.yml"
+    ml.write_text(ml.read_text(encoding="utf-8") + SNOWFLAKE_TARGET, encoding="utf-8")
+    project = load_project(project_copy.root)
+    prod = project.target("prod")
+    line = "  Target prod · ANALYTICS.ML_PR_7 as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)"
+    app = create_app(Workspace.for_project(project), project=project, port=4000, target=prod)  # a DuckDB build serves
+    _print_start(app, 4000, None)
+    assert line in capsys.readouterr().out.splitlines()
+    plain = create_app(Workspace.for_project(project), project=project, port=4000)
+    _print_start(plain, 4000, None)
+    assert "Target" not in capsys.readouterr().out  # a DuckDB target prints no such line
+
+    from metric_layer import cli, workspace
+
+    def stop(*args, **kwargs):
+        raise SystemExit(9)  # before any connection: the line comes first
+
+    monkeypatch.setattr(workspace.Workspace, "for_project", stop)
+    monkeypatch.chdir(project_copy.root)
+    with pytest.raises(SystemExit):
+        cli.main(["query", "gross_adds", "--target", "prod"])
+    assert capsys.readouterr().err.splitlines()[0] == line
