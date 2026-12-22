@@ -491,3 +491,22 @@ def test_ml_metrics_on_the_big_catalog_reads_every_page(big):
     lines = catalog.cli_lines(data)
     assert lines[0] == "  ml metrics · 100 of 458 metrics · tag finance"
     assert lines[1].startswith("      order_metric_001 ")  # all in Other (the template's catalog.yml): no headings
+
+
+def test_ml_dbt_cloud_sync_writes_the_catalog_from_its_snapshot(tmp_path):
+    """Part 12's request: catalog.write runs from ml dbt-cloud sync too, with the
+    sync's engine (no warehouse: no ranges, no row estimates) and its snapshot
+    (contract Part 12, NEW-1.4's format), straight into the target's folder."""
+    snapshot = Path(__file__).parent / "fixtures" / "pd5" / "sl_snapshot.json"
+    engine = SimpleNamespace(manifest=snapshot, warehouse=None)  # what the catalog reads of CS1's engine
+    target = SimpleNamespace(type="dbt_cloud", building=tmp_path / "building")
+    written = catalog.write(SimpleNamespace(dbt_manifest=None), target, {}, engine, into=tmp_path)
+    assert written == str(tmp_path / "catalog.json") and not (tmp_path / "building").exists()
+    data = json.loads((tmp_path / "catalog.json").read_text(encoding="utf-8"))
+    cpa = next(m for m in data["metrics"] if m["name"] == "cpa")
+    assert (cpa["kind"], cpa["format"], cpa["inputs"], cpa["semanticModel"], cpa["certified"], cpa["synonyms"]) == (
+        "ratio", "currency", ["spend", "gross_adds"], "marketing", True, ["cost per signup"])
+    assert cpa["dimensions"] == [{"name": "brand__name", "label": "Brand"},
+                                 {"name": "channel__group_name", "label": "Channel group"}]
+    assert cpa["dataRange"] is None and data["models"] == []  # models come from Discovery's lineage (CS1)
+    assert next(m for m in data["metrics"] if m["name"] == "spend")["tags"] == ["marketing"]

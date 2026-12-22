@@ -96,11 +96,14 @@ def path(target: Target) -> Path:
     return target.folder / FILE
 
 
-def write(project: Project, target: Target, dbt_manifest: dict, engine: Any) -> str | None:
+def write(project: Project, target: Target, dbt_manifest: dict, engine: Any, into: Path | None = None) -> str | None:
     """Writes catalog.json for this build into target.building, which the build
-    moves in with the rest only if every step passes. Returns its path. A question
-    the warehouse can't answer (a range, row estimates, column types) leaves that
-    field null rather than failing the build."""
+    moves in with the rest only if every step passes, or into the folder `into`
+    names (`ml dbt-cloud sync`, which has no build to move it: NEW-1.4). Returns its
+    path. A question the warehouse can't answer (a range, row estimates, column
+    types) leaves that field null rather than failing the build. dbt Cloud's engine
+    reads sl_snapshot.json, whose metrics this reads as it reads a semantic
+    manifest's."""
     semantic = _semantic_manifest(engine, project)
     data = build_catalog(semantic, dbt_manifest or {}, engine, project=project)
     _final_relations(data, target)
@@ -111,7 +114,7 @@ def write(project: Project, target: Target, dbt_manifest: dict, engine: Any) -> 
             import sys
 
             print(f"  ! catalog.json's {name} section was left out: {error}", file=sys.stderr)
-    out = target.building / FILE
+    out = (Path(into) if into is not None else target.building) / FILE
     out.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, separators=(",", ":"), default=str)
     temporary = out.with_name(out.name + ".writing")
@@ -220,7 +223,8 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
             "model": model_of_sm.get(sm, {}).get("name") if sm else None,
             "file": _file(dbt.get("original_file_path")),
             "baseGrain": getattr(info, "base_grain", None) or "day",
-            "dimensions": _dimensions(engine, name, sm, sms) if engine is not None else _sm_dimensions(sm, sms),
+            "dimensions": _dimensions(engine, name) or _snapshot_dimensions(definition, semantic) or
+            _sm_dimensions(sm, sms),
             "inputs": _inputs(definition),
             "dataRange": model_ranges.get(sm),
             "predicts": getattr(info, "predicts", None) or meta.get("predicts") or None,
@@ -259,7 +263,8 @@ def _meta(definition: dict, dbt: dict, info: Any) -> dict:
     meta = getattr(info, "meta", None)
     if isinstance(meta, Mapping) and meta:
         return dict(meta)
-    for found in ((definition.get("config") or {}).get("meta"), (dbt.get("config") or {}).get("meta"), dbt.get("meta")):
+    for found in ((definition.get("config") or {}).get("meta"), definition.get("meta"), (dbt.get("config") or {}).get("meta"),
+                  dbt.get("meta")):
         if isinstance(found, dict) and found:
             return dict(found)
     return {}
@@ -289,18 +294,27 @@ def _file(original: object) -> str | None:
     return text
 
 
+def _named(value: object) -> str | None:
+    """A metric named as text (dbt Cloud's snapshot) or as {"name": …} (the semantic manifest)."""
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, dict) and isinstance(value.get("name"), str):
+        return value["name"]
+    return None
+
+
 def _inputs(definition: dict) -> list[str]:
     """The metrics a ratio, derived or cumulative metric is made of."""
     params = definition.get("type_params") or {}
     kind = str(definition.get("type") or "").lower()
     if kind == "ratio":
-        return [m.get("name") for m in (params.get("numerator"), params.get("denominator")) if isinstance(m, dict)]
+        return [n for n in (_named(params.get("numerator")), _named(params.get("denominator"))) if n]
     if kind == "derived":
-        return [m.get("name") for m in params.get("metrics") or [] if isinstance(m, dict)]
+        return [n for n in (_named(m) for m in params.get("metrics") or []) if n]
     if kind == "cumulative":
         found = (params.get("cumulative_type_params") or {}).get("metric") or params.get("metrics") or []
         found = found if isinstance(found, list) else [found]
-        return [m.get("name") for m in found if isinstance(m, dict)]
+        return [n for n in (_named(m) for m in found) if n]
     return []  # simple and conversion metrics are made of columns and measures, not metrics
 
 
@@ -321,6 +335,9 @@ def _leaves(name: str, defs: dict, seen: set | None = None) -> list[str]:
 def _semantic_model_of(name: str, defs: dict, leaves: dict, measures: dict) -> str | None:
     """The semantic model a metric reads: its own, or its first leaf's (the older
     measures style names a measure, whose semantic model holds it)."""
+    listed = (defs.get(name) or {}).get("semantic_models")  # dbt Cloud's snapshot names them
+    if isinstance(listed, list) and listed and isinstance(listed[0], str):
+        return listed[0]
     for leaf in [name, *leaves.get(name, [])]:
         params = (defs.get(leaf) or {}).get("type_params") or {}
         found = (params.get("metric_aggregation_params") or {}).get("semantic_model")
@@ -346,6 +363,17 @@ def _model_of(name: str, sm: dict, dbt_sm: dict | None, nodes: dict) -> dict:
     return {}
 
 
+def _snapshot_dimensions(definition: dict, semantic: dict) -> list[dict]:
+    """dbt Cloud's snapshot: a metric lists its dimensions by name; their labels are stored once."""
+    known = semantic.get("dimensions") if isinstance(semantic.get("dimensions"), dict) else {}
+    found = []
+    for name in definition.get("dimensions") or []:
+        facts = known.get(name) if isinstance(name, str) else None
+        if isinstance(facts, dict) and str(facts.get("type") or "").upper() == "CATEGORICAL":
+            found.append({"name": name, "label": facts.get("label") or name})
+    return found
+
+
 def _sm_dimensions(sm: str | None, sms: dict) -> list[dict]:
     """A semantic model's own categorical dimensions (the fallback without an engine)."""
     found = []
@@ -359,9 +387,12 @@ def _sm_dimensions(sm: str | None, sms: dict) -> list[dict]:
     return found
 
 
-def _dimensions(engine: Any, name: str, sm: str | None, sms: dict) -> list[dict]:
+def _dimensions(engine: Any, name: str) -> list[dict] | None:
     """What a metric can be split by, as the Metrics page lists them: categorical
-    dimensions with their labels (time and the metric's own row keys left out)."""
+    dimensions with their labels (time and the metric's own row keys left out).
+    None when the engine can't say (the snapshot's or the semantic model's own then)."""
+    if engine is None or not callable(getattr(engine, "dimensions", None)):
+        return None
     try:
         rows = engine.row_entities(name)
         times = getattr(engine, "time_dimensions", set()) or set()
@@ -372,7 +403,7 @@ def _dimensions(engine: Any, name: str, sm: str | None, sms: dict) -> list[dict]
             found.append({"name": dimension, "label": engine.dimension_label(dimension)})
         return found
     except Exception:  # noqa: BLE001 - a metric the engine can't place keeps its model's own
-        return _sm_dimensions(sm, sms)
+        return None
 
 
 def _model_ranges(engine: Any, defs: dict, sm_of_metric: dict) -> dict[str, dict]:
