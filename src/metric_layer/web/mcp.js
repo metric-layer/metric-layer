@@ -6,9 +6,10 @@
 
 import { el } from "./dom.js";
 import { createApi } from "./api.js";
-// events.js is imported by renderMcpPage when ml dev streams events, so a host that
-// mounts only the playground (the cloud's Try the tools) needs mcp.js, mcp.css,
-// dom.js and api.js, nothing else.
+// registry.js rather than ml.js, which re-exports it: a host that mounts only the playground
+// (the cloud's Try the tools) loads mcp.js, mcp.css, dom.js, api.js and registry.js, which
+// imports nothing, and not the whole page.
+import { registerEvent } from "./registry.js";
 
 const CSS = new URL("./mcp.css", import.meta.url).href;
 const SAVE = "save_dashboard";
@@ -198,6 +199,12 @@ function statusCard(status, connect) {
       connect && connect.httpUrl ? el("span", {}, "HTTP ", code(connect.httpUrl)) : null));
 }
 
+// The live log follows the page's one event stream (ml.js's, Part 11 D24): this module opens none
+// of its own. Each mcp-call reads the shown log again, and so does each hello, for the calls made
+// while the stream was down. A page's wrapper -> the refresh of the MCP page shown in it.
+const SHOWN = new WeakMap();
+for (const name of ["mcp-call", "hello"]) registerEvent(name, (data, ctx) => SHOWN.get(ctx.root)?.());
+
 export function renderMcpPage(root, ctx) {
   const view = ctx;
   const { signal } = view;
@@ -231,15 +238,15 @@ export function renderMcpPage(root, ctx) {
     top.replaceChildren(el("p", { class: "mcp-error", role: "alert" }, error.message));
   });
 
-  // The log follows the server's events where it streams them (and reads again on each
-  // hello, for the calls made while the stream was down); otherwise it is read again
-  // every two seconds while the page is shown.
-  let stop = () => {};
-  if (view.features && view.features.events) {
+  // The log follows the page's event stream where ml dev's own page has one (SHOWN, above: ml.js
+  // listens when the server streams events and the page has the full chrome); otherwise it is
+  // read again every two seconds while the page is shown.
+  let stop;
+  const live = Boolean(view.features && view.features.events) && view.settings.chrome === "full" && typeof EventSource === "function";
+  if (live) {
     const again = () => playground.refresh();
-    import("./events.js").then(({ listen }) => {
-      if (!signal.aborted) stop = listen(apiBase, { mcpCall: again, hello: again }) || stop;
-    }).catch((error) => console.error(error));
+    SHOWN.set(view.root, again);
+    stop = () => { if (SHOWN.get(view.root) === again) SHOWN.delete(view.root); }; // a newer MCP page may be shown already
   } else {
     const timer = setInterval(() => {
       if (document.visibilityState !== "hidden") playground.refresh();

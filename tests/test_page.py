@@ -3252,15 +3252,16 @@ window.events = [];
 registerEvent("dashboard-changed", (data, ctx) => window.events.push({ name: data.name, root: ctx.root.className, apiBase: ctx.settings.apiBase }));
 registerEvent("hello", () => window.events.push({ name: "hello" }));
 """
-_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length, m.events().length])"
+_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length, m.events().map((e) => e.name)])"
 
 
 def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, opened):
-    """No module registers a mount hook or an event: the page draws as before, with its one stream."""
+    """No plug-in registers a mount hook or an event: the page draws as before, with its one stream.
+    The MCP page's live log (mcp.js, which ml.js imports itself) is on that stream too."""
     o = opened()
     o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
     page = o.dashboard(site, "growth")
-    assert page.evaluate(_REGISTERED) == [0, 0]
+    assert page.evaluate(_REGISTERED) == [0, ["mcp-call", "hello"]]
     assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
     assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
