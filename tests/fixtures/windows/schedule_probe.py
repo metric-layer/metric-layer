@@ -171,11 +171,32 @@ def runs_of(project: Path) -> dict[str, dict]:
     return found
 
 
+PWSH = shutil.which("pwsh") or "powershell.exe"
+S4U = """$ErrorActionPreference = 'Stop'
+$action = New-ScheduledTaskAction -Execute $env:MLPROBE_EXE -Argument $env:MLPROBE_ARGS
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) -RepetitionInterval (New-TimeSpan -Minutes 15)
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
+Register-ScheduledTask -TaskName $env:MLPROBE_TASK -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+"""
+
+
+def powershell(script: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    """pwsh, or Windows PowerShell without pwsh's module path (it can't load its own modules with it)."""
+    env = dict(os.environ if env is None else env)
+    if not PWSH.lower().endswith("pwsh.exe"):
+        env.pop("PSModulePath", None)
+    return run([PWSH, "-NoProfile", "-NonInteractive", "-Command", script], env=env)
+
+
 def try_way(name: str, command: str, project: Path, extra: list[str]) -> dict:
     backdate(project)
     before = runs_of(project)
     task = f"ml probe {name}"
-    made = run([SCHTASKS, "/Create", "/SC", "MINUTE", "/MO", "15", "/TN", task, "/TR", command, "/F", *extra])
+    if extra == ["S4U"]:  # Register-ScheduledTask: run whether the user is signed in or not, no password stored
+        exe, _, arguments = command.partition(" ")
+        made = powershell(S4U, {**os.environ, "MLPROBE_EXE": exe, "MLPROBE_ARGS": arguments, "MLPROBE_TASK": task})
+    else:
+        made = run([SCHTASKS, "/Create", "/SC", "MINUTE", "/MO", "15", "/TN", task, "/TR", command, "/F", *extra])
     result: dict = {"way": name, "command": command, "options": " ".join(extra), "created": made.returncode == 0,
                     "create_output": (made.stdout + made.stderr).strip()[:400]}
     if made.returncode != 0:
@@ -195,11 +216,35 @@ def try_way(name: str, command: str, project: Path, extra: list[str]) -> dict:
     return result
 
 
+STANDARD = """param([string]$Kind, [string]$Secret)
+$ErrorActionPreference = 'Stop'
+try {
+  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c echo ran as %USERNAME% > ""$PSScriptRoot\$Kind.txt"""
+  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15)
+  if ($Kind -eq 's4u') {
+    $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType S4U
+    Register-ScheduledTask -TaskName "ml probe std $Kind" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+  } else {
+    Register-ScheduledTask -TaskName "ml probe std $Kind" -Action $action -Trigger $trigger -User "$env:COMPUTERNAME\$env:USERNAME" -Password $Secret -Force | Out-Null
+  }
+  'registered' | Set-Content "$PSScriptRoot\$Kind.result"
+} catch {
+  "failed: $($_.Exception.Message)" | Set-Content "$PSScriptRoot\$Kind.result"
+  exit 1
+}
+"""
+AS_USER = """$ErrorActionPreference = 'Stop'
+$cred = [pscredential]::new("$env:COMPUTERNAME\mlprobe", (ConvertTo-SecureString $env:MLPROBE_PASSWORD -AsPlainText -Force))
+$arguments = "-NoProfile -NonInteractive -File ""$env:MLPROBE_FOLDER\standard.ps1"" -Kind $env:MLPROBE_KIND -Secret $env:MLPROBE_PASSWORD"
+$p = Start-Process -FilePath $env:MLPROBE_SHELL -ArgumentList $arguments -Credential $cred -Wait -PassThru -WorkingDirectory $env:MLPROBE_FOLDER -LoadUserProfile -WindowStyle Hidden
+exit $p.ExitCode
+"""
+
+
 def standard_user_ways(work: Path) -> list[dict]:
-    """Can a standard user register a task that runs whether they are signed in or not?
-    /NP (S4U: no password stored) and /RP (the password stored), each with a task that writes a file."""
+    """Can a standard (non-admin) user register, for themselves, a task that runs whether they are
+    signed in or not? With S4U (no password stored) and with the password stored; each task writes a file."""
     user, password = "mlprobe", "Mp9-" + secrets.token_hex(5)  # 14 characters: net user asks a question past 14
-    computer = os.environ.get("COMPUTERNAME", ".")
     folder = work / "standard-user"
     folder.mkdir(parents=True, exist_ok=True)
     made = run(["net", "user", user, password, "/add"])
@@ -207,36 +252,27 @@ def standard_user_ways(work: Path) -> list[dict]:
         return [{"way": "standard user", "created": False,
                  "create_output": (made.stdout + made.stderr).replace(password, "***")[:400]}]
     run(["icacls", str(folder), "/grant", f"{user}:(OI)(CI)F"])
+    (folder / "standard.ps1").write_text(STANDARD, encoding="utf-8")
     results = []
-    for way, options in (("standard user, no password stored (/NP)", ["/RU", f"{computer}\\{user}", "/NP"]),
-                         ("standard user, password stored (/RP)", ["/RU", f"{computer}\\{user}", "/RP", password])):
-        marker = folder / f"{'np' if '/NP' in options else 'rp'}.txt"
-        task = f"ml probe {marker.stem}"
-        command = f"cmd.exe /c echo ran as %USERNAME% > {marker}"
-        arguments = ["/Create", "/SC", "MINUTE", "/MO", "15", "/TN", task, "/TR", command, "/F", *options]
-        script = (
-            "$ErrorActionPreference = 'Stop'\n"
-            f"$cred = [pscredential]::new('{computer}\\{user}', (ConvertTo-SecureString $env:MLPROBE_PASSWORD -AsPlainText -Force))\n"
-            f"$p = Start-Process -FilePath '{SCHTASKS}' -ArgumentList $env:MLPROBE_ARGS -Credential $cred -Wait -PassThru "
-            f"-WorkingDirectory $env:SystemRoot -LoadUserProfile -RedirectStandardOutput '{folder}\\out.txt' "
-            f"-RedirectStandardError '{folder}\\err.txt'\n"
-            "exit $p.ExitCode\n")
-        env = {**os.environ, "MLPROBE_PASSWORD": password,
-               "MLPROBE_ARGS": subprocess.list2cmdline(arguments)}
-        made = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], env=env)
-        said = "".join((folder / f).read_text(encoding="utf-8", errors="replace") if (folder / f).exists() else ""
-                       for f in ("out.txt", "err.txt"))
-        entry: dict = {"way": way, "created": made.returncode == 0,
-                       "create_output": (said or made.stdout + made.stderr).replace(password, "***").strip()[:400]}
-        if made.returncode == 0:
+    for kind, way in (("s4u", "standard user, S4U, no password stored"), ("password", "standard user, password stored")):
+        task = f"ml probe std {kind}"
+        made = powershell(AS_USER, {**os.environ, "MLPROBE_PASSWORD": password, "MLPROBE_FOLDER": str(folder),
+                                    "MLPROBE_KIND": kind, "MLPROBE_SHELL": PWSH})
+        said = (folder / f"{kind}.result").read_text(encoding="utf-8", errors="replace").strip() \
+            if (folder / f"{kind}.result").exists() else (made.stdout + made.stderr)
+        entry: dict = {"way": way, "created": made.returncode == 0 and said.startswith("registered"),
+                       "create_output": said.replace(password, "***").strip()[:400]}
+        if entry["created"]:
             run([SCHTASKS, "/Run", "/TN", task])
             last, seconds = wait_for(task)
+            marker = folder / f"{kind}.txt"
             entry.update({"last_result": last, "seconds": round(seconds, 1),
                           "logon": task_state(task).get("Logon Mode", "?"),
                           "wrote": marker.read_text(encoding="utf-8", errors="replace").strip()
                           if marker.exists() else None})
             run([SCHTASKS, "/Delete", "/TN", task, "/F"])
         results.append(entry)
+    (folder / "standard.ps1").unlink(missing_ok=True)
     run(["net", "user", user, "/delete"])
     return results
 
@@ -293,7 +329,7 @@ def main() -> int:
     ways = [
         ("a console program, seen from inside", f"{sys.executable} {Path(__file__).resolve()} --inside {view}", []),
         ("documented", f"{ml} {once}", []),  # docs/schedules.md and docs/windows.md, with ml's full path
-        ("no password stored, admin (/NP)", f"{ml} {once}", ["/RU", me, "/NP"]),
+        ("S4U, no password stored (admin)", f"{ml} {once}", ["S4U"]),
         ("pythonw", f"{pythonw} -m metric_layer {once}", []),
         ("conhost --headless", f"conhost.exe --headless {ml} {once}", []),
         ("powershell -WindowStyle Hidden", f"powershell.exe -NoProfile -WindowStyle Hidden -Command {ml} {once}", []),
@@ -320,7 +356,7 @@ def main() -> int:
               f"{runs}{extra}; windows: {windows or 'none'}")
     documented = next(way for way in report["ways"] if way["way"] == "documented")
     ok = documented.get("created") and documented.get("last_result") == 0 and \
-        any(r["status"] == "passed" for r in documented.get("job_runs", []))
+        any(r["status"] in ("succeeded", "passed") for r in documented.get("job_runs", []))
     if not ok:
         print("::error title=windows-schedule::ml schedule --once didn't run the job from Task Scheduler "
               "the documented way.")
