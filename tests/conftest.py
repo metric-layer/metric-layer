@@ -34,6 +34,13 @@ subday_project, jinja_values_project (JINJA_VALUES, SAFE_ODD_VALUES), lake_folde
 raw_only_project, messy_yaml, override_workspace and dbt_cloud_fake (skipped until
 CS1's fake server exists). Markers: windows and git skip where they can't run; dist
 and lake_ext run only when asked for with -m.
+
+The network guard (tests/netguard, at the end of this file): a test, and every Python
+child it starts, reaches only this machine. A socket to another host, a lookup of
+another name or any Snowflake connection is refused (NetworkRefused), and a test that
+reached for one fails, even when the error was swallowed or a child did the reaching;
+the shared browser resolves only localhost and 127.0.0.1. A test that needs the network
+is marked network; `pytest --allow-network` turns the guard off for a whole run.
 """
 
 from __future__ import annotations
@@ -57,8 +64,15 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def pytest_configure(config):
     os.environ["ML_TODAY"] = TODAY.isoformat()
+    # Tests send no usage telemetry. A test that runs dlt or dbt itself would otherwise
+    # reach telemetry.scalevector.ai or fishtownanalytics.sinter-collect.com (the network
+    # guard found both). ml's own children turn it off themselves (2.2's safeguard 4,
+    # dbt.dbt_env); test_ingest and test_netguard check that they do.
+    os.environ.update({"RUNTIME__DLTHUB_TELEMETRY": "false", "DO_NOT_TRACK": "1",
+                       "DBT_SEND_ANONYMOUS_USAGE_STATS": "false"})
     for name, meaning in MARKERS.items():
         config.addinivalue_line("markers", f"{name}: {meaning}")
+    _start_network_guard(config)
 
 
 @pytest.fixture
@@ -200,13 +214,15 @@ def weekly_project(tmp_path_factory) -> Project:
 # One sync Playwright per process: a second one in the same run fails ("Sync API inside the
 # asyncio loop"), so test_page.py and test_page_curation.py both use this one.
 
+BROWSER_ARGS: list[str] = []  # the network guard adds its rule (the end of this file)
+
 
 def _launch(playwright):
     named = os.environ.get("ML_BROWSER_EXECUTABLE")
     if named:
-        return playwright.chromium.launch(executable_path=named)
+        return playwright.chromium.launch(executable_path=named, args=BROWSER_ARGS)
     try:
-        return playwright.chromium.launch()
+        return playwright.chromium.launch(args=BROWSER_ARGS)
     except Exception:  # the cached Chromium is older than this Playwright asks for
         cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
         if not cache.is_dir():
@@ -215,7 +231,8 @@ def _launch(playwright):
         found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
         if not found:
             raise
-        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]))
+        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]),
+                                          args=BROWSER_ARGS)
 
 
 @pytest.fixture(scope="session")
@@ -372,6 +389,7 @@ MARKERS = {
     "git": "tests that run git (a bare repository from git_part_repo); skipped without git",
     "dist": "builds and installs the wheel and sdist (uv run pytest -m dist tests/test_dist.py)",
     "lake_ext": "Iceberg and Delta lake tables, which need DuckDB extensions cached (pytest -m lake_ext)",
+    "network": "lets the test and its children reach other hosts, Snowflake included (the shared browser stays local)",
 }
 
 
@@ -1295,3 +1313,130 @@ def dbt_cloud_fake(project, free_port):
     fake = pytest.importorskip("metric_layer.dbtcloud.fake", reason="dbt Cloud's fake server comes with CS1")
     with fake.serve(project, port=free_port, environment_id=123456, token="fake-token") as server:
         yield server
+
+
+# ---- the network guard: tests stay on this machine (tests/netguard) ------------------------
+#
+# ml_netguard runs in this process and, through the sitecustomize next to it, in every
+# Python child: its folder comes first on PYTHONPATH, which each child's environment
+# keeps (subprocess.Popen puts it back in front when a test's own folder comes first, or
+# when a test hands a child an environment of its own). Each refusal is also written to
+# a log, so a test that reached for another host fails at teardown even when the error
+# was swallowed or a child did the reaching. A test that expects refusals takes them
+# with refusals().
+
+import functools  # noqa: E402
+import importlib.util  # noqa: E402
+import tempfile  # noqa: E402
+
+NETGUARD = Path(__file__).parent / "netguard"
+# The shared Chromium looks up only localhost and 127.0.0.1: any other name fails as not found.
+BROWSER_RULES = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+_GUARD: dict = {"log": None, "read": 0}
+
+
+def _load_netguard():
+    path = NETGUARD / "ml_netguard.py"
+    loaded = sys.modules.get("ml_netguard")
+    if loaded is not None and Path(loaded.__file__).resolve() == path.resolve():
+        return loaded  # a run inside a guarded run: its sitecustomize started the guard already
+    spec = importlib.util.spec_from_file_location("ml_netguard", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["ml_netguard"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+netguard = _load_netguard()
+NetworkRefused = netguard.NetworkRefused
+
+
+def pytest_addoption(parser):
+    parser.addoption("--allow-network", action="store_true",
+                     help="let tests reach hosts other than this machine, Snowflake included (no network guard)")
+
+
+def _start_network_guard(config) -> None:
+    if config.getoption("allow_network", default=False):
+        os.environ[netguard.ALLOW] = "allow"  # a guard an outer run started lets this run through too
+        return
+    if _GUARD["log"] is not None:
+        return
+    log = Path(tempfile.mkdtemp(prefix="ml-netguard-")) / "refused.log"
+    log.write_text("", encoding="utf-8")
+    _GUARD["log"] = log
+    os.environ[netguard.LOG] = str(log)
+    os.environ.pop(netguard.ALLOW, None)
+    os.environ["PYTHONPATH"] = _guarded_path(os.environ.get("PYTHONPATH"))
+    netguard.start()
+    real_init = subprocess.Popen.__init__
+
+    @functools.wraps(real_init)
+    def __init__(self, args, *more, **kwargs):
+        if len(more) > 9:  # env given by position
+            more = (*more[:9], _child_env(more[9]), *more[10:])
+        else:
+            kwargs["env"] = _child_env(kwargs.get("env"))
+        real_init(self, args, *more, **kwargs)
+
+    subprocess.Popen.__init__ = __init__
+    BROWSER_ARGS.append(BROWSER_RULES)
+
+
+def pytest_unconfigure(config):
+    if _GUARD["log"] is not None:
+        shutil.rmtree(_GUARD["log"].parent, ignore_errors=True)
+
+
+def _guarded_path(value: str | None) -> str:
+    """PYTHONPATH with the guard's folder first. A test's own sitecustomize further on
+    still runs: the guard's runs it."""
+    parts = [part for part in (value or "").split(os.pathsep) if part and part != str(NETGUARD)]
+    return os.pathsep.join([str(NETGUARD), *parts])
+
+
+def _child_env(env):
+    """A child's environment: the guard first on PYTHONPATH, the refusal log, and the
+    test's opt-in (marker network) when it has one."""
+    if env is not None and not all(isinstance(key, str) for key in env):
+        return env  # bytes names: left as they are
+    env = dict(os.environ if env is None else env)
+    env["PYTHONPATH"] = _guarded_path(env.get("PYTHONPATH"))
+    env.setdefault(netguard.LOG, str(_GUARD["log"]))
+    if netguard.allowed():
+        env.setdefault(netguard.ALLOW, "allow")
+    return env
+
+
+def refusals() -> list[str]:
+    """What the guard refused, in any process, since the last call (oldest first): "a
+    connection to 192.0.2.1 (process 123)". Taking them here keeps them from failing the test."""
+    log = _GUARD["log"]
+    if log is None:
+        return []
+    with open(log, "rb") as file:
+        file.seek(_GUARD["read"])
+        data = file.read()
+    _GUARD["read"] += len(data)
+    return [line for line in data.decode("utf-8", "replace").splitlines() if line]
+
+
+@pytest.fixture(autouse=True)
+def network_guard(request):
+    """Lets a test marked network (and its children) through, and fails a test that
+    reached for another host."""
+    marked = _GUARD["log"] is not None and request.node.get_closest_marker("network") is not None
+    if marked:
+        os.environ[netguard.ALLOW] = "allow"
+    try:
+        yield
+    finally:
+        if marked:
+            os.environ.pop(netguard.ALLOW, None)
+    refused = refusals()
+    if refused:
+        pytest.fail(
+            "Tests stay on this machine, but this test reached for " + "; ".join(refused)
+            + ". Mark it network (@pytest.mark.network), or run pytest with --allow-network, to let it through.",
+            pytrace=False,
+        )
