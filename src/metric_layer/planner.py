@@ -16,6 +16,12 @@ Why it is needed:
   month, the lower bound is the first day of the period holding the range's
   start (MetricFlow compares each period's first day with the bound), so a range
   starting on a Thursday keeps that week.
+- A metric stored by hour, minute or second (Part 11, D11.6 rule 1; Part 12,
+  12.2.11 rule 1) gets the range's instants as bounds at its own grain, written
+  from aware `datetime` objects with the zone's offset, so a repeated hour isn't
+  ambiguous and a range that runs to now stops at the current hour. A range of
+  whole days keeps the day filter (at day grain), so hourly and daily metrics
+  still share a request (rule 7).
 - Cumulative metrics with a window or grain-to-date, and metrics with a time
   offset, only mean something over time: MetricFlow refuses them without a time
   group-by. Asked for one number, ml queries them by day (their base grain) over
@@ -30,12 +36,12 @@ from __future__ import annotations
 import operator
 import re
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from . import literals
 from .files import ProjectError
-from .ranges import GRAINS, period_start, span
+from .ranges import GRAINS, RANK, SUBDAY, floor, period_start, span
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -95,6 +101,8 @@ def day_filter(time: str, grain: str, start: date | None, end: date | None) -> l
     """Rule 4: the range as a filter on the time dimension at the metric's base grain."""
     if not is_name(time) or grain not in GRAINS:
         raise ProjectError(f"{time}__{grain} isn't a time dimension.")
+    if grain in SUBDAY:  # whole days of a metric stored finer than a day: the day filter
+        grain = "day"
     column = "{{ TimeDimension('%s', '%s') }}" % (time, grain)
     clauses = []
     if start is not None:
@@ -102,6 +110,32 @@ def day_filter(time: str, grain: str, start: date | None, end: date | None) -> l
     if end is not None:
         clauses.append(f"{column} <= {literals.literal(end.isoformat())}")
     return clauses
+
+
+def time_filter(time: str, grain: str, start_at: datetime | None, end_at: datetime | None) -> list[str]:
+    """D11.6 rule 1 and 12.2.11 rule 1: the range's instants as bounds on a metric
+    stored by hour, minute or second, at that grain, with the zone's offset:
+    {{ TimeDimension('metric_time', 'hour') }} >= '2026-12-17 15:00:00-08:00'. Each
+    bound is the first instant of its period, and MetricFlow compares the time at
+    that grain, so an end at 10:20:30 keeps 10:20:30.4 (V-EC9)."""
+    if not is_name(time) or grain not in SUBDAY:
+        raise ProjectError(f"{time}__{grain} isn't a time dimension finer than a day.")
+    column = "{{ TimeDimension('%s', '%s') }}" % (time, grain)
+    clauses = []
+    for moment, sign in ((start_at, ">="), (end_at, "<=")):
+        if moment is None:
+            continue
+        if moment.tzinfo is None:
+            raise ProjectError("Times in a range need their zone.")
+        clauses.append(f"{column} {sign} {literals.literal(floor(moment, grain).isoformat(sep=' '))}")
+    return clauses
+
+
+def whole_days(start_at: datetime | None, end_at: datetime | None) -> bool:
+    """Whether a range's instants are whole days (midnight to a day's last second)."""
+    starts = start_at is None or (start_at.hour, start_at.minute, start_at.second) == (0, 0, 0)
+    ends = end_at is None or (end_at.hour, end_at.minute, end_at.second) == (23, 59, 59)
+    return starts and ends
 
 
 def template_parts(name: str, entities) -> tuple[str, str, tuple[str, ...]]:
@@ -227,10 +261,14 @@ def plan(
     order_by: Sequence[str] = (),
     limit: int | None = None,
     time: str = METRIC_TIME,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
 ) -> Plan:
     """Plans a request. `where` is either clauses for every metric, or a mapping
     from each metric to its own clauses. `time` is the time dimension the range
-    filters (rule 9): metric_time, or another one every metric has."""
+    filters (rule 9): metric_time, or another one every metric has. `start_at` and
+    `end_at` (aware) are the range's instants (ranges.DateRange): metrics stored by
+    hour, minute or second are bounded by them unless they are whole days."""
     metrics = list(dict.fromkeys(metrics))
     group_by = list(dict.fromkeys(group_by))
     for name in metrics:
@@ -279,7 +317,12 @@ def plan(
                 own.append(filter_clause(dimension, [default]))
                 notes.append(f"{info.label} is shown in {default}. Pick a {engine.dimension_label(dimension).lower()} to change it.")
         grain = engine.time_dimensions_of(name).get(time) or info.base_grain
-        own += day_filter(time, grain, start, end)
+        if grain in SUBDAY and (start_at is not None or end_at is not None) and not whole_days(start_at, end_at):
+            own += time_filter(time, grain, start_at, end_at)
+        else:
+            if grain in SUBDAY:  # whole days: the day filter, shared with daily metrics (D11.6 rule 7)
+                grain = "day" if not timed_finer(engine, group_by, metrics) else grain
+            own += day_filter(time, grain, start, end)
         one_number = info.needs_time and not timed
         # An open range's last day depends on each metric's data, so each gets its own part.
         key = (grain, one_number, frozenset(own), name if info.needs_time and end is None else None)
@@ -323,6 +366,11 @@ def plan(
                 end, time)
 
 
+def timed_finer(engine: Engine, group_by: Sequence[str], metrics: Sequence[str]) -> bool:
+    """Whether the request groups by a time finer than a day (metric_time__hour)."""
+    return any(c.rpartition("__")[2] in SUBDAY and engine.is_time_column(c, metrics) for c in group_by)
+
+
 def _splits(dimension: str, group_by: Sequence[str]) -> bool:
     """A split by the dimension, or by the entity it belongs to."""
     entity = owner(dimension)
@@ -364,7 +412,7 @@ def _with_grain(engine: Engine, name: str, metrics: Sequence[str]) -> str:
     times = [engine.time_dimensions_of(m) for m in metrics]
     if not all(name in t for t in times):
         return name
-    grain = max((t[name] for t in times), key=GRAINS.index)
+    grain = max((t[name] for t in times), key=lambda g: RANK.get(g, 0))
     return f"{name}__{grain}"
 
 

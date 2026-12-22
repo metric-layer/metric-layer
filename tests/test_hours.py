@@ -1,0 +1,313 @@
+"""Hours, minutes and seconds (contract Part 11, D11; Part 12, NEW-18): the range
+grammar's times, buckets across daylight-saving changes, exact bounds, and the
+engine on the hourly and second-grain fixtures (V27, V-EC9).
+
+ML_NOW fixes "now" (the conftest sets ML_TODAY=2026-12-18; now is then noon unless a
+test passes its own)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import pytest
+
+from metric_layer import ranges
+from metric_layer.files import ProjectError
+from metric_layer.ranges import RangeError
+
+LA = ZoneInfo("America/Los_Angeles")
+LONDON = ZoneInfo("Europe/London")
+NOW = datetime(2026, 12, 18, 14, 30, tzinfo=LA)
+TODAY = NOW.date()
+
+
+def at(phrase: str, now: datetime = NOW, **more) -> ranges.DateRange:
+    return ranges.resolve(phrase, now.date(), now=now, **more)
+
+
+# ---- the grammar (D11.5, 12.2.11) ---------------------------------------------------------
+
+
+def test_hour_phrases_count_from_now():
+    found = at("last_24_hours")
+    assert (found.start_at, found.end_at) == (datetime(2026, 12, 17, 15, tzinfo=LA), NOW)
+    assert found.describe() == "Last 24 hours · 17 Dec 15:00 – 18 Dec 14:30"
+    found = at("previous_6_hours")
+    assert (found.start_at, found.end_at) == (datetime(2026, 12, 18, 8, tzinfo=LA),
+                                              datetime(2026, 12, 18, 13, 59, 59, tzinfo=LA))
+    assert found.describe() == "Previous 6 hours · 08:00 – 13:59"
+    assert at("this_hour").describe() == "This hour · 14:00 – 14:30"
+    for spelling in ("Last 24 hours", "last-24-hours", "last_24_hrs"):
+        assert ranges.canonical(spelling) == "last_24_hours"
+    with pytest.raises(RangeError, match=r"counts 1 to 744 hours, not 745"):
+        ranges.parse("last_745_hours")
+
+
+def test_minute_and_second_phrases():
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    cases = {
+        "last_30_minutes": ("09:51:00", "10:20:30", "Last 30 minutes · 09:51 – 10:20"),
+        "previous_15_minutes": ("10:05:00", "10:19:59", "Previous 15 minutes · 10:05 – 10:19"),
+        "this_minute": ("10:20:00", "10:20:30", "This minute · 10:20:00 – 10:20:30"),
+        "last_90_seconds": ("10:19:01", "10:20:30", "Last 90 seconds · 10:19:01 – 10:20:30"),
+    }
+    for phrase, (first, last, shown) in cases.items():
+        found = at(phrase, now)
+        assert (found.start_at.strftime("%H:%M:%S"), found.end_at.strftime("%H:%M:%S")) == (first, last), phrase
+        assert found.describe() == shown
+    for spelling in ("last 30 minutes", "last-30-minutes", "last_30_mins", "Last 30 Minutes"):
+        assert ranges.canonical(spelling) == "last_30_minutes"
+    assert ranges.canonical("Last 90 seconds") == "last_90_seconds"
+    with pytest.raises(RangeError, match=r"counts 1 to 1,440 minutes"):
+        ranges.parse("last_1441_minutes")
+    with pytest.raises(RangeError, match=r"counts 1 to 3,600 seconds"):
+        ranges.parse("previous_3601_seconds")
+
+
+def test_written_times_include_their_last_minute_or_second():
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    found = at("between_2026-12-18T10:15_2026-12-18T10:20", now)
+    assert (found.start_at.strftime("%H:%M:%S"), found.end_at.strftime("%H:%M:%S")) == ("10:15:00", "10:20:59")
+    assert found.label == "18 Dec 2026, 10:15 – 10:20"
+    found = at("between_2026-12-18T10:15:30_2026-12-18T10:15:40", now)
+    assert found.end_at.strftime("%H:%M:%S") == "10:15:40"
+    assert at("after_2026-12-18T10:15", now).start_at.strftime("%H:%M:%S") == "10:16:00"
+    assert at("before_2026-12-18T10:15", now).end_at.strftime("%H:%M:%S") == "10:14:59"
+    on = at("on_2026-12-18T10:15", now)
+    assert (on.start_at.strftime("%H:%M:%S"), on.end_at.strftime("%H:%M:%S")) == ("10:15:00", "10:15:59")
+    with pytest.raises(RangeError, match="mixes a date and a time"):
+        ranges.parse("between_2026-12-18_2026-12-18T10:20")
+
+
+def test_daylight_saving_times_in_phrases():
+    """12.2.11: a repeated time means the first unless an offset says otherwise; a time
+    that doesn't exist is refused."""
+    now = datetime(2026, 11, 1, 12, tzinfo=LA)
+    first = at("on_2026-11-01T01:30", now)
+    second = at("on_2026-11-01T01:30-08:00", now)
+    assert first.start_at.utcoffset() == timedelta(hours=-7) and second.start_at.utcoffset() == timedelta(hours=-8)
+    with pytest.raises(RangeError, match=r"^2027-03-14T02:30 doesn't exist in America/Los_Angeles \(clocks move "
+                                         r"from 02:00 to 03:00\)\.$"):
+        at("on_2027-03-14T02:30", datetime(2027, 3, 14, 12, tzinfo=LA))
+
+
+def test_hours_need_now():
+    with pytest.raises(RangeError, match="last_24_hours counts from now"):
+        ranges.resolve("last_24_hours", TODAY)
+    assert ranges.needs("last_24_hours") == {"now"} and ranges.needs("this_fiscal_quarter") == {"calendar"}
+    assert ranges.needs("last_30_days") == set()
+
+
+def test_as_of_means_the_end_of_that_day():
+    """D11.5: as_of stays a date; at hour grain it means the end of that day."""
+    found = ranges.resolve("last_24_hours", date(2026, 12, 10), now=NOW)
+    assert found.end_at == datetime(2026, 12, 10, 23, 59, 59, tzinfo=LA)
+    assert found.start_at == datetime(2026, 12, 10, 0, tzinfo=LA)
+
+
+# ---- buckets (D11.6 rule 2, 12.2.11 rule 2) ------------------------------------------------
+
+
+def labels(found: ranges.DateRange, grain: str, now: datetime, zone=LA) -> list[str]:
+    return [ranges.period_label(b.start_at, grain, zone=zone)
+            for b in ranges.buckets(found, grain, now.date(), now=now)]
+
+
+@pytest.mark.parametrize("zone,fall,spring", [
+    (LA, date(2026, 11, 1), date(2026, 3, 8)),
+    (LONDON, date(2026, 10, 25), date(2026, 3, 29)),
+])
+def test_hour_buckets_across_daylight_saving(zone, fall, spring):
+    """Spring forward has no hour that the clocks skip; fall back has the repeated
+    hour twice, keyed with different offsets and labelled 01:00 and 01:00 (2nd)."""
+    late = datetime.combine(fall, datetime.min.time()).replace(hour=23, minute=59, second=59, tzinfo=zone)
+    shown = labels(at("today", late), "hour", late, zone)
+    repeated = "01:00" if zone is LA else "01:00"
+    assert len(shown) == 25 and shown.count(repeated) == 1 and shown.count(f"{repeated} (2nd)") == 1
+    keys = [b.key for b in ranges.buckets(at("today", late), "hour", fall, now=late)]
+    assert len(set(keys)) == 25  # every hour its own key
+    late = datetime.combine(spring, datetime.min.time()).replace(hour=23, minute=59, second=59, tzinfo=zone)
+    shown = labels(at("today", late), "hour", late, zone)
+    skipped = "02:00" if zone is LA else "01:00"
+    assert len(shown) == 23 and skipped not in shown
+
+
+def test_minute_buckets_across_fall_back():
+    """12.2.11's test: on 1 Nov 2026 the minutes 01:00 to 01:59 appear twice in Los Angeles."""
+    found = at("between_2026-11-01T00:30_2026-11-01T02:29", datetime(2026, 11, 1, 12, tzinfo=LA))
+    stamps = ranges.buckets(found, "minute", date(2026, 11, 1), now=datetime(2026, 11, 1, 12, tzinfo=LA))
+    assert len(stamps) == 180  # 00:30 to 02:29 holds a repeated hour: 3 hours of real time
+    offsets = {b.start_at.utcoffset() for b in stamps if b.start_at.strftime("%H") == "01"}
+    assert offsets == {timedelta(hours=-7), timedelta(hours=-8)}
+
+
+def test_the_current_hour_and_minute_are_to_date():
+    stamps = ranges.buckets(at("today"), "hour", TODAY, now=NOW)
+    assert stamps[-1].key == "2026-12-18T14:00:00-08:00" and len(stamps) == 15
+    assert stamps[-1].payload() == {"minutes": 30, "of": 60, "toDate": True}
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    minutes = ranges.buckets(at("last_30_minutes", now), "minute", now.date(), now=now)
+    assert len(minutes) == 30 and minutes[-1].payload() == {"seconds": 30, "of": 60, "toDate": True}
+    seconds = ranges.buckets(at("last_90_seconds", now), "second", now.date(), now=now)
+    assert len(seconds) == 90 and seconds[-1].payload() == {"toDate": True}
+
+
+def test_grain_limits_and_their_sentences():
+    assert ranges.grain_refusal(at("last_31_days"), "hour") is None
+    assert ranges.grain_refusal(at("last_32_days"), "hour") == "Hour needs a range of 31 days or less."
+    assert ranges.grain_refusal(at("last_16_hours"), "minute") is None
+    assert ranges.grain_refusal(at("last_17_hours"), "minute") == "Minute needs a range of 16 hours or less."
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    assert ranges.grain_refusal(at("last_16_minutes", now), "second") is None
+    assert ranges.grain_refusal(at("last_17_minutes", now), "second") == "Second needs a range of 16 minutes or less."
+    with pytest.raises(RangeError, match="Hour needs a range of 31 days or less."):
+        ranges.buckets(at("last_90_days"), "hour", TODAY, now=NOW)
+
+
+def test_hour_labels_with_the_day_at_midnight():
+    assert ranges.period_label("2026-12-18T14:00:00-08:00", "hour") == "14:00"
+    assert ranges.period_label("2026-12-18T00:00:00-08:00", "hour") == "18 Dec 00:00"
+    assert ranges.period_label("2026-12-18T10:15:00-08:00", "minute") == "10:15"
+    assert ranges.period_label("2026-12-18T10:15:30-08:00", "second") == "10:15:30"
+    assert ranges.period_label("2026-11-01T01:00:00-08:00", "hour", zone="America/Los_Angeles") == "01:00 (2nd)"
+    assert ranges.period_label(date(2026, 12, 14), "week") is None  # days to years: their first day names them
+
+
+def test_both_browser_zones_see_the_same_labels():
+    """2.4.7 extended to times: labels come from the key's own clock and the project's
+    zone, never from the reader's."""
+    key = "2026-12-18T14:00:00-08:00"
+    assert ranges.period_label(key, "hour", zone="America/Los_Angeles") == "14:00"
+    assert ranges.period_label(datetime.fromisoformat(key).astimezone(timezone.utc), "hour",
+                               zone="America/Los_Angeles") == "14:00"
+
+
+# ---- comparisons (D11.7, 12.2.11 rule 8) ----------------------------------------------------
+
+
+def test_hours_compare_hour_by_hour():
+    today = at("today")
+    before = ranges.compare(today, "previous_period", TODAY)
+    assert (before.start_at, before.end_at) == (datetime(2026, 12, 17, 0, tzinfo=LA), datetime(2026, 12, 17, 14, 30, tzinfo=LA))
+    last_year = ranges.compare(today, "previous_year", TODAY)
+    assert (last_year.start_at, last_year.end_at) == (datetime(2025, 12, 19, 0, tzinfo=LA),
+                                                      datetime(2025, 12, 19, 14, 30, tzinfo=LA))
+    day = ranges.compare(at("last_24_hours"), "previous_period", TODAY)
+    assert (day.start_at, day.end_at, day.label) == (datetime(2026, 12, 16, 15, tzinfo=LA),
+                                                     datetime(2026, 12, 17, 14, 30, tzinfo=LA), "previous 24 hours")
+    year = ranges.compare(at("last_24_hours"), "previous_year", TODAY)
+    assert year.start_at == datetime(2025, 12, 18, 15, tzinfo=LA)  # 364 days, same time of day
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    minutes = ranges.compare(at("last_30_minutes", now), "previous_period", now.date())
+    assert (minutes.start_at.strftime("%H:%M:%S"), minutes.end_at.strftime("%H:%M:%S")) == ("09:21:00", "09:50:30")
+
+
+# ---- the engine on the hourly fixture (V27, D11.6 rules 1, 6 and 7) -----------------------
+
+
+@pytest.fixture(scope="module")
+def hourly(hourly_project):
+    from metric_layer.workspace import Workspace
+
+    workspace = Workspace.for_project(hourly_project)  # the project's zone on a locked DuckDB connection
+    yield workspace.engine()
+    workspace.close()
+
+
+def raw_visits(raw, project, start: datetime, end: datetime) -> float:
+    """visits between two instants, straight from the table (end exclusive)."""
+    [(value,)] = raw(project.warehouse, "select sum(visits) from main.fct_site_visits "
+                     "where visit_at >= cast(? as timestamptz) and visit_at < cast(? as timestamptz)",
+                     [start.isoformat(), end.isoformat()])
+    return float(value or 0)
+
+
+def test_hour_buckets_from_the_warehouse_across_fall_back(hourly, hourly_project, raw):
+    """V27: on a locked DuckDB connection in the project's zone, the fall-back day has 25
+    hours, two of them 01:00 with different offsets, and the totals equal raw SQL."""
+    late = datetime(2026, 11, 1, 23, 59, 59, tzinfo=LA)
+    day = ranges.resolve("today", late.date(), now=late)
+    frame = hourly.query(["visits"], ["metric_time__hour"], start=day.start, end=day.end,
+                         start_at=day.start_at, end_at=day.end_at)
+    hours = pd.to_datetime(frame["metric_time__hour"])
+    assert len(frame) == 25
+    local = [h.tz_convert(LA) if h.tzinfo else h.tz_localize(timezone.utc).tz_convert(LA) for h in hours]
+    assert sum(1 for h in local if h.hour == 1) == 2
+    assert {h.utcoffset() for h in local if h.hour == 1} == {timedelta(hours=-7), timedelta(hours=-8)}
+    first = datetime(2026, 11, 1, 0, tzinfo=LA)
+    assert frame["visits"].sum() == raw_visits(raw, hourly_project, first, datetime(2026, 11, 2, 0, tzinfo=LA))
+    keys = {b.key for b in ranges.buckets(day, "hour", late.date(), now=late)}
+    assert {h.isoformat() for h in local} == keys  # every row is a bucket, keyed as the buckets are
+
+
+def test_last_24_hours_equals_raw_sql_and_its_stat(hourly, hourly_project, raw):
+    """D11.11: last_24_hours against raw SQL; rule 6: the stat is the sum of its buckets."""
+    found = ranges.resolve("last_24_hours", TODAY, now=NOW)
+    bounds = dict(start=found.start, end=found.end, start_at=found.start_at, end_at=found.end_at)
+    lines = hourly.query(["visits"], ["metric_time__hour"], **bounds)
+    stat = hourly.query(["visits"], **bounds)["visits"].iloc[0]
+    truth = raw_visits(raw, hourly_project, found.start_at, datetime(2026, 12, 18, 15, tzinfo=LA))
+    assert len(lines) == 24 and lines["visits"].sum() == stat == truth
+
+
+def test_hour_bounds_carry_the_zones_offset(hourly):
+    found = ranges.resolve("last_24_hours", TODAY, now=NOW)
+    sql = hourly.compile(["visits"], ["metric_time__hour"], start=found.start, end=found.end,
+                         start_at=found.start_at, end_at=found.end_at)
+    assert "'2026-12-17 15:00:00-08:00'" in sql and "'2026-12-18 14:00:00-08:00'" in sql
+
+
+def test_hourly_and_daily_metrics_share_a_request_by_day(hourly):
+    """D11.6 rule 7: by day, an hourly and a daily metric over whole days are one
+    request; by hour, the hourly metric is its own (and a daily one is refused)."""
+    found = ranges.resolve("last_7_days", TODAY, now=NOW)
+    whole = dict(start=found.start, end=found.end)
+    plan = hourly.plan(["visits", "gross_adds"], ["metric_time__day"], **whole)
+    assert len(plan.parts) == 1
+    with pytest.raises(ProjectError, match=r"^Gross adds is stored by day, so it can't be shown by hour"):
+        hourly.plan(["visits", "gross_adds"], ["metric_time__hour"], **whole)
+
+
+# ---- minutes and seconds on the sub-day fixture (12.2.11, V-EC9) ----------------------------
+
+
+@pytest.fixture(scope="module")
+def subday(subday_project):
+    from metric_layer.workspace import Workspace
+
+    workspace = Workspace.for_project(subday_project)
+    yield workspace.engine()
+    workspace.close()
+
+
+def raw_events(raw, project, start: datetime, end: datetime) -> float:
+    [(value,)] = raw(project.warehouse, "select count(*) from main.fct_events "
+                     "where event_at >= cast(? as timestamptz) and event_at < cast(? as timestamptz)",
+                     [start.isoformat(), end.isoformat()])
+    return float(value or 0)
+
+
+def test_a_second_bound_keeps_fractions_of_that_second(subday, subday_project, raw):
+    """V-EC9: an end at 10:20:30 at second grain keeps the event at 10:20:30.4."""
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    found = ranges.resolve("between_2026-12-18T10:20:30_2026-12-18T10:20:30", now.date(), now=now)
+    bounds = dict(start=found.start, end=found.end, start_at=found.start_at, end_at=found.end_at)
+    stat = subday.query(["events"], **bounds)["events"].iloc[0]
+    end = datetime(2026, 12, 18, 10, 20, 31, tzinfo=LA)
+    assert stat == raw_events(raw, subday_project, found.start_at, end) and stat >= 5  # the five at .4 among them
+
+
+def test_events_by_minute_and_second_equal_raw_sql(subday, subday_project, raw):
+    now = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    for phrase, grain, rows in (("last_30_minutes", "minute", 30), ("last_90_seconds", "second", 90)):
+        found = ranges.resolve(phrase, now.date(), now=now)
+        bounds = dict(start=found.start, end=found.end, start_at=found.start_at, end_at=found.end_at)
+        frame = subday.query(["events"], [f"metric_time__{grain}"], **bounds)
+        stat = subday.query(["events"], **bounds)["events"].iloc[0]
+        truth = raw_events(raw, subday_project, found.start_at, datetime(2026, 12, 18, 10, 20, 31, tzinfo=LA))
+        assert frame["events"].sum() == stat == truth, phrase
+        assert len(frame) <= rows
+    with pytest.raises(ProjectError, match=r"is stored by hour, so it can't be shown by minute"):
+        subday.query(["hourly_visits"], ["metric_time__minute"])  # 12.2.11 rule 4

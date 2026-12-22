@@ -265,7 +265,9 @@ def test_base_grains_and_errors_name_the_metric(engine, weekly):
     with pytest.raises(ProjectError, match=r"^gross_adds: The given input does not match .* It couldn't place Dimension\('nope__x'\)\.$"):
         engine.query(["gross_adds"], where=["{{ Dimension('nope__x') }} = 'a'"])
     with pytest.raises(ProjectError, match="isn't a time column"):
-        engine.query(["gross_adds"], ["metric_time__hour"])
+        engine.query(["gross_adds"], ["metric_time__fortnight"])
+    with pytest.raises(ProjectError, match=r"^Gross adds is stored by day, so it can't be shown by hour\. Use grain: day\.$"):
+        engine.query(["gross_adds"], ["metric_time__hour"])  # D11.6 rule 4: finer than stored
     with pytest.raises(ProjectError, match="No metric named gross_add. Did you mean gross_adds"):
         engine.query(["gross_add"])
 

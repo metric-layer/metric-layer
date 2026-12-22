@@ -37,7 +37,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from . import literals, planner
 from .dialects import compile_client, quote_alias
 from .files import ProjectError, suggestion
-from .ranges import GRAINS, period_start
+from .ranges import FISCAL, GRAINS, RANK, grain_label, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
 if TYPE_CHECKING:
@@ -283,6 +283,13 @@ class Engine:
         self.manifest = manifest
         self.locked = locked or bool(getattr(self.warehouse, "locked", False))
         parsed = _parse_manifest(manifest)
+        # The fiscal grains the build's time spine declares (D11.4's custom granularities).
+        self.custom_grains = frozenset(
+            g.name for spine in (getattr(parsed.project_configuration, "time_spines", None) or [])
+            for g in (getattr(spine, "custom_granularities", None) or []))
+        # The project's fiscal calendar (calendar.Calendar), set by whoever serves the
+        # engine (Workspace.engine): D11.6 rule 5 needs it; None leaves the rule out.
+        self.calendar = None
         self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
         self._lookup = SemanticManifestLookup(parsed)
         self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
@@ -595,15 +602,25 @@ class Engine:
         base, _, grain = name.rpartition("__")
         if name.startswith("metric_time") and name != "metric_time" and not (base == "metric_time" and grain in GRAINS):
             raise ProjectError(f"{name} isn't a time column. Use metric_time__ with one of: {', '.join(GRAINS)}.")
+        if grain in FISCAL and base in {t for m in metrics for t in self.time_dimensions_of(m)} \
+                and grain not in self.custom_grains:
+            raise ProjectError(f"{grain_label(grain)} needs fiscal columns in the project's daily time spine. Add "
+                               "{{ ml_fiscal_columns('date_day') }} to its select and the custom_granularities in "
+                               "docs/calendars.md.")
         for metric in metrics:
             times = self.time_dimensions_of(metric)
             if name in times:
                 continue
             if grain in GRAINS and base in times:
                 stored = times[base]
-                if GRAINS.index(grain) < GRAINS.index(stored):
-                    label = self.metrics[metric].label
-                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by {grain}. Use grain: {stored}.")
+                label = self.metrics[metric].label
+                if RANK[grain] < RANK[stored]:
+                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
+                                       f"{grain.replace('_', ' ')}. Use grain: {stored}.")
+                if grain in FISCAL and stored in ("week", "month") and not _fits(stored, self.calendar):
+                    finer = "week or month" if stored == "week" else "month"
+                    raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
+                                       f"{grain.replace('_', ' ')}. Use grain: {finer}.")
                 continue
             known = self.dimensions(metric) + self.entities(metric) + list(self.entity_paths(metric).values())
             if name not in known:
@@ -939,6 +956,21 @@ def _mf_message(metrics: Sequence[str], error: Exception) -> str:
         message += f" It couldn't place {found.group(1).strip()}."
     named = ", ".join(metrics) if metrics else "This query"
     return f"{named}: {message}"
+
+
+def _fits(stored: str, calendar) -> bool:
+    """D11.6 rule 5: each period of a metric stored by week or month falls inside one
+    fiscal period: monthly metrics with a year of months, weekly ones with a year of
+    weeks whose weeks start on Monday (ml's weeks)."""
+    kind = getattr(calendar, "kind", None)
+    if kind is None:  # the calendar isn't known here: MetricFlow groups what it can
+        return True
+    if stored == "month":
+        return kind == "months"
+    week_start = getattr(calendar, "week_start", None)
+    if week_start is None and getattr(calendar, "year_end", None) is not None:
+        week_start = (calendar.year_end.weekday + 1) % 7  # a year of weeks starts the day after its last weekday
+    return kind == "weeks" and week_start == 0
 
 
 def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataFrame:
