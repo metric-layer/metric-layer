@@ -510,3 +510,53 @@ def test_ml_dbt_cloud_sync_writes_the_catalog_from_its_snapshot(tmp_path):
                                  {"name": "channel__group_name", "label": "Channel group"}]
     assert cpa["dataRange"] is None and data["models"] == []  # models come from Discovery's lineage (CS1)
     assert next(m for m in data["metrics"] if m["name"] == "spend")["tags"] == ["marketing"]
+
+
+def test_the_replaced_routes_answer_as_p1_apis_did(ws, project_copy):
+    """GET /metrics and GET /metrics/{name} go through catalog.py's rows now: every
+    key P1-api's functions answer keeps its value (the catalog only adds keys),
+    for the whole list, a search, a filter and a page, and for each metric; and
+    with no catalog.json, as an old bundle has."""
+    from metric_layer import dashboard_api
+
+    def same(workspace) -> None:
+        for query in ({}, {"search": "adds"}, {"kind": "ratio"}, {"limit": "2", "cursor": "2"}):
+            theirs = dashboard_api.metrics(workspace, **query)
+            ours = catalog.metrics_route(workspace, **query)
+            assert {k: ours[k] for k in theirs if k != "metrics"} == {k: v for k, v in theirs.items() if k != "metrics"}
+            for mine, before in zip(ours["metrics"], theirs["metrics"], strict=True):
+                assert {k: mine[k] for k in before} == before
+                assert set(mine) - set(before) >= {"score", "matched", "tags", "certified", "featured", "category"}
+        for name in TEMPLATE_METRICS:
+            before = dashboard_api.metric(workspace, name)
+            mine = catalog.metric_route(workspace, name)
+            assert {k: mine[k] for k in before} == before, name
+
+    same(ws)
+    (project_copy.data / "catalog.json").unlink()  # the catalog adds nothing it read from the build
+    workspace = Workspace.for_project(project_copy, locked=True)
+    try:
+        assert catalog.load(workspace).source == "manifest"
+        same(workspace)
+    finally:
+        workspace.close()
+
+
+def test_ml_metrics_the_command(project_copy, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(project_copy.root)
+    assert main(["metrics"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("\n  ml metrics · 8 metrics, 4 featured\n  Growth\n    ★ gross_adds ")
+    assert main(["metrics", "--featured"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 4 featured of 8 metrics"
+    assert main(["metrics", "--search", "spend", "--format", "json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["search"] == "spend" and [m["name"] for m in data["metrics"]] == ["spend", "spend_converted", "cpa"]
+    assert main(["metrics", "--kind", "ratio", "--category", "Marketing"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 1 of 8 metrics · kind ratio · category Marketing"
+    assert main(["metrics", "--tag", "finance", "--search", "refunds"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == '  No metrics match "refunds" with tag finance. ml metrics lists all 8.'
+    assert main(["metrics", "--kind", "sum"]) == 1
+    assert "kind is one of simple, ratio, derived, cumulative, conversion." in capsys.readouterr().err
