@@ -137,7 +137,9 @@ def publish(event: str, data: dict, project: str | None = None) -> None:
         raise ValueError(f"{event!r} can't be an event name: lowercase letters, digits, ., _ and -, up to 64.")
     if not isinstance(data, dict):
         raise TypeError(f"An event's data is a dict, not {type(data).__name__}.")
-    json.dumps(data)
+    # As the stream writes it (_event): UTF-8 JSON, so a lone surrogate is refused here, not
+    # when the stream fails to write it.
+    json.dumps(data, ensure_ascii=False).encode("utf-8")
     with _listeners_lock:
         listeners = list(_listeners)
     for listener in listeners:

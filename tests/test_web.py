@@ -1570,6 +1570,24 @@ def test_the_events_stream_says_hello(project):
             assert next(lines) == "event: mcp-call"
 
 
+def test_publish_refuses_what_the_stream_couldnt_write(project):
+    """The stream writes UTF-8 JSON (ensure_ascii=False), so publish checks the same way: a lone
+    surrogate passes json.dumps but can't be written, and is refused where it is published,
+    before any page gets it. Text that isn't ASCII still goes through as it is."""
+    app = create_app(Workspace.for_project(project), project=project, port=4000)
+    with TestClient(app, base_url=BASE) as client:
+        with client.stream("GET", "/api/events") as stream:
+            lines = stream.iter_lines()
+            assert next(lines) == "event: hello"
+            next(lines)
+            for bad in ({"tool": "get\ud800"}, {"get\udfff": 1}, {"calls": [{"error": "No tool named \udc80."}]}):
+                with pytest.raises(UnicodeEncodeError):
+                    events_module.publish("mcp-call", bad, project=project.name)
+            events_module.publish("mcp-call", {"tool": "naïve ✓"}, project=project.name)
+            assert [next(lines), next(lines)] == ["", "event: mcp-call"]
+            assert json.loads(next(lines)[len("data: "):]) == {"tool": "naïve ✓"}
+
+
 def test_ml_query_matches_the_pages_line(project, monkeypatch, capsys):
     """6.5's done-when: `ml query gross_adds --dates last_10_weeks --grain week`
     gives the page's line."""

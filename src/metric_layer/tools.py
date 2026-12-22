@@ -547,11 +547,13 @@ def _iso(day: date | None) -> str | None:
 
 
 def _min_ml(dashboard) -> str:
-    """The lowest ml that reads this dashboard (dashboards.min_version, N17): format
-    version 1 is ml 0.1, 2 is 0.2."""
+    """The lowest ml that reads this dashboard, as describe says it too (contracts.md 2.7.4, N17):
+    the higher of what the file's `version:` needs and what the features it uses need
+    (dashboards.min_version). ml 0.1 refuses a `version: 2` file even when it uses nothing from
+    0.2. Format version 1 is ml 0.1, 2 is 0.2."""
     from . import dashboards
 
-    return f"0.{max(1, int(dashboards.min_version(dashboard) or 1))}"
+    return f"0.{max(1, dashboard.version, dashboards.min_version(dashboard))}"
 
 
 def _names(value: object, key: str) -> list[str]:

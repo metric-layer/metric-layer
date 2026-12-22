@@ -661,3 +661,107 @@ def test_ml_mcp_says_where_a_snowflake_target_reads_on_stderr_only(tmp_path, pro
     out, err = capsys.readouterr()
     assert served == ["stdio"] and out == ""
     assert err.splitlines()[0].startswith("ml mcp: Target snowflake · ANALYTICS.ML_PROD as ML_READER_SVC (")
+
+
+# ---- the MCP page in a browser (uv run --with playwright pytest -m browser) -------------------
+
+# EventSource as the page sees it: each stream the page opens, and a way to send it an event.
+FAKE_STREAM = """(() => {
+  window.streams = [];
+  window.EventSource = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      window.streams.push(this);
+      setTimeout(() => this.dispatchEvent(new Event("open")));
+    }
+    say(type, data) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
+    close() {}
+  };
+})()"""
+
+
+@pytest.mark.browser
+def test_the_mcp_page_follows_the_pages_one_event_stream(project_copy, browser):
+    """Part 11 D24: a page keeps one event stream, and no module opens its own. The MCP page's
+    live log reads again on each mcp-call and each hello of ml.js's stream (registerEvent), not
+    after the page has gone, and every two seconds where the server streams nothing."""
+    import subprocess
+
+    from test_web import free_port, start_ml_dev, wait_for
+
+    from metric_layer.mcp_server import clear_log
+
+    clear_log(project_copy)
+    port = free_port()
+    process = start_ml_dev(project_copy.root, port)
+    context = None
+    try:
+        built_at = wait_for(port, process)["builtAt"]
+        base = f"http://127.0.0.1:{port}"
+        context = browser.new_context(viewport={"width": 1280, "height": 900})
+        errors: list[str] = []
+        reads: dict[str, list[str]] = {"live": [], "polled": []}
+
+        def opened(name: str):
+            page = context.new_page()
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("request", lambda r: reads[name].append(r.url) if "/api/mcp/log" in r.url and r.method == "GET" else None)
+            page.add_init_script(FAKE_STREAM)
+            return page
+
+        def log_read(page):
+            return page.expect_request(lambda r: "/api/mcp/log" in r.url and r.method == "GET", timeout=5000)
+
+        page = opened("live")
+        page.goto(f"{base}/mcp")
+        page.locator(".mcp-log").wait_for()  # the table shows once there is a call
+        page.wait_for_function("() => window.streams.length > 0")
+        page.wait_for_timeout(300)
+        assert page.evaluate("window.streams.map((s) => new URL(s.url, location.href).pathname)") == ["/api/events"]  # ml.js's, only
+
+        # A call the page didn't make shows when the stream says so, and only then: no polling.
+        call = page.evaluate("""() => fetch('/api/mcp/call', {method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({tool: 'list_dashboards', arguments: {}})}).then((r) => r.json())""")
+        assert call["isError"] is False
+        before = len(reads["live"])
+        page.wait_for_timeout(2500)
+        assert len(reads["live"]) == before and "list_dashboards" not in page.locator(".mcp-log-table tbody").inner_text()
+        with log_read(page):
+            page.evaluate("window.streams[0].say('mcp-call', {tool: 'list_dashboards'})")
+        page.locator(".mcp-log-table tbody", has_text="list_dashboards").wait_for()
+
+        # hello (the stream is back) reads again, for the calls made while it was down.
+        with log_read(page):
+            page.evaluate("(at) => window.streams[0].say('hello', {builtAt: at})", built_at)
+
+        # Another page: the MCP page that has gone reads nothing more.
+        page.evaluate("history.pushState({}, '', '/metrics'); dispatchEvent(new PopStateEvent('popstate'))")
+        page.locator(".metrics-table").wait_for()
+        gone = len(reads["live"])
+        page.evaluate("window.streams[0].say('mcp-call', {tool: 'list_metrics'})")
+        page.wait_for_timeout(500)
+        assert len(reads["live"]) == gone and page.evaluate("window.streams.length") == 1
+
+        # Without the event stream the log is read every two seconds.
+        polled = opened("polled")
+
+        def no_events(route):
+            response = route.fetch()
+            body = response.json()
+            route.fulfill(response=response, json={**body, "features": {**body["features"], "events": False}})
+        polled.route("**/api/project", no_events)
+        polled.goto(f"{base}/mcp")
+        polled.locator(".mcp-log").wait_for()
+        polled.wait_for_timeout(2600)
+        assert len(reads["polled"]) >= 2 and polled.evaluate("window.streams.length") == 0
+        assert errors == []
+    finally:
+        if context is not None:
+            context.close()
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
