@@ -992,7 +992,7 @@ def _facets(rows: list, placed: Any) -> dict:
     facets = {key: ranked(counters[key]) for key in ("tags", "groups", "models", "formats")}
     facets["kinds"] = [[kind, counters["kinds"][kind]] for kind in KINDS if counters["kinds"][kind]] + \
         [[k, n] for k, n in sorted(counters["kinds"].items()) if k not in KINDS]
-    facets["featured"] = [[value, counters["featured"][value]] for value in ("true", "false") if counters["featured"][value]]
+    facets["featured"] = [[value, counters["featured"][value]] for value in ("true", "false")]  # both, zeros too
     facets["categories"] = [[name, n] for name, n in sorted(counters["categories"].items(),
                                                              key=lambda item: (order.get(item[0], len(order)), item[0]))]
     for key in ("certified", "predicted", "plan"):
@@ -1194,7 +1194,14 @@ def metrics_route(ws: Workspace, search: str | None = None, tag: str | None = No
                                             placed.metrics.get(m["name"]) and placed.metrics[m["name"]].featured),
             "categories": list(placed.categories), "semanticModels": len({m.get("semanticModel") for m in catalog.metrics
                                                                           if m.get("semanticModel")}),
-            "models": len(catalog.models)}
+            "models": len(catalog.models), "projectKinds": _project_kinds(catalog)}
+
+
+def _project_kinds(catalog: Catalog) -> list[str]:
+    """The kinds the project's visible metrics have, in the tiles' order (NEW-14.1:
+    Derived, Cumulative and Conversion show when a project has them)."""
+    found = {str(m.get("kind") or "simple").lower() for m in catalog.metrics if not m.get("hidden")}
+    return [kind for kind in KINDS if kind in found] + sorted(found - set(KINDS))
 
 
 _LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "synonyms", "plan", "semanticModel",

@@ -235,6 +235,8 @@ def test_the_template_features_four_metrics_in_three_categories(ws):
     assert {m["featuredFrom"] for m in found["metrics"] if m["featured"]} == {"catalog"}
     assert found["facets"]["featured"] == [["true", 4], ["false", 4]]
     assert found["facets"]["categories"] == [["Growth", 3], ["Marketing", 3], ["Currencies", 2]]
+    assert found["projectKinds"] == ["simple", "ratio"]  # the tiles' kinds, whatever a search leaves
+    assert catalog.metrics_route(ws, search="exchange rate")["facets"]["featured"] == [["true", 0], ["false", 1]]
     featured = catalog.metrics_route(ws, featured="true")
     assert [m["name"] for m in featured["metrics"]] == ["gross_adds", "predicted_gross_adds", "spend", "cpa"]
     assert featured["facets"]["featured"] == [["true", 4], ["false", 4]]  # counts ignore their own filter
