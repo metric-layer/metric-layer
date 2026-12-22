@@ -130,9 +130,9 @@ def build(
             raise ProjectError(refusal)
     started = time.monotonic()
     swapping = False
+    context = None
     try:
         with project_lock(project, "ml build"):  # hook 1
-            context = None
             try:
                 context = begin_build(
                     project, target, today=project.today(env), timezone=project.zone(env), partial=bool(select or exclude)
@@ -151,11 +151,28 @@ def build(
                 if not swapping and context is not None:
                     _close(context)
     except ProjectError as error:
+        changed = _changes(context)
         if swapping:
             error.after_swap = True  # the swap says itself what was put back
+            if changed:  # files went back; tables a Snowflake build rebuilt in place didn't
+                error.args = (f"{error}\n{changed}",)
+        elif changed:  # a Snowflake build that already wrote in place says so instead (2.9, rule 10)
+            error.changed = True
+            error.args = (f"{error}\n{changed}",)
         elif NOTHING_CHANGED not in str(error):
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
+    except KeyboardInterrupt as stop:
+        if _changes(context):
+            stop.ending = _changes(context)  # run() prints it instead of "Nothing was changed."
+        raise
+
+
+def _changes(context: BuildContext | None) -> str | None:
+    """What a failed build already changed, in a sentence, or None (2.9): only a
+    build that writes in place (Snowflake) can have changed something before its swap."""
+    changes = getattr(context, "changes", None)
+    return changes() if callable(changes) else None
 
 
 def _close(context: BuildContext) -> None:
@@ -483,6 +500,10 @@ def run(args) -> None:
         check_folder(project, Path(args.bundle))  # before the build, not after it
     where = "" if target.name == "local" else f" ({target.label})"
     print(f"\n  Building {project.name}{where}\n")
+    if target.type == "snowflake":  # where it builds, as whom, and where each setting came from (2.1)
+        from .targets import describe
+
+        print(f"  {describe(target)}\n")
     built = False
     try:
         with project_lock(project, "ml build"):  # held through the bundle, so it packs this build
@@ -491,12 +512,14 @@ def run(args) -> None:
             built = True
             if args.bundle:
                 _bundle(project, args, target)
-    except KeyboardInterrupt:
-        said = "The new build is in place; the bundle wasn't written." if built else NOTHING_CHANGED
+    except KeyboardInterrupt as stop:
+        said = ("The new build is in place; the bundle wasn't written." if built
+                else getattr(stop, "ending", None) or NOTHING_CHANGED)
         print(f"\n  Stopped. {said}\n", file=sys.stderr)
         raise
     except ProjectError as error:  # the lock was busy, or the build failed before its swap: nothing changed
-        if not built and not getattr(error, "after_swap", False) and NOTHING_CHANGED not in str(error):
+        if (not built and not getattr(error, "after_swap", False) and not getattr(error, "changed", False)
+                and NOTHING_CHANGED not in str(error)):
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
     print("\n  Ready. Run ml dev to see it.\n")

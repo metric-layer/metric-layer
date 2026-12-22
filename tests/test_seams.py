@@ -1301,7 +1301,8 @@ def test_a_bundle_opens_its_warehouse_through_warehouse_py(project, tmp_path, mo
         assert calls == ["duckdb"] and served.engine().query(["gross_adds"]).iloc[0]["gross_adds"] > 0
     finally:
         served.close()
-    with pytest.raises(ProjectError, match=r"^Serving snowflake bundles isn't built yet in this branch\.$"):
+    # P4 filled Snowflake's half: a Snowflake bundle needs the reader's credentials (2.1).
+    with pytest.raises(ProjectError, match=r"^This build is on Snowflake; serving it needs the reader's credentials\.$"):
         real({"warehouse": {"type": "snowflake"}}, tmp_path, timezone="UTC", limits=warehouse_module.ServingLimits())
 
 
