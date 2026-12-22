@@ -803,8 +803,8 @@ def test_query_flags_are_built(project, monkeypatch, capsys, tmp_path):
     from metric_layer.cli import main
 
     monkeypatch.chdir(project.root)
-    assert main(["query", "gross_adds", "--where", '{"any": [{"dimension": "brand__name", "op": "is_null"}]}']) == 1
-    assert "aren't built yet in this branch." in capsys.readouterr().err
+    assert main(["query", "gross_adds", "--where", '{"any": [{"dimension": "brand__name", "op": "is_null"}]}']) == 0
+    capsys.readouterr()  # filter trees, written by PD2's filters module
     rows = tmp_path / "rows.csv"
     assert main(["query", "gross_adds", "--by", "brand__name", "--output", str(rows)]) == 0
     assert rows.read_text(encoding="utf-8").startswith("brand__name,gross_adds")
@@ -1585,7 +1585,8 @@ def test_the_page_imports_every_part_11_module_once():
     assert re.findall(r'^import "\./([^"]+)";$', plugins, re.M) == PART_11_WEB_MODULES
     for name in PART_11_WEB_MODULES:
         text = (web.FOLDER / name).read_text(encoding="utf-8")
-        assert text.rstrip().endswith("export {};") and "F0-seams-11" in text, name
+        stub = text.rstrip().endswith("export {};") and "F0-seams-11" in text
+        assert stub or "register" in text, name  # a filled module registers its controls, params or blocks
     ml = (web.FOLDER / "ml.js").read_text(encoding="utf-8")
     assert len(re.findall(r'^import "\./plugins\.js";', ml, re.M)) == 1
 
@@ -1681,7 +1682,8 @@ def test_every_serving_query_of_the_template_dashboards_goes_through_the_warehou
                     dashboard_api.block(workspace, name, block["index"], {"dates": dates} if dates else {})
                     blocks += 1
             for item in described["filters"]:
-                workspace.values(item["dimension"], search="a")  # 2.5.4's describe names it dimension
+                if item.get("kind", "category") in ("category", "entity"):  # D13.6's other kinds list no values
+                    workspace.values(item["dimension"], search="a")  # 2.5.4's describe names it dimension
     assert names[0] == "growth" and blocks >= 2 * 4
     kinds = {call[0] for call in recording_warehouse.calls}
     assert kinds == {"query"} and len(recording_warehouse.calls) >= blocks

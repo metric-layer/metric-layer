@@ -68,8 +68,8 @@ def test_picks_are_checked_with_one_bound_query(workspace):
     ]
     with pytest.raises(ProjectError, match="'Nobody' isn't a value of brand__name"):
         workspace.where("gross_adds", {"brand__name": ["Aurora", "Nobody"]})
-    with pytest.raises(ProjectError, match="isn't a value of"):
-        workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})  # checked against the warehouse first
+    with pytest.raises(ProjectError, match="Values with a backslash can't be used as filters."):
+        workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})  # refused before any query (12.2.5)
     with pytest.raises(ProjectError, match="Pick at most 200 values of brand__name; 201 were picked"):
         workspace.where("gross_adds", {"brand__name": [f"b{i}" for i in range(201)]})
     with pytest.raises(ProjectError, match=r"Values with \{\{ or \{% can't be used as filters\."):

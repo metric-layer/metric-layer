@@ -42,7 +42,7 @@ def test_server_lists_and_calls_the_tools(project, tmp_path):
             assert len(rows.structured_content["rows"]) == 5
 
             bad = await client.call_tool("query_metrics", {"metrics": ["spend"], "filters": {"brand__name": ["{{ 1 }}"]}})
-            assert bad.is_error and "isn't a value of brand__name" in bad.content[0].text
+            assert bad.is_error and "Values with {{ or {% can't be used as filters." in bad.content[0].text
 
             unsaved = await client.call_tool("save_dashboard", {"name": "x", "yaml": "version: 1\nblocks:\n  - stat: spnd\n"})
             assert unsaved.structured_content["line"] == 3 and not (folder / "x.yml").exists()

@@ -931,7 +931,7 @@ def test_a_multi_select_changes_the_table(site, opened):
     pop = page.get_by_role("dialog", name="Channel group")
     pop.locator(".pick[data-value]").first.wait_for()
     assert pop.locator(".pick").all_inner_texts() == ["Affiliate", "Display", "Owned", "Paid Search", "Social"]  # no (blank): the data has none
-    assert pop.get_by_role("button", name="Include").count() == 0  # the server lists no not_in for this filter yet
+    assert pop.get_by_role("button", name="Include").count() == 1  # PD2's filters module lists not_in: Include / Exclude
     # the search runs on the server
     pop.get_by_label("Search channel groups").fill("so")
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.pick').length === 1")
@@ -1082,7 +1082,8 @@ def test_include_exclude_and_blank(site, opened):
         assert any("filters" in body for body in posted)
 
     # a link's in_blank and not_in_blank restore the popover; parameters of other controls survive the round trip
-    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in_blank&m.spend=gt5&op.brand__name=gt&s.top=10&w=abc")
+    plus = "eyJhbGwiOlt7ImRpbWVuc2lvbiI6ImJyYW5kX19uYW1lIiwib3AiOiJpbiIsInZhbHVlcyI6WyJBdXJvcmEiXX1dfQ"  # + Filter's tree: brand is Aurora
+    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in_blank&m.spend=gt5&op.brand__name=gt&s.top=10&w={plus}")
     settle(page)
     assert label() == "Channel group: not Owned, no blanks"
     pop = pick([], clear=False)
@@ -1092,7 +1093,7 @@ def test_include_exclude_and_blank(site, opened):
     pop.get_by_role("button", name="Apply").click()
     settle(page)
     assert query(page) == ("?f.channel__group_name=Owned&f.channel__group_name=Social&op.channel__group_name=not_in_blank"
-                           "&m.spend=gt5&op.brand__name=gt&s.top=10&w=abc")
+                           f"&m.spend=gt5&op.brand__name=gt&s.top=10&w={plus}")
     page.goto(f"{site}/dashboards/channels?f.channel__group_name=Social&op.channel__group_name=in_blank")
     settle(page)
     assert label() == "Channel group: Social or blank"
@@ -2882,10 +2883,11 @@ def test_a_filter_the_link_spells_wrong_is_left_out_and_said(site, opened):
         assert page.locator(".card[data-state=error]").count() == 0, link
         return _toasts(page)
 
-    # this filter's `ops` doesn't list not_in: an excluding link can't apply
-    for op in ("not_in", "not_in_blank", "is_not_null"):
-        assert opens(f"channels?f.channel__group_name=Owned&op.channel__group_name={op}") == ["Channel group can't exclude values; the filter was left out"]
-        assert query(page) == "" and all("filters" not in body for body in posted)
+    # PD2's filters module lists not_in, so an excluding link applies (12.2.5)
+    for op, sent in (("not_in", {"op": "not_in", "values": ["Owned"]}),
+                     ("not_in_blank", {"op": "not_in", "values": ["Owned"], "blank": True})):
+        assert opens(f"channels?f.channel__group_name=Owned&op.channel__group_name={op}") == []
+        assert posted and all(body["filters"] == {"channel__group_name": sent} for body in posted)
     # an operator nobody knows isn't read as an include
     assert opens("channels?f.channel__group_name=Owned&op.channel__group_name=notin") == ["\"notin\" isn't a way to filter Channel group; the filter was left out"]
     assert query(page) == "" and all("filters" not in body for body in posted)
