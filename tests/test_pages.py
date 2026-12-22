@@ -51,8 +51,10 @@ cp "$FAKE_RAW/$path" "$out"
 }
 
 
-def _tag_files(raw: Path, tag: str, default: str | None = None, files=("install.sh", "install.ps1")) -> None:
-    """The tag's installers: this checkout's, installing `default` (the tag itself unless said)."""
+def _tag_files(raw: Path, tag: str, default: str | None = None, files=("install.sh", "install.ps1"),
+               ps1: str | None = None) -> None:
+    """The tag's installers: this checkout's, installing `default` (the tag itself unless said;
+    `ps1` for install.ps1 alone)."""
     default = default or tag
     folder = raw / tag
     folder.mkdir(parents=True, exist_ok=True)
@@ -62,7 +64,7 @@ def _tag_files(raw: Path, tag: str, default: str | None = None, files=("install.
             text, found = re.subn(r'^ML_VERSION="\$\{ML_VERSION:-[^}]*\}"$', f'ML_VERSION="${{ML_VERSION:-{default}}}"',
                                   text, flags=re.M)
         else:
-            text, found = re.subn(r"else \{ 'v[^']*' \}", f"else {{ '{default}' }}", text)
+            text, found = re.subn(r"else \{ 'v[^']*' \}", f"else {{ '{ps1 or default}' }}", text)
         assert found == 1, f"{name} has no ML_VERSION default to set"
         (folder / name).write_text(text, encoding="utf-8", newline="")
 
@@ -150,9 +152,33 @@ def test_an_installer_that_doesnt_install_its_own_release_isnt_served(site):
         "v0.2.1's install.sh doesn't install v0.2.1 by default (its ML_VERSION line), so nothing was changed.\n"
     )
     assert _served(site.folder) == before and said == {}
+    _tag_files(site.raw, "v0.2.2", ps1="v0.2.1")  # install.sh set, install.ps1 forgotten
+    done, said = site("v0.2.2")
+    assert done.returncode == 1
+    assert done.stderr == (
+        "v0.2.2's install.ps1 doesn't install v0.2.2 by default (its ML_VERSION line), so nothing was changed.\n"
+    )
+    assert _served(site.folder) == before and said == {}
 
 
-@pytest.mark.parametrize("tag", ["latest", "v0.2", "v0.2.0-beta", "v0.2.0rc1", "0.2.0"])
+def test_it_never_steps_back_to_an_older_release(site):
+    # GitHub marks a newly published release latest by default, even an older line's fix.
+    _tag_files(site.raw, "v0.10.0")
+    _tag_files(site.raw, "v0.9.3")
+    assert site("v0.10.0")[0].returncode == 0
+    before = _served(site.folder)
+    done, said = site("v0.9.3")  # older, part by part (0.9 < 0.10), though later
+    assert done.returncode == 1
+    assert done.stderr == ("The newest release is v0.9.3, older than v0.10.0, which this site serves, so nothing was "
+                           "changed. Mark the newest version as the latest release on GitHub.\n")
+    assert _served(site.folder) == before and said == {}
+    _tag_files(site.raw, "v1.0")  # a two-part version is a version too
+    done, said = site("v1.0")
+    assert done.returncode == 0, done.stderr
+    assert said == {"tag": "v1.0", "changed": "install.sh install.ps1"}
+
+
+@pytest.mark.parametrize("tag", ["latest", "v1", "v0.2.0-beta", "v0.2.0rc1", "v0.2.0.post1", "v0..2", "v0.2.", "0.2.0"])
 def test_a_release_that_isnt_a_version_tag_isnt_served(site, tag):
     done, said = site(tag)
     assert done.returncode == 1

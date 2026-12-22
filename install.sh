@@ -30,8 +30,12 @@ else
   say "Installing uv, the Python package manager ml uses (astral.sh/uv)..."
   if [ -n "${ML_NO_MODIFY_PATH:-}" ]; then export UV_NO_MODIFY_PATH=1; fi
   curl -LsSf https://astral.sh/uv/install.sh | sh
-  UV="$HOME/.local/bin/uv"
-  [ -x "$UV" ] || fail "uv didn't install. See https://docs.astral.sh/uv/ and run this again."
+  # Where uv's installer puts uv, in its own order (as install.ps1 looks).
+  UV=""
+  for dir in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "$HOME/.local/bin"; do
+    if [ -n "$dir" ] && [ -x "$dir/uv" ]; then UV="$dir/uv"; break; fi
+  done
+  [ -n "$UV" ] || fail "uv didn't install. See https://docs.astral.sh/uv/ and run this again."
 fi
 
 NAME="metric-layer"

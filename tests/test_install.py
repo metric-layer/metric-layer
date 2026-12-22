@@ -30,7 +30,7 @@ FAKES = {
     "uv": """#!/bin/sh
 case "$1 $2" in
   "tool dir") echo "$FAKE_BIN" ;;
-  *) printf '%s\\n' "$*" >> "$FAKE_LOG" ;;
+  *) printf '%s\\n' "$*" "ran $0" >> "$FAKE_LOG" ;;
 esac
 """,
     "curl": """#!/bin/sh
@@ -39,6 +39,15 @@ case "$*" in
     printf 'pypi %s\\n' "$*" >> "$FAKE_LOG"
     if [ "$FAKE_PYPI" = down ]; then printf '000'; exit 7; fi
     printf '%s' "$FAKE_PYPI" ;;
+  *astral.sh/uv/install.sh*)
+    # uv's installer, standing in: it puts uv where the real one does, in the same order.
+    printf 'uv-installer\\n' >> "$FAKE_LOG"
+    [ "${FAKE_UV_INSTALLS:-yes}" = yes ] || exit 0
+    dir="${UV_INSTALL_DIR:-}"
+    [ -n "$dir" ] || dir="${XDG_BIN_HOME:-}"
+    if [ -z "$dir" ] && [ -n "${XDG_DATA_HOME:-}" ]; then dir="$XDG_DATA_HOME/../bin"; fi
+    [ -n "$dir" ] || dir="$HOME/.local/bin"
+    printf 'mkdir -p "%s" && cp "%s" "%s/uv" && chmod 755 "%s/uv"\\n' "$dir" "$FAKE_UV" "$dir" "$dir" ;;
   *) echo "unexpected curl $*" >&2; exit 99 ;;
 esac
 """,
@@ -51,20 +60,22 @@ echo "ml 0.2.0"
 }
 
 
-def _install(tmp_path: Path, pypi: str = "200", **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
-    fakes = tmp_path / "bin"
+def _install(tmp_path: Path, pypi: str = "200", with_uv: bool = True,
+             **env: str) -> tuple[subprocess.CompletedProcess, list[str]]:
+    fakes, dist = tmp_path / "bin", tmp_path / "dist"
     fakes.mkdir(exist_ok=True)
+    dist.mkdir(exist_ok=True)
     for name, text in FAKES.items():
-        script = fakes / name
+        script = (fakes if with_uv or name != "uv" else dist) / name  # without uv, only its installer has it
         script.write_text(text, encoding="utf-8")
         script.chmod(0o755)
     log = tmp_path / "calls.log"
     log.write_text("", encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
-    clean = {key: value for key, value in os.environ.items() if not key.startswith("ML_")}
+    clean = {key: value for key, value in os.environ.items() if not key.startswith(("ML_", "UV_", "XDG_"))}
     clean.update(PATH=f"{fakes}{os.pathsep}/usr/bin{os.pathsep}/bin", HOME=str(home), FAKE_BIN=str(fakes),
-                 FAKE_LOG=str(log), FAKE_PYPI=pypi, **env)
+                 FAKE_LOG=str(log), FAKE_PYPI=pypi, FAKE_UV=str(dist / "uv"), **env)
     done = subprocess.run(["sh", str(ROOT / "install.sh")], env=clean, capture_output=True, text=True,
                           encoding="utf-8", timeout=60)
     return done, log.read_text(encoding="utf-8").splitlines()
@@ -135,6 +146,30 @@ def test_ml_from_takes_pypi_or_git(tmp_path):
     assert done.returncode == 1
     assert done.stderr == "\n  ML_FROM is pypi or git, not npm.\n\n"
     assert calls == []
+
+
+@RUNS
+@pytest.mark.parametrize("where", ["UV_INSTALL_DIR", "XDG_BIN_HOME", "XDG_DATA_HOME", "HOME"])
+def test_without_uv_it_runs_uvs_installer_and_finds_uv_where_that_put_it(tmp_path, where):
+    places = {"UV_INSTALL_DIR": tmp_path / "uv-here", "XDG_BIN_HOME": tmp_path / "bin-home",
+              "XDG_DATA_HOME": tmp_path / "data" / "share", "HOME": tmp_path / "home"}
+    expected = {"XDG_DATA_HOME": tmp_path / "data" / "bin" / "uv", "HOME": tmp_path / "home" / ".local" / "bin" / "uv"} \
+        .get(where, places[where] / "uv")
+    env = {where: str(places[where])} if where != "HOME" else {}
+    done, calls = _install(tmp_path, with_uv=False, **env)
+    assert done.returncode == 0, done.stderr
+    assert "Installing uv, the Python package manager ml uses (astral.sh/uv)..." in done.stdout
+    assert calls[0] == "uv-installer" and _installed(calls) == "metric-layer==0.2.0"
+    [ran] = [call[len("ran "):] for call in calls if call.startswith("ran ")]
+    assert Path(ran).resolve() == expected.resolve()
+
+
+@RUNS
+def test_when_uvs_installer_puts_nothing_anywhere_it_says_so(tmp_path):
+    done, calls = _install(tmp_path, with_uv=False, FAKE_UV_INSTALLS="no")
+    assert done.returncode == 1
+    assert done.stderr == "\n  uv didn't install. See https://docs.astral.sh/uv/ and run this again.\n\n"
+    assert calls == ["uv-installer"]
 
 
 @RUNS

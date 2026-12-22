@@ -39,7 +39,7 @@ The first release on PyPI. Install it with `uv tool install metric-layer`, or wi
 - **The dashboard page in `ml dev`**: a new page for dashboards, with filters that exclude values,
   take number ranges, keep or drop blanks, keep only what passes a metric condition, or switch on a
   named group of conditions. `ml query` takes the same filters (`--filter`, `--where`), and
-  `--dates`, `--as-of`, `--order`, `--format`, `--output` and `--plan`.
+  `--dates`, `--as-of`, `--order`, `--format` and `--output`.
   ([dashboards](https://github.com/metric-layer/metric-layer/blob/main/docs/dashboards.md),
   [filters](https://github.com/metric-layer/metric-layer/blob/main/docs/filters.md))
 - **The metric catalog**: search, featured metrics, categories and models, on the Metrics and

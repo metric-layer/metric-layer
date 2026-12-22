@@ -1,6 +1,8 @@
 # Serves the newest ml release's installers at https://metric-layer.github.io/install.sh and
-# install.ps1 (contracts.md 2.10.3; Part 11, D20.5): every hour, and by hand. sync.sh decides; this
-# commits what it replaced, with this repository's own token and nothing else.
+# install.ps1 (contracts.md 2.10.3; Part 11, D20.5): every hour, and by hand. sync.sh decides what
+# changed; this commits it, as the record, and deploys the site. A push made with GITHUB_TOKEN starts
+# no Pages build, so the site's source is "GitHub Actions" and this workflow deploys it. Only this
+# repository's own token is used, and each job gets only what it needs.
 name: Sync the installers
 
 on:
@@ -14,7 +16,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: sync
@@ -24,6 +26,10 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      deploy: ${{ steps.site.outputs.deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The newest release's installers
@@ -44,3 +50,36 @@ jobs:
           for file in $CHANGED; do git add -- "$file"; done
           git commit -m "Serve the installers of $TAG"
           git push
+      # The site is the page and the installers, nothing else. It deploys when they changed, and on a
+      # run by hand (the first deploy, or to deploy again).
+      - name: The site's files
+        id: site
+        if: inputs.dry-run != true && (steps.sync.outputs.changed != '' || github.event_name == 'workflow_dispatch')
+        run: |
+          mkdir _site
+          cp index.html _site/
+          for file in install.sh install.ps1; do
+            if [ -f "$file" ]; then cp "$file" _site/; fi
+          done
+          ls -l _site
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: steps.site.outputs.deploy == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: sync
+    if: needs.sync.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

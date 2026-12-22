@@ -4,7 +4,10 @@
 # It asks GitHub for metric-layer/metric-layer's newest release (releases/latest: never a draft or a
 # pre-release, and never a tag without a release, which exists only after its PyPI publish), and
 # downloads install.sh and install.ps1 from that release's tag. Each must install that very release by
-# default, or nothing is served. Files that changed are replaced; sync.yml commits them.
+# default, or nothing is served. It never steps back: a release older than the version served here
+# (an older line's fix, published later and marked latest) changes nothing, and the run fails saying
+# so. Only final versions are served (v0.2.0, v1.0); the release flow fixes a bad release with the
+# next patch version, never a post-release. Files that changed are replaced; sync.yml commits them.
 #
 #   sh sync.sh            replace what changed
 #   sh sync.sh --dry-run  say what would change, and change nothing
@@ -20,6 +23,18 @@ esac
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+# Whether version $1 is older than version $2 (digits and dots, compared part by part).
+older() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    n = split(a, x, "."); m = split(b, y, "."); k = n > m ? n : m
+    for (i = 1; i <= k; i++) {
+      p = (i <= n) ? x[i] + 0 : 0; q = (i <= m) ? y[i] + 0 : 0
+      if (p != q) exit !(p < q)
+    }
+    exit 1
+  }'
+}
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -33,10 +48,20 @@ else
   fail "Couldn't ask GitHub for $REPO's newest release."
 fi
 
-case "$tag" in
-  v[0-9]*.[0-9]*.[0-9]*) case "${tag#v}" in *[!0-9.]*) fail "The newest release is \"$tag\", which isn't a version tag like v0.2.0." ;; esac ;;
+version="${tag#v}"
+case "$tag" in v*) ;; *) version="" ;; esac
+case "$version" in
+  "" | .* | *. | *..* | *[!0-9.]*) fail "The newest release is \"$tag\", which isn't a version tag like v0.2.0." ;;
+  *.*) ;;
   *) fail "The newest release is \"$tag\", which isn't a version tag like v0.2.0." ;;
 esac
+
+# What this site serves now, from its install.sh's ML_VERSION line (a literal ${ in the pattern).
+# shellcheck disable=SC2016
+served="$(sed -n 's/^ML_VERSION="\${ML_VERSION:-v\([0-9.]*\)}"$/\1/p' install.sh 2>/dev/null || true)"
+if [ -n "$served" ] && older "$version" "$served"; then
+  fail "The newest release is $tag, older than v$served, which this site serves, so nothing was changed. Mark the newest version as the latest release on GitHub."
+fi
 
 # Everything is downloaded and checked before anything here changes.
 for file in $FILES; do
