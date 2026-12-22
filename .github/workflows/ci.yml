@@ -277,9 +277,10 @@ jobs:
   starlette-floor:
     # The cloud's fallback is FastAPI 0.115, which needs Starlette below 0.47 (2.5.1, AR22). This job
     # resolves ml together with FastAPI 0.115 (it fails when that is no longer possible) and runs the
-    # HTTP and MCP tests in exactly that environment.
+    # HTTP and MCP tests in exactly that environment. It takes about a minute: a test that hangs fails
+    # it at 15, after pytest has printed every thread's stack (faulthandler_timeout).
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -303,8 +304,14 @@ jobs:
           print("starlette", starlette.__version__)
           assert starlette.__version__.startswith("0.46."), starlette.__version__
           '
+      # Starlette 0.46's TestClient runs an app to its end before it answers, so it can't read an endless
+      # event stream (GET /api/events): that one test would wait forever. uvicorn streams it with Starlette
+      # 0.46 as with the locked Starlette, under which the test runs in the other jobs.
       - name: pytest -q tests/test_web.py tests/test_mcp.py
-        run: PATH="$RUNNER_TEMP/floor/bin:$PATH" python -m pytest -q tests/test_web.py tests/test_mcp.py
+        run: >-
+          PATH="$RUNNER_TEMP/floor/bin:$PATH" python -m pytest -q -o faulthandler_timeout=300
+          --deselect tests/test_web.py::test_the_events_stream_says_hello
+          tests/test_web.py tests/test_mcp.py
 
   licenses:
     # 2.10.5, with Part 11's 11.3.0 and Part 12's 12.5.8: what users install (every extra, no dev
