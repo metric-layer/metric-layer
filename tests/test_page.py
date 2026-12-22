@@ -3276,7 +3276,8 @@ def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, 
     o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
     page = o.dashboard(site, "growth")
     assert page.evaluate(_REGISTERED) == [0, 0]
-    assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
+    assert page.locator(".card").count() > 0  # the nav's Dashboards: a link up to 6 dashboards, a menu past 6
+    assert page.locator(".top nav").inner_text().split("\n")[0] == "Dashboards"
     assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
     assert o.errors == []
