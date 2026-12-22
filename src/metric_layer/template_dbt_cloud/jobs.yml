@@ -1,0 +1,9 @@
+# Jobs: what the cloud runs for each environment, and what `ml run <job>` runs here.
+# On a dbt Cloud target a job's steps are ml dbt-cloud sync only. Reference: docs/jobs.md
+version: 1
+jobs:
+  sync_dbt_cloud:
+    title: Sync dbt Cloud's metrics
+    steps: [ml dbt-cloud sync]
+    schedule: "0 */6 * * *"         # every 6 hours
+    timezone: UTC

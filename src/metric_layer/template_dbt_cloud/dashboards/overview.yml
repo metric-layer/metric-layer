@@ -1,0 +1,9 @@
+# ml: filled in by the first ml dbt-cloud sync
+# Run ml dbt-cloud sync: this dashboard then shows your first three metrics.
+# Reference: docs/dashboards.md
+version: 2
+title: Overview
+
+blocks:
+  - footnote: |
+      Run ml dbt-cloud sync to fetch your metrics from dbt Cloud. This dashboard then shows the first three.

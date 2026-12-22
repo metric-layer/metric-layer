@@ -1,0 +1,16 @@
+# An ml project that reads its metrics from dbt Cloud's Semantic Layer.
+# Reference: docs/dbt-cloud.md
+version: 1
+name: __NAME__
+timezone: __TIMEZONE__   # "today" for date ranges
+
+dashboards: ./dashboards
+
+targets:
+  dbtcloud:
+    type: dbt_cloud
+    # host: semantic-layer.cloud.getdbt.com      # your account's Semantic Layer host (dbt Cloud › Account settings › Access URLs)
+    # environment_id: 123456                     # the dbt Cloud environment whose Semantic Layer you query
+    # discovery_host: ab123.metadata.us1.dbt.com # for lineage; derived only from a cell host or North America's
+    # The token is never written here. Set DBT_CLOUD_TOKEN in your environment.
+target: dbtcloud
