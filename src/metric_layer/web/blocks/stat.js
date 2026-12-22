@@ -17,7 +17,7 @@ import { el } from "../dom.js";
 import { changeText, diffDays, fmt, rangeLabel, share } from "../format.js";
 import { sparkline } from "../sparkline.js";
 import { attachTip, key, tipNode } from "../tooltip.js";
-import { status } from "./frame.js";
+import { notes, status } from "./frame.js";
 
 const ARROWS = { up: "M4 11.5 L11.5 4 M6 4 H11.5 V9.5", down: "M4 4.5 L11.5 12 M6 12 H11.5 V6.5", flat: "M3 8 H13 M9.5 4.5 L13 8 L9.5 11.5" };
 
@@ -33,7 +33,9 @@ export function stat(card, block, data, page, slots) {
   const predicted = Boolean(info.predicted);
   card.classList.toggle("predicted", predicted);
 
-  const dates = rangeLabel(data.range.start, data.range.end, today);
+  // A range with no days (a prediction past its forecast answers "No days ahead") shows the server's label.
+  const range = data.range || {};
+  const dates = range.start == null && range.end == null && range.phrase !== "all" && range.label ? range.label : rangeLabel(range.start, range.end, today);
   const label = block.label || block.title || info.label;
   card.append(el("div", { class: "stat-head" }, el("span", {}, label),
     block.note || !predicted ? el("span", { class: "stat-note" }, block.note || dates) : null));
@@ -59,8 +61,11 @@ export function stat(card, block, data, page, slots) {
   // Under the change: the days it is compared with. A predicted metric shows its
   // forecast window there instead, and a stat with a note its own dates.
   const before = predicted ? dates : compare && compare.range ? rangeLabel(compare.range.start, compare.range.end, today) : block.note ? dates : "";
-  foot.append(el("div", { class: "stat-line" }, el("span", {}, before), status(data)));
+  foot.append(el("div", { class: "stat-line" }, el("span", {}, before), status(data, slots.onDispose)));
   card.append(foot);
+  // What the server has to say about this number ("The forecast ends on 1 Jan."), said quietly.
+  const said = notes(data.notes);
+  if (said) card.append(said);
 }
 
 // "↗ 1.1% vs previous 90 days", coloured by whether that is good.

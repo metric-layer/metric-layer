@@ -4,16 +4,11 @@
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
+import { icon } from "../icons.js";
+import { logsButton } from "../logs.js";
+import { attachTip, tipNode } from "../tooltip.js";
 
-const ICONS = {
-  info: "M8 7.2 V11.2 M8 5 V5.1 M8 1.8 A6.2 6.2 0 1 0 8 14.2 A6.2 6.2 0 1 0 8 1.8",
-  warning: "M8 2.2 L14.2 13.2 H1.8 Z M8 6.6 V9.6 M8 11.4 V11.5",
-};
-
-export function icon(name, size = 14) {
-  return el("svg:svg", { width: size, height: size, viewBox: "0 0 16 16", "aria-hidden": "true" },
-    el("svg:path", { d: ICONS[name], fill: "none", stroke: "currentColor", "stroke-width": 1.4, "stroke-linecap": "round", "stroke-linejoin": "round" }));
-}
+export { icon };
 
 const joined = (names) => (names.length <= 2 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
@@ -39,15 +34,33 @@ export function head(block, page) {
 export const chip = (text) => el("span", { class: "chip" }, text);
 
 // "5 rows · 41 ms", plus "Showing the first 1,000 rows" when the block was cut.
-// Hovering lists each query with its purpose and milliseconds.
-export function status(data) {
+// The line is a button: hovering, focusing or tapping it lists each query with
+// its purpose and milliseconds, then the whole block. onDispose takes the
+// function that puts the tooltip away when the card is drawn again.
+export function status(data, onDispose = null) {
   const count = typeof data.rowCount === "number" ? data.rowCount : typeof data.rows === "number" ? data.rows : Array.isArray(data.rows) ? data.rows.length : null;
   const parts = [];
   if (count !== null) parts.push(plural(count, "row"));
   if (typeof data.ms === "number") parts.push(`${Math.round(data.ms)} ms`);
-  const node = el("span", { class: "status" }, parts.join(" · "));
   const queries = Array.isArray(data.queries) ? data.queries : [];
-  if (queries.length) node.title = [...queries.map((q) => `${q.purpose}: ${Math.round(q.ms)} ms`), `Whole block: ${Math.round(data.ms ?? 0)} ms`].join("\n");
+  const text = parts.join(" · ");
+  let line;
+  if (queries.length) {
+    line = el("button", { type: "button", class: "status-button", "aria-label": `${text}. Show the queries behind this block.` }, text);
+    const hide = attachTip(line, () => {
+      const tip = tipNode({
+        title: "Queries",
+        groups: [{ rows: queries.map((q) => ({ name: String(q.purpose), value: `${Math.round(q.ms)} ms` })) }],
+      });
+      tip.classList.add("dark", "queries-tip");
+      tip.append(el("div", { class: "tip-row tip-total" }, el("span", { class: "tip-name" }, "Whole block"), el("span", { class: "tip-value" }, `${Math.round(data.ms ?? 0)} ms`)));
+      return tip;
+    });
+    if (onDispose) onDispose(hide);
+  } else {
+    line = el("span", {}, text);
+  }
+  const node = el("span", { class: "status" }, line);
   if (data.truncated && count !== null) node.append(" · ", el("strong", {}, `Showing the first ${plural(count, "row")}`));
   return node;
 }
@@ -61,8 +74,10 @@ export function notes(list) {
 
 // The footer of a card: the status line, and on the right what the drawing means
 // ("Open marker: week of 14 Dec, to date (5 of 7 days)").
-export function foot(data, aside = null) {
-  return el("div", { class: "card-foot" }, status(data), aside ? el("span", {}, aside) : null);
+// `more` are the footer's buttons (Show SQL).
+export function foot(data, aside = null, { onDispose = null, more = [] } = {}) {
+  return el("div", { class: "card-foot" }, status(data, onDispose), aside ? el("span", { class: "card-aside" }, aside) : null,
+    more.length ? el("span", { class: "card-tools" }, more) : null);
 }
 
 export const emptyState = (text = "No data in this range.") => el("div", { class: "empty" }, text);
@@ -70,8 +85,9 @@ export const emptyState = (text = "No data in this range.") => el("div", { class
 export const skeleton = () => el("div", { class: "skeleton", role: "status", "aria-label": "Loading" });
 
 // A block that couldn't load: where (the file and line, when the server names
-// them), the message, and the request's id for the logs.
-export function errorCard(error) {
+// them), the message, the request's id for the logs, and Download logs (or Copy
+// error details where the server keeps its logs).
+export function errorCard(error, view = null) {
   let message = String(error.message || "This block couldn't load.");
   let where = null;
   if (error.file) {
@@ -83,5 +99,7 @@ export function errorCard(error) {
     el("div", { class: "error-text" },
       where ? el("div", { class: "error-where" }, where) : null,
       el("div", { class: "error-message" }, message),
-      error.requestId ? el("div", { class: "error-id" }, `request ${error.requestId}`) : null));
+      error.requestId || view ? el("div", { class: "error-more" },
+        view ? logsButton(view, error) : null,
+        error.requestId ? el("span", { class: "error-id" }, `request ${error.requestId}`) : null) : null));
 }

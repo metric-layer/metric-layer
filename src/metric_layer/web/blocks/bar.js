@@ -1,7 +1,8 @@
 // One metric split by one dimension, as horizontal bars in the order the server
 // sends (the file's sort and limit): the label, an optional second value under
 // it ("Social · 3 channels"), the number, and a bar. Hovering a bar shows its
-// values in a tooltip.
+// values in a tooltip. When the block's `by` is one of the page's filters,
+// clicking a row sets that filter to the row's value (contracts.md 2.4.4).
 
 import { el } from "../dom.js";
 import { display } from "../chartopts.js";
@@ -40,6 +41,7 @@ export function bar(card, block, data, page, slots) {
     return t.accent;
   };
 
+  const pick = slots.filterBy ? slots.filterBy(by) : null;
   const list = el("div", { class: `bars${d.axes.y ? "" : " no-axis"}`, role: "list" });
   for (const row of rows) {
     const value = row[metric];
@@ -51,10 +53,17 @@ export function bar(card, block, data, page, slots) {
     const percent = d.labels === "percent" && sum ? ` · ${share((Number(value) || 0) / sum)}` : "";
     const item = el("div", { class: "bar-row", role: "listitem" },
       el("div", { class: "bar-head" },
-        el("span", { class: "bar-label" }, name(row), sub),
+        el("span", { class: "bar-label" }, pick
+          ? el("button", { type: "button", class: "pick-button", "aria-label": `${name(row)}: filter the page to it`, "aria-pressed": String(pick.picked(row[by])) }, name(row))
+          : name(row), sub),
         el("span", { class: "bar-value" }, fmt(value, info, { decimals }), percent)),
       el("div", { class: "bar-track" }, value == null ? null : fill));
     item.dataset.value = name(row);
+    if (pick) {
+      item.classList.add("clickable");
+      if (pick.picked(row[by])) item.classList.add("picked");
+      item.addEventListener("click", () => pick.set(row[by]));
+    }
     const hide = attachTip(item, () => tipNode({
       title: name(row),
       groups: [{ rows: [

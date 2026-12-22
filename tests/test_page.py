@@ -424,7 +424,7 @@ def test_partial_periods_and_stacks(site, opened):
     page = o.dashboard(site, "channels")
     area = page.locator(".b-area")
     # the week that holds today is marked, and the footer says what the mark means
-    assert area.locator(".card-foot").inner_text().split("\n")[-1] == "Open marker: week of 14 Dec, to date (5 of 7 days)"
+    assert area.locator(".card-foot .card-aside").inner_text() == "Open marker: week of 14 Dec, to date (5 of 7 days)"
     hover(page, area.locator(".chart"), 0.985)
     tip = area.locator(".chart .tip")
     assert tip.locator(".tip-head").inner_text().split("\n") == ["14 – 20 Dec", "to date"]
@@ -440,7 +440,7 @@ def test_partial_periods_and_stacks(site, opened):
     # a 100% stack: shares in the tooltip, with the numbers behind them; legend: false hides the legend
     column = page.locator(".b-column")
     assert column.locator(".legend").count() == 0
-    assert column.locator(".card-foot").inner_text().split("\n")[-1] == "Lighter column: week of 14 Dec, to date (5 of 7 days)"
+    assert column.locator(".card-foot .card-aside").inner_text() == "Lighter column: week of 14 Dec, to date (5 of 7 days)"
     hover(page, column.locator(".chart"), 0.5)
     values = column.locator(".chart .tip .tip-value").all_inner_texts()
     assert len(values) == 5 and all("%" in v and " · " in v for v in values)
@@ -720,3 +720,836 @@ def test_the_error_card_and_the_empty_state(site, opened):
     assert page.locator(".b-stat .stat-value").first.inner_text() == "725,212"
     # the browser logs the 422 itself; the page adds nothing of its own
     assert [e for e in o.errors if "422" not in e] == []
+
+
+# ==== pass 2: controls, the link, page chrome, the Metrics page, embedding ======================================
+
+ZETA = """version: 2
+title: Zeta
+filters:
+  - {filter}
+dates:
+  default: last_30_days
+blocks:
+  - stat: gross_adds
+  - table: [gross_adds, spend]
+    by: brand__name
+"""
+
+
+@pytest.fixture
+def own_site(project, tmp_path):
+    """ml dev on a copy of the built template that a test may edit."""
+    root = tmp_path / "demo"
+    shutil.copytree(project.root, root, ignore=shutil.ignore_patterns(".lock", "building"))
+    (root / "dashboards" / "zeta.yml").write_text(ZETA.format(filter="channel__group_name"))
+    process, base = _serve(root)
+    yield base, root
+    _stop(process)
+
+
+def settle(page) -> None:
+    """Every card has drawn its newest answer: none is loading, none is waiting on a pick."""
+    page.wait_for_function("""() => {
+      const cards = [...document.getElementById("ml").shadowRoot.querySelectorAll(".card")];
+      return cards.length > 0 && cards.every((card) => card.dataset.state && !card.hasAttribute("aria-busy"));
+    }""", timeout=30_000)
+    page.wait_for_timeout(150)
+
+
+def query(page) -> str:
+    return page.evaluate("location.search")
+
+
+def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    trigger = page.locator(".date-trigger")
+    assert trigger.inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    trigger.click()
+    pop = page.get_by_role("dialog", name="Dates")
+    assert pop.locator(".pop-heading").first.inner_text() == "Presets from growth.yml"
+    assert pop.locator(".preset.on").inner_text().split("\n") == ["Last 90 days", "20 Sep – 18 Dec"]
+    # a preset fills the editor and waits for Apply
+    pop.locator(".preset", has_text="Last 10 weeks").click()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.date-preview .phrase')?.textContent === 'last_10_weeks'")
+    assert pop.locator(".date-preview").inner_text().split("\n") == ["Last 10 weeks 12 Oct – 18 Dec · 68 days", "last_10_weeks"]
+    assert pop.locator(".date-row.on .stepper-value").input_value() == "10"
+    assert pop.locator(".date-row.on .check-row").inner_text() == "Include current week"
+    assert trigger.inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec" and query(page) == ""
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?dates=last_10_weeks"
+    assert trigger.inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
+    assert page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
+    # Back and Forward step through views
+    page.go_back()
+    settle(page)
+    assert query(page) == "" and page.locator(".b-stat .stat-note").first.inner_text() == "20 Sep – 18 Dec"
+    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    page.go_forward()
+    settle(page)
+    assert query(page) == "?dates=last_10_weeks" and page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
+    assert o.errors == []
+
+
+def test_the_custom_editor_spells_the_phrase_and_escape_cancels(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    phrase = "() => document.getElementById('ml').shadowRoot.querySelector('.date-preview .phrase')?.textContent === %r"
+    # the units come from /project: the editor lists what the server lists
+    units = page.evaluate("fetch('/api/project').then((r) => r.json()).then((p) => p.units.map((u) => u.label))")
+    assert pop.get_by_label("Unit", exact=True).locator("option").all_inner_texts() == units
+    pop.get_by_label("Last or next").select_option("next")
+    pop.get_by_label("Unit", exact=True).select_option("days")
+    pop.get_by_label("How many").fill("14")
+    pop.get_by_text("Include today").click()  # unticked: the days after today
+    page.wait_for_function(phrase % "next_14_days")
+    assert pop.locator(".date-preview").inner_text().split("\n")[0] == "Next 14 days 19 Dec 2026 – 1 Jan 2027 · 14 days"
+    pop.get_by_role("button", name="One more").click()
+    page.wait_for_function(phrase % "next_15_days")
+    pop.locator(".date-row", has_text="Period").locator("input.radio").check()
+    pop.get_by_label("Which period").select_option("previous")
+    page.wait_for_function(phrase % "previous_month")
+    pop.get_by_label("How the dates limit the range").select_option("between")
+    pop.get_by_label("First day").fill("2026-10-01")
+    pop.get_by_label("Last day").fill("2026-10-31")
+    page.wait_for_function(phrase % "between_2026-10-01_2026-10-31")
+    assert pop.locator(".date-preview").inner_text().split("\n")[0] == "1 – 31 Oct 2026 31 days"
+    # As of: relative ranges resolve as if that day were today
+    pop.locator(".preset", has_text="This month").click()
+    pop.get_by_label("As of").fill("2026-06-30")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.date-preview')?.innerText.includes('1 – 30 Jun')")
+    page.keyboard.press("Escape")  # nothing changed
+    assert page.get_by_role("dialog", name="Dates").count() == 0 and query(page) == ""
+    assert page.evaluate("document.getElementById('ml').shadowRoot.activeElement.className") == "trigger date-trigger"
+    # applied, it is in the link, and the stats run as of that day
+    page.locator(".date-trigger").click()
+    page.get_by_role("dialog", name="Dates").locator(".preset", has_text="This month").click()
+    page.get_by_role("dialog", name="Dates").get_by_label("As of").fill("2026-11-30")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.date-preview')?.innerText.includes('1 – 30 Nov')")
+    page.keyboard.press("Enter")
+    settle(page)
+    assert query(page) == "?dates=this_month&as_of=2026-11-30"
+    assert page.locator(".b-stat .stat-note").first.inner_text() == "1 – 30 Nov"
+    assert "as of 30 Nov 2026" in page.locator(".date-trigger").inner_text()
+    assert o.errors == []
+
+
+def test_the_grain_switch_redraws_and_says_why_a_grain_is_off(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    switch = page.get_by_role("group", name="Grain")
+    assert switch.locator("button").all_inner_texts() == ["Day", "Week", "Month"]  # the file's options
+    assert switch.locator("[aria-pressed=true]").inner_text() == "Day"
+    before = pixels(page, page.locator(".b-line"))
+    switch.get_by_role("button", name="Week").click()
+    settle(page)
+    assert query(page) == "?grain=week"
+    assert page.get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Week"
+    assert pixels(page, page.locator(".b-line")) != before
+    assert "partial weeks" in page.locator(".b-line .card-foot").inner_text()
+    # a range shorter than a month turns Month off, with the reason one hover or focus away
+    page.goto(f"{site}/dashboards/growth?dates=last_7_days")
+    settle(page)
+    month = page.get_by_role("group", name="Grain").locator("button", has_text="Month")
+    assert month.get_attribute("aria-disabled") == "true"
+    month.hover()
+    assert page.locator(".tip.dark").inner_text() == "Last 7 days is shorter than one month."
+    month.click(force=True)  # it stays off
+    assert query(page) == "?dates=last_7_days"
+    assert o.errors == []
+
+
+def test_compare_changes_what_the_stats_are_compared_with(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    assert "vs previous 90 days" in page.locator(".b-stat").first.inner_text()
+    page.get_by_role("button", name="Compare: Previous period").click()
+    assert page.get_by_role("option").all_inner_texts() == ["Off", "Previous period", "Previous year"]
+    page.get_by_role("option", name="Previous year").click()
+    settle(page)
+    assert query(page) == "?compare=previous_year"
+    assert "last year" in page.locator(".b-stat").first.inner_text()
+    page.get_by_role("button", name="Compare: Previous year").click()
+    page.get_by_role("option", name="Off").click()
+    settle(page)
+    assert query(page) == "?compare=none" and page.locator(".b-stat").first.locator(".change").count() == 0
+    # an open range can't be compared: the menu stays, with the reason under it
+    page.goto(f"{site}/dashboards/growth?dates=all")
+    settle(page)
+    assert page.locator(".control-compare .control-note").inner_text() == "Comparing needs a range with a start and an end."
+    assert o.errors == []
+
+
+def test_a_multi_select_changes_the_table(site, opened):
+    o = opened()
+    page = o.dashboard(site, "channels")
+    groups = lambda: set(page.locator(".b-table tbody tr th").all_inner_texts())  # noqa: E731
+    assert len(groups()) > 2
+    page.get_by_role("button", name="Channel group: All").click()
+    pop = page.get_by_role("dialog", name="Channel group")
+    pop.locator(".pick[data-value]").first.wait_for()
+    assert pop.locator(".pick").all_inner_texts() == ["Affiliate", "Display", "Owned", "Paid Search", "Social"]  # no (blank): the data has none
+    assert pop.get_by_role("button", name="Include").count() == 0  # the server lists no not_in for this filter yet
+    # the search runs on the server
+    pop.get_by_label("Search channel groups").fill("so")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.pick').length === 1")
+    assert any("/api/values/channel__group_name?limit=200&search=so" in url for url in o.requests)
+    pop.get_by_text("Social").click()
+    pop.get_by_label("Search channel groups").fill("")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.pick').length === 5")
+    pop.get_by_text("Paid Search").click()
+    assert pop.locator(".pick-count").inner_text() == "2 of 5 ticked"
+    assert query(page) == ""  # nothing applies until Apply
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Social&f.channel__group_name=Paid+Search"
+    assert groups() == {"Social", "Paid Search"}
+    assert page.get_by_role("button", name="Channel group: Social, Paid Search").count() == 1
+    # Escape cancels; Select all and Clear; a press outside applies
+    page.get_by_role("button", name="Channel group: Social, Paid Search").click()
+    pop = page.get_by_role("dialog", name="Channel group")
+    pop.get_by_role("button", name="Clear").click()
+    page.keyboard.press("Escape")
+    assert query(page) == "?f.channel__group_name=Social&f.channel__group_name=Paid+Search"
+    page.get_by_role("button", name="Channel group: Social, Paid Search").click()
+    pop = page.get_by_role("dialog", name="Channel group")
+    pop.locator(".pick[data-value=Owned]").wait_for()
+    pop.get_by_role("button", name="Select all").click()
+    assert pop.locator(".pick-count").inner_text() == "5 of 5 ticked"
+    pop.get_by_role("button", name="Clear").click()
+    pop.get_by_text("Owned").click()
+    page.locator("h1").click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Owned" and groups() == {"Owned"}
+    # an entity filter lists the entity's keys
+    page.get_by_role("button", name="Brand: All").click()
+    pop = page.get_by_role("dialog", name="Brand")
+    assert pop.locator(".pick-kind").inner_text().split() == ["dimension:", "brand", "entity"]
+    pop.get_by_text("Aurora").click()
+    posted = []
+    page.on("request", lambda r: posted.append(r.post_data_json) if "/blocks/" in r.url else None)
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?f.brand=Aurora&f.channel__group_name=Owned"
+    assert page.get_by_role("button", name="Brand: Aurora").count() == 1
+    # (Whether the blocks then draw is the server's: entity filters land with F0-seams-11's Workspace.where.)
+    assert posted and all(body == {"filters": {"brand": ["Aurora"], "channel__group_name": ["Owned"]}} for body in posted)
+    o.errors[:] = [e for e in o.errors if "422" not in e]
+    assert o.errors == []
+
+
+def test_click_to_filter_from_a_table_row_and_a_bar(site, opened):
+    o = opened()
+    page = o.dashboard(site, "channels")
+    row = page.locator(".b-table tbody tr", has_text="Owned").first
+    assert "clickable" in row.get_attribute("class")
+    row.locator("td").nth(2).click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Owned"
+    assert set(page.locator(".b-table tbody tr th").all_inner_texts()) == {"Owned"}
+    assert page.get_by_role("button", name="Channel group: Owned").count() == 1
+    # the same value again clears it; the button in the cell works from the keyboard
+    page.locator(".b-table tbody tr").first.get_by_role("button", name="Owned: filter the page to it").press("Enter")
+    settle(page)
+    assert query(page) == "" and len(set(page.locator(".b-table tbody tr th").all_inner_texts())) > 2
+    # a bar whose `by` is a page filter
+    page = o.dashboard(site, "growth")
+    page.locator(".bar-row[data-value=Social]").click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Social"
+    assert page.locator(".bar-row").count() == 1 and "picked" in page.locator(".bar-row").get_attribute("class")
+    assert page.locator(".b-stat .stat-value").first.inner_text() != "725,212"
+    assert o.errors == []
+
+
+def _with_exclusions(page, posted: list) -> None:
+    """A server one step ahead: the Channel group filter lists not_in, its data has blank rows and
+    a value that can't be a filter. Blocks answer as if nothing were picked, and what the page
+    posted is kept."""
+    def describe(body):
+        body["filters"][1]["ops"] = ["in", "not_in"]
+    _edit(page, "**/api/dashboards/channels", describe)
+
+    def values(body):
+        body["blank"] = True
+        body["values"] = [*body["values"], "{{ promo }}"]
+        body["usable"] = {"{{ promo }}": False}
+    _edit(page, "**/api/values/channel__group_name*", values)
+
+    def block(route):
+        sent = route.request.post_data_json or {}
+        posted.append(sent)
+        route.continue_(post_data=json.dumps({k: v for k, v in sent.items() if k != "filters"}))
+    page.route("**/api/dashboards/channels/blocks/*", block)
+
+
+def test_include_exclude_and_blank(site, opened):
+    """Part 12, 12.2.5: the button's words, what the request carries and the link's op. forms."""
+    o = opened()
+    page = o.page
+    posted: list = []
+    _with_exclusions(page, posted)
+    o.dashboard(site, "channels")
+    label = lambda: page.locator(".control-filter[data-dimension=channel__group_name] .trigger").get_attribute("aria-label")  # noqa: E731
+
+    def pick(ticks, mode=None, clear=True):
+        page.locator(".control-filter[data-dimension=channel__group_name] .trigger").click()
+        pop = page.get_by_role("dialog", name="Channel group")
+        pop.locator(".pick.blank").wait_for()
+        if clear:
+            pop.get_by_role("button", name="Clear").click()
+        if mode:
+            pop.get_by_role("button", name=mode).click()
+        for tick in ticks:
+            pop.locator(".pick", has_text=tick).first.click()
+        return pop
+
+    pop = pick([])
+    first = pop.locator(".pick").first
+    assert first.inner_text() == "(blank)" and first.locator(".pick-text").evaluate("(n) => getComputedStyle(n).fontStyle") == "italic"
+    greyed = pop.locator(".pick.off")
+    assert greyed.inner_text().split("\n") == ["{{ promo }}", "Values with {{ or {% can't be used as filters."]
+    assert greyed.locator("input").is_disabled()
+    pop.get_by_role("button", name="Select all").click()
+    assert pop.locator(".pick.on").count() == 5  # the values shown that can be used; not (blank), not the greyed one
+    page.keyboard.press("Escape")
+
+    cases = [
+        (["Social"], "Include", "Channel group: Social", "?f.channel__group_name=Social", ["Social"]),
+        (["Social", "(blank)"], "Include", "Channel group: Social or blank",
+         "?f.channel__group_name=Social&op.channel__group_name=in_blank", {"op": "in", "values": ["Social"], "blank": True}),
+        (["(blank)"], "Include", "Channel group: blank only", "?op.channel__group_name=is_null", {"op": "is_null"}),
+        (["Owned"], "Exclude", "Channel group: not Owned",
+         "?f.channel__group_name=Owned&op.channel__group_name=not_in", {"op": "not_in", "values": ["Owned"]}),
+        (["Owned", "Social"], "Exclude", "Channel group: all but 2",
+         "?f.channel__group_name=Owned&f.channel__group_name=Social&op.channel__group_name=not_in", {"op": "not_in", "values": ["Owned", "Social"]}),
+        (["Social", "(blank)"], "Exclude", "Channel group: not Social, no blanks",
+         "?f.channel__group_name=Social&op.channel__group_name=not_in_blank", {"op": "not_in", "values": ["Social"], "blank": True}),
+        (["(blank)"], "Exclude", "Channel group: no blanks", "?op.channel__group_name=is_not_null", {"op": "is_not_null"}),
+    ]
+    for ticks, mode, words, link, sent in cases:
+        pop = pick(ticks, mode)
+        if mode == "Exclude" and "(blank)" not in ticks:
+            assert pop.locator(".pick-count").inner_text().endswith("blank rows kept")
+        del posted[:]
+        pop.get_by_role("button", name="Apply").click()
+        settle(page)
+        assert label() == words
+        assert query(page).replace("%2C", ",") == link, words
+        assert posted and all(body.get("filters") == {"channel__group_name": sent} for body in posted if "filters" in body), words
+        assert any("filters" in body for body in posted)
+
+    # a link's in_blank and not_in_blank restore the popover; parameters of other controls survive the round trip
+    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in_blank&m.spend=gt:5&op.brand__name=gt&s.top=10&w=abc")
+    settle(page)
+    assert label() == "Channel group: not Owned, no blanks"
+    pop = pick([], clear=False)
+    assert pop.get_by_role("button", name="Exclude").get_attribute("aria-pressed") == "true"
+    assert sorted(pop.locator(".pick.on").all_inner_texts()) == ["(blank)", "Owned"]
+    pop.get_by_text("Social").click()
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == ("?f.channel__group_name=Owned&f.channel__group_name=Social&op.channel__group_name=not_in_blank"
+                           "&m.spend=gt%3A5&op.brand__name=gt&s.top=10&w=abc")
+    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Social&op.channel__group_name=in_blank")
+    settle(page)
+    assert label() == "Channel group: Social or blank"
+    assert [e for e in o.errors if "Failed to load resource" not in e] == []
+
+
+def test_a_bad_parameter_is_dropped_with_a_toast_and_the_link_is_tidied(site, opened):
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/dashboards/growth?dates=last%2030%20dayz&grain=hour&compare=previous_period&f.nope=1&f.brand__name=Bolt")
+    settle(page)
+    toasts = page.locator(".toast").all_inner_texts()
+    assert '"last 30 dayz" isn\'t a date range; showing the file\'s default' in toasts
+    assert '"hour" isn\'t one of this dashboard\'s grains; showing the file\'s default' in toasts
+    assert "Growth overview has no filter nope; it was left out" in toasts
+    assert query(page) == "?f.brand__name=Bolt"  # what equals the file's default is left out too
+    assert page.locator(".card[data-state=error]").count() == 0
+    # a phrase in another spelling becomes the canonical one, in place
+    page.goto(f"{site}/dashboards/growth?dates=Last%2010%20weeks")
+    settle(page)
+    assert query(page) == "?dates=last_10_weeks"
+    assert page.evaluate("history.length") <= 3  # tidying replaces; it adds no entries
+    assert [e for e in o.errors if "400" not in e] == []
+
+
+def test_the_status_line_and_its_tooltip(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    status = page.locator(".b-table .status-button")
+    assert status.evaluate("(n) => n.tagName") == "BUTTON" and status.get_attribute("title") is None
+    text = status.inner_text()
+    assert text.startswith("5 rows · ") and text.endswith(" ms")
+    status.hover()
+    tip = page.locator(".queries-tip")
+    lines = tip.inner_text().split("\n")
+    assert lines[0] == "Queries" and "rows" in lines and "totals" in lines and "sparkline" in lines and lines[-2] == "Whole block"
+    assert all(line.endswith(" ms") for line in lines[2::2])
+    page.mouse.move(0, 0)
+    assert page.locator(".queries-tip").count() == 0
+    # from the keyboard, on a stat too
+    page.locator(".b-stat .status-button").first.focus()
+    assert page.locator(".queries-tip").inner_text().split("\n")[:2] == ["Queries", "rows"]
+    page.keyboard.press("Escape")
+    assert page.locator(".queries-tip").count() == 0
+    assert o.errors == []
+
+
+def test_download_logs_saves_a_file(site, opened):
+    o = opened()
+    page = o.page
+    page.route("**/api/dashboards/growth/blocks/5", lambda route: route.fulfill(
+        status=500, json={"error": "Something went wrong in ml. The terminal running ml dev has the details.", "code": "internal", "requestId": "r-81c0d4"}))
+    o.dashboard(site, "growth")
+    bar = page.locator(".diagnostics")
+    assert bar.inner_text().split("\n")[0] == "1 block couldn't load"
+    card = page.locator(".card[data-state=error]")
+    assert card.get_by_role("button", name="Download logs").count() == 1
+    with page.expect_download() as download:
+        bar.get_by_role("button", name="Download logs").click()
+    saved = download.value
+    import re
+    assert re.fullmatch(r"ml-dev-logs-\d{4}-\d{2}-\d{2}-\d{4}\.json", saved.suggested_filename)
+    logs = json.loads(Path(saved.path()).read_text())
+    assert logs["project"] and isinstance(logs["lines"], list) and "failedRequests" in logs
+    assert [e for e in o.errors if "500" not in e] == []
+
+
+def test_the_top_bar_the_theme_and_the_build_line(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    project = page.evaluate("fetch('/api/project').then((r) => r.json())")
+    top = page.locator(".top")
+    assert top.locator("nav").inner_text().split("\n") == ["Dashboards", "Metrics"]
+    assert top.locator(".pill").inner_text() == project["source"]["label"]
+    built = top.locator(".built").inner_text()
+    assert built.startswith(project["source"]["verb"] + " ") and built[-6] == "," or built[-7] == ","
+    top.locator(".built").hover()
+    assert page.locator(".tip.dark").inner_text().endswith("ago") or page.locator(".tip.dark").inner_text() == "Just now"
+    # the dashboards menu lists each with its file
+    top.get_by_role("button", name="Dashboards: Dashboards").click()
+    assert "dashboards/channels.yml" in page.get_by_role("option", name="Channels and brands").inner_text()
+    page.get_by_role("option", name="Channels and brands").click()
+    settle(page)
+    assert page.url.endswith("/dashboards/channels") and page.locator("h1").inner_text() == "Channels and brands"
+    # the theme: the system's until picked; the pick is saved and kept on a reload
+    root = "document.getElementById('ml').shadowRoot.querySelector('.ml')"
+    assert page.evaluate(f"{root}.dataset.theme") == "system"
+    before = pixels(page, page.locator(".b-area"))
+    page.get_by_role("button", name="Theme: System").click()
+    page.get_by_role("option", name="Dark").click()
+    assert page.evaluate(f"{root}.dataset.theme") == "dark"
+    assert page.evaluate("localStorage.getItem('ml:/api:theme')") == "dark"
+    assert page.evaluate("getComputedStyle(document.documentElement).backgroundColor") == "rgb(15, 17, 21)"
+    page.wait_for_timeout(200)
+    assert pixels(page, page.locator(".b-area")) != before  # the charts are drawn again in the new colours
+    page.reload()
+    settle(page)
+    assert page.evaluate(f"{root}.dataset.theme") == "dark"
+    assert page.get_by_role("button", name="Theme: Dark").count() == 1
+    # Refresh runs every block again, skipping kept results, and keeps the view
+    del o.requests[:]
+    posted = []
+    page.on("request", lambda r: posted.append(r.post_data_json) if "/blocks/" in r.url else None)
+    page.get_by_role("button", name="Refresh").click()
+    page.wait_for_timeout(300)
+    settle(page)
+    assert len(posted) == 5 and all(body == {"refresh": True} for body in posted)
+    assert o.errors == []
+
+
+def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    names = page.locator(".metrics-table .name-chip").all_inner_texts()
+    assert {"gross_adds", "spend", "cpa", "predicted_gross_adds"} <= set(names)
+    assert page.locator(".head .description").inner_text() == f"{len(names)} metrics, 1 predicted."
+    assert "predicts gross_adds · held-out error" in page.locator(".predicted-row .predicted-badge").inner_text()
+    # the search asks the server
+    page.get_by_label("Search metrics").fill("spend")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === 1")
+    assert any(url.endswith("/api/metrics?search=spend") for url in o.requests)
+    assert page.locator(".head .description").inner_text() == f"1 of {len(names)} metrics matches “spend”."
+    assert query(page) == "?search=spend"
+    page.get_by_label("Search metrics").fill("zzz")
+    page.locator(".metrics-body .empty").wait_for()
+    assert page.locator(".metrics-body .empty").inner_text() == "No metrics match “zzz”."
+    page.get_by_label("Search metrics").fill("")
+    page.wait_for_function(f"() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === {len(names)}")
+
+    # one metric: its definition, model and dimensions, and the explorer
+    page.get_by_role("link", name="CPA", exact=True).click()
+    page.locator(".explore-result canvas").wait_for()
+    assert page.url.endswith("/metrics/cpa")
+    assert page.locator("h1").inner_text().split() == ["CPA", "cpa"]
+    facts = page.locator(".facts-card").all_inner_texts()
+    assert "Numerator" in facts[0] and "spend" in facts[0] and "Down is good" in facts[0]
+    assert "marketing" in facts[1] and "brand__name" in facts[2]
+    explore = page.locator(".explore-card")
+    assert explore.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
+    assert explore.locator(".status").inner_text().startswith("10 rows · ")
+    explore.get_by_role("button", name="Split by: Nothing").click()
+    page.get_by_role("option", name="Brand", exact=True).click()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.explore-result .legend button').length >= 5")
+    assert query(page) == "?by=brand__name"
+    explore.get_by_role("button", name="Table").click()
+    assert explore.locator("thead th").all_inner_texts() == ["Week of", "Aurora", "Bolt", "Comet", "Delta", "Ember"]
+    assert explore.locator("tbody tr").count() == 10 and explore.locator("tbody th").first.inner_text() == "12 Oct"
+    assert query(page) == "?by=brand__name&show=table"
+    # a filter
+    explore.get_by_role("button", name="Filters: Add a filter").click()
+    page.get_by_role("option", name="Channel group").click()
+    pop = page.get_by_role("dialog", name="Channel group")
+    pop.get_by_text("Social").click()
+    pop.get_by_role("button", name="Apply").click()
+    page.wait_for_function("() => location.search.includes('f.channel__group_name=Social')")
+    page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.explore-result.stale')")
+    assert explore.get_by_role("button", name="Channel group: Social").count() == 1
+
+    # Show SQL: the SQL and the request, each to copy
+    explore.get_by_role("button", name="Show SQL").click()
+    panel = explore.locator(".sql-panel")
+    panel.locator(".sql-code").wait_for()
+    assert panel.get_by_role("tab").all_inner_texts() == ["SQL", "Request"]
+    assert "SELECT" in panel.locator(".sql-code").inner_text().upper() and "brand__name" in panel.locator(".sql-code").inner_text()
+    panel.get_by_role("tab", name="Request").click()
+    request = json.loads(panel.locator(".sql-code").inner_text())
+    assert request["metrics"] == ["cpa"] and "brand__name" in request["groupBy"]
+    assert panel.get_by_role("button", name="Copy").count() == 1
+
+    # Recent explores: the last ones, newest first, kept in this browser
+    recent = page.locator(".recent-card .recent")
+    assert recent.first.inner_text().split("\n")[:2] == ["CPA by Brand", "Last 10 weeks · week · Channel group Social"]
+    assert recent.count() == 3 and "on" in recent.first.get_attribute("class")
+    stored = json.loads(page.evaluate("localStorage.getItem('ml:/api:explores')"))
+    assert len(stored) == 3 and stored[0]["url"].startswith("/metrics/cpa?")
+    recent.nth(2).click()  # the first explore: no split, a line
+    page.locator(".explore-result canvas").wait_for()
+    assert query(page) == "" and page.locator(".explore-card .seg.on", has_text="Line").count() == 1
+    for n in range(12):  # never more than 10 are kept
+        page.goto(f"{site}/metrics/spend?dates=last_{n + 2}_days&grain=day")
+        page.locator(".explore-result canvas").wait_for()
+    assert page.locator(".recent-card .recent").count() == 10
+
+    # on a dashboard, each block's footer has Show SQL too, with one entry for each query
+    o.dashboard(site, "growth")
+    table = page.locator(".b-table")
+    table.get_by_role("button", name="Show SQL").click()
+    table.locator(".sql-code").wait_for()
+    queries = table.locator(".sql-queries button").all_inner_texts()
+    assert queries[0] == "Rows" and "Totals" in queries
+    table.get_by_role("button", name="Hide SQL").click()
+    assert table.locator(".sql-panel").count() == 0
+    assert o.errors == []
+
+
+def test_facets_are_drawn_as_chips_when_the_server_sends_them(site, opened):
+    o = opened()
+    page = o.page
+
+    def facets(body):
+        body["facets"] = {"tags": [["finance", 2], ["growth", 1]], "groups": [], "kinds": [["ratio", 1]]}
+    _edit(page, "**/api/metrics*", facets)
+    page.goto(f"{site}/metrics")
+    page.locator(".facets .chip-button").first.wait_for()
+    assert page.locator(".facet-group").all_inner_texts() == ["Tags\nfinance\n2\ngrowth\n1", "Kinds\nratio\n1"]
+    page.get_by_role("button", name="ratio").click()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === 1")
+    assert query(page) == "?kind=ratio" and any(url.endswith("/api/metrics?kind=ratio") for url in o.requests)
+    assert page.get_by_role("button", name="ratio").get_attribute("aria-pressed") == "true"
+    assert o.errors == []
+
+
+@pytest.mark.parametrize("timezone", ["Pacific/Kiritimati", "America/Los_Angeles"])
+def test_the_controls_show_the_same_days_in_every_time_zone(site, opened, timezone):
+    o = opened(timezone=timezone)
+    page = o.dashboard(site, "growth")
+    assert page.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone") == timezone
+    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    days = dict(row.split("\n") for row in pop.locator(".preset").all_inner_texts())
+    assert days["Last 7 days"] == "12 – 18 Dec" and days["Last 30 days"] == "19 Nov – 18 Dec" and days["This month"] == "1 – 18 Dec"
+    assert "18 Dec 2026" in pop.locator(".date-asof .hint").inner_text()
+    pop.get_by_label("How the dates limit the range").select_option("on")
+    pop.get_by_label("Day", exact=True).fill("2026-12-18")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.date-preview .phrase')?.textContent === 'on_2026-12-18'")
+    assert pop.locator(".date-preview").inner_text().split("\n")[0].startswith("On 18 Dec 2026")
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?dates=on_2026-12-18"
+    assert page.locator(".b-stat .stat-note").first.inner_text() == "18 Dec"
+    # the build line is on the project's clock, whoever looks
+    project = page.evaluate("fetch('/api/project').then((r) => r.json())")
+    shown = page.evaluate("""([at, zone]) => {
+      const parts = new Intl.DateTimeFormat("en-GB", { timeZone: zone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(at));
+      const get = (type) => parts.find((part) => part.type === type).value;
+      return `${get("day")} ${get("month")}, ${get("hour")}:${get("minute")}`;
+    }""", [project["source"]["at"], project["timezone"]])
+    assert page.locator(".top .built").inner_text() == f"{project['source']['verb']} {shown}"
+    assert o.errors == []
+
+
+SHORT = """() => {
+  const root = document.getElementById("ml").shadowRoot;
+  const short = [];
+  for (const node of root.querySelectorAll("button, a[href], input, select")) {
+    const box = node.getBoundingClientRect();
+    if (!box.width || !box.height || getComputedStyle(node).visibility === "hidden") continue;
+    let height = box.height;
+    // a button drawn as text is as tall as its hit area, which reaches past the text
+    const after = getComputedStyle(node, "::after");
+    if (after.content !== "none" && after.position === "absolute") height -= parseFloat(after.top) + parseFloat(after.bottom);
+    // a tick box or radio is as tall as the row that takes the tap
+    if (node.matches("input[type=checkbox], input[type=radio]")) height = node.closest("label").getBoundingClientRect().height;
+    if (height < 43.5) short.push(`${node.tagName}.${node.className} "${(node.getAttribute("aria-label") || node.textContent).trim().slice(0, 30)}" ${Math.round(height)}`);
+  }
+  return short;
+}"""
+
+
+def test_controls_are_at_least_44_px_tall_on_a_phone(site, opened):
+    o = opened(width=390, height=844)
+    page = o.dashboard(site, "growth")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390  # nothing pushes the page sideways
+    assert page.evaluate(SHORT) == []
+    # the controls: Dates and Grain take the full width; Compare and a filter share a row
+    box = lambda selector: page.locator(selector).first.bounding_box()  # noqa: E731
+    assert box(".control-dates")["width"] > 340 and box(".control-grain")["width"] > 340
+    assert abs(box(".control-compare")["y"] - box(".control-filter")["y"]) < 1
+    # the date popover is a sheet over the whole screen, with two tabs and its buttons at the bottom
+    page.locator(".date-trigger").click()
+    sheet = page.get_by_role("dialog", name="Dates")
+    size = sheet.bounding_box()
+    assert (size["x"], size["y"], size["width"], size["height"]) == (0, 0, 390, 844)
+    assert sheet.get_by_role("tab").all_inner_texts() == ["Presets", "Custom"]
+    assert sheet.locator(".preset").first.is_visible() and not sheet.locator(".date-rows").is_visible()
+    assert page.evaluate(SHORT) == []
+    sheet.get_by_role("tab", name="Custom").click()
+    assert sheet.locator(".date-rows").is_visible() and not sheet.locator(".preset").first.is_visible()
+    assert sheet.get_by_label("Which period").is_hidden()  # only the chosen row is open
+    sheet.locator(".date-row", has_text="Period").locator("input.radio").check()
+    assert sheet.get_by_label("Which period").is_visible() and sheet.get_by_label("How many").is_hidden()
+    assert page.evaluate(SHORT) == []
+    apply = sheet.get_by_role("button", name="Apply").bounding_box()
+    assert apply["y"] + apply["height"] > 800
+    sheet.get_by_role("button", name="Close").click()
+    # a filter's popover is a sheet too
+    page.get_by_role("button", name="Brand: All").click()
+    sheet = page.get_by_role("dialog", name="Brand")
+    sheet.locator(".pick[data-value]").first.wait_for()
+    assert sheet.bounding_box()["height"] == 844 and page.evaluate(SHORT) == []
+    sheet.get_by_role("button", name="Cancel").click()
+    # the drawer: the dashboards with their files, Metrics, the theme, the source chip and the build line
+    page.get_by_role("button", name="Menu").click()
+    drawer = page.get_by_role("dialog", name="Menu")
+    assert "Growth overview\ndashboards/growth.yml" in drawer.inner_text() and drawer.locator(".pill").count() == 1
+    assert "on" in drawer.locator(".drawer-dashboard", has_text="Growth overview").get_attribute("class")
+    assert page.evaluate(SHORT) == []
+    drawer.get_by_role("link", name="Metrics").click()
+    page.locator(".metrics-table").wait_for()
+    assert page.get_by_role("dialog", name="Menu").count() == 0
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390 and page.evaluate(SHORT) == []
+    page.goto(f"{site}/metrics/cpa?by=brand__name")
+    page.locator(".explore-result canvas").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390 and page.evaluate(SHORT) == []
+    assert o.errors == []
+
+
+def test_a_filter_the_file_dropped_is_let_go(own_site, opened):
+    """The F0-web review's page-stale-filter-400: pick a value, edit the file to drop that filter,
+    change the dates. Without the event stream, as in the cloud, the 400 makes the page read the
+    dashboard again and draw without the filter."""
+    base, root = own_site
+    o = opened()
+    page = o.page
+    page.route("**/api/events", lambda route: route.abort())
+    o.dashboard(base, "zeta")
+    page.get_by_role("button", name="Channel group: All").click()
+    pop = page.get_by_role("dialog", name="Channel group")
+    pop.get_by_text("Social").click()
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Social"
+    (root / "dashboards" / "zeta.yml").write_text(ZETA.format(filter="brand__name"))
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    pop.locator(".preset", has_text="Last 90 days").click()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.date-preview .phrase')?.textContent === 'last_90_days'")
+    pop.get_by_role("button", name="Apply").click()
+    page.wait_for_function("() => location.search === '?dates=last_90_days'")
+    settle(page)
+    assert page.locator(".card[data-state=error]").count() == 0
+    assert page.locator(".control-filter .control-label").all_inner_texts() == ["Brand"]
+    assert "Zeta has no filter channel__group_name; it was left out" in page.locator(".toast").all_inner_texts()
+    assert page.locator(".b-stat .stat-note").inner_text() == "20 Sep – 18 Dec"
+    assert page.locator(".b-table tbody tr").count() == 5
+
+
+def test_a_changed_file_redraws_and_keeps_the_view(own_site, opened):
+    """2.5.6: the page listens to ml dev's events."""
+    base, root = own_site
+    o = opened()
+    page = o.dashboard(base, "zeta")
+    page.get_by_role("group", name="Grain").count()
+    page.goto(f"{base}/dashboards/zeta?dates=last_90_days&f.channel__group_name=Social")
+    settle(page)
+    page.evaluate("window.kept = true")
+    file = root / "dashboards" / "zeta.yml"
+    file.write_text(file.read_text().replace("title: Zeta", "title: Zeta, edited"))
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('h1')?.textContent === 'Zeta, edited'", timeout=15_000)
+    settle(page)
+    assert page.evaluate("window.kept") is True  # no reload: the page drew it again
+    assert query(page) == "?dates=last_90_days&f.channel__group_name=Social"
+    assert page.get_by_role("button", name="Channel group: Social").count() == 1
+    # a change that needs a build says so, in the server's words
+    model = root / "pipeline" / "models" / "metrics.yml"
+    model.write_text(model.read_text() + "\n")
+    page.locator(".banner").wait_for(timeout=15_000)
+    assert page.locator(".banner").inner_text() == "pipeline/ changed. Run ml build to apply."
+    assert o.errors == []
+
+
+EMBED = """async ([base]) => {
+  const { mount } = await import("/assets/ml.js");
+  document.body.replaceChildren();
+  const host = document.createElement("div");
+  host.id = "host";
+  document.body.append(host);
+  window.went = [];
+  window.saved = [];
+  history.replaceState(null, "", "/acme/production/dashboards/growth?grain=week");
+  window.handle = mount(host, {
+    apiBase: "/api", basePath: "/acme/production", chrome: "embedded", theme: "dark", refresh: "6h", valuesRefresh: "build",
+    features: { openFile: false, events: false, logs: false, mcp: false },
+    host: { savePreference: (preference) => { window.saved.push(preference); } },
+    onNavigate: (fullPath, how) => { window.went.push([fullPath, how.replace]); },
+    actions: () => [{ label: "History", onClick: () => {} }],
+  });
+  return Object.keys(window.handle).sort();
+}"""
+
+HOSTED = """() => {
+  const root = document.getElementById("host")?.shadowRoot;
+  const cards = root ? [...root.querySelectorAll(".card")] : [];
+  return cards.length > 0 && cards.every((card) => card.dataset.state && !card.hasAttribute("aria-busy"));
+}"""
+
+
+def test_the_page_mounts_in_a_host(site, opened):
+    """2.5.8: the cloud mounts the same module in its own shadow root, owns the address and saves the theme."""
+    o = opened()
+    page = o.dashboard(site, "growth")
+    page.evaluate("localStorage.setItem('ml:/api:theme', 'light')")  # ml dev's own pick: a host's page doesn't read it
+    keys = page.evaluate(EMBED, [site])
+    assert {"navigate", "refresh", "unmount"} <= set(keys)
+    page.wait_for_function(HOSTED, timeout=30_000)
+    root = "document.getElementById('host').shadowRoot"
+    assert page.evaluate(f"{root}.querySelector('.ml').dataset.theme") == "dark"
+    assert page.evaluate(f"{root}.querySelector('.ml').dataset.chrome") == "embedded"
+    assert page.evaluate(f"{root}.querySelector('.brand')") is None and page.evaluate(f"{root}.querySelector('header')") is None
+    assert page.locator("#host .actions").inner_text() == "History"  # the host's button; no Open the file
+    assert page.locator("#host").get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Week"
+    # links live under basePath
+    assert page.locator("#host .top nav a", has_text="Metrics").get_attribute("href") == "/acme/production/metrics"
+    # a pick goes to the host's router, with the whole path; the host answers with navigate()
+    page.locator("#host").get_by_role("button", name="Month").click()
+    page.wait_for_function(HOSTED)
+    assert page.evaluate("window.went") == [["/acme/production/dashboards/growth?grain=month", False]]
+    assert page.evaluate("location.search") == "?grain=week"  # the page left the address to the host
+    page.evaluate("window.handle.navigate('/acme/production/dashboards/growth?grain=month')")  # already on screen: nothing to do
+    page.evaluate("window.handle.navigate('/acme/production/dashboards/growth?dates=last_10_weeks')")
+    page.wait_for_function("() => document.getElementById('host').shadowRoot.querySelector('.date-trigger')?.textContent.includes('Last 10 weeks')")
+    page.wait_for_function(HOSTED)
+    assert page.locator("#host").get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Day"
+    assert page.evaluate("window.went.length") == 1
+    # refresh() keeps the view
+    page.evaluate("window.handle.refresh()")
+    page.wait_for_timeout(200)
+    page.wait_for_function(HOSTED)
+    assert "Last 10 weeks" in page.locator("#host .date-trigger").inner_text()
+    # the theme is saved through the host, not in this browser
+    page.locator("#host").get_by_role("button", name="Theme: Dark").click()
+    page.locator("#host").get_by_role("option", name="Light").click()
+    assert page.evaluate("window.saved") == [{"theme": "light"}]
+    assert page.evaluate("localStorage.getItem('ml:/api:theme')") == "light"
+    assert page.evaluate(f"{root}.querySelector('.ml').dataset.theme") == "light"
+    # a failed block offers Copy error details, since this host keeps its logs
+    page.route("**/api/dashboards/growth/blocks/5", lambda route: route.fulfill(status=500, json={"error": "Broken.", "code": "internal", "requestId": "r-1"}))
+    page.evaluate("window.handle.refresh()")
+    page.locator("#host .card[data-state=error]").wait_for()
+    assert page.locator("#host .card[data-state=error]").get_by_role("button", name="Copy error details").count() == 1
+    assert page.locator("#host").get_by_role("button", name="Download logs").count() == 0
+    # unmount leaves nothing behind
+    page.locator("#host .date-trigger").click()
+    page.evaluate("window.handle.unmount()")
+    assert page.evaluate(f"{root}.childElementCount") == 0
+    assert [e for e in o.errors if "500" not in e] == []
+
+
+def test_before_the_first_build_the_page_says_what_the_server_says(site, opened):
+    o = opened()
+    page = o.page
+
+    def unbuilt(body):
+        body.update(built=False, builtAt=None, source={**body["source"], "at": None})
+    _edit(page, "**/api/project", unbuilt)
+    said = {"error": "Not built yet. Run ml build --target prod.", "code": "not_built", "requestId": "r-1"}
+    page.route("**/api/dashboards", lambda route: route.fulfill(status=409, json=said))
+    page.goto(f"{site}/dashboards/growth")
+    page.locator(".not-built").wait_for()
+    assert page.locator(".not-built").inner_text() == "Not built yet. Run ml build --target prod. This page updates when it finishes."
+    assert page.locator(".top .built").count() == 0 and page.locator(".top .pill").count() == 1
+    assert [e for e in o.errors if "409" not in e] == []
+
+
+def test_a_prediction_past_its_forecast_says_so_calmly(site, opened):
+    o = opened()
+    page = o.page
+
+    def ended(body):
+        body.update(range={"phrase": None, "label": "No days ahead"}, value=None, compare=None,
+                    notes=["Predicted gross adds ends on 1 Jan 2027. Run ml build for more days."])
+    _edit(page, "**/api/dashboards/growth/blocks/3", ended)
+    o.dashboard(site, "growth")
+    card = page.locator(".b-stat").nth(3)
+    assert card.get_attribute("data-state") == "drawn" and page.locator(".card[data-state=error]").count() == 0
+    assert card.locator(".stat-value").inner_text() == "–"
+    assert "No days ahead" in card.locator(".stat-foot").inner_text() and "All dates" not in card.inner_text()
+    assert card.locator(".block-note").inner_text() == "Predicted gross adds ends on 1 Jan 2027. Run ml build for more days."
+    assert o.errors == []
+
+
+def test_the_metrics_list_pages_with_the_servers_cursor(site, opened):
+    """GET /metrics answers `total` and `nextCursor` for long catalogs: the list says N of total and loads more."""
+    o = opened()
+    page = o.page
+
+    def paged(route):
+        response = route.fetch()
+        body = response.json()
+        every = body["metrics"]
+        second = "cursor=two" in route.request.url
+        body.update(metrics=every[2:4] if second else every[:2], total=len(every), nextCursor=None if second else "two")
+        route.fulfill(response=response, json=body)
+    page.route("**/api/metrics*", paged)
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    total = page.evaluate("fetch('/api/metrics').then((r) => r.json()).then((b) => b.total)")
+    assert page.locator(".metrics-table tbody tr").count() == 2
+    assert page.locator(".head .description").inner_text() == f"Showing 2 of {total} metrics."
+    page.get_by_role("button", name="Show more").click()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === 4")
+    assert any(url.endswith("/api/metrics?cursor=two") for url in o.requests)
+    assert page.locator(".head .description").inner_text() == f"Showing 4 of {total} metrics."
+    assert page.get_by_role("button", name="Show more").count() == 0
+    assert o.errors == []

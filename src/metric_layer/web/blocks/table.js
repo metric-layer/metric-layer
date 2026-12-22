@@ -4,6 +4,8 @@
 // (so ratio metrics are right), never from adding the rows here.
 //
 // Clicking a header sorts the rows on the page; the click isn't kept in the URL.
+// Clicking a row whose dimensions are filters of the page sets those filters to
+// the row's values (contracts.md 2.4.4).
 
 import { el } from "../dom.js";
 import { BLANK, fmt, rangeLabel } from "../format.js";
@@ -11,7 +13,7 @@ import { sparkline } from "../sparkline.js";
 import { key } from "../tooltip.js";
 import { emptyState } from "./frame.js";
 
-export function table(card, block, data, page) {
+export function table(card, block, data, page, slots = {}) {
   const columns = data.columns || [];
   const today = page.info.today;
   if (!(data.rows || []).length) {
@@ -24,6 +26,12 @@ export function table(card, block, data, page) {
   let order = data.sort && data.sort.key ? { key: data.sort.key, descending: Boolean(data.sort.descending) } : null;
   let rows = [...data.rows];
 
+  // The dimension columns that are filters of the page: {key: {set, picked}}.
+  const picks = new Map();
+  for (const column of columns) {
+    const pick = column.kind === "dimension" && slots.filterBy ? slots.filterBy(column.key) : null;
+    if (pick) picks.set(column.key, pick);
+  }
   const body = el("tbody", {});
   const headers = new Map();
 
@@ -31,7 +39,15 @@ export function table(card, block, data, page) {
     const value = row[column.key];
     if (column.kind === "dimension") {
       const text = value == null || value === "" ? BLANK : String(value);
-      return index === firstDimension ? el("th", { scope: "row", class: "text" }, text) : el("td", { class: "text" }, text);
+      const pick = picks.get(column.key);
+      const shown = pick
+        ? el("button", { type: "button", class: "pick-button", "aria-label": `${text}: filter the page to it`, "aria-pressed": String(pick.picked(value)),
+          onclick: (event) => {
+            event.stopPropagation();
+            pick.set(value);
+          } }, text)
+        : text;
+      return index === firstDimension ? el("th", { scope: "row", class: "text" }, shown) : el("td", { class: "text" }, shown);
     }
     if (column.kind === "sparkline") {
       const points = Array.isArray(value) ? value : [];
@@ -43,7 +59,16 @@ export function table(card, block, data, page) {
   }
 
   function draw() {
-    body.replaceChildren(...rows.map((row) => el("tr", {}, columns.map((column, index) => cell(column, row, index)))));
+    body.replaceChildren(...rows.map((row) => {
+      const tr = el("tr", {}, columns.map((column, index) => cell(column, row, index)));
+      if (picks.size) {
+        tr.classList.add("clickable");
+        // The row's own click sets every filter the row has a value for, at once.
+        tr.addEventListener("click", () => slots.filterRow([...picks.keys()].map((key) => [key, row[key]])));
+        if ([...picks].every(([key, pick]) => pick.picked(row[key]))) tr.classList.add("picked");
+      }
+      return tr;
+    }));
     for (const [name, th] of headers) {
       if (order && order.key === name) th.setAttribute("aria-sort", order.descending ? "descending" : "ascending");
       else th.removeAttribute("aria-sort");

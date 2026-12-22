@@ -5,23 +5,33 @@
 // drawn with textContent, never innerHTML with data.
 //
 //   const handle = mount(element, {apiBase: "/api", basePath: "", chrome: "full"});
-//   handle.navigate("/dashboards/growth"); handle.refresh(); handle.unmount();
+//   handle.navigate("/dashboards/growth?grain=week"); handle.refresh(); handle.unmount();
+//
+// What people pick on a dashboard lives in its link (url.js): the page writes
+// the address itself, or hands it to the host's onNavigate, which then calls
+// handle.navigate(fullPath) with it. navigate() with the address already on
+// screen does nothing; refresh() runs every block again and keeps the view.
 
 import "./plugins.js"; // every Part 11 module registers itself before the page draws (W-2)
 import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el } from "./dom.js";
+import { listen } from "./events.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
 import { href, parse } from "./router.js";
 import { createShell } from "./shell.js";
+import { createTheme } from "./theme.js";
 
 const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
   chrome: "full", // "full": ml's own top bar; "embedded": the host draws the app bar
-  features: {}, // openFile, mcp, events, metrics, sql, logs: what the host sets wins over /project's
-  theme: "system", // "system" | "light" | "dark", as data-theme; a dark variant of the tokens comes later
+  features: {}, // openFile, mcp, events, metrics, sql, logs, explore: what the host sets wins over /project's
+  theme: "system", // "system" | "light" | "dark": follows the system until the person picks one, which is saved
+  refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
+  valuesRefresh: null, // the person's window for filter values ("build", "1h")
+  host: null, // what the host offers the page: {savePreference({theme}), propose, applyOverride, removeOverride}
   headers: () => ({}), // a function or an object, sent with every request: {"X-CSRF-Token": "..."}
   credentials: "same-origin",
   onNavigate: null, // (fullPath, {replace}) => void: the host's router owns the URL
@@ -32,13 +42,15 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
-// Before the first build, or after an older ml's (contracts.md 2.1), with the command that builds what is served.
-const notBuiltText = (project) => {
+// Before the first build, or after an older ml's (contracts.md 2.1): the server's own
+// sentence when it sends one (a 409 not_built names the command, or the run that is
+// building), else one made from the command that builds what is served.
+const notBuiltText = (project, said) => {
+  if (said) return said;
   const command = (project && project.buildCommand) || "ml build";
-  return project && project.olderBuild
-    ? `Built with an older ml. Run ${command} once. This page updates when it finishes.`
-    : `Not built yet. Run ${command} in another terminal; this page updates when it finishes.`;
+  return project && project.olderBuild ? `Built with an older ml. Run ${command} once.` : `Not built yet. Run ${command}.`;
 };
+const pathOf = (fullPath) => String(fullPath).split("?")[0];
 
 // The page's own fonts, once it ships some: {family: "ml-Inter", file: "fonts/inter.woff2", weight: "400 700"}.
 // @font-face inside a shadow root is ignored by some browsers, so they go in the host's head.
@@ -54,7 +66,11 @@ export function mount(root, options = {}) {
   addFonts();
 
   const shadow = root.shadowRoot || root.attachShadow({ mode: "open" });
-  const wrapper = el("div", { class: "ml", "data-chrome": settings.chrome, "data-theme": settings.theme });
+  const wrapper = el("div", { class: "ml", "data-chrome": settings.chrome });
+  const theme = createTheme(wrapper, settings);
+  const mounted = new AbortController(); // ends with unmount(): the shell's menus and the drawer
+  // What the host offers, for this page and the pages and sections other modules add (ctx.host).
+  const host = { ...(settings.host || {}), refresh: settings.refresh, valuesRefresh: settings.valuesRefresh };
   const stylesheet = el("link", { rel: "stylesheet", href: new URL("./ml.css", import.meta.url).href });
   const styled = new Promise((resolve) => {
     stylesheet.addEventListener("load", resolve);
@@ -66,15 +82,19 @@ export function mount(root, options = {}) {
     ? "Can't reach ml dev. Is it still running?"
     : "Can't reach the server. Check your connection and try again.";
   const client = createApi({ ...settings, unreachable });
-  const shell = createShell(wrapper, { chrome: settings.chrome, basePath: settings.basePath, go });
+  const shell = createShell(wrapper, {
+    chrome: settings.chrome, basePath: settings.basePath, go, theme, signal: mounted.signal,
+    refresh: () => { if (shown !== null) show(shown, { keep: true, fresh: true }); },
+  });
 
   let shown = null; // the full path on screen
   let showing = 0; // counts calls to show(), so an older one stops drawing
   let started = false;
   let controller = null; // aborts the shown page's requests
   let stop = () => {}; // ends the shown page's timers
-  let states = new Map(); // what people picked on each dashboard; refresh() keeps it
-  let label = null; // the warehouse chip, kept when /project can't be read
+  let label = null; // the source chip, kept when /project can't be read
+  let builtAt = null; // the build on screen: a newer one reloads everything
+  let stopEvents = null; // ends ml dev's event stream
   let unmounted = false;
 
   function go(fullPath, { replace = false } = {}) {
@@ -87,8 +107,19 @@ export function mount(root, options = {}) {
     show(fullPath);
   }
 
-  async function show(fullPath, { keep = false } = {}) {
+  // A pick on a dashboard: the address changes and nothing is fetched again.
+  function setUrl(fullPath, { replace = false } = {}) {
+    if (fullPath === shown) return;
+    shown = fullPath;
+    if (settings.onNavigate) settings.onNavigate(fullPath, { replace });
+    else history[replace ? "replaceState" : "pushState"](null, "", fullPath);
+  }
+
+  // keep: the same page again (refresh(), a changed file, Back within a dashboard):
+  // what is on screen stays, dimmed, until the new answer draws. fresh: skip kept results.
+  async function show(fullPath, { keep = false, fresh = false } = {}) {
     if (unmounted) return;
+    keep = keep || (started && shown !== null && pathOf(shown) === pathOf(fullPath));
     started = true;
     stop();
     stop = () => {};
@@ -96,7 +127,6 @@ export function mount(root, options = {}) {
     controller = new AbortController();
     const { signal } = controller;
     const api = client(signal);
-    if (!keep) states = new Map();
     shown = fullPath;
     const call = ++showing;
     const stale = () => unmounted || call !== showing;
@@ -106,7 +136,10 @@ export function mount(root, options = {}) {
     if (!keep) {
       main.replaceChildren(el("p", { class: "muted" }, "Loading…"));
       if (settings.chrome === "full") document.title = "ml";
+    } else {
+      main.classList.add("refreshing");
     }
+    shell.busy(true);
     const route = parse(fullPath, settings.basePath);
     if (route.page === "dashboard" && route.old) {
       go(href(settings.basePath, route), { replace: true });
@@ -116,19 +149,28 @@ export function mount(root, options = {}) {
     const [project, listing] = await Promise.allSettled([api.get("/project"), api.get("/dashboards")]);
     if (stale()) return;
     const info = project.status === "fulfilled" ? project.value : null;
-    if (info && info.target && info.target.label) label = info.target.label;
+    if (info) label = (info.source && info.source.label) || (info.target && info.target.label) || label;
+    if (info) builtAt = info.builtAt || null;
     const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
     const dashboards = Array.isArray(list) ? list : [];
     const features = { ...PAGE, ...SERVED, ...((info && info.features) || {}), ...(settings.features || {}) };
     const current = route.page === "dashboard" ? route.name
       : route.page === "home" && dashboards.length ? dashboards[0].name : null;
     shell.draw({ project: info, label, dashboards, route, current, features });
-    const view = { api, client, signal, settings, features, project: info, dashboards, states, main, go, stale };
+    shell.busy(false);
+    shell.banner("samples", info && Array.isArray(info.samples) && info.samples.length
+      ? `Sample data in use for ${info.samples.join(", ")}.` : null);
+    watch(features);
+    const view = {
+      api, client, signal, settings, features, project: info, dashboards, main, go, stale, route, host, fresh,
+      root: wrapper, path: pathOf(fullPath), setUrl,
+      reshow: () => { if (!stale()) show(shown, { keep: true }); },
+    };
 
     try {
       if (project.status === "rejected") throw project.reason;
       if (info.built === false) {
-        notBuilt(view);
+        notBuilt(view, listing.status === "rejected" && listing.reason.code === "not_built" ? listing.reason.message : null);
         return;
       }
       if (listing.status === "rejected") throw listing.reason;
@@ -136,23 +178,53 @@ export function mount(root, options = {}) {
       if (current !== null) await showDashboard(view, current);
       else if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
-      else if ((route.page === "metrics" || route.page === "metric") && features.metrics) renderMetricsPage(main, view, route.name);
+      else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
+      else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));
       else main.replaceChildren(el("p", { class: "muted" }, "Nothing here. Pick a dashboard above."));
+      main.classList.remove("refreshing");
     } catch (error) {
       if (stale() || error.code === "aborted") return;
       if (settings.chrome === "full") document.title = "ml";
-      const state = error.code === "not_built" ? el("p", { class: "muted" }, error.message) : el("div", { class: "error" }, error.message);
+      const state = error.code === "not_built" ? el("p", { class: "muted" }, error.message) : el("div", { class: "error", role: "alert" }, error.message);
+      main.classList.remove("refreshing");
       main.replaceChildren(state);
+      shell.busy(false);
     }
   }
 
+  // ml dev's event stream (contracts.md 2.5.6), once the server says it has one:
+  // a changed dashboard file or a finished build draws the page again, keeping the
+  // view; a change that needs a build or a restart shows the server's sentence.
+  function watch(features) {
+    if (stopEvents || !features.events || settings.chrome !== "full") return;
+    const again = () => { if (shown !== null) show(shown, { keep: true }); };
+    stopEvents = listen(settings.apiBase, {
+      hello: (data) => {
+        shell.banner("down", null);
+        if (data.builtAt && builtAt && data.builtAt !== builtAt) again();
+      },
+      dashboardChanged: again,
+      catalogChanged: again,
+      needsBuild: (data) => shell.banner("needs-build", data.message || "Something changed. Run ml build to apply."),
+      needsRestart: (data) => shell.banner("needs-restart", data.message || "Restart ml dev to apply."),
+      built: () => {
+        shell.banner("needs-build", null);
+        again();
+      },
+      down: (isDown) => shell.banner("down", isDown ? unreachable : null, "warning"),
+    });
+  }
+
   // Before the first build. ml dev's page waits for it; a host's says only that.
-  function notBuilt(view) {
+  function notBuilt(view, said) {
+    view.main.classList.remove("refreshing");
     if (settings.chrome !== "full") {
-      view.main.replaceChildren(el("p", { class: "muted" }, "Not built yet."));
+      view.main.replaceChildren(el("div", { class: "banner info not-built", role: "status" }, said || "Not built yet."));
       return;
     }
-    view.main.replaceChildren(el("p", { class: "muted" }, notBuiltText(view.project)));
+    view.main.replaceChildren(el("div", { class: "banner info not-built", role: "status" },
+      `${notBuiltText(view.project, said)} This page updates when it finishes.`));
+    if (view.features.events) return; // the event stream says when the build finishes
     const timer = setInterval(async () => {
       try {
         if ((await view.api.get("/project")).built && !view.stale()) show(shown);
@@ -190,8 +262,9 @@ export function mount(root, options = {}) {
   });
 
   const handle = {
+    // The host's router moved: draws fullPath. The address already on screen needs nothing.
     navigate(fullPath) {
-      show(fullPath);
+      if (fullPath !== shown) show(fullPath);
     },
     // Runs every block again, keeping what people picked.
     refresh() {
@@ -201,7 +274,9 @@ export function mount(root, options = {}) {
       if (unmounted) return;
       unmounted = true;
       stop();
+      stopEvents?.();
       controller?.abort();
+      mounted.abort();
       clearTimeout(resizing);
       observer.disconnect();
       window.removeEventListener("popstate", onPopState);
