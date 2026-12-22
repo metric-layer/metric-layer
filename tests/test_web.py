@@ -1888,3 +1888,44 @@ def test_explore_answers_partial_periods_and_timings(client):
     ordered = client.post("/api/explore", json={"metrics": ["spend"], "by": ["brand__name"], "orderBy": ["-spend"],
                                                 "limit": 2}).json()
     assert ordered["rowCount"] == 2 and ordered["queries"][0]["purpose"] == "rows"
+
+
+SNOWFLAKE_TARGET = """
+targets:
+  prod:
+    type: snowflake
+    account: acme-analytics
+    user: ML_BUILD_SVC
+    role: ML_BUILDER
+    warehouse: ML_WH
+    database: ANALYTICS
+    schema: ML_PROD
+"""
+
+
+def test_a_snowflake_target_says_where_it_reads(project_copy, capsys, monkeypatch):
+    """2.1: ml dev and ml query print targets.describe(target, reader=True) for a
+    Snowflake target (no connection: the line reads variables only)."""
+    monkeypatch.setenv("SNOWFLAKE_SCHEMA", "ML_PR_7")
+    ml = project_copy.root / "ml.yml"
+    ml.write_text(ml.read_text(encoding="utf-8") + SNOWFLAKE_TARGET, encoding="utf-8")
+    project = load_project(project_copy.root)
+    prod = project.target("prod")
+    line = "  Target prod · ANALYTICS.ML_PR_7 as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)"
+    app = create_app(Workspace.for_project(project), project=project, port=4000, target=prod)  # a DuckDB build serves
+    _print_start(app, 4000, None)
+    assert line in capsys.readouterr().out.splitlines()
+    plain = create_app(Workspace.for_project(project), project=project, port=4000)
+    _print_start(plain, 4000, None)
+    assert "Target" not in capsys.readouterr().out  # a DuckDB target prints no such line
+
+    from metric_layer import cli, workspace
+
+    def stop(*args, **kwargs):
+        raise SystemExit(9)  # before any connection: the line comes first
+
+    monkeypatch.setattr(workspace.Workspace, "for_project", stop)
+    monkeypatch.chdir(project_copy.root)
+    with pytest.raises(SystemExit):
+        cli.main(["query", "gross_adds", "--target", "prod"])
+    assert capsys.readouterr().err.splitlines()[0] == line

@@ -138,7 +138,12 @@ def run(args) -> None:
     from .workspace import Workspace
 
     project = find_project()
-    workspace = Workspace.for_project(project, project.target(args.target))
+    target = project.target(args.target)
+    if target.type == "snowflake":  # where it reads, as whom, and where each setting came from (2.1)
+        from .targets import describe
+
+        print(f"  {describe(target, reader=True)}", file=sys.stderr)
+    workspace = Workspace.for_project(project, target)
     try:
         _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, orders)
     finally:
