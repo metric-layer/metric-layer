@@ -119,7 +119,9 @@ def test_the_template_jobs_file_is_what_setup_writes(tmp_path):
     assert {name: (j.steps, j.schedules, j.timezone, j.on_push) for name, j in parsed.jobs.items()} == {
         "daily": (("ml ingest", "ml build"), ("30 15 * * 1-5",), "UTC", False),
         "build": (("ml build",), (), "UTC", True),
+        "ci": (("ml build",), (), "UTC", False),
     }
+    assert parsed.jobs["ci"].on_pull_request and not parsed.jobs["build"].on_pull_request
     assert parsed.jobs["daily"].title == "Daily refresh"
 
 
@@ -147,7 +149,7 @@ TABLE = [
     (replace("      - ml ingest\n      - ml build\n    schedule", "      - dbt run\n      - ml build\n    schedule"), 8,
      'Steps run ml commands only, like "ml build". Shell commands such as "dbt run" aren\'t allowed.'),
     (replace("      - ml build\n    schedule", "      - ml buld\n    schedule"), 9,
-     'Unknown step "ml buld". Steps are ml ingest or ml build. Did you mean ml build?'),
+     'Unknown step "ml buld". Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync. Did you mean ml build?'),
     (replace('"30 15 * * 1-5"', '"30 25 * * *"'), 10, '"30 25 * * *" isn\'t a valid schedule: the hour must be 0 to 23.'),
     (replace('"30 15 * * 1-5"', '"*/5 * * * *"'), 10,
      '"*/5 * * * *" runs every 5 minutes. A schedule can run at most once every 15 minutes.'),
@@ -218,7 +220,7 @@ OTHER_MISTAKES = [
      "daily has 11 steps; a job can have at most 10."),
     ("version: 1\njobs:\n  daily:\n    steps:\n      - ml build\n      - 7\n", 6, 'A step is an ml command, like "ml build".'),
     ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    on: push\n", 5,
-     "Unknown setting on. jobs.yml has no on:; use on_push: true, schedule: or after:."),
+     "Unknown setting on. jobs.yml has no on:; use on_push: true, on_pull_request: true, schedule: or after:."),
     ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    on_push: \"yes\"\n", 5, "on_push is true or false."),
     ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    after: [a, b]\n", 5, "after names one job, like after: daily."),
     ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    environments: production\n", 5,
@@ -244,8 +246,8 @@ OTHER_MISTAKES = [
      "Duplicate key daily on lines 3 and 5."),
     ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    steps: [ml ingest]\n", 5, "Duplicate key steps on lines 4 and 5."),
     ("version: 1\njobs:\n  daily: &x\n    steps: [ml build]\n", 3, "YAML anchors and aliases (& and *) aren't allowed."),
-    ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    on_pull_request: true\n", 5,
-     "Unknown setting on_pull_request."),
+    ("version: 1\njobs:\n  daily:\n    steps: [ml build]\n    on_pull_request: \"yes\"\n", 5,
+     "on_pull_request is true or false."),
 ]
 
 
@@ -317,27 +319,27 @@ REFUSED_STEPS = [
     ("ml ingest " + "--f " * 25000, "A step can be at most 4,000 characters long; this one has 100,010."),
     ("ml build --select " + " ".join("m" for _ in range(100)), "A step can have at most 100 words; this one has 103."),
     ("ml build --bundle out", "The cloud bundles each build itself; leave out --bundle."),
-    ("ml dev", "ml dev can't be a step. Steps are ml ingest or ml build."),
-    ("ml query gross_adds", "ml query can't be a step. Steps are ml ingest or ml build."),
-    ("ml bundle out", "ml bundle can't be a step. Steps are ml ingest or ml build."),
-    ("ml run daily", "A step can't run another job. Steps are ml ingest or ml build. To run a job after another, give it after:."),
-    ("ml", 'Unknown step "ml". Steps are ml ingest or ml build.'),
-    ("ml --version", 'Unknown step "ml --version". Steps are ml ingest or ml build.'),
-    ("ml ingets", 'Unknown step "ml ingets". Steps are ml ingest or ml build. Did you mean ml ingest?'),
+    ("ml dev", "ml dev can't be a step. Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync."),
+    ("ml query gross_adds", "ml query can't be a step. Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync."),
+    ("ml bundle out", "The cloud bundles each build itself."),
+    ("ml run daily", "A step can't run another job. Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync. To run a job after another, give it after:."),
+    ("ml", 'Unknown step "ml". Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync.'),
+    ("ml --version", 'Unknown step "ml --version". Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync.'),
+    ("ml ingets", 'Unknown step "ml ingets". Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync. Did you mean ml ingest?'),
     ("dbt run", 'Steps run ml commands only, like "ml build". Shell commands such as "dbt run" aren\'t allowed.'),
     ("ml build && dbt run", 'Steps run ml commands only, like "ml build". Shell commands such as "ml build && dbt run" aren\'t allowed.'),
     ("ml build | tee log", 'Steps run ml commands only, like "ml build". Shell commands such as "ml build | tee log" aren\'t allowed.'),
     ("ml build > out", 'Steps run ml commands only, like "ml build". Shell commands such as "ml build > out" aren\'t allowed.'),
     ("ML build", 'Steps run ml commands only, like "ml build". Shell commands such as "ML build" aren\'t allowed.'),
-    ("ml build --selct x", 'Unknown flag --selct in "ml build --selct x". ml build in a step takes --select and --exclude. Did you mean --select?'),
-    ("ml ingest --full-refreh", 'Unknown flag --full-refreh in "ml ingest --full-refreh". ml ingest in a step takes source names and --full-refresh. Did you mean --full-refresh?'),
-    ("ml build fct_marketing", "ml build takes no names. To build part of the pipeline, use --select fct_marketing."),
-    ("ml build --select", "--select needs at least one selector, like --select tag:slow."),
-    ("ml build --help", "ml build in a step takes --select and --exclude; leave out --help."),
-    ("ml build --he", "ml build in a step takes --select and --exclude; leave out --help."),
-    ("ml build -h", "ml build in a step takes --select and --exclude; leave out --help."),
+    ("ml build --selct x", 'Unknown flag --selct in "ml build --selct x". ml build in a step takes --select, --exclude and --test. Did you mean --select?'),
+    ("ml ingest --full-refreh", 'Unknown flag --full-refreh in "ml ingest --full-refreh". ml ingest in a step takes source names, --full-refresh, --start, --end and --lookback. Did you mean --full-refresh?'),
+    ("ml build fct_marketing", "ml build takes no names. To choose what runs, use --select fct_marketing."),
+    ("ml build --select", "--select needs a value, like --select tag:slow."),
+    ("ml build --help", "ml build in a step takes --select, --exclude and --test; leave out --help."),
+    ("ml build --he", "ml build in a step takes --select, --exclude and --test; leave out --help."),
+    ("ml build -h", "ml build in a step takes --select, --exclude and --test; leave out --help."),
     ("ml build --select=-x", '"-x" isn\'t a dbt selector.'),
-    ("ml build --select -x", "--select needs at least one selector, like --select tag:slow."),
+    ("ml build --select -x", "--select needs a value, like --select tag:slow."),
     ("ml build --select -1", '"-1" isn\'t a dbt selector.'),
     ("ml build --exclude 'a b'", '"a b" isn\'t a dbt selector.'),
     ("ml build --select " + " ".join(f"m{i}" for i in range(21)), "--select takes at most 20 selectors."),
@@ -1046,7 +1048,8 @@ def test_ml_jobs_json_prints_the_parsed_file(unbuilt, capsys):
     assert [j["name"] for j in data["jobs"]] == ["daily", "build", "backfill", "hourly_fx", "slow_models"]
     assert data["jobs"][0] == {"name": "daily", "title": "Daily refresh", "steps": ["ml ingest", "ml build"],
                                "schedules": ["30 15 * * 1-5"], "timezone": "Europe/London", "on_push": False,
-                               "after": None, "environments": None, "retries": 1, "timeout_minutes": 20, "line": 5}
+                               "after": None, "environments": None, "retries": 1, "timeout_minutes": 20, "line": 5,
+                               "on_pull_request": False}
     (unbuilt / "jobs.yml").unlink()
     assert main(["jobs", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
@@ -1245,3 +1248,405 @@ def test_hostile_files_parse_and_schedule_quickly():
     assert seconds(lambda: [(due(j, now - timedelta(minutes=2), now), next_runs(j, now)) for j in parsed.values()]) < 5
     long_step = "version: 1\njobs:\n  a:\n    steps: [\"ml ingest " + "--f " * 25000 + "\"]\n"
     assert seconds(lambda: pytest.raises(FileError, parse_jobs, long_step)) < 2
+
+
+# ---- Part 11 and Part 12: the new steps (11.3.1, 12.5.3) ------------------------------------------
+
+PART_11_STEPS = [
+    ("ml build --test", "ml build --test"),
+    ("ml build --test --select fct_marketing+", "ml build --select fct_marketing+ --test"),
+    ("ml build --select state:modified+", "ml build --select state:modified+"),
+    ("ml ingest exchange_rates --start 2025-01-01", "ml ingest exchange_rates --start 2025-01-01"),
+    ("ml ingest exchange_rates --end 2025-06-30 --start 2025-01-01", "ml ingest exchange_rates --start 2025-01-01 --end 2025-06-30"),
+    ("ml ingest --lookback 7d", "ml ingest --lookback 7d"),
+    ("ml ingest exchange_rates --lookback 12h --full-refresh", "ml ingest exchange_rates --full-refresh --lookback 12h"),
+    ("ml test", "ml test"),
+    ("ml test --select tag:critical --exclude x", "ml test --select tag:critical --exclude x"),
+    ("ml freshness", "ml freshness"),
+    ("ml freshness exchange_rates stripe", "ml freshness exchange_rates stripe"),
+    ("ml snapshot", "ml snapshot"),
+    ("ml snapshot --select brands_snapshot", "ml snapshot --select brands_snapshot"),
+    ("ml export", "ml export"),
+    ("ml export kpis_weekly _other", "ml export kpis_weekly _other"),
+    ("ml dbt compile", "ml dbt compile"),
+    ("ml dbt compile --select=a --exclude b c", "ml dbt compile --select a --exclude b c"),
+    ("ml dbt ls --select tag:slow", "ml dbt ls --select tag:slow"),
+    ("ml dbt list", "ml dbt ls"),
+    ("ml dbt docs generate", "ml dbt docs generate"),
+    ("ml dbt parse", "ml dbt parse"),
+    ("ml dbt debug", "ml dbt debug"),
+    ("ml dbt run-operation grant_reporting", "ml dbt run-operation grant_reporting"),
+    ("ml dbt run-operation my_package.grant --args '{\"role\": \"BI\"}'",
+     "ml dbt run-operation my_package.grant --args '{\"role\": \"BI\"}'"),
+    ("ml dbt run-operation grant --args={}", "ml dbt run-operation grant --args '{}'"),
+    ("ml dbt-cloud sync", "ml dbt-cloud sync"),
+    ("ml dbt-cloud sync --timeout 900", "ml dbt-cloud sync"),
+    ("ml dbt-cloud sync --no-lineage --timeout 120", "ml dbt-cloud sync --timeout 120 --no-lineage"),
+]
+
+
+@pytest.mark.parametrize("step, normal", PART_11_STEPS)
+def test_the_new_steps_are_normalised(step, normal):
+    assert jobs.parse_step(step) == normal
+    assert jobs.parse_step(normal) == normal
+
+
+PART_11_REFUSED = [
+    # 11.3.1's refusals, each with its fix
+    ("ml ingest exchange_rates --dev", "--dev is for trying a source on your computer."),
+    ("ml ingest exchange_rates --keep", "--keep goes with --dev, which is for trying a source on your computer."),
+    ("ml sync", "The cloud reads ml.lock; run ml sync on your computer and commit ml.lock."),
+    ("ml sync part --check", "The cloud reads ml.lock; run ml sync on your computer and commit ml.lock."),
+    ("ml bundle W/current --restore", "The runner restores builds itself."),
+    ("ml bundle --restore W/current", "The runner restores builds itself."),
+    ("ml test --target prod", "The target comes from the environment; leave out --target."),
+    ("ml dbt compile --target prod", "The target comes from the environment; leave out --target."),
+    ("ml dbt-cloud sync --target dbt_cloud", "The target comes from the environment; leave out --target."),
+    # D29.5's refused dbt commands
+    ("ml dbt run", "Use ml build: it builds into a copy and swaps it in, so a failure changes nothing."),
+    ("ml dbt build --select x", "Use ml build: it builds into a copy and swaps it in, so a failure changes nothing."),
+    ("ml dbt seed", "Use ml build: it builds into a copy and swaps it in, so a failure changes nothing."),
+    ("ml dbt snapshot", "Use ml snapshot."),
+    ("ml dbt test", "Use ml test."),
+    ("ml dbt source freshness", "Use ml freshness."),
+    ("ml dbt deps", "ml build runs dbt deps itself when packages change."),
+    ("ml dbt retry", "Use ml run --from-step, or Rerun from step in the cloud."),
+    ("ml dbt show --inline 'select 1'", "Use ml query, or the Metrics page's SQL view."),
+    ("ml dbt clone", "ml dbt clone isn't available through ml."),
+    ("ml dbt init", "ml dbt init isn't available through ml."),
+    ("ml dbt clean", "ml dbt clean isn't available through ml."),
+    ("ml dbt docs serve", "ml dbt docs runs only as ml dbt docs generate in a step."),
+    ("ml dbt compil", '"compil" isn\'t a dbt command ml runs. It runs compile, ls, docs generate, parse, debug or run-operation. Did you mean ml dbt compile?'),
+    ("ml dbt", "ml dbt needs a dbt command: compile, ls, docs generate, parse, debug or run-operation."),
+    ("ml dbt ls --output json", 'Unknown flag --output in "ml dbt ls --output json". ml dbt ls in a step takes --select and --exclude.'),
+    ("ml dbt parse --select x", 'Unknown flag --select in "ml dbt parse --select x". ml dbt parse in a step takes no flags.'),
+    ("ml dbt compile --sel x", "Write flags in full in steps: --select, not --sel."),
+    ("ml dbt compile model_a", 'ml dbt compile takes no names here; "model_a" isn\'t a flag\'s value. Use --select to choose models.'),
+    ("ml dbt compile --select 'a;b'", '"a;b" isn\'t a dbt selector.'),
+    ("ml dbt run-operation", "ml dbt run-operation takes one macro"),
+    ("ml dbt run-operation a b", "ml dbt run-operation takes one macro"),
+    ("ml dbt run-operation 'bad name'", '"bad name" isn\'t a dbt macro name.'),
+    ("ml dbt run-operation m --args '[1]'", "--args takes a JSON object of at most 4 KB"),
+    ("ml dbt run-operation m --args 'not json'", "--args takes a JSON object of at most 4 KB"),
+    # 4 KB is bytes: 1,400 euro signs fit in a 4,000-character step and are 4,200 bytes
+    ("ml dbt run-operation m --args '{\"a\": \"" + "\u20ac" * 1400 + "\"}'", "--args takes a JSON object of at most 4 KB"),
+    ("ml dbt run-operation m --args", "--args needs a value"),
+    ("ml dbt-cloud", "ml dbt-cloud runs only as ml dbt-cloud sync in a step."),
+    ("ml dbt-cloud other", "ml dbt-cloud runs only as ml dbt-cloud sync in a step."),
+    ("ml dbt-cloud sync --timeout 0", "--timeout is a number of seconds from 1 to 3,600"),
+    ("ml dbt-cloud sync --timeout 3601", "--timeout is a number of seconds from 1 to 3,600"),
+    ("ml dbt-cloud sync --timeout ten", "--timeout is a number of seconds from 1 to 3,600, like --timeout 900."),
+    ("ml dbt-cloud sync --no-lin", "Write flags in full in steps: --no-lineage, not --no-lin."),
+    # D22's backfills and lookback
+    ("ml ingest --start 2025-01-01", "--start backfills one source at a time. Name one, like ml ingest exchange_rates --start 2025-01-01."),
+    ("ml ingest a b --start 2025-01-01", "--start backfills one source at a time."),
+    ("ml ingest a --end 2025-06-30", "--end goes with --start"),
+    ("ml ingest a --start 2025-1-1", '--start takes a date like 2025-01-01, not "2025-1-1".'),
+    ("ml ingest a --start 2025-02-30", '--start takes a date like 2025-01-01, not "2025-02-30".'),
+    ("ml ingest a --start 2025-07-01 --end 2025-06-30", "--start 2025-07-01 is after --end 2025-06-30."),
+    ("ml ingest a --start 2015-01-01 --end 2025-01-31", "A backfill covers at most 3,660 days; 2015-01-01 to 2025-01-31 is 3,684."),
+    ("ml ingest a --lookback 0d", "--lookback is a duration like 7d or 12h, from 1 hour to 90 days"),
+    ("ml ingest a --lookback 2161h", "--lookback is a duration like 7d or 12h"),
+    ("ml ingest a --lookback 1w", "--lookback is a duration like 7d or 12h"),
+    # names
+    ("ml export Weekly", '"Weekly" isn\'t an export name. Export names use lowercase letters, digits and _.'),
+    ("ml export " + "a" * 64, '"' + "a" * 64 + '" isn\'t an export name.'),
+    ("ml freshness 'a b'", '"a b" isn\'t a source name.'),
+    ("ml test model_a", "ml test takes no names. To choose what runs, use --select model_a."),
+    ("ml preview", "ml preview can't be a step."),
+]
+
+
+@pytest.mark.parametrize("step, message", PART_11_REFUSED)
+def test_the_new_steps_refuse_with_their_fix(step, message):
+    with pytest.raises(ValueError) as caught:
+        jobs.parse_step(step)
+    assert str(caught.value).startswith(message)
+
+
+def test_refused_new_steps_name_their_line_in_jobs_yml():
+    for step, message in (("ml sync", "The cloud reads ml.lock"), ("ml ingest --dev", "--dev is for trying"),
+                          ("ml bundle W/current --restore", "The runner restores builds itself.")):
+        error = error_of(f"version: 1\njobs:\n  a:\n    steps:\n      - ml build\n      - {step}\n")
+        assert (error.line, error.message[: len(message)]) == (6, message)
+
+
+def test_every_new_step_reads_back_the_same():
+    words = ["ml", "build", "test", "snapshot", "dbt", "compile", "ls", "docs", "generate", "run-operation", "macro",
+             "--args", "'{\"a\": 1}'", "--select", "--exclude", "--test", "tag:x", "a,b", "--", "dbt-cloud", "sync",
+             "--timeout", "60", "--no-lineage", "ingest", "rates", "--start", "2025-01-01", "--end", "2025-02-01",
+             "--lookback", "3d", "freshness", "export", "kpis", "-x", "--x"]
+    rng = random.Random(11)
+    steps = jobs._Steps()
+    accepted = 0
+    for _ in range(5000):
+        text = " ".join(["ml"] + [rng.choice(words) for _ in range(rng.randint(1, 6))])
+        try:
+            normal, _ = steps.check(text)
+        except ValueError:
+            continue
+        accepted += 1
+        assert steps.check(normal)[0] == normal, text
+    assert accepted > 200
+
+
+def test_step_command_names_what_a_step_runs():
+    assert [jobs.step_command(s) for s in ("ml build", "ml build --select a", "ml ingest x", "ml dbt list",
+                                           "ml dbt docs generate", "ml dbt-cloud sync", "ml export")] == [
+        "build", "build --select", "ingest", "dbt ls", "dbt docs generate", "dbt-cloud sync", "export"]
+
+
+# ---- effects (D29.7) -------------------------------------------------------------------------
+
+
+def test_effects_follow_d29_7_on_duckdb_and_snowflake():
+    needs = {  # step: (needs the current build on DuckDB, on Snowflake)
+        "ml build": (False, False), "ml build --test": (False, False), "ml ingest": (False, False),
+        "ml freshness": (False, False), "ml dbt ls": (False, False), "ml dbt parse": (False, False),
+        "ml dbt debug": (False, False), "ml dbt run-operation m": (False, False),
+        "ml build --select a": (True, False), "ml build --exclude a": (True, False), "ml test": (True, False),
+        "ml snapshot": (True, False), "ml dbt compile": (True, False), "ml dbt docs generate": (True, False),
+        "ml export": (True, True), "ml dbt-cloud sync": (False, False),
+    }
+    for step, (duckdb, snowflake) in needs.items():
+        assert jobs.effects([step], "duckdb").needs_build is duckdb, step
+        assert jobs.effects([step], "snowflake").needs_build is snowflake, step
+
+
+def test_effects_lists_build_and_raw_steps():
+    steps = ["ml ingest", "ml snapshot", "ml build --test", "ml test", "ml export", "ml freshness", "ml dbt-cloud sync"]
+    duckdb = jobs.effects(steps, "duckdb")
+    assert duckdb == jobs.JobEffects(build_steps=(3, 5, 7), raw_steps=(1, 2), needs_build=True)  # the snapshot, before the build
+    assert jobs.effects(steps, "snowflake") == jobs.JobEffects(build_steps=(3, 5, 7), raw_steps=(1,), needs_build=False)
+    # A full build earlier in the job removes the need; from_step counts only the steps that run.
+    assert not jobs.effects(["ml ingest", "ml build", "ml test", "ml export"], "duckdb").needs_build
+    assert jobs.effects(["ml build", "ml test"], "duckdb", from_step=2) == jobs.JobEffects((), (), True)
+    assert jobs.effects(["ml build --select a", "ml build"], "duckdb").needs_build
+    assert jobs.effects(["ml dbt-cloud sync"], "dbt_cloud") == jobs.JobEffects((1,), (), False)
+    # The contract's own hourly_fx job needs a build on DuckDB (D29.8's last bullet).
+    hourly = parse_jobs(EXAMPLE).jobs["hourly_fx"]
+    assert jobs.effects(hourly.steps, "duckdb") == jobs.JobEffects((2,), (1,), True)
+
+
+def test_effects_refuse_what_isnt_a_job():
+    with pytest.raises(ValueError, match="warehouse_type is duckdb, snowflake or dbt_cloud"):
+        jobs.effects(["ml build"], "bigquery")
+    with pytest.raises(ValueError, match="from_step 3 is outside the job's 2 steps"):
+        jobs.effects(["ml build", "ml test"], "duckdb", from_step=3)
+    with pytest.raises(ValueError, match="Steps run ml commands only"):
+        jobs.effects(["dbt run"], "duckdb")
+
+
+# ---- pull requests (D27.2) -------------------------------------------------------------------
+
+PR_JOBS = """\
+version: 1
+jobs:
+  build:
+    steps: [ml build]
+    on_push: true
+  ci:
+    title: Pull-request check
+    steps: [ml build --select state:modified+]
+    on_pull_request: true
+  ci_tests:
+    steps: [ml test]
+    after: ci
+    on_pull_request: true
+  prod_only:
+    steps: [ml build]
+    on_pull_request: true
+    environments: [production]
+  notify:
+    steps: [ml export]
+    after: ci
+"""
+
+
+def test_pull_request_jobs_follow_the_base_environment():
+    parsed = parse_jobs(PR_JOBS)
+    assert parsed.jobs["ci"].on_pull_request and not parsed.jobs["build"].on_pull_request
+    assert [j.name for j in jobs.jobs_for_pull_request(parsed, "production")] == ["ci", "ci_tests", "prod_only"]
+    assert [j.name for j in jobs.jobs_for_pull_request(parsed, "staging")] == ["ci", "ci_tests"]
+    # an after chain runs there only between pull-request jobs
+    assert [j.name for j in jobs.downstream(parsed, "ci")] == ["ci_tests", "notify"]
+    assert [j.name for j in jobs.downstream(parsed, "ci", pull_request=True)] == ["ci_tests"]
+    # jobs_for is unchanged: pull-request jobs run on their other triggers too
+    assert [j.name for j in jobs_for(parsed, "staging")] == ["build", "ci", "ci_tests", "notify"]
+
+
+def test_without_a_pull_request_job_the_cloud_runs_the_implicit_one():
+    implicit = jobs.implicit_pull_request_job()
+    assert implicit == Job("pull_request", "pull_request", ("ml build",), (), "UTC", False, None, None, 0, 20, 0,
+                           on_pull_request=True)
+    assert jobs.jobs_for_pull_request(parse_jobs(EXAMPLE), "production") == [implicit]
+    assert jobs.jobs_for_pull_request(parse_jobs(None), "production") == [implicit]
+    only_prod = parse_jobs("version: 1\njobs:\n  ci:\n    steps: [ml build]\n    on_pull_request: true\n"
+                           "    environments: [production]\n")
+    assert jobs.jobs_for_pull_request(only_prod, "staging") == []  # pull-request jobs exist; none for staging
+
+
+def test_ml_jobs_lists_the_pull_request_trigger(unbuilt, capsys):
+    write_jobs(unbuilt, PR_JOBS)
+    assert main(["jobs"]) == 0
+    out = capsys.readouterr().out
+    assert "  ci             Pull-request check\n    steps        ml build --select state:modified+\n" \
+           "    triggers     pull request\n" in out
+    assert "    triggers     after ci\n" in out and "    triggers     pull request · after ci\n" in out
+    assert main(["jobs", "--json"]) == 0
+    assert [j["on_pull_request"] for j in json.loads(capsys.readouterr().out)["jobs"]] == [False, True, True, True, False]
+
+
+# ---- next_fire and due_fires (D31) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("zone, back, forward", [("Europe/London", "2026-10-25", "2026-03-29"),
+                                                 ("America/New_York", "2026-11-01", "2026-03-08")])
+@pytest.mark.parametrize("schedules", [("30 1 * * *",), ("30 2 * * *",), ("*/15 * * * *",), ("0 * * * *", "30 1 * * *"),
+                                       ("0,30 1-3 * * *",)])
+def test_next_fire_and_due_fires_agree_with_next_runs_and_due(zone, back, forward, schedules):
+    the_job = job(schedules, zone)
+    for night in (back, forward):
+        start = datetime.fromisoformat(night).replace(tzinfo=ZoneInfo(zone)) - timedelta(hours=3)
+        end = start + timedelta(hours=10)
+        assert jobs.due_fires(list(schedules), zone, start, end) == due(the_job, start, end)
+        moment = start
+        while moment < end:
+            assert jobs.next_fire(schedules, zone, moment, 3) == next_runs(the_job, moment, 3)
+            moment += timedelta(minutes=11)
+
+
+def test_next_fire_checks_its_input():
+    now = at("2026-12-18T12:00:00+00:00")
+    assert jobs.next_fire([], "UTC", now) == [] and jobs.due_fires([], "UTC", now, now + timedelta(days=1)) == []
+    assert jobs.next_fire(["0 9 * * *"], "Europe/London", now, 2) == [at("2026-12-19T09:00:00+00:00"),
+                                                                       at("2026-12-20T09:00:00+00:00")]
+    with pytest.raises(ValueError, match="schedules is a list of cron texts"):
+        jobs.next_fire("0 9 * * *", "UTC", now)
+    with pytest.raises(ValueError, match="isn't a valid schedule"):
+        jobs.next_fire(["0 25 * * *"], "UTC", now)
+    with pytest.raises(ValueError, match="Unknown time zone Europe/Londn."):
+        jobs.next_fire(["0 9 * * *"], "Europe/Londn", now)
+    with pytest.raises(ValueError, match="time zone"):
+        jobs.due_fires(["0 9 * * *"], "UTC", datetime(2026, 12, 18), now)
+
+
+# ---- running the new steps -------------------------------------------------------------------
+
+
+def test_new_steps_run_their_command_in_this_process(unbuilt, monkeypatch, capsys):
+    from metric_layer import dbtsteps, exports
+    from metric_layer.dbtcloud import sync
+
+    calls = []
+
+    def recorder(name):
+        def run(args):
+            calls.append((name, args.target, {k: v for k, v in vars(args).items() if k not in ("run", "command")}))
+            print(f"  ✓ {name} ran")
+        return run
+
+    monkeypatch.setattr(dbtsteps, "run_test", recorder("test"))
+    monkeypatch.setattr(dbtsteps, "run_dbt_command", recorder("dbt"))
+    monkeypatch.setattr(exports, "run", recorder("export"))
+    monkeypatch.setattr(sync, "run", recorder("dbt-cloud sync"))
+    write_jobs(unbuilt, 'version: 1\njobs:\n  all:\n    steps:\n      - ml test --select tag:critical\n'
+                        '      - "ml dbt run-operation grant --args \'{\\"role\\": \\"BI\\"}\'"\n      - ml export kpis\n'
+                        '      - ml dbt-cloud sync --no-lineage\n')
+    assert run_ml("all") == 0
+    names = [(name, target) for name, target, _ in calls]
+    assert names == [("test", "local"), ("dbt", "local"), ("export", "local"), ("dbt-cloud sync", "local")]
+    assert calls[0][2]["select"] == ["tag:critical"]
+    assert calls[1][2]["dbt_command"] == "run-operation" and calls[1][2]["dbt_args"] == ["grant", "--args", '{"role": "BI"}']
+    assert calls[3][2]["no_lineage"] is True and calls[3][2]["timeout"] == 900
+    assert "  ✓ dbt-cloud sync ran\n" in capsys.readouterr().out
+
+
+def test_a_stub_step_fails_with_its_sentence(unbuilt, monkeypatch, capsys):
+    from metric_layer import dbtsteps
+
+    if getattr(dbtsteps, "STUB", None) != "F0-seams-11":
+        pytest.skip("dbtsteps is built")
+    write_jobs(unbuilt, "version: 1\njobs:\n  t:\n    steps: [ml test]\n")
+    assert run_ml("t") == 1
+    assert "  ✗ Step 1/1 (ml test) failed.\n    ml test isn't built yet in this branch." in capsys.readouterr().out
+
+
+def test_build_test_and_ingest_backfills_reach_their_functions(unbuilt, monkeypatch, capsys):
+    from dataclasses import dataclass
+    from datetime import date
+
+    from metric_layer import ingest
+
+    built, loaded = [], []
+    monkeypatch.setattr("metric_layer.build.build", lambda project, say, **kw: built.append(kw))
+
+    @dataclass(frozen=True)
+    class Result:
+        source: str
+        ok: bool = True
+        warnings: tuple = ()
+
+    write_jobs(unbuilt, "version: 1\njobs:\n  b:\n    steps:\n      - ml build --test\n"
+                        "      - ml ingest exchange_rates --start 2025-01-01 --end 2025-01-31\n")
+    if "start" not in __import__("inspect").signature(ingest.ingest).parameters:
+        assert run_ml("b") == 1
+        assert "ml ingest --start isn't built yet in this branch." in capsys.readouterr().out
+    assert built[-1]["test"] is True
+
+    def backfill(project, target, sources=None, full_refresh=False, say=print, start=None, end=None, lookback=None):
+        loaded.append((sources, start, end, lookback))
+        return [Result("exchange_rates", warnings=("rates: 0 new rows (min_new_rows 1)",))]
+
+    monkeypatch.setattr(ingest, "ingest", backfill)
+    assert run_ml("b", "--events", "e.jsonl") == 0
+    assert loaded == [(["exchange_rates"], date(2025, 1, 1), date(2025, 1, 31), None)]
+    finished = [e for e in events_of(unbuilt / "e.jsonl") if e["event"] == "step_finished"]
+    assert [e["warnings"] for e in finished] == [[], ["rates: 0 new rows (min_new_rows 1)"]]
+
+
+def test_steps_report_progress_and_warnings_in_the_events(unbuilt, monkeypatch):
+    def step(project, target, text, say):
+        jobs.progress("metrics: page 2 of 3", done=400, total=642)
+        jobs.progress("lineage")
+        jobs.warn("stripe.charges loaded 30 hours ago")
+
+    monkeypatch.setattr(jobs, "_run_step", step)
+    write_jobs(unbuilt, "version: 1\njobs:\n  sync:\n    steps: [ml freshness, ml dbt-cloud sync]\n")
+    assert run_ml("sync", "--events", "e.jsonl", "--from-step", "2") == 0
+    events = events_of(unbuilt / "e.jsonl")
+    progress = [e for e in events if e["event"] == "step_progress"]
+    assert [{k: v for k, v in e.items() if k != "at"} for e in progress] == [
+        {"event": "step_progress", "step": 2, "message": "metrics: page 2 of 3", "done": 400, "total": 642},
+        {"event": "step_progress", "step": 2, "message": "lineage"}]
+    assert [e["warnings"] for e in events if e["event"] == "step_finished"] == [["stripe.charges loaded 30 hours ago"]]
+    jobs.progress("outside a job")  # a step's code run by its own command: nothing happens
+    jobs.warn("outside a job")
+
+
+def test_ml_run_refuses_build_and_ingest_steps_on_a_dbt_cloud_target(unbuilt, monkeypatch, capsys):
+    fake = FakeSteps()
+    monkeypatch.setattr(jobs, "_run_step", fake)
+    write_jobs(unbuilt, "version: 1\njobs:\n  b:\n    steps: [ml build]\n  s:\n    steps: [ml dbt-cloud sync]\n")
+    assert run_ml("b", "--target", "dbt_cloud", "--events", "e.jsonl") == 1
+    assert capsys.readouterr().err == ("\n  dbt_cloud reads metrics from dbt Cloud, which builds your project. "
+                                       "Run ml dbt-cloud sync to fetch its metrics.\n\n")
+    assert fake.calls == [] and (unbuilt / "e.jsonl").read_text(encoding="utf-8") == ""
+    assert run_ml("s", "--target", "dbt_cloud") == 0 and fake.calls == ["ml dbt-cloud sync"]
+
+
+def test_the_new_api_loads_no_engine():
+    code = (
+        "import sys\n"
+        "from datetime import datetime, timezone\n"
+        "from metric_layer import jobs\n"
+        "now = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)\n"
+        "jobs.effects(['ml ingest', 'ml build --select a', 'ml test', 'ml dbt compile', 'ml export'], 'duckdb')\n"
+        "jobs.next_fire(['30 1 * * *'], 'Europe/London', now, 3); jobs.due_fires(['*/15 * * * *'], 'UTC', now, now.replace(day=19))\n"
+        "parsed = jobs.parse_jobs('version: 1\\njobs:\\n  ci:\\n    steps: [ml build]\\n    on_pull_request: true\\n')\n"
+        "jobs.jobs_for_pull_request(parsed, 'production'); jobs.step_command('ml dbt-cloud sync')\n"
+        "heavy = [m for m in ('metricflow', 'duckdb', 'pandas', 'dbt', 'starlette', 'mcp', 'dlt') if m in sys.modules]\n"
+        "assert not heavy, heavy\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert done.returncode == 0, done.stderr
