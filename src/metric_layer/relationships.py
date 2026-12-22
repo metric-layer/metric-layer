@@ -42,7 +42,7 @@ import re
 import tempfile
 import time
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
@@ -431,7 +431,6 @@ class Entry:
     item: CommentedMap | None = None  # models: - name: <model>
     semantic: CommentedMap | None = None  # semantic_models: - model: ref('<model>')
     legacy: bool = False
-    columns_made: list = field(default_factory=list)
 
     @property
     def has_semantics(self) -> bool:
@@ -714,6 +713,9 @@ def _add_dimension(entry: Entry, dimension: NewDimension, name: str) -> None:
     if not NAME.match(dimension_name) or "__" in dimension_name:
         raise bad(f"{written} can't be a dimension's name as it is. Give the dimension a name, like "
                   f"{_semantic_name(written)}.")
+    if dimension_name in _dimension_names(entry):  # dbt refuses two dimensions of a name in one semantic model
+        raise bad(f"{entry.model} already has a dimension called {dimension_name}. Give this one another name.",
+                  [_free(dimension_name, {n: 1 for n in _dimension_names(entry)})])
     time_like = dimension.time
     if entry.legacy:
         dimensions = entry.semantic.get("dimensions")
@@ -740,6 +742,22 @@ def _add_dimension(entry: Entry, dimension: NewDimension, name: str) -> None:
     if dimension.label:
         values.append(("label", dimension.label))
     yamlio.set_in(item, ["dimension"], _flow(*values), order=yamlio.KEY_ORDERS["dbt_column"])
+
+
+def _dimension_names(entry: Entry) -> set[str]:
+    """The names of the dimensions this file gives the model."""
+    if entry.legacy:
+        return {str(d.get("name")) for d in (entry.semantic or {}).get("dimensions") or [] if isinstance(d, dict)}
+    names = set()
+    for item in _columns(entry) or []:
+        if isinstance(item, CommentedMap) and item.get("dimension") is not None:
+            value = item["dimension"]
+            names.add(str(value.get("name") or item.get("name")) if isinstance(value, dict) else str(item.get("name")))
+    derived = entry.item.get("derived_semantics") if entry.item is not None else None
+    for item in (derived.get("dimensions") or []) if isinstance(derived, dict) else []:
+        if isinstance(item, dict):
+            names.add(str(item.get("name")))
+    return names
 
 
 def _drop_dimension(entry: Entry, column: str, name: str) -> None:
@@ -833,7 +851,9 @@ def plan_files(relationship_map: dict, change: Any) -> list[FileEdit]:
     models = {m["name"]: m for m in relationship_map.get("models") or []}
     tables = {m["name"]: m for m in relationship_map.get("unmodelled") or []}
     everything = {**tables, **models}
-    style = _project_style(relationship_map)
+    # a new semantic model is written like the table it links to, else like most of the project's
+    source_style = (models.get(parsed.source.model) or {}).get("style") if parsed.kind == "link" else None
+    style = source_style or _project_style(relationship_map)
     files: dict[str, dict] = {}
 
     def add(path: str, model: str, create: bool, file_style: str) -> None:

@@ -320,6 +320,12 @@ def test_links_that_dont_fit_the_tables_are_refused():
     with pytest.raises(ProjectError, match="isn't a plain column name"):
         relationships.apply_to_text(METRICS_YML, {"kind": "dimensions", "model": "dim_channels",
                                                   "add": [{"column": "Order Date"}]})
+    with pytest.raises(BadRequest, match="dim_channels already has a dimension called name"):
+        relationships.apply_to_text(METRICS_YML, {"kind": "dimensions", "model": "dim_channels",
+                                                  "add": [{"column": "channel_id", "name": "name"}]})
+    with pytest.raises(ProjectError, match="dim_channels.group_name is a dimension already."):
+        relationships.apply_to_text(METRICS_YML, {"kind": "dimensions", "model": "dim_channels",
+                                                  "add": [{"column": "group_name"}]})
     with pytest.raises(BadRequest, match="A column can't link to itself."):
         relationships.parse_change({"kind": "link", "from": {"model": "a", "column": "b"},
                                     "to": {"model": "a", "column": "b"}})
@@ -393,6 +399,10 @@ def test_a_new_entry_goes_beside_its_neighbours_or_into_a_new_file():
     link = {"kind": "link", "from": {"model": "fct_a", "column": "region"}, "to": {"model": "near", "column": "id"},
             "entity": "near"}
     assert [e.path for e in relationships.plan_files(found, link)] == ["pipeline/models/a.yml"]
+    # in an older project, the new table is a semantic_models: item beside the table it links to
+    older = {"models": [{**models[0], "style": "semantic_models"}, *models[1:]], "unmodelled": [lonely, near]}
+    assert relationships.plan_files(older, link) == [
+        relationships.FileEdit("pipeline/models/a.yml", ("fct_a", "near"), ("near",), "semantic_models")]
     written = relationships.apply_to_text("", table, "models", create=["lonely"])
     assert written == ("version: 2\nmodels:\n  - name: lonely\n    semantic_model: {enabled: true, name: lonely}\n"
                        "    columns:\n      - name: id\n        entity: {type: primary, name: lonely}\n")
@@ -462,6 +472,18 @@ def test_the_map(ws):
                                                               ["dim_brands", "dim_channels"])
     assert relationships._yaml_file({"semanticModelFile": "pipeline/models/sm.yml",
                                      "yamlFile": "pipeline/models/models.yml"}) == "pipeline/models/sm.yml"
+
+
+def test_catalog_tells_the_two_styles_apart():
+    """catalog.json's style: an older semantic model has measures or lives in another file
+    than its model's properties; dbt's current style is on the model's own entry."""
+    from metric_layer.catalog import _style
+
+    assert _style("orders", [{"name": "revenue"}], "models/orders.yml", "models/orders.yml") == "semantic_models"
+    assert _style("customers", [], "models/semantic_models.yml", "models/customers.yml") == "semantic_models"
+    assert _style("customers", [], "models/semantic_models.yml", None) == "semantic_models"
+    assert _style("marketing", [], "models/metrics.yml", "models/metrics.yml") == "models"
+    assert _style(None, [], None, "models/metrics.yml") is None
 
 
 def test_a_check_counts_with_two_queries(ws):
