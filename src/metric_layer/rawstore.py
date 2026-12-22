@@ -42,9 +42,11 @@ ML_SCHEMA = "_ml"  # ml's records in the raw store; starts with _, so no source 
 SAMPLES = "samples"  # _ml.samples (source, table_name, loaded_at)
 DLT_PREFIX = "_dlt_"  # dlt's own tables: state, loads, versions
 STAGING_SUFFIX = "_staging"  # dlt's <dataset>_staging schemas (merge loads)
-# A table name a sample file may give: what dlt's snake_case naming makes.
-TABLE_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
+# A table name a sample file may give: one dlt's snake_case naming keeps as it is (no
+# leading, trailing or doubled _), so live data lands in the same table.
+TABLE_NAME = re.compile(r"^[a-z](?:_?[a-z0-9]){0,62}\Z")
 SNOWFLAKE_EXTRA = "Snowflake targets need the snowflake extra. Re-run the installer with ML_EXTRAS=snowflake."
+SAMPLE_VIEW = "ml_sample_csv"  # the name a sample file is read under while it is copied into a table
 
 
 @dataclass(frozen=True)
@@ -65,18 +67,16 @@ def quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def building_path(target: Target) -> Path:
-    """Where the copy is changed: next to the raw store, so the swap never crosses a disk."""
-    return target.raw_path.parent / "building" / target.raw_path.name
+COPY_PREFIX = "raw-"  # data/building/raw-<pid>/raw.duckdb: each run's own copy
+
+
+def building_folder(target: Target) -> Path:
+    """Where copies are changed: next to the raw store, so the swap never crosses a disk."""
+    return target.raw_path.parent / "building"
 
 
 def _wal(path: Path) -> Path:
     return path.with_name(path.name + ".wal")
-
-
-def _discard(path: Path) -> None:
-    for leftover in (path, _wal(path)):
-        leftover.unlink(missing_ok=True)
 
 
 def checkpoint(path: Path) -> None:
@@ -95,23 +95,31 @@ def checkpoint(path: Path) -> None:
 @contextmanager
 def transaction(project: Project, target: Target) -> Iterator[Path | None]:
     """Copy and swap (2.2's safeguard 2), for `ml ingest`, the sample load and
-    `ml snapshot` (D29). DuckDB: yields the copy, data/building/raw.duckdb, made
-    from data/raw.duckdb when that exists, and moves it over data/raw.duckdb only
-    if the block ends without an exception; otherwise the copy is deleted.
-    Snowflake: yields None and does nothing (dlt loads in place). The caller holds
-    the project lock."""
+    `ml snapshot` (D29). DuckDB: yields this run's copy of data/raw.duckdb
+    (data/building/raw-<pid>/raw.duckdb, empty when there is no store yet) and moves
+    it over data/raw.duckdb only if the block ends without an exception; the copy's
+    folder is always removed. Each run has its own copy, so nothing a killed run
+    left behind can write into the next one's. Snowflake: yields None and does
+    nothing (dlt loads in place). The caller holds the project lock."""
     if target.type != "duckdb" or target.raw_path is None:
         yield None
         return
     live = target.raw_path
-    copy = building_path(target)
-    copy.parent.mkdir(parents=True, exist_ok=True)
-    _discard(copy)  # a leftover of a run that was killed
-    if live.exists():
-        if _wal(live).exists():
-            checkpoint(live)  # what the log holds belongs in the copy, and must not outlive the swap
-        shutil.copy2(live, copy)
+    building = building_folder(target)
+    for leftover in building.glob(f"{COPY_PREFIX}*"):  # copies of runs that were killed
+        shutil.rmtree(leftover, ignore_errors=True)
+    copy = building / f"{COPY_PREFIX}{os.getpid()}" / live.name
     try:
+        try:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            if live.exists():
+                if _wal(live).exists():
+                    checkpoint(live)  # what the log holds belongs in the copy, and must not outlive the swap
+                shutil.copy2(live, copy)
+        except OSError as error:
+            raise ProjectError(
+                f"data/{live.name} couldn't be copied ({error.strerror or error}). Nothing was changed."
+            ) from None
         yield copy
         if not copy.exists():  # nothing was written: an empty store, so the swap leaves a real file
             duckdb.connect(str(copy)).close()
@@ -122,11 +130,11 @@ def transaction(project: Project, target: Target) -> Iterator[Path | None]:
             os.replace(copy, live)
         except OSError as error:
             raise ProjectError(
-                f"The new raw store couldn't be put in place ({error.strerror or error}: {live.name})."
+                f"The new raw store couldn't be put in place ({error.strerror or error}: {live.name}). "
+                "Nothing was changed."
             ) from None
-    except BaseException:
-        _discard(copy)
-        raise
+    finally:
+        shutil.rmtree(copy.parent, ignore_errors=True)
 
 
 def _connect(path: Path, read_only: bool) -> duckdb.DuckDBPyConnection:
@@ -214,14 +222,16 @@ def load_samples(path: Path, samples: Mapping[str, Mapping[str, Path]], when: da
             _drop_source(connection, source)
             connection.execute(f"create schema {quote(source)}")
             for table, csv in tables.items():
-                try:
-                    connection.execute(
-                        f"create table {quote(source)}.{quote(table)} as "
-                        "select * from read_csv(?, header = true, auto_detect = true)",
-                        [Path(csv).as_posix()],
-                    )
-                except duckdb.Error as error:
-                    raise ProjectError(f"{csv.name} can't be read as a sample of {source}: {error}") from None
+                try:  # an open file, not a path: DuckDB would expand *, ? and [ in a path as a glob
+                    with open(csv, "rb") as handle:
+                        connection.register(SAMPLE_VIEW, connection.read_csv(handle, header=True))
+                        try:
+                            connection.execute(f"create table {quote(source)}.{quote(table)} as "
+                                               f"select * from {SAMPLE_VIEW}")
+                        finally:
+                            connection.unregister(SAMPLE_VIEW)
+                except (duckdb.Error, OSError) as error:
+                    raise ProjectError(f"{Path(csv).name} can't be read as a sample of {source}: {error}") from None
                 connection.execute(
                     f"insert into {quote(ML_SCHEMA)}.{quote(SAMPLES)} values (?, ?, ?)", [source, table, when]
                 )
@@ -265,6 +275,32 @@ def drop_samples(path: Path, sources: list[str]) -> list[str]:
         for name in held:
             _drop_source(connection, name)
         return held
+    finally:
+        connection.close()
+
+
+def views_reading_raw(path: Path | None) -> list[tuple[str, str]]:
+    """(schema, view) for each view of a built DuckDB warehouse that works only with
+    the raw store attached: each view is bound (select ... limit 0) on a connection
+    that has no `raw`, the way dashboards read the warehouse. Catches the views whose
+    SQL names raw.<source>.<table> itself, which dbt's manifest doesn't show."""
+    if path is None or not path.exists():
+        return []
+    connection = _connect(path, read_only=True)
+    try:
+        views = connection.execute(
+            "select schema_name, view_name from duckdb_views() "
+            "where not internal and database_name = current_database() order by 1, 2"
+        ).fetchall()
+        found = []
+        for schema, view in views:
+            try:
+                connection.execute(f"select * from {quote(schema)}.{quote(view)} limit 0")
+            except duckdb.Error as error:
+                text = str(error).lower()
+                if '"raw.' in text or 'catalog "raw"' in text or "catalog with name raw" in text:
+                    found.append((schema, view))
+        return found
     finally:
         connection.close()
 

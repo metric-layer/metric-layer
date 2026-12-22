@@ -40,9 +40,15 @@ def shop(api_key: str = dlt.secrets.value, page_size: int = 100):
     return orders
 ```
 
-- **The file name is the source name**: lowercase letters, digits and `_`, starting with a letter,
-  at most 40 characters. `main`, `predictions`, `raw`, `ml`, `information_schema`, `snapshots`,
-  names starting with `pg_` and names ending in `_staging` (dlt's own schemas) are taken.
+- **The file name is the source name**: lowercase letters and digits, words joined by single `_`,
+  starting with a letter, at most 40 characters (dlt would rename `my__api` or `stripe_`, and ml
+  would then look for the data under the wrong name). `main`, `predictions`, `raw`, `ml`,
+  `information_schema`, `snapshots`, names starting with `pg_` and names ending in `_staging`
+  (dlt's own schemas) are taken. On Snowflake the target's schema follows the same rule, since
+  each source's schema is `<SCHEMA>_RAW_<SOURCE>`.
+- **Shared code** goes in files starting with `_`: a source imports it with
+  `from _helpers import rows` (or `from ._helpers import rows`). Files at the project's root are
+  never imported in their place.
 - **Every argument has a default.** Settings come from `.dlt/config.toml`
   (`[sources.shop] page_size = 50`) or from `SOURCES__SHOP__PAGE_SIZE`; the variable wins.
 - **Secrets** are arguments declared `= dlt.secrets.value`. They come from `.dlt/secrets.toml`
@@ -100,7 +106,8 @@ an empty `data/raw.duckdb` when there is none, so the attach never fails; the de
 
 **Models that read ingested data must be tables.** Dashboards, `ml query` and the cloud read the
 warehouse without `data/raw.duckdb`, so a view over raw data would fail when it's read. `ml build`
-refuses one, also through other views and ephemeral models:
+refuses one, also through other views and ephemeral models, and also when its SQL names the raw
+catalog itself (`from raw.exchange_rates.rates`):
 
 ```
 pipeline/models/fct_exchange_rates.sql reads the ingested source exchange_rates but is a view.
@@ -132,8 +139,9 @@ How a run stays safe:
 
 - **One command at a time.** `ml ingest`, `ml build` and `ml run` hold the project lock
   (`data/.lock`); a second one stops at once and says who holds it.
-- **All or nothing** (DuckDB). Every source runs into a copy of `data/raw.duckdb`, and the copy
-  replaces the file only when every source passed. When one fails, nothing changes:
+- **All or nothing** (DuckDB). Every source runs into this run's own copy of `data/raw.duckdb`
+  (`data/building/raw-<pid>/`), and the copy replaces the file only when every source passed. A
+  source that fails, raises, or calls `sys.exit()` changes nothing:
 
   ```
     ✗ exchange_rates   the API answered 503 Service Unavailable (api.frankfurter.dev)
@@ -146,14 +154,19 @@ How a run stays safe:
   deleted before each run (a kept folder can make dlt skip days for good), so a laptop run and a
   fresh cloud run behave the same.
 - **dlt runs in a child process**, with its telemetry turned off and its working files under
-  `data/`. Nothing is written to `~/.dlt`. A source that raises shows the last 15 lines of its
-  output (what it printed, then where it failed).
+  `data/`. Nothing is written to `~/.dlt`. The child ends as soon as `ml ingest` does, however it
+  ends (Ctrl+C, a job's timeout, a closed terminal), and a thread a source leaves running never
+  keeps it waiting. A source that raises shows the last 15 lines of its output (what it printed,
+  then where it failed); URLs in messages keep their host and path, never their query string,
+  where API keys travel.
+- **"New rows"** are rows a table didn't have: a `merge` that rewrites rows adds none.
 
 | Problem | What ml says (exit 1) |
 |---|---|
 | No `ingestion/` | `No ingestion/ folder. Add one with a dlt source, like ingestion/my_api.py. See docs/ingestion.md.` |
 | Unknown source | `No source named exchange_rate in ingestion/. Did you mean exchange_rates?` |
 | Missing secret | `exchange_rates needs api_key. Set SOURCES__EXCHANGE_RATES__API_KEY, or add it to .dlt/secrets.toml.` |
+| Missing setting | `regional needs region. Set SOURCES__REGIONAL__REGION, or add it to .dlt/config.toml.` |
 | The source raises | `ingestion/exchange_rates.py failed: KeyError: 'rates'`, then the last 15 lines of its output |
 | Another command holds the project | `ml build is running in this project (since 11:42:07, pid 4123). Try again when it finishes.` |
 | Snowflake without the extra | `Snowflake targets need the snowflake extra. Re-run the installer with ML_EXTRAS=snowflake.` |
@@ -220,7 +233,7 @@ The models that use it (in `pipeline/`, portable SQL with dbt's own cross-databa
 | `seeds/currencies.csv` | `code,name`: the currencies the ECB publishes, and the US dollar |
 | `models/dim_currencies.sql` | `code, name`, the `currency` entity |
 | `models/fct_exchange_rates.sql` | one row per calendar day and currency: the latest rate on or before the day, carried forward with no limit (weekends, holidays, and after the last rate) |
-| `models/fct_spend_fx.sql` | ad spend converted into every currency, one row per marketing row and currency |
+| `models/fct_spend_fx.sql` | ad spend converted into every currency, one row per marketing row and currency; US dollars at 1 on every day, so they always equal `spend` |
 | `models/fx.yml` | the semantic models and the metrics `spend_converted` and `exchange_rate` |
 
 `currency__code` (label "Currency") filters both metrics at once. Adding amounts across currencies

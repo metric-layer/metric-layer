@@ -35,46 +35,49 @@ from metric_layer.scaffold import create_project
 API = "https://api.frankfurter.dev/v2/providers/ecb/rates"
 
 SITECUSTOMIZE = '''
-import atexit, json, os, socket
+import json, os, socket
 
 _routes = os.environ.get("ML_TEST_HTTP")
 if _routes:
-    _blocked = []
+    _calls = os.environ["ML_TEST_HTTP_CALLS"]
+
+    def _note(entry):  # written at once: the child ends with os._exit, which runs no atexit
+        with open(_calls, "a", encoding="utf-8") as out:
+            out.write(json.dumps(entry) + "\\n")
+
     _connect = socket.socket.connect
+    _getaddrinfo = socket.getaddrinfo
 
     def _guarded(self, address):
         host = address[0] if isinstance(address, tuple) else address
         if host not in ("127.0.0.1", "::1", "localhost") and not isinstance(address, str):
-            _blocked.append(str(host))
+            _note({"blocked": str(host)})
             raise OSError("network blocked in tests: " + str(host))
         return _connect(self, address)
 
     def _no_dns(host, *args, **kwargs):
         if host not in ("127.0.0.1", "::1", "localhost"):
-            _blocked.append(str(host))
+            _note({"blocked": str(host)})
             raise OSError("network blocked in tests: " + str(host))
         return _getaddrinfo(host, *args, **kwargs)
 
-    _getaddrinfo = socket.getaddrinfo
     socket.socket.connect = _guarded
     socket.getaddrinfo = _no_dns
 
     import responses
 
+    def _answer(route):
+        def callback(request):
+            _note({"url": request.url})
+            body = json.dumps(route.get("json")) if route.get("json") is not None else ""
+            return route.get("status", 200), {"Content-Type": "application/json"}, body
+        return callback
+
     _mock = responses.RequestsMock(assert_all_requests_are_fired=False)
     with open(_routes, encoding="utf-8") as _file:
         for _route in json.load(_file):
-            _mock.add(responses.Response(method="GET", url=_route["url"], status=_route.get("status", 200),
-                                         json=_route.get("json")))
+            _mock.add_callback("GET", _route["url"], callback=_answer(_route))
     _mock.start()
-
-    @atexit.register
-    def _dump():
-        with open(os.environ["ML_TEST_HTTP_CALLS"], "a", encoding="utf-8") as out:
-            for call in _mock.calls:
-                out.write(json.dumps({"url": call.request.url}) + "\\n")
-            for host in _blocked:
-                out.write(json.dumps({"blocked": host}) + "\\n")
 '''
 
 
@@ -289,7 +292,7 @@ def test_a_503_changes_nothing(project_copy, http, capsys, monkeypatch):
     ]
     assert lines == ["  ✗ exchange_rates   the API answered 503 Service Unavailable (api.frankfurter.dev)"]
     assert digest(raw) == before
-    assert not rawstore.building_path(project_copy.target()).exists()
+    assert not list(rawstore.building_folder(project_copy.target()).glob("raw-*"))  # no copy left behind
     # Through the command: exit 1, and the last line says what the raw store still holds.
     from metric_layer.cli import main
 
@@ -699,3 +702,338 @@ def test_the_version_2_currencies_dashboard(project):
         check_dashboard(dashboard, Engine(project.manifest, project.warehouse), workspace=workspace)
     finally:
         workspace.close()
+
+
+# ---- what the adversarial review found ------------------------------------------------------
+
+
+def write(path: Path, text: str) -> None:
+    path.write_text(textwrap.dedent(text), encoding="utf-8")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def test_names_dlt_would_rename_are_refused(project_copy):
+    for bad in ("stripe_.py", "my__api.py"):
+        (project_copy.ingestion / bad).write_text("", encoding="utf-8")
+        with pytest.raises(ProjectError, match=r"can't be a source\. Source names are the file's name"):
+            ingest.find_sources(project_copy)
+        (project_copy.ingestion / bad).unlink()
+    for bad in ("rates_.csv", "a__b.csv", "_dlt_loads.csv"):
+        path = project_copy.ingestion / "samples" / "exchange_rates" / bad
+        path.write_text("x\n1\n", encoding="utf-8")
+        with pytest.raises(ProjectError, match=r"can't be a sample table"):
+            ingest.find_sources(project_copy)
+        path.unlink()
+
+
+def test_a_key_in_a_url_never_reaches_the_output(project_copy, http, monkeypatch):
+    write(project_copy.ingestion / "weather.py", '''
+        import dlt
+        from dlt.sources.helpers import requests
+
+        @dlt.source
+        def weather(api_key: str = dlt.secrets.value):
+            response = requests.get("https://api.example.com/v1/endpoints", params={"appid": api_key}, timeout=5)
+            response.raise_for_status()
+
+            @dlt.resource
+            def readings():
+                yield [{"id": 1}]
+
+            return readings
+    ''')
+    http.set([{"url": "https://api.example.com/v1/endpoints", "status": 401, "json": {"message": "no"}}])
+    monkeypatch.setenv("SOURCES__WEATHER__API_KEY", "sk-live-DO-NOT-PRINT-123")
+    lines: list[str] = []
+    results = ingest.ingest(project_copy, project_copy.target(), ["weather"], say=lines.append)
+    assert lines == ["  ✗ weather   the API answered 401 Unauthorized (api.example.com)"]
+    assert "sk-live" not in results[0].error
+    assert ingest._redact("401 for url: https://api.example.com/v1/x?appid=sk-1&b=2 here") == (
+        "401 for url: https://api.example.com/v1/x?… here")
+    assert ingest._redact("postgres://user:pw@db.example.com:5432/shop") == "postgres://…@db.example.com:5432/shop"
+
+
+@pytest.mark.parametrize("where", ["module", "resource"])
+def test_a_source_that_exits_never_passes(project_copy, http, where):
+    exits_at_import = "sys.exit()" if where == "module" else ""
+    exits_in_resource = "sys.exit()" if where == "resource" else ""
+    write(project_copy.ingestion / "quits.py", f'''
+        import sys
+        import dlt
+
+        @dlt.resource(name="items")
+        def items():
+            {exits_in_resource}
+            yield [{{"id": 1}}]
+
+        {exits_at_import}
+    ''')
+    http.answer(rates("2026-12-16"))
+    raw = project_copy.data / "raw.duckdb"
+    before = digest(raw)
+    results = ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
+    assert not all(r.ok for r in results)
+    failed = next(r for r in results if not r.ok)
+    assert failed.source == "quits" and "SystemExit" in failed.error
+    assert digest(raw) == before  # exchange_rates' sample is still there, and nothing of quits
+    assert raw_rows(project_copy, "select source from _ml.samples") == [("exchange_rates",)]
+
+
+def test_one_failing_source_keeps_every_source_out(project_copy, http):
+    write(project_copy.ingestion / "aaa.py", '''
+        import dlt
+
+        @dlt.resource(name="items")
+        def items():
+            yield [{"id": 1}, {"id": 2}]
+    ''')
+    write(project_copy.ingestion / "zzz.py", '''
+        import dlt
+
+        @dlt.resource(name="items")
+        def items():
+            raise RuntimeError("zzz broke")
+            yield []
+    ''')
+    raw = project_copy.data / "raw.duckdb"
+    before = digest(raw)
+    lines: list[str] = []
+    results = ingest.ingest(project_copy, project_copy.target(), ["aaa", "zzz"], say=lines.append)
+    assert [(r.source, r.ok) for r in results] == [("aaa", True), ("zzz", False)]
+    assert lines[1] == "  ✗ zzz   ingestion/zzz.py failed: RuntimeError: zzz broke"
+    assert digest(raw) == before
+    assert raw_rows(project_copy, "select count(*) from information_schema.schemata where schema_name = 'aaa'") == [(0,)]
+
+
+def test_a_killed_ingest_leaves_no_child_running(project_copy, http, tmp_path):
+    """SIGKILL on `ml ingest` runs no cleanup in it: the child sees its lifeline (stdin)
+    close and ends, so nothing loads without the lock, and the next run starts clean."""
+    pidfile = tmp_path / "child.pid"
+    write(project_copy.ingestion / "slow.py", f'''
+        import os, time
+        import dlt
+
+        @dlt.resource(name="items")
+        def items():
+            with open({str(pidfile)!r}, "w", encoding="utf-8") as out:
+                out.write(str(os.getpid()))
+            for n in range(600):
+                time.sleep(0.1)
+                yield [{{"n": n}}]
+    ''')
+    raw = project_copy.data / "raw.duckdb"
+    before = digest(raw)
+    parent = subprocess.Popen([sys.executable, "-m", "metric_layer", "ingest", "slow"], cwd=project_copy.root,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 60
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        child = int(pidfile.read_text(encoding="utf-8"))
+        parent.kill()
+        parent.wait()
+        deadline = time.monotonic() + 10
+        while alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not alive(child)
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+    assert digest(raw) == before
+    http.answer(rates("2026-12-16"))
+    ingest.ingest(project_copy, project_copy.target(), ["exchange_rates"], say=lambda line: None)
+    assert raw_rows(project_copy, "select count(*) from information_schema.schemata where schema_name = 'slow'") == [(0,)]
+    assert not list(rawstore.building_folder(project_copy.target()).glob("raw-*"))
+
+
+def test_a_thread_a_source_leaves_running_doesnt_hang_ml_ingest(project_copy, http):
+    write(project_copy.ingestion / "sticky.py", '''
+        import threading, time
+        import dlt
+
+        @dlt.resource(name="items")
+        def items():
+            threading.Thread(target=time.sleep, args=(3600,)).start()  # like an SDK's background worker
+            yield [{"id": 1}]
+    ''')
+    started = time.monotonic()
+    results = ingest.ingest(project_copy, project_copy.target(), ["sticky"], say=lambda line: None)
+    assert [r.ok for r in results] == [True] and time.monotonic() - started < 30
+
+
+def test_sources_share_code_and_the_project_root_shadows_nothing(project_copy, http):
+    (project_copy.ingestion / "_helpers.py").write_text("def rows():\n    return [{'id': 1}, {'id': 2}]\n",
+                                                        encoding="utf-8")
+    for name, line in (("plain", "from _helpers import rows"), ("relative", "from ._helpers import rows")):
+        write(project_copy.ingestion / f"{name}.py", f'''
+            import dlt
+            {line}
+
+            @dlt.resource(name="items")
+            def items():
+                yield rows()
+        ''')
+    for shadow in ("secrets.py", "dlt.py", "json.py"):  # files at the root must not replace modules
+        (project_copy.root / shadow).write_text("raise RuntimeError('the project root was imported')\n",
+                                                encoding="utf-8")
+    results = ingest.ingest(project_copy, project_copy.target(), ["plain", "relative"], say=lambda line: None)
+    assert [(r.source, r.ok, r.tables) for r in results] == [
+        ("plain", True, {"items": {"new": 2, "total": 2}}), ("relative", True, {"items": {"new": 2, "total": 2}})]
+
+
+def test_sample_paths_are_never_globs(tmp_path):
+    folder = tmp_path / "demo*"
+    folder.mkdir()
+    (tmp_path / "demo-old").mkdir()
+    (folder / "rates.csv").write_text("date,quote,rate\n2026-12-17,EUR,0.9\n", encoding="utf-8")
+    (tmp_path / "demo-old" / "rates.csv").write_text("date,quote,rate\n1999-01-04,EUR,999\n", encoding="utf-8")
+    store = tmp_path / "raw.duckdb"
+    rawstore.load_samples(store, {"exchange_rates": {"rates": folder / "rates.csv"}})
+    with duckdb.connect(str(store), read_only=True) as connection:
+        assert connection.execute("select date, rate from exchange_rates.rates").fetchall() == [(date(2026, 12, 17), 0.9)]
+
+
+def test_a_view_that_names_the_raw_catalog_is_refused(project_copy):
+    (project_copy.pipeline / "models" / "v_rates.sql").write_text(
+        "{{ config(materialized='view') }}\nselect date, quote, rate from raw.exchange_rates.rates\n", encoding="utf-8")
+    with pytest.raises(ProjectError) as failure:
+        build(project_copy, say=lambda line: None)
+    assert str(failure.value).splitlines()[0] == "pipeline/models/v_rates.sql reads the raw catalog but is a view."
+
+
+def test_hidden_files_are_left_alone(project_copy):
+    (project_copy.ingestion / "._exchange_rates.py").write_bytes(b"\x00\x05\x16\x07")
+    (project_copy.ingestion / "samples" / "exchange_rates" / "._rates.csv").write_bytes(b"\x00\x05")
+    folder = project_copy.pipeline / "models" / "ingestion"
+    (folder / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1")
+    [source] = ingest.find_sources(project_copy)
+    assert source.name == "exchange_rates" and list(source.sample_tables) == ["rates"]
+    ingest.prepare_for_build(project_copy, project_copy.target(), say=lambda line: None)
+    assert (folder / "_sources.yml").exists() and not (folder / ".DS_Store").exists()
+
+
+def test_new_rows_are_rows_the_table_didnt_have(project_copy, http):
+    write(project_copy.ingestion / "orders.py", '''
+        import dlt
+
+        @dlt.resource(name="orders", primary_key="id", write_disposition="merge")
+        def orders():
+            yield [{"id": 1, "v": "a"}, {"id": 2, "v": "b"}, {"id": 3, "v": "c"}]
+    ''')
+    first, second = [], []
+    ingest.ingest(project_copy, project_copy.target(), ["orders"], say=first.append)
+    ingest.ingest(project_copy, project_copy.target(), ["orders"], say=second.append)
+    assert first[0].startswith("  ✓ orders   orders: 3 new rows, 3 in all · ")
+    assert second[0].startswith("  ✓ orders   orders: 0 new rows, 3 in all · ")  # a merge that rewrote them
+
+
+def test_a_failure_on_the_sample_says_so(project_copy, http, capsys, monkeypatch):
+    from metric_layer.cli import main
+
+    http.answer(status=503)
+    monkeypatch.chdir(project_copy.root)
+    assert main(["ingest"]) == 1
+    assert "Nothing was changed: data/raw.duckdb still has only the offline sample (loaded " in capsys.readouterr().err
+
+
+def test_a_secret_missing_while_running_is_a_failed_source(project_copy, http):
+    write(project_copy.ingestion / "keyed2.py", '''
+        import dlt
+
+        @dlt.resource(name="items")
+        def items(api_key: str = dlt.secrets.value):
+            yield [{"id": 1}]
+    ''')
+    lines: list[str] = []
+    results = ingest.ingest(project_copy, project_copy.target(), ["keyed2"], say=lines.append)
+    assert not results[0].ok
+    assert lines == ["  ✗ keyed2   keyed2 needs api_key. Set SOURCES__KEYED2__API_KEY, or add it to .dlt/secrets.toml."]
+
+
+def test_a_missing_setting_points_at_config_toml(project_copy, http):
+    write(project_copy.ingestion / "regional.py", '''
+        import dlt
+
+        @dlt.source
+        def regional(region: str = dlt.config.value):
+            @dlt.resource
+            def items():
+                yield [{"id": 1}]
+
+            return items
+    ''')
+    with pytest.raises(ProjectError, match=r"^regional needs region\. Set SOURCES__REGIONAL__REGION, "
+                                           r"or add it to \.dlt/config\.toml\.\nNothing was changed\.$"):
+        ingest.ingest(project_copy, project_copy.target(), ["regional"])
+
+
+def test_a_helper_named_without_underscore_is_named_at_build(project_copy):
+    (project_copy.ingestion / "helpers.py").write_text("def shared():\n    return 1\n", encoding="utf-8")
+    with pytest.raises(ProjectError, match=r"^ingestion/helpers\.py has no dlt source\. Name helper files with a "
+                                           r"leading _ \(like _helpers\.py\) so ml skips them\.$"):
+        ingest.prepare_for_build(project_copy, project_copy.target(), say=lambda line: None)
+
+
+def test_snowflake_schemas_dlt_would_rename_are_refused(project, monkeypatch):
+    target = snowflake_target(project, monkeypatch, SNOWFLAKE_SCHEMA="ml_dev_")
+    with pytest.raises(ProjectError, match=r"^Target snowflake would keep exchange_rates's raw data in "
+                                           r"ML_DEV__RAW_EXCHANGE_RATES, a name dlt changes\."):
+        ingest.check_raw_schemas(target, ["exchange_rates"])
+    ingest.check_raw_schemas(snowflake_target(project, monkeypatch, SNOWFLAKE_SCHEMA="ml_dev"), ["exchange_rates"])
+    identity = snowflake_target(project, monkeypatch, SNOWFLAKE_AUTHENTICATOR="workload_identity",
+                                SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER="OIDC", SNOWFLAKE_TOKEN="a-jwt")
+    credentials = ingest.snowflake_credentials(identity)
+    assert (credentials["authenticator"], credentials["workload_identity_provider"], credentials["token"]) == (
+        "workload_identity", "OIDC", "a-jwt")
+
+
+def test_a_process_failure_after_every_source_names_no_source():
+    lines: list[str] = []
+    ingest._say_result(ingest.SourceResult(ingest.PROCESS, False, {}, False, 0.0,
+                                           "the ingest process failed after its last source (exit code 3)"), 10, lines.append)
+    assert lines == ["  ✗ the ingest process failed after its last source (exit code 3)"]
+
+
+def fresh_build(tmp_path, monkeypatch, today: str):
+    monkeypatch.setenv("ML_TODAY", today)
+    project = load_project(create_project(tmp_path / f"on-{today}"))
+    build(project, say=lambda line: None)
+    return project
+
+
+def test_rates_stay_flat_long_after_the_last_one(tmp_path, monkeypatch):
+    """No limit on carrying a rate forward: months after the sample's last day, every
+    currency still has a rate for every day, the last one published."""
+    project = fresh_build(tmp_path, monkeypatch, "2027-03-01")
+    with duckdb.connect(str(project.warehouse), read_only=True) as connection:
+        last = connection.execute(
+            "select max(date), max(rate_date), count(distinct currency) from fct_exchange_rates").fetchone()
+        tail = connection.execute(
+            "select count(*) from fct_exchange_rates where date > rate_date + 60").fetchone()[0]
+        days, rows = connection.execute("select count(distinct date), count(*) from fct_exchange_rates").fetchone()
+    assert last == (date(2027, 3, 1), date(2026, 12, 21), 6)
+    assert tail > 0 and rows == days * 6
+
+
+def test_spend_in_dollars_is_spend_before_the_first_rate(tmp_path, monkeypatch):
+    """Marketing days before the first exchange rate still convert to US dollars at 1."""
+    project = fresh_build(tmp_path, monkeypatch, "2026-02-15")  # marketing from 2025-10-19; rates from 2025-12-31
+    from metric_layer.engine import Engine
+    from metric_layer.warehouse import DuckDbWarehouse
+
+    engine = Engine(project.manifest, DuckDbWarehouse(project.warehouse))
+    both = engine.query(["spend", "spend_converted"], [])
+    assert both["spend_converted"].iloc[0] == pytest.approx(both["spend"].iloc[0])
+    with duckdb.connect(str(project.warehouse), read_only=True) as connection:
+        early = connection.execute(
+            "select count(distinct currency) from fct_spend_fx where date < date '2025-12-31'").fetchone()[0]
+    assert early == 1  # only US dollars before the first rate
