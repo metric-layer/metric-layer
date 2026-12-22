@@ -503,7 +503,8 @@ async function explore(area, view, metric) {
     }
     const { found, grain, ms, body } = run;
     const data = chartData(found, grain);
-    const page = { info: { metrics: { [metric.name]: metric }, today, colors: null }, features: view.features, metricLabel: () => metric.label || metric.name };
+    const shown = inCurrency(metric);
+    const page = { info: { metrics: { [metric.name]: shown }, today, colors: null }, features: view.features, metricLabel: () => metric.label || metric.name };
     const disposers = [];
     dispose = () => {
       for (const fn of disposers.splice(0)) fn();
@@ -537,7 +538,20 @@ async function explore(area, view, metric) {
     return el("div", { class: "table-wrap" }, el("table", {}, el("thead", { class: "plain-head" }, head),
       el("tbody", {}, data.rows.map((line) => el("tr", {},
         el("th", { scope: "row", class: "text" }, periodLabel(line.period, grain, { labels: data.labels, today })),
-        data.series.map((series) => el("td", {}, fmt(line[series.key], metric))))))));
+        data.series.map((series) => el("td", {}, fmt(line[series.key], inCurrency(metric)))))))));
+  }
+
+  // A metric whose amounts are in the currency a filter picks (`currency: {dimension, default}`,
+  // contract 2.4.6), as on a dashboard: the picked code while the explorer keeps exactly one
+  // value of that dimension, else the metric's default. Split by that dimension, every series
+  // is in its own currency, so the numbers carry no symbol (the series are named by their code).
+  function inCurrency(info) {
+    const rule = info && info.currency && typeof info.currency === "object" ? info.currency : null;
+    if (!rule || !rule.dimension) return info;
+    if (by === rule.dimension) return { ...info, format: "number", currency: undefined };
+    const pick = state.filters[rule.dimension];
+    const one = pick && pick.op === "in" && !pick.blank && pick.values.length === 1 ? String(pick.values[0]) : null;
+    return { ...info, currency: one || rule.default || "USD" };
   }
 
   let asked = 0;

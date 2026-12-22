@@ -3135,3 +3135,19 @@ def test_a_picked_currency_names_the_amounts(site, opened):
     table = page.locator(".b-table").first.inner_text()
     assert "€" in table and "$" in table  # converted in euros, spend in dollars
     assert o.errors == []
+
+
+def test_the_explorer_names_a_picked_currency(site, opened):
+    """The metric page's explorer follows the same rule as a dashboard (2.4.6): with EUR picked,
+    a metric whose amounts are in the picked currency shows €."""
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/metrics")
+    info = page.evaluate("fetch('/api/metrics/spend_converted').then((r) => r.ok ? r.json() : null)")
+    if not info:
+        pytest.skip("the template has no spend_converted on this base")
+    page.goto(f"{site}/metrics/spend_converted?f.currency__code=EUR&show=table")
+    page.locator(".explore-result table td").first.wait_for(timeout=30_000)
+    cells = [cell for cell in page.locator(".explore-result table td").all_inner_texts() if cell.strip() not in ("", "–")]
+    assert cells and all(cell.startswith("€") for cell in cells), cells[:5]
+    assert o.errors == []
