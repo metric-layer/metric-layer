@@ -142,8 +142,15 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def first_day(history_days: int = 400) -> str:
-    return (date.today() - timedelta(days=history_days - 1)).isoformat()
+def first_day() -> str:
+    """Where a first load starts: the template's ingestion/exchange_rates.yml says
+    start: -400d, counted from the project's today (ML_TODAY, 2026-12-18)."""
+    return (date(2026, 12, 18) - timedelta(days=400)).isoformat()
+
+
+def looked_back(day: str, days: int = 3) -> str:
+    """A later load re-reads the template's lookback: 3d before its last day (D22.4)."""
+    return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
 
 
 # ---- the first build: offline, on the sample ----------------------------------------
@@ -167,7 +174,10 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
     assert sum("✓" in line for line in lines) == 3 and blocked == []
     assert info["ingestion"] == [
         {"source": "exchange_rates", "sample": True, "loaded_at": info["ingestion"][0]["loaded_at"],
-         "tables": {"rates": info["ingestion"][0]["tables"]["rates"]}}
+         "tables": {"rates": info["ingestion"][0]["tables"]["rates"]},
+         # D22.8: a sample isn't a load yet, so only the settings speak (ingestion/exchange_rates.yml)
+         "backfill": False, "lookback_days": 3, "checks": {"passed": 0, "warned": 0, "warnings": []},
+         "freshness": {"column": "date", "newest": None, "warn_after": "4d", "error_after": "7d"}}
     ]
     sample = project.ingestion / "samples" / "exchange_rates" / "rates.csv"
     assert info["ingestion"][0]["tables"]["rates"] == len(sample.read_text(encoding="utf-8").splitlines()) - 1
@@ -177,7 +187,9 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
     assert generated.startswith("# Written by ml build from the ingested data. Edit ingestion/, not this file.\n")
     assert yaml.safe_load(generated) == {"version": 2, "sources": [{
         "name": "exchange_rates", "database": "raw", "schema": "exchange_rates",
-        "meta": {"ml_ingestion": True, "sample": True}, "tables": [{"name": "rates"}]}]}
+        "meta": {"ml_ingestion": True, "sample": True},
+        "freshness": {"warn_after": {"count": 4, "period": "day"}, "error_after": {"count": 7, "period": "day"}},
+        "loaded_at_field": "date", "tables": [{"name": "rates"}]}]}
     # A second build finds data and says nothing about samples.
     again: list[str] = []
     build(project, say=again.append)
@@ -256,7 +268,7 @@ def test_an_incremental_run_asks_only_for_new_days(project_copy, http):
     http.answer(rates("2026-12-17", "2026-12-18"))  # the last day comes back, and is dropped
     lines: list[str] = []
     results = ingest.ingest(project_copy, project_copy.target(), say=lines.append)
-    assert http.calls() == [{"base": "USD", "from": "2026-12-17"}]
+    assert http.calls() == [{"base": "USD", "from": looked_back("2026-12-17")}]
     assert results[0].tables == {"rates": {"new": 3, "total": 9}} and not results[0].replaced_sample
     assert lines[0].startswith("  ✓ exchange_rates   rates: 3 new rows, 9 in all · ")
 
@@ -275,7 +287,7 @@ def test_dlts_working_folder_is_wiped_before_each_run(project_copy, http):
     http.answer(rates("2026-12-17"))
     ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
     assert not planted.exists()
-    assert http.calls() == [{"base": "USD", "from": "2026-12-16"}]  # from the raw store, not the planted state
+    assert http.calls() == [{"base": "USD", "from": looked_back("2026-12-16")}]  # the raw store's, not the planted state
     assert raw_rows(project_copy, "select count(*) from exchange_rates.rates") == [(6,)]
 
 
@@ -459,11 +471,6 @@ def test_ml_ingest_fails_fast_while_another_process_holds_the_lock(project_copy,
     assert http.calls() == []
 
 
-def test_later_flags_are_refused_until_their_track():
-    args = argparse.Namespace(sources=[], full_refresh=False, target=None, start="2026-01-01", end=None,
-                              lookback=None, dev=False, keep=False)
-    with pytest.raises(UsageError, match=r"^ml ingest --start isn't built yet in this branch\.$"):
-        ingest.run(args)
 
 
 def test_the_child_environment():
@@ -579,8 +586,8 @@ def test_snowflake_raw_naming_compile_only(project, monkeypatch):
     data = rawstore.SourceData({"rates": 2580})
     assert ingest._source_entry(target, "exchange_rates", data) == {
         "name": "exchange_rates",
-        "database": "{{ target.database }}",
-        "schema": "{{ target.schema }}_raw_exchange_rates",
+        "database": "ANALYTICS",
+        "schema": "ML_DEV_RAW_EXCHANGE_RATES",  # written out: an atomic build's dbt runs under another schema (D23)
         "meta": {"ml_ingestion": True, "sample": False},
         "tables": [{"name": "rates"}],
     }

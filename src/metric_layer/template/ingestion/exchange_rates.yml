@@ -1,0 +1,21 @@
+# ingestion/exchange_rates.yml: settings for ingestion/exchange_rates.py (optional)
+version: 1
+start: -400d                 # history floor: where the very first load starts (a date, or -<n>d)
+lookback: 3d                 # re-read the last 3 days on every load; rows with the same key are replaced
+schema: evolve               # evolve (default) or freeze: refuse new tables, new columns, changed types
+freshness:                   # used by ml freshness, and checked after each load
+  column: date               # a date or timestamp column, or loaded_at (when ml loaded the rows)
+  warn_after: 4d             # weekends and ECB holidays
+  error_after: 7d
+checks:                      # run on the new data before it replaces the old
+  - table: rates
+    not_null: [date, base, quote, rate]
+  - table: rates
+    unique: [date, quote]
+  - table: rates
+    accepted_values: {column: base, values: [USD]}
+  - table: rates
+    range: {column: rate, min: 0}
+  - table: rates
+    min_new_rows: 1
+    severity: warn           # weekends and holidays bring no new rows

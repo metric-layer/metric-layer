@@ -46,9 +46,9 @@ import traceback
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Mapping, Sequence
 
 import yaml
 
@@ -83,7 +83,10 @@ NOTHING_CHANGED = "Nothing was changed."
 RAW_SCHEMA = re.compile(r"^[A-Z](?:_?[A-Z0-9])*\Z")
 NO_FOLDER = "No ingestion/ folder. Add one with a dlt source, like ingestion/my_api.py. See docs/ingestion.md."
 # Part 11's flags of `ml ingest` (D22): the ingestion track after this one builds them.
-LATER_FLAGS = (("start", "--start"), ("end", "--end"), ("lookback", "--lookback"), ("dev", "--dev"), ("keep", "--keep"))
+MAX_BACKFILL_DAYS = 3660  # D22.3 (the cloud's BACKFILL_MAX_DAYS)
+DEV_STORE = Path("dev") / "raw.duckdb"  # under data/: --dev's scratch store (D22.6)
+DEV_SUFFIX = "__ML_DEV"  # Snowflake: --dev's transient schema, <SCHEMA>_RAW_<SOURCE>__ML_DEV
+PYTHON = "python"  # the kind of a source that is a Python file
 
 
 @dataclass(frozen=True)
@@ -91,9 +94,10 @@ class SourceFile:
     """A source in ingestion/, found without importing it."""
 
     name: str  # the file's name: exchange_rates
-    path: Path  # ingestion/exchange_rates.py
+    path: Path  # ingestion/exchange_rates.py (or the file of another kind of source)
     samples: Path  # ingestion/samples/exchange_rates/, which may not exist
     sample_tables: dict[str, Path] = field(default_factory=dict)  # table -> CSV file
+    kind: str = PYTHON  # "python", or a kind registered with register_source_kind (Part 12: "lake")
 
     @property
     def has_sample(self) -> bool:
@@ -108,6 +112,40 @@ class SourceResult:
     replaced_sample: bool
     seconds: float
     error: str | None  # one line; for a source that raised, the tail of its output follows
+    warnings: tuple[str, ...] = ()  # "rates: 0 new rows (min_new_rows 1)": printed, recorded, and in ml run's events
+    report: dict = field(default_factory=dict, compare=False)  # the child's whole report (checks, freshness, ...)
+
+
+@dataclass(frozen=True)
+class SourceKind:
+    """Another kind of source (Part 12, 12.5.3): `find(project)` lists its sources (in
+    the parent, cheaply, importing no source code); `make(project, source, settings,
+    credentials, limits)` builds the dlt source inside ml ingest's child process."""
+
+    kind: str
+    find: Callable[[Project], list[SourceFile]]
+    make: Callable[..., object]
+
+
+_kinds: dict[str, SourceKind] = {}
+_registrants: set[str] = set()  # modules the child imports first, so their registrations exist there too
+
+
+def register_source_kind(kind: str, find: Callable[[Project], list[SourceFile]], make: Callable[..., object]) -> None:
+    """Adds a kind of source besides ingestion/<source>.py (Part 12's lake sources).
+    The registering module is imported again in the child process, so it must register
+    at import, cheaply."""
+    if kind == PYTHON or kind in _kinds:
+        raise ValueError(f"The source kind {kind} is already registered.")
+    _kinds[kind] = SourceKind(kind, find, make)
+    _registrants.update({find.__module__, make.__module__})
+
+
+def registrant_modules() -> list[str]:
+    """Modules that registered a source kind or settings keys: the child imports them."""
+    from .ingest_settings import registrant_modules as settings_modules
+
+    return sorted({*_registrants, *settings_modules()} - {"__main__"})
 
 
 # ---- sources: found by file name, never imported here -----------------------------
@@ -138,7 +176,19 @@ def find_sources(project: Project) -> list[SourceFile]:
             raise ProjectError(f"{_relative(project, path)} can't be a source. {problem}")
         samples = folder / "samples" / name
         found.append(SourceFile(name, path, samples, _sample_tables(project, samples)))
-    return found
+    for kind in _kinds.values():
+        for source in kind.find(project):
+            problem = check_name(source.name)
+            if problem:
+                raise ProjectError(f"{_relative(project, source.path)} can't be a source. {problem}")
+            clash = next((other for other in found if other.name == source.name), None)
+            if clash is not None:
+                raise ProjectError(f"{source.name} is defined twice: {_relative(project, clash.path)} and "
+                                   f"{_relative(project, source.path)}. Keep one.")
+            if source.kind != kind.kind:
+                source = SourceFile(source.name, source.path, source.samples, source.sample_tables, kind.kind)
+            found.append(source)
+    return sorted(found, key=lambda source: source.name)
 
 
 def _sample_tables(project: Project, folder: Path) -> dict[str, Path]:
@@ -189,32 +239,43 @@ def _pick(project: Project, found: list[SourceFile], names: Sequence[str] | None
 
 
 def run(args: argparse.Namespace) -> None:
-    """`ml ingest [SOURCE ...] [--full-refresh] [--target NAME]`."""
+    """`ml ingest [SOURCE ...] [--full-refresh] [--start DATE [--end DATE]] [--lookback DURATION]
+    [--dev [--keep]] [--target NAME]`."""
     from .lock import project_lock
     from .project import find_project
 
-    for attribute, flag in LATER_FLAGS:
-        if getattr(args, attribute, None):
-            raise UsageError(f"ml ingest {flag} isn't built yet in this branch.")
-    project = find_project()
+    project = find_project(fetch_parts=True)
     target = project.target(args.target)
-    _pick(project, find_sources(project), args.sources)  # a missing folder or source says so before the heading
+    if target.type == "dbt_cloud":
+        from .build import dbt_cloud_refusal
+
+        raise ProjectError(dbt_cloud_refusal(target))
+    sources = list(args.sources or [])
+    options = check_options(project, target, sources, start=getattr(args, "start", None),
+                            end=getattr(args, "end", None), lookback=getattr(args, "lookback", None),
+                            dev=bool(getattr(args, "dev", False)), keep=bool(getattr(args, "keep", False)),
+                            full_refresh=bool(args.full_refresh))
+    chosen = _pick(project, find_sources(project), sources)  # a missing folder or source says so before the heading
     try:
         with _stopped_by_signals(), project_lock(project, "ml ingest"):
-            print(f"\n  Ingesting into {_where(project, target)} ({target.label})\n")
-            results = ingest(project, target, args.sources or None, args.full_refresh)
+            print(f"\n  {_heading(project, target, chosen, options)}\n")
+            results = ingest(project, target, sources or None, args.full_refresh, start=options.start,
+                             end=options.end, lookback=options.lookback, dev=options.dev, keep=options.keep)
     except KeyboardInterrupt:
         said = (
             "On Snowflake, sources that finished before the stop keep their new rows."
-            if target.type == "snowflake" else NOTHING_CHANGED
+            if target.type == "snowflake" and not options.dev else NOTHING_CHANGED
         )
         sys.stdout.flush()
         print(f"\n  Stopped. {said}\n", file=sys.stderr)
         raise
     if not all(r.ok for r in results):
         sys.stdout.flush()  # the ✗ line before the message, when both go to one log
+        if options.dev:
+            raise ProjectError("The trial failed. Nothing else was changed.")
         raise ProjectError(_nothing_changed(project, target, results))
-    print("\n  Ready. Run ml build to use the new data.\n")
+    print(f"\n  {_closing(project, target, chosen, options)}\n")
+
 
 
 @contextmanager
@@ -242,8 +303,49 @@ def _stopped_by_signals() -> Iterator[None]:
 def _where(project: Project, target: Target) -> str:
     if target.type == "duckdb":
         return _relative(project, target.raw_path)
-    database, schema = target.raw_location("x")
-    return f"{database}, one schema per source ({schema[:-1]}<SOURCE>)"
+    database, _ = target.raw_location("x")
+    return f"{database}, one schema per source ({raw_schema(target, 'x')[:-1]}<SOURCE>)"
+
+
+def dev_schemas(target: Target, env: Mapping[str, str] | None = None) -> tuple[str | None, str | None]:
+    """D22.7's (user suffix, raw_from) for a Snowflake target, both None unless the
+    target's schema comes from ml.yml: any SNOWFLAKE_SCHEMA turns them off, so they
+    never reach a cloud environment."""
+    if target.type != "snowflake" or target.origins.get("schema") != "ml.yml":
+        return None, None
+    env = os.environ if env is None else env
+    suffix = None
+    if target.settings.get("schema_suffix") == "user":
+        import getpass
+
+        try:
+            name = env.get("ML_USER") or getpass.getuser()
+        except (OSError, KeyError):
+            name = "user"
+        suffix = re.sub(r"[^A-Za-z0-9]", "_", name).upper()[:32] or "USER"
+    raw_from = str(target.settings["raw_from"]).upper() if target.settings.get("raw_from") else None
+    return suffix, raw_from
+
+
+def raw_schema(target: Target, source: str, *, reading: bool = False, dev: bool = False,
+               env: Mapping[str, str] | None = None) -> str:
+    """The schema of a source's raw tables (2.2's naming, with D22.7). DuckDB: the
+    source's name, in data/raw.duckdb. Snowflake: <SCHEMA>_RAW_<SOURCE>, where SCHEMA
+    gains _<USER> with schema_suffix: user; a raw_from target *reads* (reading=True)
+    <RAW_FROM>_RAW_<SOURCE>; --dev loads <...>_RAW_<SOURCE>__ML_DEV."""
+    _, schema = target.raw_location(source)  # also names a missing database or schema
+    if target.type != "snowflake":
+        return schema
+    suffix, raw_from = dev_schemas(target, env)
+    if reading and raw_from:
+        return f"{raw_from}_RAW_{source}".upper()
+    if suffix:
+        schema = f"{target.settings['schema']}_{suffix}_RAW_{source}".upper()
+    return schema + DEV_SUFFIX if dev else schema
+
+
+RAW_FROM_REFUSAL = ("This target reads raw data from {raw_from} (raw_from in ml.yml), so ml ingest would change "
+                    "another environment's data. Ingest there, or try the source with --dev.")
 
 
 def check_raw_schemas(target: Target, names: Iterable[str]) -> None:
@@ -251,13 +353,111 @@ def check_raw_schemas(target: Target, names: Iterable[str]) -> None:
     schema it would rename (a $, a doubled or trailing _) would hold the data under
     a name ml never looks for. 2.1 allows such target schemas; ingestion doesn't."""
     for name in names:
-        _, schema = target.raw_location(name)
-        if not RAW_SCHEMA.match(schema):
-            raise ProjectError(
-                f"Target {target.name} would keep {name}'s raw data in {schema}, a name dlt changes. "
-                "To ingest, give the target a schema of letters and digits joined by single _ "
-                "(SNOWFLAKE_SCHEMA, or schema: in ml.yml)."
-            )
+        for schema in {raw_schema(target, name), raw_schema(target, name, reading=True)}:
+            if not RAW_SCHEMA.match(schema):
+                raise ProjectError(
+                    f"Target {target.name} would keep {name}'s raw data in {schema}, a name dlt changes. "
+                    "To ingest, give the target a schema of letters and digits joined by single _ "
+                    "(SNOWFLAKE_SCHEMA, or schema: in ml.yml)."
+                )
+
+
+@dataclass(frozen=True)
+class Options:
+    """One run's flags, checked (D22.3, D22.4, D22.6)."""
+
+    start: date | None = None
+    end: date | None = None
+    lookback: str | None = None  # as given: 7d
+    dev: bool = False
+    keep: bool = False
+
+
+def check_options(project: Project, target: Target, sources: Sequence[str], *, start=None, end=None,
+                  lookback=None, dev: bool = False, keep: bool = False, full_refresh: bool = False) -> Options:
+    """The flags' rules. A bad command line is a UsageError (exit 2); a run that can't be
+    done (several sources for a backfill, a raw_from target) a ProjectError."""
+    from .ingest_settings import parse_lookback
+
+    def day(text, flag: str) -> date:
+        if isinstance(text, date):
+            return text
+        try:
+            return date.fromisoformat(str(text))
+        except ValueError:
+            raise UsageError(f"{flag} takes a date like 2025-01-01, not {text}.") from None
+
+    first = day(start, "--start") if start is not None else None
+    last = day(end, "--end") if end is not None else None
+    if last is not None and first is None:
+        raise UsageError("--end goes with --start: ml ingest SOURCE --start DATE --end DATE.")
+    if keep and not dev:
+        raise UsageError("--keep goes with --dev: it keeps the trial schema on Snowflake.")
+    if first is not None:
+        if len(sources) != 1:
+            raise ProjectError("--start backfills one source at a time. Name one, like "
+                               "ml ingest exchange_rates --start 2025-01-01.")
+        if full_refresh:
+            raise UsageError("--full-refresh reloads everything; --start loads a range. Use one of them.")
+        if lookback:
+            raise UsageError("--lookback re-reads recent days on a daily load; a backfill (--start) loads its "
+                             "whole range already.")
+        if dev:
+            raise UsageError("--dev tries a source as a daily load would; leave out --start.")
+        last = last or project.today()
+        if last < first:
+            raise UsageError(f"--end {last} is before --start {first}.")
+        if (last - first).days + 1 > MAX_BACKFILL_DAYS:
+            raise UsageError(f"A backfill loads at most {MAX_BACKFILL_DAYS:,} days; split the range.")
+    if lookback:
+        try:
+            parse_lookback(lookback, "--lookback")
+        except ProjectError as error:
+            raise UsageError(str(error)) from None
+    if target.type == "snowflake" and not dev:
+        _, raw_from = dev_schemas(target)
+        if raw_from:
+            raise ProjectError(RAW_FROM_REFUSAL.format(raw_from=raw_from))
+    return Options(first, last, lookback, dev, keep)
+
+
+def _range_text(first: date, last: date) -> str:
+    """1 Jan – 30 Jun 2025; 1 – 18 Dec 2026; 30 Dec 2025 – 2 Jan 2026."""
+    if first == last:
+        return f"{first.day} {first:%b} {first.year}"
+    if first.year != last.year:
+        return f"{first.day} {first:%b} {first.year} – {last.day} {last:%b} {last.year}"
+    if first.month != last.month:
+        return f"{first.day} {first:%b} – {last.day} {last:%b} {last.year}"
+    return f"{first.day} – {last.day} {last:%b} {last.year}"
+
+
+def _heading(project: Project, target: Target, chosen: list[SourceFile], options: Options) -> str:
+    names = chosen[0].name if len(chosen) == 1 else f"{len(chosen)} sources"
+    if options.start is not None:
+        return f"Backfilling {names}, {_range_text(options.start, options.end)} ({target.label})"
+    if options.dev:
+        return f"Trying {names} in {_dev_where(project, target, chosen)} (nothing else changes)"
+    return f"Ingesting into {_where(project, target)} ({target.label})"
+
+
+def _dev_where(project: Project, target: Target, chosen: list[SourceFile]) -> str:
+    if target.type == "duckdb":
+        return (project.data / DEV_STORE).relative_to(project.root).as_posix()
+    database, _ = target.raw_location(chosen[0].name)
+    if len(chosen) == 1:
+        return f"{database}.{raw_schema(target, chosen[0].name, dev=True)}"
+    return f"{database}, schemas {raw_schema(target, 'x', dev=True)[:-len('X' + DEV_SUFFIX)]}<SOURCE>{DEV_SUFFIX}"
+
+
+def _closing(project: Project, target: Target, chosen: list[SourceFile], options: Options) -> str:
+    if not options.dev:
+        return "Ready. Run ml build to use the new data."
+    if target.type == "duckdb":
+        return f"Inspect {_dev_where(project, target, chosen)} with DuckDB; the next --dev run replaces it."
+    if options.keep:
+        return f"Kept {_dev_where(project, target, chosen)}; drop it when you're done."
+    return "The trial schema was dropped."
 
 
 def ingest(
@@ -266,32 +466,110 @@ def ingest(
     sources: list[str] | None = None,
     full_refresh: bool = False,
     say: Callable[[str], None] = print,
+    *,
+    start: date | None = None,
+    end: date | None = None,
+    lookback: str | None = None,
+    dev: bool = False,
+    keep: bool = False,
 ) -> list[SourceResult]:
     """Runs the sources (all, in name order, by default) and returns a result for
     each that ran: it stops at the first failure. DuckDB: the raw store changes
-    only if every source passed. Problems found before anything runs (the
-    folder, a name, the source-file contract, a missing secret) raise ProjectError."""
-    from . import rawstore
+    only if every source passed (and never with dev). Problems found before anything
+    runs (the folder, a name, the flags, the source-file contract, a missing secret, a
+    backfill the source can't take) raise ProjectError. `start`/`end` backfill one
+    source (D22.3); `lookback` re-reads a window on this load (D22.4); `dev` tries the
+    sources in a scratch store (D22.6)."""
+    from . import ingest_settings, rawstore
+    from .files import FileError
     from .lock import project_lock
 
     chosen = _pick(project, find_sources(project), sources)
+    options = check_options(project, target, [s.name for s in chosen] if start is not None else (sources or []),
+                            start=start, end=end, lookback=lookback, dev=dev, keep=keep, full_refresh=full_refresh)
+    try:  # every settings file is read before anything runs, so its mistakes stop the run first
+        settings = {s.name: ingest_settings.load(project, s.name) for s in chosen}
+    except FileError as error:
+        raise ProjectError(f"{error}\n{NOTHING_CHANGED}") from None
     if target.type == "snowflake":
         from .targets import builder_settings
 
         rawstore.require_snowflake_extra()
         builder_settings(target)  # every missing SNOWFLAKE_* variable is named before anything runs
         check_raw_schemas(target, [s.name for s in chosen])
+    arguments = _child_arguments(options, full_refresh)
     with project_lock(project, "ml ingest"):
         _wipe_working_folders(project, [s.name for s in chosen])
+        if options.dev:
+            store = None
+            if target.type == "duckdb":
+                store = project.data / DEV_STORE
+                store.parent.mkdir(parents=True, exist_ok=True)
+                for leftover in (store, store.with_name(store.name + ".wal")):
+                    leftover.unlink(missing_ok=True)
+            return _run_child(project, target, chosen, store, arguments, set(), say, "dev")
         try:
             with rawstore.transaction(project, target) as copy:
-                held = rawstore.drop_samples(copy, [s.name for s in chosen]) if copy is not None else []
-                results = _run_child(project, target, chosen, copy, full_refresh, set(held), say)
+                held, had = [], set()
+                if copy is not None:
+                    previous = rawstore.inventory(copy, [s.name for s in chosen])
+                    had = {name for name, data in previous.items() if data.has_data and not data.sample}
+                    held = rawstore.drop_samples(copy, [s.name for s in chosen])
+                mode = "backfill" if options.start is not None else "load"
+                results = _run_child(project, target, chosen, copy, arguments, set(held), say, mode)
                 if not all(r.ok for r in results):
                     raise _Failed(results)
+                if copy is not None:
+                    _record(project, copy, results, settings, had, say, mode)
         except _Failed as failed:
             return failed.results
     return results
+
+
+def _child_arguments(options: Options, full_refresh: bool) -> list[str]:
+    arguments = []
+    if full_refresh:
+        arguments.append("--full-refresh")
+    if options.start is not None:
+        arguments += ["--start", options.start.isoformat(), "--end", options.end.isoformat()]
+    if options.lookback:
+        arguments += ["--lookback", options.lookback]
+    if options.dev:
+        arguments.append("--dev")
+    if options.keep:
+        arguments.append("--keep")
+    for module in registrant_modules():
+        arguments += ["--import", module]
+    return arguments
+
+
+def _record(project: Project, copy: Path, results: list[SourceResult], settings: dict, had: set[str],
+            say: Callable[[str], None], mode: str) -> None:
+    """Writes each load's checks, freshness and reload facts into the copy (_ml.loads),
+    for build.json (D22.8), and says once when start: no longer applies (D22.4)."""
+    from . import rawstore
+
+    recorded = rawstore.load_records(copy)
+    rows = []
+    for result in results:
+        if result.source == PROCESS or not result.ok:
+            continue
+        rule = settings.get(result.source)
+        report = result.report
+        start_text = rule.start_text if rule is not None else None
+        before = recorded.get(result.source) or {}
+        if (mode == "load" and start_text and result.source in had and before.get("start") != start_text):
+            say(f"    start applies only to the first load of {result.source}; to load older days, run "
+                f"ml ingest {result.source} --start {rule.start.isoformat()}.")
+        rows.append({
+            "source": result.source,
+            "backfill": bool(report.get("backfill")),
+            "lookback_days": report.get("lookback_days") if mode == "load" else before.get("lookback_days"),
+            "checks": report.get("checks") or {"passed": 0, "warned": 0, "warnings": []},
+            "freshness": report.get("freshness"),
+            "start": start_text if (result.source not in had or mode == "load") else before.get("start"),
+        })
+    rawstore.record_loads(copy, rows)
 
 
 class _Failed(Exception):
@@ -373,15 +651,16 @@ def _run_child(
     target: Target,
     chosen: list[SourceFile],
     copy: Path | None,
-    full_refresh: bool,
+    options: list[str],
     held: set[str],
     say: Callable[[str], None],
+    mode: str = "load",
 ) -> list[SourceResult]:
-    arguments = ["--lifeline"]
+    """Runs the chosen sources in one child process. `mode` is "load", "backfill" or
+    "dev" (how each result is printed); `options` are the child's flags."""
+    arguments = ["--lifeline", *options]
     if copy is not None:
         arguments += ["--into", copy.as_posix()]
-    if full_refresh:
-        arguments.append("--full-refresh")
     arguments += [s.name for s in chosen]
 
     width = max(len(s.name) for s in chosen) + 3
@@ -415,7 +694,7 @@ def _run_child(
             results.append(result)
             if result.source in waiting:
                 waiting.remove(result.source)
-            _say_result(result, width, say)
+            _say_result(result, width, say, mode)
             if not result.ok or not waiting:
                 break
         code = _finish(process)
@@ -531,6 +810,7 @@ def _result(report: dict, held: set[str], tail: list[str]) -> SourceResult:
     if not report.get("ok") and report.get("kind") == "source":
         error += _lines(tail)
     tables = report.get("tables") if isinstance(report.get("tables"), dict) else {}
+    warnings = tuple(_redact(str(w)) for w in report.get("warnings") or [] if isinstance(w, str))
     return SourceResult(
         source=source,
         ok=bool(report.get("ok")),
@@ -538,25 +818,76 @@ def _result(report: dict, held: set[str], tail: list[str]) -> SourceResult:
         replaced_sample=bool(report.get("ok")) and source in held,
         seconds=float(report.get("seconds") or 0),
         error=None if report.get("ok") else error,
+        warnings=warnings,
+        report=report,
     )
 
 
-def _say_result(result: SourceResult, width: int, say: Callable[[str], None]) -> None:
+def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mode: str = "load") -> None:
     if not result.ok:
         first, *rest = (result.error or "failed").splitlines() or ["failed"]
         name = "" if result.source == PROCESS else f"{result.source:<{width}}"
         say(f"  ✗ {name}{first}")
         for line in rest:
             say(f"      {line}")
+        for warning in result.warnings:
+            say(f"    ! {warning}")
         return
+    report = result.report
+    loaded = report.get("loaded") if isinstance(report.get("loaded"), dict) else {}
     parts = []
     for table, counts in result.tables.items():
         new, total = int(counts.get("new", 0)), int(counts.get("total", 0))
-        if result.replaced_sample:
+        if mode == "backfill":
+            parts.append(f"{table}: {_rows(int(loaded.get(table, 0)))} loaded")
+        elif mode == "dev":
+            parts.append(f"{table}: {_rows(total)}")
+        elif result.replaced_sample:
             parts.append(f"{table}: {_rows(total)}, replacing the offline sample")
         else:
             parts.append(f"{table}: {new:,} new row{'' if new == 1 else 's'}, {total:,} in all")
-    say(f"  ✓ {result.source:<{width}}{'; '.join(parts) or 'no tables'} · {result.seconds:.1f} s")
+    extras = []
+    if report.get("lookback_days") and mode == "load":
+        from .ingest_settings import duration_text
+
+        extras.append(f"lookback {duration_text(timedelta(days=float(report['lookback_days'])))}")
+    checks = report.get("checks") if isinstance(report.get("checks"), dict) else None
+    if checks and (checks.get("passed") or checks.get("warned")):
+        warned = int(checks.get("warned") or 0)
+        extras.append(f"checks: {int(checks.get('passed') or 0)} passed" + (f", {warned} warned" if warned else ""))
+    line = " · ".join(['; '.join(parts) or 'no tables', *extras, f"{result.seconds:.1f} s"])
+    say(f"  ✓ {result.source:<{width}}{line}")
+    for warning in result.warnings:
+        say(f"    ! {warning}")
+    if mode == "backfill":
+        last = report.get("continues_from")
+        moved = f": the next ml ingest continues from {_short_day(last)}" if last else ""
+        say(f"    The incremental state didn't move{moved}.")
+    if mode == "dev" and isinstance(report.get("preview"), dict):
+        _say_preview(report["preview"], say)
+
+
+def _short_day(value: object) -> str:
+    """18 Dec (with the year when it isn't this year), from a date or timestamp's text."""
+    try:
+        day = date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return str(value)
+    return f"{day.day} {day:%b}" + ("" if day.year == date.today().year else f" {day.year}")
+
+
+def _say_preview(preview: dict, say: Callable[[str], None]) -> None:
+    """--dev: each table's columns, its first two rows and how many more (D22.6)."""
+    width = max((len(table) for table in preview), default=0) + 3
+    for table, shown in preview.items():
+        columns = shown.get("columns") or []
+        say("")
+        say(f"    {table:<{width}}" + " · ".join(f"{name} ({kind})" for name, kind in columns))
+        for row in shown.get("rows") or []:
+            say(f"    {'':<{width}}" + "   ".join(str(cell) for cell in row))
+        more = int(shown.get("total") or 0) - len(shown.get("rows") or [])
+        if more > 0:
+            say(f"    {'':<{width}}… {_rows(more).replace(' row', ' more row')}")
 
 
 def _rows(count: int) -> str:
@@ -602,6 +933,13 @@ def _child(argv: list[str]) -> None:
     parser.add_argument("--full-refresh", action="store_true")
     parser.add_argument("--list", action="store_true", help="print what the raw schemas hold (Snowflake)")
     parser.add_argument("--lifeline", action="store_true", help="end when stdin closes (the parent is gone)")
+    parser.add_argument("--start", type=date.fromisoformat, help="a backfill's first day")
+    parser.add_argument("--end", type=date.fromisoformat, help="a backfill's last day")
+    parser.add_argument("--lookback", help="re-read this window on this load, like 7d")
+    parser.add_argument("--dev", action="store_true", help="a trial load (D22.6)")
+    parser.add_argument("--keep", action="store_true", help="--dev on Snowflake: keep the trial schema")
+    parser.add_argument("--import", dest="imports", action="append", default=[],
+                        help="a module that registers source kinds or settings keys")
     parser.add_argument("sources", nargs="+")
     args = parser.parse_args(argv)
 
@@ -649,26 +987,64 @@ def _child_main(args: argparse.Namespace, out) -> int:
         emit({"source": "*", "inventory": _list_snowflake(project, target, args.sources)})
         return 0
     _shared_code(project)
+    for module in args.imports:  # their kinds and settings keys exist here too
+        importlib.import_module(module)
+    files = {s.name: s for s in find_sources(project)}
 
     made = {}
-    for name in args.sources:  # every source is made before any runs
+    for name in args.sources:  # every source is made and checked before any runs
         if name not in files:
             emit({"source": name, "ok": False, "before": True, "kind": "name",
                   "error": f"No source named {name} in ingestion/."})
             return 1
         try:
-            made[name] = _make_source(project, files[name])
+            plan = _plan(project, args, name)
+            source = _make_source(project, files[name], plan.settings)
+            _refuse_reloads(name, source, plan)
+            made[name] = (source, plan)
         except _Refused as refused:
             emit({"source": name, "ok": False, "before": refused.before, "kind": refused.kind,
                   "error": str(refused), "seconds": 0})
             return 1
-    for name, source in made.items():
+    for name, (source, plan) in made.items():
         print(f"{MARK}{name}", file=sys.stderr, flush=True)
-        report = _run_source(project, target, name, source, args.into, args.full_refresh)
+        report = _run_source(project, target, name, source, args.into, plan)
         emit(report)
         if not report["ok"]:
             return 1
     return 0
+
+
+def _plan(project: Project, args: argparse.Namespace, name: str) -> _Plan:
+    """The source's settings (ingestion/<source>.yml) and this run's flags."""
+    from . import ingest_settings
+    from .files import FileError
+
+    today = project.today()
+    try:
+        settings = ingest_settings.load(project, name, today)
+        lookback = ingest_settings.parse_lookback(args.lookback, "--lookback") if args.lookback else settings.lookback
+    except FileError as error:
+        raise _Refused("settings", str(error), before=True) from None
+    except ProjectError as error:
+        raise _Refused("settings", str(error), before=True) from None
+    return _Plan(settings=settings, zone=project.zone(), today=today, full_refresh=args.full_refresh,
+                 start=args.start, end=args.end, lookback=lookback, dev=args.dev, keep=args.keep)
+
+
+def _refuse_reloads(name: str, source, plan: _Plan) -> None:
+    """A backfill or a lookback reloads rows, which only works on resources that load by
+    a date or timestamp cursor and merge on a primary key (D22.3, D22.4)."""
+    from . import ingest_resources as resources
+
+    items = resources.read_resources(source)
+    problem = None
+    if plan.start is not None:
+        problem = resources.backfill_problem(name, items)
+    elif plan.lookback is not None:
+        problem = resources.lookback_problem(name, items)
+    if problem:
+        raise _Refused("contract", problem, before=True)
 
 
 def _claim_stdout():
@@ -711,11 +1087,35 @@ def _shared_code(project: Project) -> None:
 PACKAGE = "ml_ingestion"
 
 
-def _make_source(project: Project, file: SourceFile):
+def _credentials(source: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """SOURCES__<SOURCE>__CREDENTIALS__<KEY> variables, as {KEY: value}: what a
+    registered kind's make() gets (a .dlt/secrets.toml entry reaches it through dlt)."""
+    env = os.environ if env is None else env
+    prefix = f"SOURCES__{source.upper()}__CREDENTIALS__"
+    return {key[len(prefix):]: value for key, value in env.items() if key.startswith(prefix) and value}
+
+
+def _make_source(project: Project, file: SourceFile, settings=None):
     """Imports the file (registered in sys.modules first: dlt's decorators need it)
-    and returns its one source, called with its defaults and settings."""
+    and returns its one source, called with its defaults and settings. A source of a
+    registered kind is made by that kind's make()."""
     from dlt.common.configuration.exceptions import ConfigFieldMissingException
     from dlt.extract import DltResource, DltSource, SourceFactory
+
+    if file.kind != PYTHON:
+        kind = _kinds.get(file.kind)
+        if kind is None:
+            raise _Refused("source", f"No source kind {file.kind} is registered in this process.")
+        try:
+            return kind.make(project, file, settings, _credentials(file.name), {})
+        except ConfigFieldMissingException as error:
+            raise _Refused("secret", _missing(file.name, error), before=True) from None
+        except _Refused:
+            raise
+        except ProjectError as error:
+            raise _Refused("contract", str(error), before=True) from None
+        except BaseException as error:  # noqa: BLE001
+            raise _failure(project, file.name, error) from None
 
     where = _relative(project, file.path)
     module_name = f"{PACKAGE}.{file.name}"
@@ -795,17 +1195,6 @@ def _is_secret(error, field: str) -> bool:
         return True
 
 
-def _destination(project: Project, target: Target, name: str, into: str | None):
-    """dlt's destination and dataset for a source (2.2's naming table)."""
-    import dlt
-
-    database, schema = target.raw_location(name)
-    if target.type == "duckdb":
-        if not into:
-            raise _Refused("source", "the child needs --into for a DuckDB target")
-        return dlt.destinations.duckdb(into), schema
-    return dlt.destinations.snowflake(credentials=snowflake_credentials(target)), schema
-
 
 def snowflake_credentials(target: Target, env: dict[str, str] | None = None) -> dict:
     """dlt's Snowflake credentials from the builder identity (SNOWFLAKE_*), which
@@ -858,12 +1247,185 @@ def _counts(pipeline) -> dict[str, int]:
     return found
 
 
-def _run_source(project: Project, target: Target, name: str, source, into: str | None, full_refresh: bool) -> dict:
+def _destination(project: Project, target: Target, name: str, into: str | None, dev: bool = False):
+    """dlt's destination and dataset for a source (2.2's naming table, D22.7). ml names
+    Snowflake schemas itself (`…__ML_DEV`), so dlt must not rewrite them: its
+    snake_case naming collapses __ (verified with dlt 1.33)."""
     import dlt
 
+    schema = raw_schema(target, name, dev=dev)
+    if target.type == "duckdb":
+        if not into:
+            raise _Refused("source", "the child needs --into for a DuckDB target")
+        return dlt.destinations.duckdb(into), schema
+    return dlt.destinations.snowflake(credentials=snowflake_credentials(target),
+                                      enable_dataset_name_normalization=False), schema
+
+
+FREEZE = {"tables": "freeze", "columns": "freeze", "data_type": "freeze"}  # schema: freeze (D22.2)
+
+
+@dataclass
+class _Plan:
+    """What one run asks of a source beyond loading what's new (D22)."""
+
+    settings: object  # ingest_settings.SourceSettings
+    zone: str
+    today: date
+    full_refresh: bool = False
+    start: date | None = None  # a backfill's first day
+    end: date | None = None  # and its last (inclusive)
+    lookback: timedelta | None = None  # --lookback, else the settings' lookback:
+    dev: bool = False
+    keep: bool = False
+
+
+class _DltTables:
+    """ingest_checks.Tables over dlt's SQL client, for the dataset just loaded."""
+
+    def __init__(self, pipeline, target: Target, client):
+        self.pipeline, self.target, self.client = pipeline, target, client
+        self.schema = pipeline.default_schema
+        self.placeholder = "%s" if target.type == "snowflake" else "?"
+
+    def names(self) -> list[str]:
+        return list(self.schema.data_table_names())
+
+    def columns(self, table: str) -> list[str] | None:
+        if table.startswith("_dlt_") or table not in self.schema.tables:
+            return None
+        return list(self.schema.get_table_columns(table))
+
+    def table(self, table: str) -> str:
+        return self.client.make_qualified_table_name(table)
+
+    def column(self, name: str) -> str:
+        return self.client.escape_column_name(name)
+
+    def other_table(self, source: str, table: str) -> str:
+        schema = raw_schema(self.target, source, reading=True)
+        if self.target.type == "duckdb":
+            return f"{self.column(schema)}.{self.column(table)}"
+        database, _ = self.target.raw_location(source)
+        return f"{self.column(database)}.{self.column(schema)}.{self.column(table)}"
+
+    def other_columns(self, source: str, table: str) -> list[str] | None:
+        schema = raw_schema(self.target, source, reading=True)
+        upper = self.target.type == "snowflake"
+        mark = self.placeholder
+        rows = self.client.execute_sql(
+            f"select column_name from information_schema.columns where table_schema = {mark} and table_name = {mark}",
+            schema.upper() if upper else schema, table.upper() if upper else table)
+        return [str(row[0]).lower() for row in rows or []] or None
+
+    def count(self, sql: str, params) -> int:
+        rows = self.client.execute_sql(sql, *params)
+        return int(rows[0][0]) if rows else 0
+
+
+def _loaded(pipeline) -> dict[str, int]:
+    """Rows this run loaded into each data table (dlt's normalize counts)."""
+    info = pipeline.last_trace.last_normalize_info if pipeline.last_trace else None
+    counts = info.row_counts if info else {}
+    return {table: int(rows) for table, rows in counts.items() if not table.startswith("_dlt_")}
+
+
+def _continues_from(pipeline) -> str | None:
+    """The latest incremental position the source keeps (a backfill leaves it alone)."""
+    values = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "incremental" and isinstance(value, dict):
+                    values.extend(c["last_value"] for c in value.values()
+                                  if isinstance(c, dict) and c.get("last_value") is not None)
+                else:
+                    walk(value)
+
+    walk(pipeline.state.get("sources") or {})
+    return str(max(values, key=str)) if values else None
+
+
+def _age(newest, today: date, now: datetime) -> timedelta:
+    if isinstance(newest, datetime):
+        moment = newest if newest.tzinfo else newest.replace(tzinfo=timezone.utc)
+        return max(now - moment, timedelta(0))
+    if isinstance(newest, date):
+        return timedelta(days=max((today - newest).days, 0))
+    return timedelta(0)
+
+
+def _freshness(tables: _DltTables, plan: _Plan, loaded_tables: Iterable[str]) -> tuple[dict | None, str | None]:
+    """After a load: how new the newest row is. Past warn_after or error_after it is a
+    warning: ml freshness is what stops a job on stale data (D29.1)."""
+    from .ingest_settings import duration_text
+
+    rule = plan.settings.freshness
+    if rule is None:
+        return None, None
+    now = datetime.now(timezone.utc)
+    newest, where = None, None
+    if rule.column == "loaded_at":
+        newest, where = now, plan.settings.source
+    else:
+        for table in loaded_tables:
+            if rule.column in (tables.columns(table) or []):
+                rows = tables.client.execute_sql(f"select max({tables.column(rule.column)}) from {tables.table(table)}")
+                value = rows[0][0] if rows else None
+                if value is not None and (newest is None or str(value) > str(newest)):
+                    newest, where = value, table
+    record = {"column": rule.column, "newest": newest.isoformat() if hasattr(newest, "isoformat") else newest,
+              "warn_after": rule.warn_text, "error_after": rule.error_text}
+    if newest is None:
+        return record, f"{plan.settings.source}: no {rule.column} values yet (freshness)"
+    age = _age(newest, plan.today, now)
+    late = next(((word, limit) for word, limit in (("error", rule.error_after), ("warn", rule.warn_after))
+                 if limit is not None and age > limit), None)
+    if late is None:
+        return record, None
+    shown = newest.date() if isinstance(newest, datetime) and rule.column != "loaded_at" else newest
+    when = f"{shown.day} {shown:%b}" if hasattr(shown, "day") else str(shown)
+    return record, f"{where}: newest row {when} ({duration_text(age)} old) · {late[0]} after {duration_text(late[1])}"
+
+
+def _days(window: timedelta) -> int | float:
+    """A window in days, as build.json records it: 3, or 0.5 for 12 hours."""
+    days = window / timedelta(days=1)
+    return int(days) if days == int(days) else round(days, 4)
+
+
+def _cell(value) -> str:
+    text = value.isoformat() if hasattr(value, "isoformat") else str(value)
+    return text if len(text) <= 40 else text[:39] + "…"
+
+
+def _preview(tables: _DltTables, loaded_tables: Iterable[str], totals: dict[str, int]) -> dict:
+    """--dev: each table's columns with their types, and its first two rows (D22.6)."""
+    shown = {}
+    for table in loaded_tables:
+        columns = [(name, str(column.get("data_type") or "?")) for name, column in
+                   tables.schema.get_table_columns(table).items() if not name.startswith("_dlt_")]
+        if not columns:
+            continue
+        names = ", ".join(tables.column(name) for name, _ in columns)
+        rows = tables.client.execute_sql(f"select {names} from {tables.table(table)} order by 1 desc limit 2")
+        shown[table] = {"columns": columns, "rows": [[_cell(v) for v in row] for row in rows or []],
+                        "total": totals.get(table, 0)}
+    return shown
+
+
+def _run_source(project: Project, target: Target, name: str, source, into: str | None, plan: _Plan) -> dict:
+    import dlt
+
+    from . import ingest_resources as resources
+    from .ingest_checks import SettingsMistake, check_line, run_checks
+
     started = time.monotonic()
+    report: dict = {"source": name, "ok": False}
+    pipeline = None
     try:
-        destination, dataset = _destination(project, target, name, into)
+        destination, dataset = _destination(project, target, name, into, plan.dev)
         pipeline = dlt.pipeline(
             pipeline_name=name,
             destination=destination,
@@ -871,24 +1433,75 @@ def _run_source(project: Project, target: Target, name: str, source, into: str |
             pipelines_dir=(project.data / "dlt" / "pipelines").as_posix(),
         )
         before = {}
-        if not full_refresh:
+        if not plan.full_refresh:
             pipeline.sync_destination()  # the state and schema the raw store holds: what "new" is measured against
             before = _counts(pipeline)
-        pipeline.run(source, refresh="drop_sources" if full_refresh else None)
+        first = plan.full_refresh or not before
+        items = resources.read_resources(source)
+        report["backfill"] = bool(items) and resources.backfill_problem(name, items) is None
+        if plan.start is not None:
+            for item in items:
+                resources.bounded(item, plan.start, plan.end, plan.zone)
+        else:
+            if first and plan.settings.start is not None:
+                for item in items:
+                    if item.incremental is not None:
+                        resources.with_floor(item, plan.settings.start, plan.zone)
+            if plan.lookback is not None:
+                for item in items:
+                    if item.incremental is not None:
+                        resources.lagged(item, plan.lookback)
+                report["lookback_days"] = _days(plan.lookback)
+        contract = FREEZE if plan.settings.schema == "freeze" and not first else None
+        pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
         after = _counts(pipeline)
         # New rows are those the table didn't have: a merge that rewrites rows adds none.
-        tables = {table: {"new": max(total - before.get(table, 0), 0), "total": total}
+        tables = {table: {"new": total if plan.full_refresh else max(total - before.get(table, 0), 0), "total": total}
                   for table, total in after.items()}
+        report.update(tables=tables, loaded=_loaded(pipeline))
+        with pipeline.sql_client() as client:
+            adapter = _DltTables(pipeline, target, client)
+            results = run_checks(plan.settings, adapter, {t: v["new"] for t, v in tables.items()},
+                                 skip_missing_others=plan.dev)
+            freshness, stale = _freshness(adapter, plan, tables)
+            if plan.dev:
+                report["preview"] = _preview(adapter, tables, after)
+        warnings = [r.message for r in results if r.warning] + ([stale] if stale else [])
+        report.update(checks={"passed": sum(r.passed for r in results), "warned": sum(r.warning for r in results),
+                              "warnings": warnings}, warnings=warnings, freshness=freshness)
+        if plan.start is not None:
+            report["continues_from"] = _continues_from(pipeline)
+        failed = [r for r in results if not r.passed and r.check.severity == "error"]
+        if failed:
+            more = f" (and {len(failed) - 1} more)" if len(failed) > 1 else ""
+            report.update(kind="check", error=f"check failed: {check_line(failed[0], plan.settings.file)}{more}")
+        else:
+            report["ok"] = True
+    except SettingsMistake as mistake:
+        report.update(kind="settings", error=str(mistake))
     except _Refused as refused:
-        return {"source": name, "ok": False, "kind": refused.kind, "error": str(refused),
-                "seconds": round(time.monotonic() - started, 1)}
+        report.update(kind=refused.kind, error=str(refused))
     except BaseException as error:  # noqa: BLE001 - SystemExit too: every failure is reported, with the log's tail
         kind, message = describe(project, name, error)
         if kind == "source":
             _print_innermost(error)
-        return {"source": name, "ok": False, "kind": kind, "error": message,
-                "seconds": round(time.monotonic() - started, 1)}
-    return {"source": name, "ok": True, "tables": tables, "seconds": round(time.monotonic() - started, 1)}
+        report.update(kind=kind, error=message)
+    finally:
+        if plan.dev and target.type == "snowflake" and not plan.keep and pipeline is not None:
+            _drop_dev_schema(pipeline)
+    report["seconds"] = round(time.monotonic() - started, 1)
+    return report
+
+
+def _drop_dev_schema(pipeline) -> None:
+    """Snowflake --dev: the transient schema, and dlt's staging schema beside it, go at the end."""
+    try:
+        with pipeline.sql_client() as client:
+            client.drop_dataset()
+            with client.with_staging_dataset():
+                client.drop_dataset()
+    except Exception as error:  # noqa: BLE001 - the run's result stands; say what's left
+        print(f"The trial schema couldn't be dropped: {error}", file=sys.stderr)
 
 
 def _chain(error: BaseException) -> list[BaseException]:
@@ -942,7 +1555,7 @@ def _list_snowflake(project: Project, target: Target, names: list[str]) -> dict:
 
     found = {}
     for name in names:
-        database, schema = target.raw_location(name)
+        schema = raw_schema(target, name, reading=True)
         pipeline = dlt.pipeline(
             pipeline_name=name,
             destination=dlt.destinations.snowflake(credentials=snowflake_credentials(target)),
@@ -1106,7 +1719,10 @@ def write_sources(project: Project, target: Target, held: dict) -> Path | None:
                     f"{_relative(project, folder)}/: move your file elsewhere."
                 )
         shutil.rmtree(folder)
-    entries = [_source_entry(target, name, data) for name, data in sorted(held.items()) if data.has_data]
+    from . import ingest_settings
+
+    entries = [_source_entry(target, name, data, ingest_settings.load(project, name).freshness)
+               for name, data in sorted(held.items()) if data.has_data]
     if not entries:
         return None
     folder.mkdir(parents=True)
@@ -1125,18 +1741,43 @@ def _written_by_ml(path: Path) -> bool:
         return False
 
 
-def _source_entry(target: Target, name: str, data) -> dict:
-    if target.type == "duckdb":
-        database, schema = target.raw_location(name)
-    else:  # dbt renders these for the target it runs, so one file fits every Snowflake target
-        database, schema = "{{ target.database }}", "{{ target.schema }}_raw_" + name
-    return {
+def _source_entry(target: Target, name: str, data, freshness=None) -> dict:
+    """One source of _sources.yml. Snowflake schemas are written out (raw_schema): a
+    raw_from target reads another environment's schemas, and an atomic build's dbt
+    runs under a scratch schema name (D23), so `{{ target.schema }}` can't name them.
+    `freshness` (D22.2's rule) becomes dbt's, for ml freshness (D29.3)."""
+    database, _ = target.raw_location(name)
+    schema = raw_schema(target, name, reading=True)
+    entry = {
         "name": name,
         "database": database,
         "schema": schema,
         "meta": {"ml_ingestion": True, "sample": bool(data.sample)},
-        "tables": [{"name": table} for table in sorted(data.tables)],
     }
+    if freshness is not None:
+        rule = {}
+        if freshness.warn_after is not None:
+            rule["warn_after"] = _dbt_period(freshness.warn_after)
+        if freshness.error_after is not None:
+            rule["error_after"] = _dbt_period(freshness.error_after)
+        entry["freshness"] = rule
+        if freshness.column == "loaded_at":  # when ml loaded the rows: dlt's load table (dbt 1.10 and later)
+            loads = f"{database}.{schema}._dlt_loads" if target.type == "duckdb" else (
+                f"{database}.{schema}._DLT_LOADS")
+            entry["loaded_at_query"] = f"select max(inserted_at) from {loads} where status = 0"
+        else:
+            entry["loaded_at_field"] = freshness.column
+    entry["tables"] = [{"name": table} for table in sorted(data.tables)]
+    return entry
+
+
+def _dbt_period(delta: timedelta) -> dict:
+    """dbt's {count, period} for a warn_after or error_after."""
+    seconds = int(delta.total_seconds())
+    for period, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds % size == 0:
+            return {"count": seconds // size, "period": period}
+    return {"count": max(seconds // 60, 1), "period": "minute"}
 
 
 def check_pipeline(project: Project, target: Target, dbt_manifest: dict) -> None:
@@ -1216,23 +1857,48 @@ def _view_refused(project: Project, node: dict, reason: str) -> ProjectError:
 
 
 def build_info(project: Project, target: Target) -> list[dict]:
-    """[{"source", "sample", "loaded_at", "tables"}] for build.json. DuckDB reads the
-    raw store again (cheap); Snowflake reuses what prepare_for_build listed (the raw
+    """build.json's ingestion[] (2.2, D22.8): each source with data, whether it is still
+    its sample, when it was loaded, its tables' rows, and what its last load recorded
+    (whether it can be backfilled, its lookback, its checks and freshness). DuckDB reads
+    the raw store again (cheap); Snowflake reuses what prepare_for_build listed (the raw
     schemas can't change while the build holds the project lock)."""
+    from . import ingest_settings, rawstore
+    from .files import FileError
+
     found = _inventories.get((project.root.as_posix(), target.name)) if target.type != "duckdb" else None
     if found is None:
         found = inventory(project, target)
-    return [
-        {
+    records = rawstore.load_records(target.raw_path) if target.type == "duckdb" and target.raw_path else {}
+    entries = []
+    for name, data in sorted(found.items()):
+        if not data.has_data:
+            continue
+        try:
+            rule = ingest_settings.load(project, name)
+        except (FileError, ProjectError):
+            rule = ingest_settings.SourceSettings(name)
+        record = {} if data.sample else records.get(name, {})
+        lookback = record.get("lookback_days")
+        if lookback is None and rule.lookback is not None:
+            lookback = _days(rule.lookback)
+        freshness = record.get("freshness")
+        if freshness is None and rule.freshness is not None:
+            freshness = {"column": rule.freshness.column, "newest": None, "warn_after": rule.freshness.warn_text,
+                         "error_after": rule.freshness.error_text}
+        entries.append({
             "source": name,
             "sample": data.sample,
             "loaded_at": data.loaded_at.isoformat() if data.loaded_at else None,
             "tables": dict(sorted(data.tables.items())),
-        }
-        for name, data in sorted(found.items())
-        if data.has_data
-    ]
+            "backfill": bool(record.get("backfill", False)),
+            "lookback_days": lookback,
+            "checks": record.get("checks") or {"passed": 0, "warned": 0, "warnings": []},
+            "freshness": freshness,
+        })
+    return entries
 
 
 if __name__ == "__main__":
-    _child(sys.argv[1:])
+    # `python -m` runs this file as __main__, a second copy of the module: hand over to
+    # metric_layer.ingest itself, where modules imported with --import register their kinds.
+    importlib.import_module("metric_layer.ingest")._child(sys.argv[1:])

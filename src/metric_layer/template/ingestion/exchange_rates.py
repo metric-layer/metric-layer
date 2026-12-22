@@ -36,7 +36,9 @@ def exchange_rates(base: str = "USD", history_days: int = 400, until: str | None
     )
     def rates(day=dlt.sources.incremental("date", initial_value=first_day)):
         params = {"base": base, "from": day.last_value}
-        if until:
+        if day.end_value:  # a backfill (ml ingest --start/--end): dlt's end is exclusive, the API's `to` isn't
+            params["to"] = (date.fromisoformat(str(day.end_value)[:10]) - timedelta(days=1)).isoformat()
+        elif until:
             params["to"] = until  # left open otherwise: the API's cache then ends at midnight UTC
         response = requests.get(API, params=params, timeout=30)
         response.raise_for_status()
