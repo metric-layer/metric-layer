@@ -610,7 +610,7 @@ def test_the_repeated_hour_comes_in_order_east_of_utc(clocks):
         patch.setenv("ML_NOW", "2026-10-26T12:00")
         workspace = Workspace.for_project(clocks.project)
         try:
-            board = parse_dashboard("version: 2\ngrain: {default: hour, options: [hour, day]}\nblocks:\n"
+            board = parse_dashboard("version: 2\ndates: today\ngrain: {default: hour, options: [hour, day]}\nblocks:\n"
                                     "  - line: visits\n", "hours", "dashboards/hours.yml")
             found = dashboard_api.run_block(workspace, board, board.blocks[0], {"dates": "yesterday"})
         finally:
@@ -728,3 +728,26 @@ def test_ranges_of_hours_minutes_and_seconds_carry_their_times_for_the_date_butt
     assert ranges.extras(at("last_90_seconds", seconds)) == {"times": "10:19:01 – 10:20:30"}
     assert ranges.extras(at("last_24_hours", seconds)) == {"times": "17 Dec 11:00 – 18 Dec 10:20"}
     assert ranges.extras(at("today", seconds)) == {}
+
+
+def test_a_file_pinning_hours_minutes_or_seconds_for_a_longer_range_is_refused_on_its_line():
+    """12.2.11 rule 3 in files: the page's default grain against its default dates, and a
+    block's pinned grain against its own range (or the page's)."""
+    from metric_layer.dashboards import DashboardError, parse_dashboard
+
+    def refused(text: str) -> tuple[int, str]:
+        with pytest.raises(DashboardError) as raised:
+            parse_dashboard(text, "x", "dashboards/x.yml")
+        return raised.value.line, raised.value.message
+
+    assert refused("version: 2\ndates: last_7_days\ngrain: {default: minute, options: [minute, hour]}\n"
+                   "blocks:\n  - line: visits\n") == (
+        3, "grain: minute needs a range of 16 hours or less; dates: last_7_days is longer.")
+    assert refused("version: 2\nblocks:\n  - line: visits\n    grain: second\n    dates: last_30_minutes\n") == (
+        3, "grain: second needs a range of 16 minutes or less; dates: last_30_minutes is longer.")
+    assert refused("version: 2\ndates: last_90_days\nblocks:\n  - line: visits\n    grain: hour\n") == (
+        4, "grain: hour needs a range of 31 days or less; dates: last_90_days is longer.")  # the block's line
+    fits = parse_dashboard("version: 2\ndates: today\ngrain: {default: hour, options: [hour, day]}\nblocks:\n"
+                           "  - line: visits\n  - line: visits\n    grain: second\n    dates: last_15_minutes\n",
+                           "x", "dashboards/x.yml")
+    assert [b.grain for b in fits.blocks] == [None, "second"] and fits.blocks[0].extra is None

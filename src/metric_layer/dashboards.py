@@ -393,6 +393,8 @@ def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
                 _fail_in(file, value, "default", f"The default grain {grain} isn't one of the options: {', '.join(grains)}.")
         else:
             grain = _grain(value, "grain", fail)
+        if problem := ranges.pinned_grain_problem(dates, grain):  # 12.2.11 rule 3
+            fail("grain", problem)
     compare = raw.get("compare", "none")
     if compare not in ranges.COMPARE:
         fail("compare", f"compare is one of: {', '.join(ranges.COMPARE)}.{suggestion(str(compare), list(ranges.COMPARE))}")
@@ -417,6 +419,9 @@ def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
     elif not isinstance(blocks, list) or not blocks:
         fail("blocks", "Add at least one block under blocks:.")
     parsed = [parse_block(item, file, version, lines.get("blocks", 1), needs) for item in blocks]
+    for block in parsed:  # 12.2.11 rule 3: a block's pinned hours, minutes or seconds against its range
+        if block.grain and (problem := ranges.pinned_grain_problem(block.dates or dates, block.grain)):
+            raise DashboardError(file, block.line, problem)
     for block in parsed:
         scope = getattr(block, "filters", None)
         for dimension in scope or ():
@@ -646,9 +651,7 @@ def parse_block(item: object, file: str, version: int = LATEST, line: int = 1,
         if "sublabel" in item:
             block.sublabel = _name(item["sublabel"], "sublabel", fail, "a metric, like channel_count")
     if registered:
-        found = {key: option.parse(item[key], item, file) for key, option in registered.items() if key in item}
-        if found:
-            block.extra = found
+        block.extra = {key: option.parse(item[key], item, file) for key, option in registered.items() if key in item} or None
     return block
 
 
