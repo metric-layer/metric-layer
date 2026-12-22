@@ -80,6 +80,10 @@ LOCAL_ENDPOINT = re.compile(r"^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1
 LAKE_KEY = re.compile(r"^lake[ \t]*:", re.MULTILINE)
 EXTRA_MISSING = "Lake sources need the lake extra. Re-run the installer with ML_EXTRAS=lake."
 EXTENSION_MB = {"httpfs": 19, "iceberg": 46, "delta": 80, "azure": 40, "aws": 10}  # measured (12.3.0)
+# Whether ml downloads a DuckDB extension it needs (Iceberg and Delta tables only). Off until the
+# user's yes (A-CC2): until then ml loads an extension only when it is already in ML_CACHE_DIR.
+# ML_DUCKDB_EXTENSION_DOWNLOADS=0 keeps it off either way (tests, machines without the internet).
+EXTENSION_DOWNLOADS = False
 # A table's cursor before its first load: the shape of its values, older than any row ml loads.
 FIRST_DAY = date(1900, 1, 1)
 EMPTY_CURSOR = datetime(1900, 1, 1, tzinfo=timezone.utc)  # a cursor table with no file yet
@@ -1145,6 +1149,12 @@ def cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "metric-layer"
 
 
+def downloads_allowed() -> bool:
+    """Whether ml may download a DuckDB extension now (EXTENSION_DOWNLOADS, and no
+    ML_DUCKDB_EXTENSION_DOWNLOADS=0)."""
+    return EXTENSION_DOWNLOADS and os.environ.get("ML_DUCKDB_EXTENSION_DOWNLOADS", "").strip() != "0"
+
+
 def _extensions(source: LakeSource, table: LakeTable, credentials: Mapping[str, str]) -> list[str]:
     needed = [table.format]
     if source.location.scheme in ("s3", "gs") or source.location.catalog is not None:
@@ -1174,7 +1184,11 @@ def _duckdb(source: LakeSource, table: LakeTable, credentials: Mapping[str, str]
         for extension in _extensions(source, table, credentials):
             try:
                 connection.execute(f"LOAD {extension}")
-            except Exception:  # noqa: BLE001 - not there yet: install it once
+            except Exception:  # noqa: BLE001 - not there yet: install it once, when ml may
+                if not downloads_allowed():
+                    raise ProjectError(f"{source.name}.{table.name} needs DuckDB's {extension} extension, which this "
+                                       "version of ml doesn't download, so it can't read Iceberg or Delta tables yet. "
+                                       "Parquet, CSV and JSON Lines tables load as they are.") from None
                 try:
                     connection.execute(f"INSTALL {extension}")
                     connection.execute(f"LOAD {extension}")

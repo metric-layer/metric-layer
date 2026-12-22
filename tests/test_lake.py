@@ -33,6 +33,14 @@ needs_extra = pytest.mark.skipif(importlib.util.find_spec("pyarrow") is None,
                                  reason="the lake extra isn't installed (uv sync --extra lake)")
 T0 = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
 
+
+@pytest.fixture(autouse=True)
+def no_extension_downloads(monkeypatch):
+    """Nothing here downloads a DuckDB extension (A-CC2): lake's switch is off in this process, and
+    ML_DUCKDB_EXTENSION_DOWNLOADS=0 reaches ml ingest's child too."""
+    monkeypatch.setattr(lake, "EXTENSION_DOWNLOADS", False)
+    monkeypatch.setenv("ML_DUCKDB_EXTENSION_DOWNLOADS", "0")
+
 EVENTS = """\
 version: 1
 lake:
@@ -420,6 +428,43 @@ def test_rawstores_memory_connection_downloads_nothing():
             connection.execute("select * from delta_scan('lake/orders')")
     finally:
         connection.close()
+
+
+@needs_extra
+def test_iceberg_and_delta_need_an_extension_ml_doesnt_download_yet(tmp_path, monkeypatch):
+    """With downloads off (A-CC2), a missing extension stops the table in a sentence, and ml never
+    runs INSTALL; ML_DUCKDB_EXTENSION_DOWNLOADS=0 keeps them off even where ml would download."""
+    monkeypatch.setenv("ML_CACHE_DIR", str(tmp_path / "cache"))  # an empty cache: no extension there
+    ran = []
+    from metric_layer import rawstore
+
+    real = rawstore.memory_connection
+
+    class Watched:
+        def __init__(self):
+            self.connection = real()
+
+        def execute(self, sql, *args):
+            ran.append(sql)
+            return self.connection.execute(sql, *args)
+
+        def close(self):
+            self.connection.close()
+
+    monkeypatch.setattr(rawstore, "memory_connection", Watched)
+    (tmp_path / "lake" / "warehouse" / "orders" / "metadata").mkdir(parents=True)
+    source = lake.LakeSource("events", FILE, lake.Location("./lake", "file"),
+                             (lake.LakeTable("orders", "warehouse/orders", "iceberg", "replace"),), root=tmp_path)
+    with pytest.raises(ProjectError) as failure:
+        lake.make(source, {}, {"run": {}})
+    assert str(failure.value) == ("events.orders needs DuckDB's iceberg extension, which this version of ml doesn't "
+                                  "download, so it can't read Iceberg or Delta tables yet. Parquet, CSV and JSON Lines "
+                                  "tables load as they are.")
+    assert "LOAD iceberg" in ran and not any(sql.startswith("INSTALL") for sql in ran)
+    monkeypatch.setattr(lake, "EXTENSION_DOWNLOADS", True)
+    assert lake.downloads_allowed() is False  # the variable still says no
+    monkeypatch.delenv("ML_DUCKDB_EXTENSION_DOWNLOADS")
+    assert lake.downloads_allowed() is True
 
 
 # ---- what make() refuses, before any load --------------------------------------------------------

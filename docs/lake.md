@@ -138,11 +138,14 @@ The key needs to list and read: on S3, `s3:ListBucket` and `s3:GetObject` on the
 Iceberg and Delta tables are read with DuckDB, in a connection of their own (never the one that
 serves dashboards), in batches of at most 100,000 rows. DuckDB reads them with its `iceberg` and
 `delta` extensions (and `httpfs` for S3 and Google Cloud Storage, `azure` for Azure, `aws` for the
-machine's AWS profile). ml downloads each one once, from extensions.duckdb.org, into
-`ML_CACHE_DIR/duckdb/<DuckDB's version>/` (about 145 MB for `httpfs`, `iceberg` and `delta`);
-`ML_CACHE_DIR` is `~/.cache/metric-layer` on Linux, `~/Library/Caches/metric-layer` on a Mac and
-`%LOCALAPPDATA%\metric-layer\cache` on Windows. The cloud's runner has them already. Parquet, CSV
-and JSON Lines need no extension.
+machine's AWS profile), from `ML_CACHE_DIR/duckdb/<DuckDB's version>/`; `ML_CACHE_DIR` is
+`~/.cache/metric-layer` on Linux, `~/Library/Caches/metric-layer` on a Mac and
+`%LOCALAPPDATA%\metric-layer\cache` on Windows. Parquet, CSV and JSON Lines need no extension.
+
+**This version of ml doesn't download DuckDB's extensions**, so it reads Iceberg and Delta tables
+only where the extensions are already in that folder; otherwise the table stops the load and says
+so. A later version downloads each one once, from extensions.duckdb.org (about 145 MB for
+`httpfs`, `iceberg` and `delta`), and `ML_DUCKDB_EXTENSION_DOWNLOADS=0` keeps it from doing that.
 
 A table's `path` is its folder: the one that holds `metadata/` (Iceberg) or `_delta_log/` (Delta).
 With `lake.catalog`, ml attaches the REST catalog and reads `namespace.table` from it. DuckDB reads
@@ -162,7 +165,7 @@ Google Cloud Storage through its S3 endpoint: for Iceberg and Delta tables there
 | A lookback, and no `cursor` table | `events has no table with load: cursor, so a lookback doesn't apply: new files load once, and replace reads everything.` |
 | A lookback or a backfill, and a cursor table with no key | `ingestion/events.yml, line 12`<br>`orders: lookback: re-reads rows, so it needs a primary_key, the columns that make a row the same row, for the rows read again to replace the old ones.` |
 | A link out of the lake's folder | `events.page_views: page_views/latest.parquet leads out of ./lake/events through a link.` |
-| A DuckDB extension can't download | `events.orders needs DuckDB's iceberg extension, which ml downloads once (about 46 MB) from extensions.duckdb.org. Connect to the internet and run ml ingest again.` |
+| A DuckDB extension that isn't there | `events.orders needs DuckDB's iceberg extension, which this version of ml doesn't download, so it can't read Iceberg or Delta tables yet. Parquet, CSV and JSON Lines tables load as they are.` (Once ml downloads them, without the internet: `… which ml downloads once (about 46 MB) from extensions.duckdb.org. Connect to the internet and run ml ingest again.`) |
 | The extra isn't installed | `Lake sources need the lake extra. Re-run the installer with ML_EXTRAS=lake.` |
 | A folder that isn't there | `events: ./lake/events isn't a folder in the project (lake.url in ingestion/events.yml).` |
 
