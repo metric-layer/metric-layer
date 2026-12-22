@@ -541,6 +541,35 @@ def test_a_target_that_isnt_unique_is_refused(ws, pd6_copy):
     assert (pd6_copy.root / "pipeline" / "models" / "metrics.yml").read_bytes() == before
 
 
+def test_a_key_is_checked_alone_for_add_a_table(ws, pd6_copy):
+    found = relationships.check(ws, {"to": {"model": "dim_channel_groups", "column": "group_name"}})
+    assert (found["toUnique"], found["toNulls"], found["entity"], found["types"], found["queries"]) == (
+        True, 0, "group", ["primary"], 1)
+    assert found["summary"] == f"dim_channel_groups.group_name is unique ({found['toValues']} values)."
+    repeated = relationships.check(ws, {"to": {"model": "dim_channels", "column": "group_name"}})
+    sentence = (f"dim_channels.group_name has {repeated['toRows'] - repeated['toValues']} repeated values, so it can't "
+                "be the table's key.")
+    assert repeated["toUnique"] is False and repeated["warnings"] == [sentence]
+    assert relationships.check(ws, {"to": {"model": "dim_channel_groups", "column": "group_name"},
+                                    "entity": "brand"})["entityProblem"] == ("brand is already the key of dim_brands. "
+                                                                             "Pick another name.")
+    # apply refuses a key that repeats, as it refuses a link's target
+    before = (pd6_copy.root / "pipeline" / "models" / "metrics.yml").read_bytes()
+    table = {"kind": "dimensions", "model": "odd_orders", "add": [{"column": "amount"}],
+             "addSemanticModel": {"name": "odd_orders", "entity": "odd_brand", "key": "Brand Name"}}
+    with pytest.raises(ProjectError, match=r"odd_orders.Brand Name has 4,795 repeated values, so it can't be the table's key."):
+        relationships.apply(pd6_copy, table)
+    assert (pd6_copy.root / "pipeline" / "models" / "metrics.yml").read_bytes() == before
+
+
+def test_a_file_the_change_leaves_alone_isnt_in_the_preview(ws):
+    """A link to a table that has its key already changes only the linking table's file."""
+    shown = relationships.preview(ws, {"kind": "link", "from": {"model": "fct_exchange_rates", "column": "date"},
+                                       "to": {"model": "dim_brands", "column": "brand_name"}})
+    assert [f["path"] for f in shown["files"]] == ["pipeline/models/fx.yml"]
+    assert shown["summary"] == "Links fct_exchange_rates.date to dim_brands (brand)."
+
+
 def test_unknown_columns_and_models_and_taken_names_are_refused(ws):
     with pytest.raises(BadRequest, match=r"fct_marketing has no column group_nam\. Did you mean group_name\?"):
         relationships.check(ws, {"from": {"model": "fct_marketing", "column": "group_nam"},
@@ -548,12 +577,15 @@ def test_unknown_columns_and_models_and_taken_names_are_refused(ws):
     with pytest.raises(NotFound, match=r"No model named fct_marketng\. Did you mean fct_marketing\?"):
         relationships.check(ws, {"from": {"model": "fct_marketng", "column": "group_name"},
                                  "to": {"model": "dim_channel_groups", "column": "group_name"}})
+    # the check answers (the dialog shows it under the name); preview and apply refuse
+    answered = relationships.check(ws, {**GROUP_LINK, "entity": "brand"})
+    assert answered["entityProblem"] == "brand is already the key of dim_brands. Pick another name."
+    assert answered["suggestions"] == ["group"]  # a free name made from the column
+    assert "entityProblem" not in relationships.check(ws, GROUP_LINK)
     with pytest.raises(BadRequest) as refused:
-        relationships.check(ws, {**GROUP_LINK, "entity": "brand"})
-    assert str(refused.value) == "brand is already the key of dim_brands. Pick another name."
-    assert refused.value.suggestions == ["group"]  # a free name made from the column
-    with pytest.raises(BadRequest, match="brand is already the key of dim_brands"):
         relationships.preview(ws, {**GROUP_LINK, "entity": "brand"})
+    assert str(refused.value) == "brand is already the key of dim_brands. Pick another name."
+    assert refused.value.suggestions == ["group"]
 
 
 def test_suggestions_find_the_fixtures_link(ws, monkeypatch):
@@ -665,7 +697,12 @@ def test_the_routes(pd6_copy):
         assert (bad.status_code, bad.json()["code"], bad.json()["error"]) == (400, "bad_request",
                                                                               "Labels can't contain {{ or {%.")
         taken = client.post("/api/relationships/check", json={**GROUP_LINK, "entity": "brand"})
-        assert (taken.status_code, taken.json()["suggestions"]) == (400, ["group"])
+        assert (taken.status_code, taken.json()["suggestions"]) == (200, ["group"])
+        refused = client.post("/api/relationships/preview", json={**GROUP_LINK, "entity": "brand"})
+        assert (refused.status_code, refused.json()["code"], refused.json()["suggestions"]) == (400, "bad_request",
+                                                                                              ["group"])
+        key = client.post("/api/relationships/check", json={"to": GROUP_LINK["to"]})
+        assert key.status_code == 200 and key.json()["queries"] == 1
         shown = client.post("/api/relationships/preview", json=GROUP_LINK).json()
         files = [{"path": f["path"], "baseSha": f["baseSha"]} for f in shown["files"]]
         refused = client.post("/api/relationships/apply", json={"change": GROUP_LINK, "files": files},

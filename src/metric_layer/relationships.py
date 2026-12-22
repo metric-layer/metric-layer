@@ -1019,6 +1019,8 @@ def check(ws: Any, change: Any) -> dict:
     with bound names (rule 21: through Warehouse.query, with the serving limits)."""
     from . import catalog
 
+    if isinstance(change, dict) and change.get("from") is None and change.get("to") is not None:
+        return check_key(ws, change)
     parsed = _link_of(change)
     found = catalog.load(ws)
     source_model, source = _model_and_column(found, parsed.source)
@@ -1044,7 +1046,7 @@ def check(ws: Any, change: Any) -> dict:
         from_rows, from_nulls = _numbers(ws.warehouse.query(
             f"select count(*), count(*) - count(f.{c}) from {from_relation} f", (), _limits(ws, 30)))
     unique = to_values == to_rows - to_nulls
-    entity, kinds = _entity_for(found, parsed, source_model, target_model, target)
+    entity, kinds, problem, suggested = _entity_for(found, parsed, target_model, target)
     warnings = []
     shown_to, shown_from = f"{target_model['name']}.{target['name']}", f"{source_model['name']}.{source['name']}"
     if not unique:
@@ -1063,11 +1065,51 @@ def check(ws: Any, change: Any) -> dict:
         summary += f" Every {source_model['name']} row with a {source['name']} has a match."
     elif unmatched is not None:
         summary += f" {unmatched:,} of {from_rows:,} {source_model['name']} rows have no match."
-    return {"toUnique": unique, "toValues": to_values, "toRows": to_rows, "fromRows": from_rows, "unmatched": unmatched,
-            "nulls": from_nulls, "toNulls": to_nulls, "typeMatch": type_match, "entity": entity, "types": kinds,
-            "newDimensions": _new_dimensions(source_model, target_model, entity, parsed.new_model),
-            "warnings": warnings, "summary": summary, "queries": CHECK_QUERIES,
-            "ms": int((time.monotonic() - started) * 1000)}
+    answer = {"toUnique": unique, "toValues": to_values, "toRows": to_rows, "fromRows": from_rows,
+              "unmatched": unmatched, "nulls": from_nulls, "toNulls": to_nulls, "typeMatch": type_match, "entity": entity,
+              "types": kinds, "newDimensions": _new_dimensions(source_model, target_model, entity, parsed.new_model),
+              "warnings": warnings, "summary": summary, "queries": CHECK_QUERIES,
+              "ms": int((time.monotonic() - started) * 1000)}
+    if problem:  # the dialog shows it under the name; preview and apply refuse the name (400)
+        answer.update(entityProblem=problem, suggestions=suggested)
+    return answer
+
+
+def check_key(ws: Any, change: dict) -> dict:
+    """POST /relationships/check with `to` alone: Add a table's key, in one query
+    (is the column unique), with the entity's name the same way a link's is."""
+    from . import catalog
+
+    if not isinstance(change, dict):
+        raise bad('Send {"to": {"model": …, "column": …}}.')
+    target_ref = _column(change.get("to"), "to")
+    asked = change.get("entity")
+    asked = _name(asked, "an entity") if asked is not None else None
+    found = catalog.load(ws)
+    model, column = _model_and_column(found, target_ref)
+    started = time.monotonic()
+    k = quote(column["name"], getattr(ws.warehouse, "dialect", "duckdb"))
+    rows, values, nulls = _numbers(ws.warehouse.query(
+        f"select count(*), count(distinct t.{k}), count(*) - count(t.{k}) from {_relation(model)} t", (),
+        _limits(ws, 30)))
+    unique = values == rows - nulls
+    change_for_name = Change("link", Column(model["name"], column["name"]), Column(model["name"], column["name"]),
+                             asked)
+    entity, kinds, problem, suggested = _entity_for(found, change_for_name, model, column)
+    shown = f"{model['name']}.{column['name']}"
+    warnings = []
+    if not unique:
+        warnings.append(f"{shown} has {rows - nulls - values:,} repeated values, so it can't be the table's key.")
+    if nulls:
+        warnings.append(f"{nulls:,} {model['name']} rows have no {column['name']}.")
+    summary = (f"{shown} is unique ({values:,} values)." if unique
+               else f"{shown} isn't unique ({values:,} values in {rows - nulls:,} rows).")
+    answer = {"toUnique": unique, "toValues": values, "toRows": rows, "toNulls": nulls, "entity": entity,
+              "types": kinds[1:], "warnings": warnings, "summary": summary, "queries": 1,
+              "ms": int((time.monotonic() - started) * 1000)}
+    if problem:
+        answer.update(entityProblem=problem, suggestions=suggested)
+    return answer
 
 
 def _link_of(change: Any) -> Change:
@@ -1079,21 +1121,23 @@ def _link_of(change: Any) -> Change:
     return parsed
 
 
-def _entity_for(found: Any, change: Change, source_model: dict, target_model: dict, target: dict) -> tuple[str, list]:
-    """The link's entity and its two types: the target column's own entity when it
-    has one; else the name asked for, or one made from the column or the table."""
+def _entity_for(found: Any, change: Change, target_model: dict, target: dict) -> tuple[str, list, str | None, list]:
+    """The link's entity, its two types, and a problem with the name asked for (with
+    a free name): the target column's own entity when it has one; else the name
+    asked for, or one made from the column or the table."""
     existing = next((e for e in target_model.get("entities") or [] if _same(e.get("column"), target["name"])), None)
     if existing is not None:
-        return str(existing.get("name")), ["foreign", str(existing.get("type"))]
+        return str(existing.get("name")), ["foreign", str(existing.get("type"))], None, []
     has_primary = any(e.get("type") == "primary" for e in target_model.get("entities") or [])
     kind = "unique" if target_model.get("semanticModel") and has_primary else "primary"
     taken = _taken(found, target_model["name"])
+    free = _free(_entity_name(target["name"], target_model["name"]), taken)
     if change.entity is not None:
         if change.entity in taken:
-            raise bad(f"{change.entity} is already the key of {taken[change.entity]}. Pick another name.",
-                      [_free(_entity_name(target["name"], target_model["name"]), taken)])
-        return change.entity, ["foreign", kind]
-    return _free(_entity_name(target["name"], target_model["name"]), taken), ["foreign", kind]
+            return (change.entity, ["foreign", kind],
+                    f"{change.entity} is already the key of {taken[change.entity]}. Pick another name.", [free])
+        return change.entity, ["foreign", kind], None, []
+    return free, ["foreign", kind], None, []
 
 
 def _taken(found: Any, besides: str) -> dict[str, str]:
@@ -1279,7 +1323,8 @@ def changes(ws: Any, change: Any, root: Path | None = None, project: Any = None)
             raise ProjectError(f"{edit.path} isn't there any more. Run ml build, then try again.")
         after = apply_to_text(before or "", parsed, edit.style, only=edit.models,
                               create=edit.create if before is not None else edit.models, name=edit.path)
-        written.append(Written(edit.path, before, after))
+        if after != before:  # a link to a table that has its key already leaves that table's file alone
+            written.append(Written(edit.path, before, after))
     return written
 
 
@@ -1533,6 +1578,10 @@ def apply(project: Project | None, change: Any, *, ws: Any = None, base: dict | 
             root, project = _project_of(ws)
         if parsed.kind == "link":
             result = check(ws, parsed)
+            if not result["toUnique"]:
+                raise ProjectError(result["warnings"][0])
+        elif parsed.kind == "dimensions" and parsed.new_model is not None and parsed.new_model.key:
+            result = check_key(ws, {"to": {"model": parsed.model, "column": parsed.new_model.key}})
             if not result["toUnique"]:
                 raise ProjectError(result["warnings"][0])
         written = changes(ws, parsed, root, project)
