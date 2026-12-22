@@ -208,9 +208,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.PINNED_UV }}
-      # 2.10.3: install.sh is POSIX sh and shellcheck clean.
-      - name: shellcheck install.sh
-        run: uv tool run --from 'shellcheck-py==0.12.0.1' shellcheck -s sh install.sh
+      # 2.10.3: install.sh is POSIX sh and shellcheck clean, and so is the install site's sync (pages/).
+      - name: shellcheck install.sh and pages/sync.sh
+        run: uv tool run --from 'shellcheck-py==0.12.0.1' shellcheck -s sh install.sh pages/sync.sh
       # install.sh's other path: uv is already installed.
       - name: Install ml from this commit
         run: |

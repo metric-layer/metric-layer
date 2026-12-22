@@ -1,0 +1,46 @@
+# Serves the newest ml release's installers at https://metric-layer.github.io/install.sh and
+# install.ps1 (contracts.md 2.10.3; Part 11, D20.5): every hour, and by hand. sync.sh decides; this
+# commits what it replaced, with this repository's own token and nothing else.
+name: Sync the installers
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Say what would change, and change nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The newest release's installers
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then sh sync.sh --dry-run; else sh sync.sh; fi
+      - name: Commit what changed
+        if: steps.sync.outputs.changed != '' && inputs.dry-run != true
+        env:
+          TAG: ${{ steps.sync.outputs.tag }}
+          CHANGED: ${{ steps.sync.outputs.changed }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for file in $CHANGED; do git add -- "$file"; done
+          git commit -m "Serve the installers of $TAG"
+          git push

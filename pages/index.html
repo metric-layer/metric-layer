@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install ml</title>
+<meta name="description" content="Install ml, the metric-layer command: one local data project with a dbt pipeline, metrics, predictions and dashboards.">
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #ffffff; --code: #f5f5f7; --line: #e2e2e7; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #f2f2f4; --muted: #a1a1a8; --bg: #111113; --code: #1b1b1f; --line: #2c2c31; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 4rem 1.5rem 3rem; }
+  h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  .lead { color: var(--muted); margin: 0 0 2.5rem; }
+  h2 { font-size: 1rem; margin: 2rem 0 .5rem; }
+  pre { margin: 0; padding: .85rem 1rem; background: var(--code); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  code { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  a { color: inherit; }
+  footer { margin-top: 3rem; color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ml</h1>
+  <p class="lead">One local data project: a dbt pipeline, metrics, predictions made from those metrics, and dashboards written as short files. Open source, Apache 2.0.</p>
+
+  <h2>macOS and Linux</h2>
+  <pre><code>curl -LsSf https://metric-layer.github.io/install.sh | sh</code></pre>
+
+  <h2>Windows (PowerShell)</h2>
+  <pre><code>powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"</code></pre>
+
+  <h2>Then</h2>
+  <pre><code>ml setup my-project
+cd my-project
+ml build
+ml dev        # http://localhost:4000</code></pre>
+
+  <footer>
+    <p>The installer adds <a href="https://docs.astral.sh/uv/">uv</a> if you don't have it, then the newest release of <code>metric-layer</code> from PyPI. With uv already installed, <code>uv tool install metric-layer</code> does the same.</p>
+    <p><a href="https://github.com/metric-layer/metric-layer">github.com/metric-layer/metric-layer</a></p>
+  </footer>
+</main>
+</body>
+</html>
