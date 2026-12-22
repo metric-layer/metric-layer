@@ -6,7 +6,9 @@
 
 import { el } from "./dom.js";
 import { createApi } from "./api.js";
-import { listen } from "./events.js";
+// events.js is imported by renderMcpPage when ml dev streams events, so a host that
+// mounts only the playground (the cloud's Try the tools) needs mcp.js, mcp.css,
+// dom.js and api.js, nothing else.
 
 const CSS = new URL("./mcp.css", import.meta.url).href;
 const SAVE = "save_dashboard";
@@ -235,7 +237,9 @@ export function renderMcpPage(root, ctx) {
   let stop = () => {};
   if (view.features && view.features.events) {
     const again = () => playground.refresh();
-    stop = listen(apiBase, { mcpCall: again, hello: again }) || stop;
+    import("./events.js").then(({ listen }) => {
+      if (!signal.aborted) stop = listen(apiBase, { mcpCall: again, hello: again }) || stop;
+    }).catch((error) => console.error(error));
   } else {
     const timer = setInterval(() => {
       if (document.visibilityState !== "hidden") playground.refresh();

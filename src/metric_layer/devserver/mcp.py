@@ -21,7 +21,6 @@ import json
 import shutil
 import sys
 import threading
-import time
 import weakref
 from collections import deque
 from contextlib import asynccontextmanager
@@ -33,12 +32,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from .. import tools
-from ..dashboard_api import BadRequest, clip, too_deep
+from ..dashboard_api import BadRequest, clip
 from ..files import ProjectError
-from ..mcp_server import ToolRunner, activity_log, clear_log, log_entry, log_file, make_server, read_log
+from ..mcp_server import (_plain, activity_log, clear_log, log_entry, log_file, make_server, playground_call,
+                          playground_tools, read_log)
 
 if TYPE_CHECKING:
+    from mcp.server import MCPServer
+
     from .app import Context
 
 LOG_LIMIT = 1000  # calls GET /api/mcp/log returns at most
@@ -66,11 +67,13 @@ class _MemoryLog:
 
 def _send(entry: dict, project: str) -> None:
     """The live log's event (2.6.3 item 4): one call, as the log keeps it, to the
-    pages of the project it was made in (ml dev may serve several)."""
+    pages of the project it was made in (ml dev may serve several). Its text is
+    made encodable first: a line another ml wrote may hold a lone surrogate, which
+    the stream can't write as UTF-8."""
     from . import events
 
     try:
-        events.publish("mcp-call", entry, project=project)
+        events.publish("mcp-call", _plain(entry), project=project)
     except Exception:  # noqa: BLE001 - the live log never fails a call or stops the watcher
         pass
 
@@ -150,11 +153,10 @@ def routes(ctx: Context) -> list[BaseRoute]:
     _SERVERS[id(ctx)] = http
     weakref.finalize(ctx, _SERVERS.pop, id(ctx), None)
     playground = make_server(ctx.workspace, after_call=log("playground"))
-    runner = ToolRunner(playground)
     return [
         *endpoint.routes,  # exactly ctx.mcp_path, with no trailing-slash redirect
-        Route(ctx.api + "/mcp/tools", _tools(ctx, runner), methods=["GET"]),
-        Route(ctx.api + "/mcp/call", _call(runner), methods=["POST"]),
+        Route(ctx.api + "/mcp/tools", _tools(ctx, playground), methods=["GET"]),
+        Route(ctx.api + "/mcp/call", _call(playground), methods=["POST"]),
         Route(ctx.api + "/mcp/log", _log(ctx, memory), methods=["GET", "DELETE"]),
     ]
 
@@ -180,16 +182,12 @@ async def lifespan(ctx: Context):
 # ---- the MCP page's routes ---------------------------------------------------------------
 
 
-def _tools(ctx: Context, runner: ToolRunner):
-    """GET /api/mcp/tools: the tools as the server lists them, and what the connect
-    cards show, with this machine's real paths."""
+def _tools(ctx: Context, server: MCPServer):
+    """GET /api/mcp/tools: playground_tools' body, the cloud's too, and what the
+    connect cards show, with this machine's real paths."""
 
     async def endpoint(request: Request) -> Response:
-        listed = await runner.specs()
-        registry = tools.REGISTRY
-        found = [{"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"],
-                  "readOnly": registry[t["name"]].read_only if t["name"] in registry else False} for t in listed]
-        return _json({"tools": found, "connect": connect(ctx), "status": status(ctx)})
+        return _json({**await playground_tools(server), "connect": connect(ctx), "status": status(ctx)})
 
     return endpoint
 
@@ -235,20 +233,12 @@ def _declares_ml(ctx: Context) -> bool | None:
     return isinstance(servers, dict) and "ml" in servers
 
 
-def _call(runner: ToolRunner):
-    """POST /api/mcp/call: {"tool", "arguments"} through the same server in process."""
+def _call(server: MCPServer):
+    """POST /api/mcp/call: playground_call's body (the cloud's too), through the
+    page's own server in process."""
 
     async def endpoint(request: Request) -> Response:
-        body = await _body(request)
-        tool, arguments = body.get("tool"), body.get("arguments", {})
-        if not isinstance(tool, str) or not tool:
-            raise BadRequest('Name the tool, like {"tool": "list_metrics", "arguments": {}}.')
-        if not isinstance(arguments, dict):
-            raise BadRequest("arguments maps each argument's name to its value.")
-        started = time.perf_counter()
-        result = await runner.call(tool, arguments)
-        ms = round((time.perf_counter() - started) * 1000)
-        return _json({"isError": result.is_error, "structured": result.structured, "text": result.text, "ms": ms})
+        return _json(await playground_call(server, await _body(request)))
 
     return endpoint
 
@@ -273,19 +263,15 @@ def _log(ctx: Context, memory: _MemoryLog | None):
     return endpoint
 
 
-async def _body(request: Request) -> dict:
+async def _body(request: Request) -> object:
+    """The request's JSON; playground_call checks its shape."""
     raw = await request.body()
     try:
-        body = json.loads(raw) if raw.strip() else {}
+        return json.loads(raw) if raw.strip() else {}
     except ValueError:
         raise BadRequest("The body isn't JSON.") from None
     except RecursionError:
         raise BadRequest("The body is nested too deeply.") from None
-    if too_deep(body):
-        raise BadRequest("The body is nested too deeply.")
-    if not isinstance(body, dict):
-        raise BadRequest('The body is a JSON object, like {"tool": "list_metrics", "arguments": {}}.')
-    return body
 
 
 def _json(body: dict) -> Response:

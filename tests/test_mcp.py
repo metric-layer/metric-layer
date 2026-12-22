@@ -462,6 +462,33 @@ def test_numbers_json_cant_hold_never_break_the_log(project_copy):
     assert entries[0]["arguments"] == {"limit": "Infinity"}
     assert entries[1]["arguments"] == {"metrics": ["spend"], "limit": "inf", "x": ["nan"]}
     json.dumps(entries, allow_nan=False)  # what the page's JSON response needs
+    with open(path, "a", encoding="utf-8") as file:  # json.dumps escapes a lone surrogate as \\ud800
+        file.write(json.dumps({"tool": "get_dashboard", "arguments": {"name": "\ud800"}, "ok": False}) + "\n")
+    newest = read_log(project_copy)[0]
+    assert newest["arguments"] == {"name": "?"}
+    json.dumps(newest, ensure_ascii=False).encode("utf-8")
+
+
+def test_every_log_entry_and_live_log_event_is_encodable(monkeypatch):
+    """A lone surrogate is valid JSON ("\\ud800") but can't be written as UTF-8: a
+    client's name, a tool's name or an error that echoes one still makes an entry a
+    response can send (a bundle's log is served straight from memory), and a line
+    an older ml wrote still makes an event the page's stream can send."""
+    from metric_layer.devserver import events
+    from metric_layer.devserver import mcp as page
+    from metric_layer.mcp_server import CallRecord, log_entry
+
+    odd = "\ud800"
+    entry = log_entry(CallRecord(f"get{odd}", {f"name{odd}": [odd]}, False, f"No tool named get{odd}.", 3, None,
+                                 f"client{odd}"), "http")
+    assert (entry["tool"], entry["client"], entry["error"]) == ("get?", "client?", "No tool named get?.")
+    assert entry["arguments"] == {"name?": ["?"]}
+    json.dumps(entry, ensure_ascii=False).encode("utf-8")  # what JSONResponse and the stream write
+    sent = []
+    monkeypatch.setattr(events, "publish", lambda event, data, project=None: sent.append(
+        events._event(event, data).encode("utf-8")))  # the stream's own framing, then the bytes it sends
+    page._send({"tool": f"older{odd}", "arguments": {odd: odd}, "ok": False}, "demo")
+    assert len(sent) == 1 and b'"tool": "older?"' in sent[0]
 
 
 def test_the_live_log_follows_the_file_whoever_writes_it(tmp_path):
@@ -554,3 +581,83 @@ def test_the_mcp_page_says_what_a_broken_build_or_a_bundle_can_do(project_copy, 
         connect = client.get("/api/mcp/tools").json()["connect"]
     assert connect["bundle"] is True and connect["projectPath"] is None and connect["desktopConfig"] is None
     assert connect["mcpJson"] is None and connect["httpUrl"] == "http://localhost:4000/mcp"
+
+
+def test_the_playgrounds_bodies_are_public_for_the_cloud(project, tmp_path):
+    """D41.3: the bodies of /api/mcp/tools and /api/mcp/call are functions the cloud
+    calls with its own server, so both validate and answer the same way."""
+    from metric_layer.dashboard_api import BadRequest
+    from metric_layer.mcp_server import playground_call, playground_tools
+    from metric_layer.project import ProjectError
+
+    workspace, folder = copied_workspace(project, tmp_path)
+    records = []
+
+    def viewer(tool, arguments):  # the cloud's policy hook: viewers read, saving needs explorer (D41.1)
+        if tool == "save_dashboard":
+            raise ProjectError("Viewers can't save dashboards. Ask an admin for Explorer.")
+
+    server = make_server(workspace, before_call=viewer, after_call=records.append)
+    listed = anyio.run(playground_tools, server)
+    assert list(listed) == ["tools"] and all(
+        set(t) == {"name", "description", "inputSchema", "readOnly"} for t in listed["tools"])
+    read_only = {t["name"]: t["readOnly"] for t in listed["tools"]}
+    assert {name: read_only[name] for name in ("list_metrics", "query_metrics", "save_dashboard")} == {
+        "list_metrics": True, "query_metrics": True, "save_dashboard": False}
+
+    body = {"tool": "query_metrics", "arguments": {"metrics": ["spend"], "group_by": ["brand__name"]}}
+    answer = anyio.run(playground_call, server, body)
+    assert answer["isError"] is False and answer["structured"]["columns"] == ["brand__name", "spend"]
+    assert json.loads(answer["text"]) == answer["structured"] and answer["ms"] >= 0
+    good = (folder / "growth.yml").read_text(encoding="utf-8")
+    refused = anyio.run(playground_call, server, {"tool": "save_dashboard", "arguments": {"name": "x", "yaml": good}})
+    assert (refused["isError"], refused["structured"], refused["text"]) == (
+        True, None, "Viewers can't save dashboards. Ask an admin for Explorer.")
+    assert [(r.tool, r.ok) for r in records] == [("query_metrics", True), ("save_dashboard", False)]
+
+    deep: object = {}
+    for _ in range(100):
+        deep = {"arguments": deep}
+    for wrong, sentence in [([], "The body is a JSON object"), ({"arguments": {}}, "Name the tool"),
+                            ({"tool": "list_metrics", "arguments": []}, "arguments maps each argument"),
+                            (deep, "nested too deeply")]:
+        with pytest.raises(BadRequest, match=sentence):
+            anyio.run(playground_call, server, wrong)
+    assert len(records) == 2  # a body of the wrong shape runs nothing
+    with pytest.raises(BadRequest, match="Name the tool"):  # a lone surrogate is valid JSON, not a name
+        anyio.run(playground_call, server, {"tool": "\ud800", "arguments": {}})
+    # an answer that echoes one still encodes as the JSON response's UTF-8
+    echoed = anyio.run(playground_call, server, {"tool": "get_dashboard", "arguments": {"name": "\ud800"}})
+    assert echoed["isError"] is True and "?" in echoed["text"]
+    json.dumps(echoed, ensure_ascii=False).encode("utf-8")
+
+
+def test_ml_mcp_says_where_a_snowflake_target_reads_on_stderr_only(tmp_path, project, monkeypatch, capsys):
+    """2.1: ml mcp prints targets.describe(target, reader=True) for a Snowflake
+    target, on stderr; stdout carries the protocol and stays clean."""
+    from types import SimpleNamespace
+
+    from metric_layer import mcp_server
+    from metric_layer.project import load_project
+
+    env = {"SNOWFLAKE_ACCOUNT": "placeholder-0000", "SNOWFLAKE_USER": "ML_BUILD_SVC", "SNOWFLAKE_ROLE": "ML_READER",
+           "SNOWFLAKE_WAREHOUSE": "ML_WH", "SNOWFLAKE_DATABASE": "analytics", "SNOWFLAKE_SCHEMA": "ml_prod",
+           "SNOWFLAKE_READER_USER": "ML_READER_SVC"}
+    (tmp_path / "ml.yml").write_text("name: demo\n", encoding="utf-8")
+    remote = load_project(tmp_path)
+    target = remote.target("snowflake", env=env)
+    lines = mcp_server.start_lines(remote, target, env=env)
+    assert lines[0].startswith("ml mcp: Target snowflake · ANALYTICS.ML_PROD as ML_READER_SVC (")
+    assert lines[1] == "ml mcp: demo isn't built yet. Run `ml build`; until then the tools say so."
+    assert mcp_server.start_lines(project, project.target()) == []  # a built local target: nothing to say
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    served = []
+    monkeypatch.setattr(mcp_server, "make_server", lambda *args, **kwargs: SimpleNamespace(run=served.append))
+    # a Snowflake workspace needs the snowflake extra; the line comes before it either way
+    monkeypatch.setattr(mcp_server, "Workspace", SimpleNamespace(for_project=lambda project, target: None))
+    mcp_server.serve(remote, remote.target("snowflake"))
+    out, err = capsys.readouterr()
+    assert served == ["stdio"] and out == ""
+    assert err.splitlines()[0].startswith("ml mcp: Target snowflake · ANALYTICS.ML_PROD as ML_READER_SVC (")

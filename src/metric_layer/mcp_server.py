@@ -260,6 +260,44 @@ class ToolRunner:
 _LOCKS: dict[Path, threading.Lock] = {}
 
 
+# ---- the playground's bodies (D41.3): ml dev's /api/mcp/* and the cloud's Try the tools ---------
+
+
+async def playground_tools(server: MCPServer) -> dict:
+    """The body of GET /api/mcp/tools, without ml dev's `connect` (D41.2): each tool
+    `server` lists, with its description, input schema and readOnly from its MCP
+    annotation (readOnlyHint; a tool that doesn't say counts as writing)."""
+    async with Client(server, client_info=RUNNER) as client:
+        listed = await client.list_tools()
+    return {"tools": [{"name": t.name, "description": t.description or "", "inputSchema": t.input_schema,
+                       "readOnly": bool(t.annotations is not None and t.annotations.read_only_hint)}
+                      for t in listed.tools]}
+
+
+async def playground_call(server: MCPServer, body: object) -> dict:
+    """The body of POST /api/mcp/call (D41.2): runs body's {"tool", "arguments"}
+    through `server`, its hooks included, and answers {"isError", "structured",
+    "text", "ms"}. A body of the wrong shape raises dashboard_api.BadRequest (a
+    ProjectError: answer 400 with its sentence), and then nothing runs. ml dev and the
+    cloud parse the request's JSON themselves and hand the result here."""
+    from .dashboard_api import BadRequest, too_deep
+
+    if too_deep(body):
+        raise BadRequest("The body is nested too deeply.")
+    if not isinstance(body, dict):
+        raise BadRequest('The body is a JSON object, like {"tool": "list_metrics", "arguments": {}}.')
+    tool, arguments = body.get("tool"), body.get("arguments", {})
+    if not isinstance(tool, str) or not tool or _text(tool) != tool:  # a lone surrogate can't reach the server
+        raise BadRequest('Name the tool, like {"tool": "list_metrics", "arguments": {}}.')
+    if not isinstance(arguments, dict):
+        raise BadRequest("arguments maps each argument's name to its value.")
+    started = time.perf_counter()
+    result = await ToolRunner(server).call(tool, arguments)
+    ms = round((time.perf_counter() - started) * 1000)
+    # a number strict JSON can't hold (inf) would make the JSON response itself fail
+    return {"isError": result.is_error, "structured": _plain(result.structured), "text": _text(result.text), "ms": ms}
+
+
 def log_file(project: Project) -> Path:
     """data/logs/mcp.jsonl: git-ignored, like everything in data/."""
     return project.data / "logs" / "mcp.jsonl"
@@ -267,7 +305,9 @@ def log_file(project: Project) -> Path:
 
 def log_entry(record: CallRecord, transport: str) -> dict:
     """One call as the activity log keeps it: arguments cut to 2 KB (as text) and
-    the error to 1,000 characters, so a line stays small whatever was sent."""
+    the error to 1,000 characters, so a line stays small whatever was sent; its
+    text all encodable (_plain), wherever it goes: the file, a bundle's memory, the
+    live log's events."""
     try:
         arguments: object = _plain(record.arguments)
         text = json.dumps(arguments, default=str, allow_nan=False)
@@ -278,18 +318,31 @@ def log_entry(record: CallRecord, transport: str) -> dict:
     error = record.error
     if error is not None and len(error) > ERROR_LIMIT:
         error = error[: ERROR_LIMIT - 1] + "…"
-    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
-            "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments, "ok": record.ok,
-            "error": error, "ms": record.ms, "rows": record.rows}
+    return _plain({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
+                   "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments,
+                   "ok": record.ok, "error": error, "ms": record.ms, "rows": record.rows})
+
+
+def _text(value: str) -> str:
+    """Text a JSON response can carry: a lone surrogate ("\\ud800" is valid JSON) can't
+    be written as UTF-8, so it becomes "?"."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
 
 
 def _plain(value: object) -> object:
     """A value strict JSON can hold: 1e400 parses to inf, which json.dumps writes as
-    Infinity and a browser can't read back, so numbers like it are kept as text."""
+    Infinity and a browser can't read back, so numbers like it are kept as text; and
+    text a response can encode (_text)."""
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
+    if isinstance(value, str):
+        return _text(value)
     if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
+        return {_text(str(k)): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return value
@@ -333,7 +386,7 @@ def read_log(project: Project, limit: int = 100) -> list[dict]:
             except ValueError:
                 continue
             if isinstance(entry, dict):
-                found.append(entry)
+                found.append(_plain(entry))  # an older line's surrogate or Infinity stays sendable
                 if len(found) >= limit:
                     return found
     return found
@@ -367,12 +420,26 @@ def find_for_mcp(folder: Path | str | None = None) -> Project:
         return find_project(Path(folder))
 
 
+def start_lines(project: Project, target, env=None) -> list[str]:
+    """What ml mcp says before it serves, for stderr: for a Snowflake target, 2.1's
+    line (where the tools read, as whom, and where each setting came from; it reads
+    variables only, never signs in), and whether the project is built yet."""
+    from . import targets
+
+    lines = []
+    if target.type == targets.SNOWFLAKE:
+        lines.append(f"ml mcp: {targets.describe(target, reader=True, env=env)}")
+    if not target.manifest.exists():
+        lines.append(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.")
+    return lines
+
+
 def serve(project: Project, target=None) -> None:
     """Runs until the client closes stdin. stdout carries the protocol, so
     anything for people goes to stderr."""
     target = target or project.target()
-    if not target.manifest.exists():
-        print(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.", file=sys.stderr)
+    for line in start_lines(project, target):
+        print(line, file=sys.stderr)
     server = make_server(Workspace.for_project(project, target), after_call=activity_log(project, "stdio"))
     server.run("stdio")
 
