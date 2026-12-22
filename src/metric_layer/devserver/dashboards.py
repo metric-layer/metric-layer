@@ -11,6 +11,7 @@ same functions in its own routes (contracts.md 3.10.3).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import typing
@@ -18,10 +19,11 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
+from .. import dashboard_api
 from ..dashboard_api import ROUTES, BadRequest, NotFound, clip, shown, too_deep
 from ..dashboard_api import Route as ApiRoute
 
@@ -70,13 +72,45 @@ def endpoint(ctx: Context, row: ApiRoute):
                 elif name in request.query_params:
                     value = request.query_params[name]
                     arguments[name] = _number(name, value, BadRequest) if name in whole else value
-            result = await run_in_threadpool(function, ctx.workspace, **arguments)
+            result = await _until_gone(request, function, ctx.workspace, arguments)
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except (ClientDisconnect, dashboard_api.Gone):  # nobody is listening: nothing to answer or print
+            return Response(status_code=204)
         except Exception as error:
             return error_response(request, error)
 
     answer.__name__ = function.__name__
     return answer
+
+
+async def _until_gone(request: Request, function, workspace, arguments: dict):
+    """Runs a route function in the thread pool. When the page goes away first (a
+    pick replaced by the next one), the block stops before its next query, so
+    abandoned picks don't queue up in front of the one on screen (the F0-web
+    review's ROB-4)."""
+    import threading
+
+    gone = threading.Event()
+
+    def call():
+        dashboard_api.CANCEL.event = gone
+        try:
+            return function(workspace, **arguments)
+        finally:
+            dashboard_api.CANCEL.event = None
+
+    async def watch():
+        while not gone.is_set():
+            if await request.is_disconnected():
+                gone.set()
+                return
+            await asyncio.sleep(0.1)
+
+    watcher = asyncio.ensure_future(watch())
+    try:
+        return await run_in_threadpool(call)
+    finally:
+        watcher.cancel()
 
 
 async def _json_body(request: Request) -> object:
@@ -87,14 +121,20 @@ async def _json_body(request: Request) -> object:
     if not raw.strip():
         return None
     try:
-        body = json.loads(raw)
+        body = json.loads(raw, parse_constant=_no_constants)
     except ValueError:
         raise BadRequest("The body isn't JSON.") from None
     except RecursionError:
         raise BadRequest("The body is nested too deeply.") from None
     if too_deep(body):
         raise BadRequest("The body is nested too deeply.")
+    request.state.json_body = body  # kept with a failed request for GET /api/logs
     return body
+
+
+def _no_constants(name: str) -> object:
+    """NaN and Infinity aren't JSON (Python's reader takes them; nothing can echo them back)."""
+    raise ValueError(f"{name} isn't JSON.")
 
 
 def _number(name: str, value: str, error: type[Exception]) -> int:

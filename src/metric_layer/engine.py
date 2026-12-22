@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
 import pandas as pd
 from metricflow.engine.metricflow_engine import MetricFlowEngine, MetricFlowQueryRequest
@@ -43,7 +43,7 @@ from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 if TYPE_CHECKING:
     pass
 
-__all__ = ["Engine", "MetricInfo", "suggestion", "FORMATS"]
+__all__ = ["Capabilities", "DimensionInfo", "Engine", "EngineAPI", "Explained", "MetricInfo", "suggestion", "FORMATS"]
 
 FORMATS = ("count", "number", "currency", "percent")
 NO_METRICS = "No metrics yet. Add one in pipeline/models/ (docs/metrics.md)."
@@ -156,6 +156,73 @@ def _represent_read_only() -> None:
 _represent_read_only()
 
 
+@dataclass(frozen=True)
+class Capabilities:
+    """What an engine can do (Part 12, NEW-1.13). Features ask these, never the
+    environment's kind: the dbt Cloud engine has sql, bound_sql, plan, nulls_last,
+    builds and predictions off, and metered on."""
+
+    sql: bool = True  # SQL blocks, named queries, values_sql, previews
+    bound_sql: bool = True  # ml's own bound queries: value checks, empty text, types, stats
+    plan: bool = True  # explain() gives MetricFlow's dataflow plan
+    nulls_last: bool = True  # ml wraps ordered queries in SQL with blanks last
+    builds: bool = True  # ml build, ingest, predictions, plans, exports
+    predictions: bool = True
+    saved_queries: bool = True
+    lineage: bool = True
+    metered: bool = False  # each query costs the customer (dbt bills queried metrics)
+
+
+@runtime_checkable
+class EngineAPI(Protocol):
+    """Exactly what other modules use of an engine (Part 12, 12.5.2 item 7). The
+    MetricFlow engine here and the dbt Cloud engine (CS1) implement it; the
+    planner, dashboard_api, query_command and every Part 11 and 12 module call an
+    engine only through it. Optional methods follow `capabilities`: values,
+    explain (plan), dimension_type and has_empty_text (bound_sql), lineage."""
+
+    metrics: Mapping[str, MetricInfo]
+    time_dimensions: set[str]
+    capabilities: Capabilities
+
+    def check_metric(self, name: str) -> None: ...
+    def dimensions(self, metric: str) -> list[str]: ...
+    def entities(self, metric: str) -> list[str]: ...
+    def row_entities(self, metric: str) -> set[str]: ...
+    def dimension_label(self, name: str) -> str: ...
+    def check_dimension(self, name: str, metrics: Sequence[str]) -> None: ...
+    def time_dimensions_of(self, metric: str) -> dict[str, str]: ...
+    def is_time_column(self, name: str, metrics: Sequence[str] = ()) -> bool: ...
+    def min_grain(self, metric: str) -> str: ...
+    def template(self, name: str) -> str: ...
+    def literal(self, value: str) -> str: ...
+    def compile(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> str: ...
+    def query(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> pd.DataFrame: ...
+    def shared_dimensions(self, metrics: Sequence[str], mode: str = "all") -> list[DimensionInfo]: ...
+
+
+@dataclass(frozen=True)
+class DimensionInfo:
+    """A dimension or entity some chosen metrics can be split or filtered by
+    (Part 12, 12.2.7), with the entities its join path goes through."""
+
+    name: str  # "channel__channel_group__owner"; time dimensions without their grain
+    label: str  # "Owner team"
+    kind: str  # "category" | "time" | "entity"
+    path: tuple[str, ...]  # ("channel", "channel_group"); () for metric_time
+    base_grain: str | None  # time dimensions only
+    metrics: tuple[str, ...]  # the requested metrics that have it
+
+
+@dataclass(frozen=True)
+class Explained:
+    """What one MetricFlow request runs: its SQL and MetricFlow's plan (Part 12,
+    12.5.2 item 1), which queryplan.tree draws."""
+
+    sql: str
+    plan: object = field(default=None, compare=False, repr=False)
+
+
 def _own_label(metric) -> str | None:
     """The label a metric's definition sets. dbt fills a missing label with the name."""
     return metric.label if metric.label and metric.label != metric.name else None
@@ -185,6 +252,8 @@ def _mapping(value: object) -> Mapping | None:
 
 
 class Engine:
+    capabilities = Capabilities()  # MetricFlow in this process, on a warehouse ml can query
+
     def __init__(
         self,
         manifest: Path,
@@ -552,24 +621,48 @@ class Engine:
         return planner.plan(self, metrics, group_by, **options)
 
     def _compile(self, part: planner.Part) -> str:
+        return self._explain(part).sql
+
+    def _explain(self, part: planner.Part) -> Explained:
+        # Sorted by column names, the request runs without MetricFlow's order and
+        # limit inside ml's ordered wrapper, so blanks go last on every warehouse
+        # (Snowflake puts them first when descending) and ties break the same way.
+        ordered = bool(part.order_by) and all(isinstance(o, str) for o in part.order_by)
         request = MetricFlowQueryRequest.create(
             metric_names=list(part.metrics),
             group_by_names=list(part.group_by) or None,
             time_constraint_start=_as_datetime(part.start),
             time_constraint_end=_as_datetime(part.end),
             where_constraints=list(part.where) or None,
-            order_by_names=list(part.order_by) or None,
-            limit=part.limit,
+            order_by_names=None if ordered else list(part.order_by) or None,
+            limit=None if ordered else part.limit,
         )
         try:
             with self._compiling:
-                return self._mf.explain(request).sql_statement.sql
+                found = self._mf.explain(request)
+                sql = found.sql_statement.sql
+                return Explained(_ordered(sql, part.order_by, part.limit) if ordered else sql, found.dataflow_plan)
         except MetricFlowException as error:
             raise ProjectError(_mf_message(part.metrics, error)) from None
         except ProjectError:
             raise
-        except Exception as error:  # MetricFlow's own internal errors still name the metric (5.2 item 6)
+        except Exception as error:  # MetricFlow's own internal errors still name the metric
             raise ProjectError(_mf_message(part.metrics, error)) from None
+
+    def explain(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> Explained:
+        """The SQL and MetricFlow's plan of a query that runs as one request
+        (Part 12, 12.5.2 item 1); a query planned as several requests gives
+        compile()'s text and the first request's plan."""
+        found = self.requests(metrics, group_by, **options)
+        if len(found) == 1:
+            return found[0][1]
+        return Explained(self.compile(metrics, group_by, **options), found[0][1].plan if found else None)
+
+    def requests(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) \
+            -> list[tuple[planner.Part, Explained]]:
+        """Each MetricFlow request a query runs, with what it compiles to: the SQL
+        view's "request in words" and its SQL."""
+        return [(part, self._explain(part)) for part in self.plan(metrics, group_by, **options).parts]
 
     def sql(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> list[str]:
         """The SQL of every MetricFlow request a query runs."""
@@ -620,7 +713,107 @@ class Engine:
         frame = frame.reset_index(drop=True)
         frame.attrs["notes"] = list(plan.notes)
         frame.attrs["sql"] = statements
+        frame.attrs["requests"] = [{"metrics": list(p.metrics), "grain": p.grain, "reason": p.reason}
+                                   for p in plan.parts]
+        frame.attrs["join_on"] = list(plan.group_by)
         return frame
+
+    # ---- what the Metrics page and the pickers show --------------------------------------
+
+    def shared_dimensions(self, metrics: Sequence[str], mode: str = "all") -> list[DimensionInfo]:
+        """The dimensions and entities the metrics share ("all"), or that any of
+        them has ("any", each listing which), grouped by join path: time first,
+        then by path (Part 12, 12.2.7). Entities that name single rows are left out."""
+        metrics = list(dict.fromkeys(metrics))
+        for name in metrics:
+            self.check_metric(name)
+        if mode not in ("all", "any"):
+            raise ProjectError("mode is all or any.")
+        found: dict[str, dict] = {}
+        for name in metrics:
+            own: dict[str, dict] = {}
+            with self._compiling:
+                items = self._mf.simple_dimensions_for_metrics([name])
+            for item in items:
+                time = _value(item.type) == "time"
+                key = item.granularity_free_dunder_name if time else item.dunder_name
+                path = tuple(link.element_name for link in item.entity_links or ())
+                own[key] = {"name": key, "label": self._time_label(key, item) if time else
+                            (item.label or self.dimension_label(key)), "kind": "time" if time else "category",
+                            "path": path, "base_grain": self.time_dimensions_of(name).get(key) if time else None}
+            rows = self.row_entities(name)
+            for entity in self.entities(name):
+                if entity in rows:
+                    continue
+                path = tuple(entity.split("__"))
+                own[entity] = {"name": entity, "label": f"{self.dimension_label(entity)} key", "kind": "entity",
+                               "path": path, "base_grain": None}
+            for key, entry in own.items():
+                found.setdefault(key, {**entry, "metrics": []})["metrics"].append(name)
+        shared = [e for e in found.values() if mode == "any" or len(e["metrics"]) == len(metrics)]
+        if mode == "all":  # a time dimension's grains are the coarsest base grain of all of them
+            for entry in shared:
+                if entry["kind"] == "time":
+                    grains = [self.time_dimensions_of(m).get(entry["name"]) for m in metrics]
+                    entry["base_grain"] = max((g for g in grains if g in GRAINS), key=GRAINS.index, default="day")
+        order = {"time": 0, "category": 1, "entity": 2}
+        shared.sort(key=lambda e: (e["kind"] != "time", e["path"] if e["kind"] != "time" else (),
+                                   order[e["kind"]], e["name"] if e["kind"] != "time" else e["name"] != "metric_time"))
+        return [DimensionInfo(e["name"], e["label"], e["kind"], () if e["kind"] == "time" else e["path"],
+                              e["base_grain"], tuple(e["metrics"])) for e in shared]
+
+    def _time_label(self, key: str, item: object) -> str:
+        if key == "metric_time":
+            return "Date"
+        return getattr(item, "label", None) or self.dimension_label(key)
+
+    def definition(self, name: str) -> dict:
+        """A metric's definition and model, for GET /metrics/{name}:
+        {"definition": {"type", "numerator", "denominator", "expr", "filter", ...},
+         "model": {"semanticModel", "relation", "file"}}."""
+        self.check_metric(name)
+        metric = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+        params, kind = metric.type_params, _value(metric.type)
+        filters = [f.where_sql_template for f in getattr(metric.filter, "where_filters", None) or []]
+        found: dict = {"type": kind, "numerator": None, "denominator": None, "expr": params.expr,
+                       "filter": " and ".join(filters) or None, "inputs": self._inputs(name)}
+        if kind == "ratio":
+            found["numerator"] = params.numerator.name if params.numerator else None
+            found["denominator"] = params.denominator.name if params.denominator else None
+        aggregation = params.metric_aggregation_params
+        if aggregation is not None:
+            found["agg"] = _value(aggregation.agg)
+        leaves = sorted(self._leaves(name, set()))
+        model = None
+        for leaf in [name, *leaves]:
+            try:
+                leaf_params = self._lookup.metric_lookup.get_metric(MetricReference(element_name=leaf)).type_params
+            except Exception:  # noqa: BLE001 (a metric MetricFlow can't place)
+                continue
+            if leaf_params.metric_aggregation_params is not None:
+                model = leaf_params.metric_aggregation_params.semantic_model
+                break
+        relation = None
+        for semantic in self._lookup.semantic_manifest.semantic_models:
+            if semantic.name == model:
+                relation = semantic.node_relation.relation_name
+        return {"definition": found, "model": {"semanticModel": model, "relation": relation,
+                                               "file": self._metric_file(name)}}
+
+    def _metric_file(self, name: str) -> str | None:
+        """The file that defines a metric, from dbt's manifest kept with the build
+        (data/dbt_manifest.json), relative to the project: pipeline/models/metrics.yml."""
+        import json
+
+        path = self.manifest.parent / "dbt_manifest.json"
+        try:
+            nodes = json.loads(path.read_text(encoding="utf-8")).get("metrics") or {}
+        except (OSError, ValueError, AttributeError):
+            return None
+        for node in nodes.values() if isinstance(nodes, dict) else ():
+            if isinstance(node, dict) and node.get("name") == name and node.get("original_file_path"):
+                return f"pipeline/{str(node['original_file_path']).replace(chr(92), '/')}"
+        return None
 
     def time_range(self, metric: str) -> tuple[date, date] | None:
         """The first and last period a metric has a value for, or None. Running it
@@ -682,6 +875,23 @@ def _parse_manifest(manifest: Path):
     except Exception as error:  # a manifest from another dbt
         first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
         raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
+
+
+def _ordered(sql: str, order_by: Sequence[str], limit: int | None) -> str:
+    """`select * from (<sql>) ordered order by spend desc nulls last, brand__name asc
+    nulls last limit 4` (12.2.6). The names are result columns the planner checked,
+    left unquoted (they match DIMENSION_NAME) so a warehouse that upper-cases
+    MetricFlow's aliases upper-cases these the same way."""
+    terms = []
+    for item in order_by:
+        name = item[1:] if item.startswith("-") else item
+        if not planner.is_name(name):
+            raise ProjectError(f"Can't order by {name[:80]!r}.")
+        terms.append(f"{name} {'desc' if item.startswith('-') else 'asc'} nulls last")
+    text = f"select * from (\n{sql}\n) ordered\norder by {', '.join(terms)}"
+    if limit is not None:
+        text += f"\nlimit {int(limit)}"
+    return text
 
 
 def _mf_message(metrics: Sequence[str], error: Exception) -> str:

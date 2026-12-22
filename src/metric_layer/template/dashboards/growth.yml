@@ -1,33 +1,52 @@
-# A dashboard is a list of blocks, each naming metrics from
-# pipeline/models/metrics.yml. Save the file and refresh the page to see changes.
-version: 1
+# A dashboard is a list of blocks, each naming metrics from pipeline/models/.
+# Save the file and the page updates. Reference: docs/dashboards.md
+version: 2
 title: Growth overview
+description: Gross adds, spend and cost per acquisition, with a 14-day forecast.
 
-# Filters people can pick from at the top of the page.
 filters:
   - brand__name
   - channel__group_name
 
-# Date range for every block, unless a block sets its own.
-# last_30_days, last_90_days, next_14_days or all.
-dates: last_90_days
+dates:
+  default: last_90_days
+  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, last_12_months,
+            this_month, previous_month, year_to_date, all]
+grain:
+  default: day
+  options: [day, week, month]
+compare: previous_period
 
 blocks:
   - stat: gross_adds
+    sparkline: week
   - stat: spend
+    sparkline: week
   - stat: cpa
+    sparkline: week
+    note: Spend ÷ gross adds
   - stat: predicted_gross_adds
     label: Gross adds, next 14 days
-    dates: next_14_days
 
   - line: [gross_adds, predicted_gross_adds]
-    title: Gross adds per day, actual and predicted
-    grain: day
+    title: Gross adds, actual and predicted
+    subtitle: The prediction starts 14 days before today, so you can see how it tracks the actuals.
 
-  - table: [gross_adds, spend, cpa]
-    title: By brand
+  - table:
+      - {sparkline: gross_adds, label: Weekly gross adds}
+      - gross_adds
+      - spend
+      - cpa
+      - {metric: predicted_gross_adds, label: Next 14 days}
     by: brand__name
+    title: By brand
+    sort: -gross_adds
 
   - bar: gross_adds
-    title: Gross adds by channel group
     by: channel__group_name
+    title: Gross adds by channel group
+    sublabel: channel_count
+
+  - footnote: |
+      The forecast is a weekday average of each brand's history. Small arrows compare each number
+      with the period before.

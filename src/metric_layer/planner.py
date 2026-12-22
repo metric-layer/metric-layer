@@ -104,9 +104,48 @@ def day_filter(time: str, grain: str, start: date | None, end: date | None) -> l
     return clauses
 
 
+def template_parts(name: str, entities) -> tuple[str, str, tuple[str, ...]]:
+    """(kind, name, entity_path) of a dimension or entity as MetricFlow's where
+    templates take it (Part 12, 12.2.5). MetricFlow refuses a name two joins away
+    as it is, so `e1__…__ek__d` is written `Dimension('ek__d', entity_path=[e1, …])`
+    and an entity reached the same way, `e1__…__ek`, `Entity('ek', entity_path=[…])`.
+    Entity names can't hold __, so the name alone decides it:
+    brand__name → Dimension('brand__name'); brand → Entity('brand');
+    channel__channel_group__owner → Dimension('channel_group__owner', ['channel'])."""
+    parts = name.split("__")
+    if parts[-1] in entities and (len(parts) > 1 or name in entities):
+        return "Entity", parts[-1], tuple(parts[:-1])
+    if len(parts) <= 2:
+        return "Dimension", name, ()
+    return "Dimension", "__".join(parts[-2:]), tuple(parts[:-2])
+
+
+def template_text(name: str, entities) -> str:
+    """The template call for a name: {{ Dimension('brand__name') }},
+    {{ Dimension('channel_group__owner', entity_path=['channel']) }}."""
+    if not is_name(name):
+        raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
+    kind, short, path = template_parts(name, entities)
+    if path:
+        return "{{ %s('%s', entity_path=[%s]) }}" % (kind, short, ", ".join(f"'{p}'" for p in path))
+    return "{{ %s('%s') }}" % (kind, short)
+
+
 def mentions(clause: str, name: str) -> bool:
-    """Whether a filter ml wrote is about this dimension or entity."""
-    return re.search(r"\(\s*'%s'\s*[,)]" % re.escape(name), clause) is not None
+    """Whether a filter ml wrote is about this dimension or entity, written as it
+    is or with its entity path (12.2.5)."""
+    if re.search(r"\(\s*'%s'\s*[,)]" % re.escape(name), clause) is not None:
+        return True
+    parts = name.split("__")
+    for cut in (1, 2):  # an entity reached through others, or a dimension two joins away
+        short, path = "__".join(parts[-cut:]), parts[:-cut]
+        if not path:
+            continue
+        listed = r"\s*,\s*".join("'%s'" % re.escape(p) for p in path)
+        pattern = r"\(\s*'%s'\s*,\s*entity_path\s*=\s*\[\s*%s\s*\]\s*\)" % (re.escape(short), listed)
+        if re.search(pattern, clause) is not None:
+            return True
+    return False
 
 
 def owner(dimension: str) -> str | None:
@@ -160,6 +199,8 @@ class Part:
     clip: tuple[str, str] | None = None  # (time column, grain): rows after the metric's data are dropped
     order_by: tuple[str, ...] = ()
     limit: int | None = None
+    grain: str | None = None  # the base grain its metrics are stored by
+    reason: str | None = None  # why it is a request of its own: "grain", "filters" or "running"
 
 
 @dataclass(frozen=True)
@@ -257,7 +298,7 @@ def plan(
             column = f"{time}__{grain}"
             keep_on = period_start(end, grain) if end is not None else None
             parts.append(Part(tuple(names), (column, *group_by), clauses_of[key], None, None,
-                              keep_last=column, keep_on=keep_on, keep_grain=grain))
+                              keep_last=column, keep_on=keep_on, keep_grain=grain, grain=grain, reason="running"))
             notes += [_one_number_note(engine, metric, end) for metric in names]
         else:
             clip = None
@@ -265,17 +306,24 @@ def plan(
                 column = next((c for c in group_by if engine.is_time_column(c, names) and "__" in c), None)
                 if column is not None and column.rpartition("__")[2] in GRAINS:
                     clip = (column, column.rpartition("__")[2])
-            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], None, None, clip=clip))
-    if len(parts) == 1 and not parts[0].keep_last and not parts[0].clip:  # one request: MetricFlow sorts and limits
-        order_by = [column or item for item, column in order]  # a name ml can't place, MetricFlow judges
+            parts.append(Part(tuple(names), tuple(group_by), clauses_of[key], None, None, clip=clip, grain=grain,
+                              reason="running" if clip else None))
+    # Every name must be a column of the result, refused before MetricFlow sees it
+    # (Part 12, 12.2.6); after the given keys the other group-by columns break ties,
+    # so the same query always returns the same rows. Blanks go last either way.
+    unknown = [item for item, column in order if column is None and isinstance(item, str)]
+    if unknown:
+        columns = [*group_by, *metrics]
+        raise ProjectError(f"Can't order by {unknown[0].lstrip('-')}: it isn't in this query. "
+                           f"Order by one of: {', '.join(columns)}.")
+    order_by = [column or item for item, column in order]  # a MetricFlow object (TimeDimension) as it is
+    if order_by and all(isinstance(o, str) for o in order_by):
+        keys = {o.lstrip("-") for o in order_by}
+        order_by += [c for c in group_by if c not in keys]
+    if len(parts) == 1 and not parts[0].keep_last and not parts[0].clip:  # one request: its SQL sorts and limits
         parts[0] = replace(parts[0], order_by=tuple(order_by), limit=limit)
-    else:  # ml sorts the joined rows itself, so every name must be one of their columns
-        unknown = [item for item, column in order if column is None]
-        if unknown:
-            columns = [*group_by, *metrics]
-            raise ProjectError(f"{unknown[0]} isn't a column of this query, so it can't sort by it. "
-                               f"Sort by one of: {', '.join(columns)}.")
-        order_by = [column for _, column in order]
+    elif any(not isinstance(o, str) for o in order_by):
+        raise ProjectError("A query planned as several requests sorts by column names, like -gross_adds.")
     return Plan(tuple(parts), tuple(metrics), tuple(group_by), tuple(order_by), limit, tuple(dict.fromkeys(notes)),
                 end, time)
 
@@ -299,7 +347,7 @@ def _order(engine: Engine, order_by: Sequence[str], metrics: Sequence[str],
             found.append((item, None))
             continue
         if item in ("", "-"):
-            raise ProjectError(f"{item!r} can't sort a query. Sort by one of: {', '.join(columns)}.")
+            raise ProjectError(f"Can't order by {item!r}. Order by one of: {', '.join(columns)}.")
         descending = item.startswith("-")
         name = item[1:] if descending else item
         column = by_lower.get(name.lower())

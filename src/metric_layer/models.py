@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Callable, Sequence
 
 import pandas as pd
 
+from .files import FileError
 from .project import Project, ProjectError
 
 if TYPE_CHECKING:
@@ -73,6 +74,25 @@ def discover(project: Project) -> list[Model]:
     return list(_registered)
 
 
+def _line_in(error: BaseException, file: Path) -> int | None:
+    """The line of `file` the error passed through last: where the model's code
+    called query()."""
+    import traceback
+
+    try:
+        wanted = file.resolve()
+    except OSError:
+        return None
+    found = None
+    for frame in traceback.extract_tb(error.__traceback__):
+        try:
+            if Path(frame.filename).resolve() == wanted:
+                found = frame.lineno
+        except OSError:
+            continue
+    return found
+
+
 def run_models(project: Project, models: list[Model], context: BuildContext) -> list[tuple[Model, int]]:
     """Runs each model against the warehouse being built and stores its output
     in the target's predictions schema, through the build."""
@@ -86,8 +106,13 @@ def run_models(project: Project, models: list[Model], context: BuildContext) -> 
             where = item.file.relative_to(project.root).as_posix()
             try:
                 frame = item.function()
-            except ProjectError:
-                raise
+            except ProjectError as error:
+                # A metric the code names that no longer exists (renamed, R54): the
+                # user's file and line, from the traceback, like dashboards say theirs.
+                line = _line_in(error, item.file)
+                if line is None or isinstance(error, FileError):
+                    raise
+                raise FileError(where.as_posix(), line, str(error)) from None
             except Exception as error:
                 raise ProjectError(f"{where}: {type(error).__name__}: {error}") from error
             if not isinstance(frame, pd.DataFrame):

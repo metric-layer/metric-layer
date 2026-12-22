@@ -279,7 +279,14 @@ def run_predictions(
     project: Project, predictions: list[Prediction], engine: Engine, context: BuildContext
 ) -> list[Result]:
     """Runs each prediction against the build's warehouse and stores its table
-    through the build (BuildContext.write_table)."""
+    through the build (BuildContext.write_table).
+
+    Two fits (2.4.9): the held-out periods come from a fit trained up to the
+    period before them, so their error says how good a forecast was; the periods
+    ahead come from a second fit trained on all the history, so the forecast uses
+    the latest data. Both errors skip periods the data covers only in part (a
+    week or month that started before the data, or is still going), so a half
+    week doesn't inflate them."""
     results = []
     for p in predictions:
         check_prediction(p, engine)
@@ -289,30 +296,52 @@ def run_predictions(
             p.fail("metric", f"{p.metric} has no data yet, so there is nothing to predict from.")
         last = history["period"].max()
         periods = _periods(last, p)
-        training = history[history["period"] < periods[0]]
+        held_out, ahead = periods[: p.holdout], periods[p.holdout:]
+        training = history[history["period"] < periods[0]] if held_out else history
         if training.empty:
             p.fail("holdout", f"holdout leaves no history to learn from. Make it smaller than the {len(history['period'].unique())} {p.grain}s of data.")
-        try:
-            predicted = method(training.reset_index(drop=True), periods)
-        except Exception as error:
-            p.fail("method", f"{p.method} failed: {type(error).__name__}: {error}")
-        predicted = _clean(p, predicted, periods)
+        parts = []
+        if held_out:
+            parts.append(_fit(p, method, training, held_out))
+        if ahead:
+            parts.append(_fit(p, method, history, ahead))
+        predicted = pd.concat(parts, ignore_index=True) if parts else _clean(p, pd.DataFrame(columns=["period", *p.by, "value"]), [])
         _store(context, p, predicted)
-        first_trained = training["period"].max()
+        span = engine.time_range(p.metric)
+        data_first, data_last = span if span else (None, None)
+        whole = [q for q in held_out if _whole(q, p.grain, data_first, data_last)]
+        cap = (lambda day: min(day, data_last)) if data_last else (lambda day: day)  # noqa: E731
         results.append(
             Result(
                 p,
                 len(predicted),
-                _held_out_error(p, history, predicted, periods),
-                held_out_total_error=_held_out_total_error(p, history, predicted, periods),
-                held_out_trained_through=_period_end(first_trained, p.grain),
-                trained_through=_period_end(first_trained, p.grain),
-                held_out_first=periods[0] if p.holdout else None,
-                ahead_first=periods[p.holdout] if p.horizon else None,
+                _held_out_error(history, predicted, whole),
+                held_out_total_error=_held_out_total_error(history, predicted, whole),
+                held_out_trained_through=cap(periods[0] - timedelta(days=1)) if held_out else None,
+                trained_through=cap(_period_end(last, p.grain)),
+                held_out_first=held_out[0] if held_out else None,
+                ahead_first=ahead[0] if ahead else None,
                 last=periods[-1],
             )
         )
     return results
+
+
+def _fit(p: Prediction, method: Callable, training: pd.DataFrame, periods: list[date]) -> pd.DataFrame:
+    try:
+        found = method(training.reset_index(drop=True), periods)
+    except Exception as error:
+        p.fail("method", f"{p.method} failed: {type(error).__name__}: {error}")
+    return _clean(p, found, periods)
+
+
+def _whole(start: date, grain: str, first: date | None, last: date | None) -> bool:
+    """Whether the data covers every day of the period starting on `start`."""
+    if grain == "day":
+        return True
+    if first is not None and start < first:
+        return False
+    return last is None or _period_end(start, grain) <= last
 
 
 def _period_end(start: date, grain: str) -> date:
@@ -397,23 +426,23 @@ def _store(context: BuildContext, p: Prediction, frame: pd.DataFrame) -> None:
     context.write_table(context.target.predictions_schema, p.name, table)
 
 
-def _held_out_total_error(p: Prediction, history: pd.DataFrame, predicted: pd.DataFrame, periods: list[date]) -> float | None:
+def _held_out_total_error(history: pd.DataFrame, predicted: pd.DataFrame, held_out: list[date]) -> float | None:
     """How far the held-out total was from the actual total, as a fraction."""
-    if not p.holdout:
+    if not held_out:
         return None
-    held_out = set(periods[: p.holdout])
-    actual = float(history.loc[history["period"].isin(held_out), "value"].sum())
-    guess = float(predicted.loc[predicted["period"].isin(held_out), "value"].sum())
+    periods = set(held_out)
+    actual = float(history.loc[history["period"].isin(periods), "value"].sum())
+    guess = float(predicted.loc[predicted["period"].isin(periods), "value"].sum())
     return abs(guess - actual) / actual if actual > 0 else None
 
 
-def _held_out_error(p: Prediction, history: pd.DataFrame, predicted: pd.DataFrame, periods: list[date]) -> float | None:
-    """The average error of each held-out period's total, as a fraction of the actual."""
-    if not p.holdout:
+def _held_out_error(history: pd.DataFrame, predicted: pd.DataFrame, held_out: list[date]) -> float | None:
+    """The mean absolute percentage error of each held-out period's total."""
+    if not held_out:
         return None
-    held_out = set(periods[: p.holdout])
-    actual = history[history["period"].isin(held_out)].groupby("period")["value"].sum()
-    guess = predicted[predicted["period"].isin(held_out)].groupby("period")["value"].sum()
+    periods = set(held_out)
+    actual = history[history["period"].isin(periods)].groupby("period")["value"].sum()
+    guess = predicted[predicted["period"].isin(periods)].groupby("period")["value"].sum()
     both = pd.concat([actual.rename("actual"), guess.rename("guess")], axis=1).dropna()
     both = both[both["actual"] > 0]
     if both.empty:

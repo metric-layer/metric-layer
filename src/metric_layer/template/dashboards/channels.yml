@@ -1,0 +1,35 @@
+# The old lab demo's views, on the sample data. Reference: docs/dashboards.md
+version: 2
+title: Channels and brands
+description: The old lab demo's views, on the sample data. Click a row or a column to filter the page.
+filters:
+  - dimension: brand                  # an entity filter: its values are brand keys
+    label: Brand
+  - channel__group_name
+dates:
+  default: last_10_weeks
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+blocks:
+  - area: gross_adds
+    by: channel__name
+    title: Gross adds by channel
+    limit: 8
+  - line: cpa
+    by: brand__name
+    y_zero: false                     # the old demo's CPA line
+  - column: gross_adds
+    by: channel__group_name
+    stack: percent
+    title: Share of gross adds by channel group
+    legend: false
+  - table: [gross_adds, spend, cpa, gross_billings]
+    by: [channel__group_name, channel__name]
+    sort: -spend
+    limit: 20
+  - bar: spend
+    by: brand__name
+    filters: [channel__group_name]    # this block ignores the brand filter
+    title: Spend by brand

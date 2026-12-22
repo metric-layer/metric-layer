@@ -289,3 +289,46 @@ def test_an_empty_semantic_layer(project, tmp_path):
     with pytest.raises(ProjectError, match=r"No metrics yet\. Add one in pipeline/models/ \(docs/metrics\.md\)\."):
         engine.query(["gross_adds"])
     engine.close()
+
+
+def test_count_metrics_in_dbts_current_format(project_copy, raw):
+    """V-CC7: `agg: count` in dbt's current YAML once crashed MetricFlow at query
+    time. The engine reads the manifest with dbt's own transforms (count becomes a
+    sum), so it builds and counts right; no line error is needed."""
+    from metric_layer.build import build
+
+    metrics = project_copy.pipeline / "models" / "metrics.yml"
+    text = metrics.read_text(encoding="utf-8")
+    marker = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
+    metrics.write_text(text.replace(marker, "        config: {meta: {format: currency}}\n"
+                                    "      - {name: rows_counted, label: Rows, type: simple, agg: count, expr: fact_id}\n"
+                                    "\n  - name: dim_brands"), encoding="utf-8")
+    build(project_copy, say=lambda line: None)
+    ws = Workspace.for_project(project_copy)
+    try:
+        frame = ws.engine().query(["rows_counted"], ["brand__name"], start=date(2026, 12, 12), end=TODAY)
+        [(count,)] = raw(project_copy.warehouse, "select count(*) from main.fct_marketing where brand_name = 'Aurora' "
+                                                 "and date between '2026-12-12' and '2026-12-18'")
+        assert frame.set_index("brand__name")["rows_counted"]["Aurora"] == count
+        assert ws.engine().metrics["rows_counted"].agg == "sum"
+    finally:
+        ws.close()
+
+
+def test_names_two_joins_away_get_their_entity_path():
+    """12.2.5: MetricFlow refuses a two-hop name as it is; the template names the
+    last hop and the path, and mentions() still finds the filter."""
+    from metric_layer.planner import mentions, template_text
+
+    entities = {"brand", "channel", "channel_group", "fact"}
+    assert template_text("brand__name", entities) == "{{ Dimension('brand__name') }}"
+    assert template_text("brand", entities) == "{{ Entity('brand') }}"
+    assert template_text("channel__channel_group__owner", entities) == \
+        "{{ Dimension('channel_group__owner', entity_path=['channel']) }}"
+    assert template_text("channel__channel_group", entities) == "{{ Entity('channel_group', entity_path=['channel']) }}"
+    assert template_text("a__b__c__d", entities) == "{{ Dimension('c__d', entity_path=['a', 'b']) }}"
+    for name in ("brand__name", "channel__channel_group__owner", "channel__channel_group"):
+        clause = template_text(name, entities) + " in ('x', 'y')"
+        assert mentions(clause, name) and not mentions(clause, "brand__region")
+    with pytest.raises(ProjectError):
+        template_text("brand'); drop", entities)

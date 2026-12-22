@@ -1,0 +1,33 @@
+# A dashboard is a list of blocks, each naming metrics from
+# pipeline/models/metrics.yml. Save the file and refresh the page to see changes.
+version: 1
+title: Growth overview
+
+# Filters people can pick from at the top of the page.
+filters:
+  - brand__name
+  - channel__group_name
+
+# Date range for every block, unless a block sets its own.
+# last_30_days, last_90_days, next_14_days or all.
+dates: last_90_days
+
+blocks:
+  - stat: gross_adds
+  - stat: spend
+  - stat: cpa
+  - stat: predicted_gross_adds
+    label: Gross adds, next 14 days
+    dates: next_14_days
+
+  - line: [gross_adds, predicted_gross_adds]
+    title: Gross adds per day, actual and predicted
+    grain: day
+
+  - table: [gross_adds, spend, cpa]
+    title: By brand
+    by: brand__name
+
+  - bar: gross_adds
+    title: Gross adds by channel group
+    by: channel__group_name
