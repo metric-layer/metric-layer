@@ -123,15 +123,27 @@ def _values(values: Sequence[object]) -> list[str]:
     return [_number(v) for v in values]
 
 
+def _yes_no(values: Sequence[object]) -> list[str] | None:
+    """A yes-or-no dimension's values as its control words them (D13: "is yes", "is
+    no"), never "paid is True"; None when the values aren't true and false."""
+    words = []
+    for value in values:
+        text = str(value).strip().lower() if isinstance(value, (bool, str)) else None
+        if text not in ("true", "false"):
+            return None
+        words.append("yes" if text == "true" else "no")
+    return words or None
+
+
 def _condition(engine, name: str, condition: object) -> str:
     """One dimension's condition in words: 'channel group is Social or Paid Search'."""
     who = _dimension(engine, name)
     if isinstance(condition, (list, tuple)) or isinstance(condition, str):
         condition = {"op": "in", "values": [condition] if isinstance(condition, str) else list(condition)}
     if not isinstance(condition, Mapping):
-        return f"{who} is {condition}"
+        return f"{who} is {(_yes_no([condition]) or [condition])[0]}"
     op = condition.get("op", "in")
-    values = _values(condition.get("values") or [])
+    values = _yes_no(condition.get("values") or []) or _values(condition.get("values") or [])
     blank = bool(condition.get("blank"))
     if op == "in":
         if len(values) > 3:

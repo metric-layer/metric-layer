@@ -792,7 +792,8 @@ def test_summaries_say_what_blocks_apply(orders_board):
         assert first == ("Orders, all dates, where channel group isn't Display, and order amount is at least 100, "
                          "and brands with orders of at least 0.")
         found = _block(ws, 0, segments=[4], where={"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]})
-        assert found["summary"].startswith(first[:-1]) and ", and Social or big orders, and paid " in found["summary"]
+        assert found["summary"].startswith(first[:-1]) and found["summary"].endswith(
+            ", and Social or big orders, and paid is yes.")
         table = dashboard_api.describe(ws, "orders")["blocks"][1]["summary"]
         assert "either channel group is Social or Paid Search or order amount is at least 250" in table
     finally:
@@ -864,6 +865,20 @@ def test_no_second_query_when_no_value_passes(demo, project, monkeypatch, capsys
     assert main(["query", "gross_adds", "--dates", "last_30_days", "--where", json.dumps(none), "--format", "json"]) == 0
     printed = capsys.readouterr().out
     assert json.loads(printed)["rows"] == [] and note in printed
+
+
+def test_summaries_word_yes_or_no_filters(orders):
+    """A yes-or-no filter reads as its control says it: paid is yes, paid is no,
+    never "paid is True" (pd2-polish)."""
+    from metric_layer import summary
+
+    engine = orders.engine()
+    for given, words in (({"op": "=", "values": [True]}, "paid is yes"), (["false"], "paid is no"),
+                         ({"op": "!=", "values": [True]}, "paid isn't yes"),
+                         ({"op": "in", "values": ["true"], "blank": True}, "paid is yes or blank")):
+        assert summary.conditions_text(engine, {"order__is_paid": given}, None) == words
+    tree = {"all": [{"dimension": "order__is_paid", "op": "=", "values": [False]}]}
+    assert summary.conditions_text(engine, None, tree) == "paid is no"
 
 
 def test_a_label_never_depends_on_what_was_asked_first(orders_project):
