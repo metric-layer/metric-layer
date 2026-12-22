@@ -123,8 +123,8 @@ export function createShell(wrapper, { chrome, basePath, go, refresh, theme, sig
     const links = [];
     if (features.metrics) links.push(link(href(basePath, { page: "metrics" }), "Metrics", route.page === "metrics" || route.page === "metric" || section === "/metrics"));
     if (features.explore) links.push(link(href(basePath, { page: "explore" }), "Explore", route.page === "explore" || section === "/explore"));
-    if (features.mcp) links.push(link(href(basePath, { page: "mcp" }), "MCP", route.page === "mcp" || section === "/mcp"));
     for (const page of pages || []) links.push(link(`${basePath}${page.path}`, page.title, Boolean(page.on)));
+    if (features.mcp) links.push(link(href(basePath, { page: "mcp" }), "MCP", route.page === "mcp" || section === "/mcp")); // last, as in the cloud's sidebar
     return links;
   }
 

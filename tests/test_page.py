@@ -1165,7 +1165,9 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     project = page.evaluate("fetch('/api/project').then((r) => r.json())")
     top = page.locator(".top")
     features = project.get("features", {})
-    expected = ["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else []) + (["MCP"] if features.get("mcp") else [])
+    # Registered pages (Jobs, D24) come before MCP, which is last as in the cloud's sidebar.
+    expected = (["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else [])
+                + (["Jobs"] if features.get("jobs") else []) + (["MCP"] if features.get("mcp") else []))
     assert top.locator("nav").inner_text().split("\n") == expected
     assert top.locator(".pill").inner_text() == project["source"]["label"]
     built = top.locator(".built").inner_text()
@@ -1879,7 +1881,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
     nav = page.locator(".top nav")
     links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
-    assert links[:2] == ["Dashboards", "Metrics"] and links[-2:] == ["Jobs", "Editor"] and "Exports" not in links
+    assert links[:2] == ["Dashboards", "Metrics"] and links[-3:] == ["Jobs", "Editor", "MCP"] and "Exports" not in links
     nav.get_by_role("link", name="Jobs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
@@ -3240,4 +3242,71 @@ def test_the_persons_freshness_window_is_sent(site, opened):
     page.wait_for_function(DRAWN, timeout=30_000)
     settle(page)
     assert bodies and all("refresh" not in body for body in bodies), bodies[:3]
+    assert o.errors == []
+
+
+# ---- the mount hook and registered events (contract Part 11, D24: registerMount, registerEvent) ----
+
+_SCRIPT = {"status": 200, "content_type": "text/javascript"}
+MOUNT_PLUGIN = """
+import { registerMount } from "./ml.js";
+window.mounts = [];
+registerMount((ctx) => {
+  window.mounts.push({ keys: Object.keys(ctx).sort().join(","), root: ctx.root.className, apiBase: ctx.settings.apiBase,
+    events: ctx.features.events, api: typeof ctx.client(ctx.signal).get, aborted: ctx.signal.aborted });
+});
+registerMount(() => { throw new Error("a mount hook that throws"); });
+"""
+EVENT_PLUGIN = """
+import { registerEvent } from "./ml.js";
+window.events = [];
+registerEvent("dashboard-changed", (data, ctx) => window.events.push({ name: data.name, root: ctx.root.className, apiBase: ctx.settings.apiBase }));
+registerEvent("hello", () => window.events.push({ name: "hello" }));
+"""
+_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length, m.events().length])"
+
+
+def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, opened):
+    """No module registers a mount hook or an event: the page draws as before, with its one stream."""
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
+    page = o.dashboard(site, "growth")
+    assert page.evaluate(_REGISTERED) == [0, 0]
+    assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
+    assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
+    assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
+    assert o.errors == []
+
+
+def test_a_mount_hook_runs_once_with_the_pages_ctx(site, opened):
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./mount-plugin.js";\n', **_SCRIPT))
+    o.page.route("**/assets/mount-plugin.js", lambda route: route.fulfill(body=MOUNT_PLUGIN, **_SCRIPT))
+    page = o.dashboard(site, "growth")
+    expected = [{"keys": "client,features,root,settings,signal", "root": "ml", "apiBase": "/api", "events": True, "api": "function", "aborted": False}]
+    assert page.evaluate("window.mounts") == expected
+    # another page, Refresh and Back are the same mount: the hook isn't called again
+    page.locator(".top nav").get_by_role("link", name="Metrics").click()
+    page.wait_for_function("() => location.pathname === '/metrics'")
+    page.locator(".top .refresh").click()
+    page.go_back()
+    page.wait_for_function(DRAWN, timeout=30_000)
+    assert page.evaluate("window.mounts") == expected
+    # a hook that throws is logged and stops nothing
+    assert o.errors and all("a mount hook that throws" in error for error in o.errors), o.errors
+
+
+def test_registered_events_come_on_the_pages_one_stream(own_site, opened):
+    base, root = own_site
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./event-plugin.js";\n', **_SCRIPT))
+    o.page.route("**/assets/event-plugin.js", lambda route: route.fulfill(body=EVENT_PLUGIN, **_SCRIPT))
+    page = o.dashboard(base, "growth")
+    page.wait_for_function("() => window.events.some((event) => event.name === 'hello')", timeout=15_000)
+    file = root / "dashboards" / "growth.yml"
+    file.write_text(file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    page.wait_for_function("() => window.events.some((event) => event.name === 'growth')", timeout=15_000)
+    assert {"name": "growth", "root": "ml", "apiBase": "/api"} in page.evaluate("window.events")
+    page.wait_for_function(DRAWN, timeout=30_000)  # the page's own handler for the same event still redraws
+    assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
     assert o.errors == []

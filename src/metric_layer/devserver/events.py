@@ -84,6 +84,15 @@ for _glob in ("formats.yml", "catalog.yml"):  # number formats and the catalog a
     register_watch(_glob, _catalog_changed)
 
 
+# Checks other modules add: True when a change is that module's own doing, so it raises no
+# banner and no line (D24.3: a running job's ingest and build; the job's own line says reloaded).
+QUIET: list[Callable[["Context", str], bool]] = []
+
+
+def _quiet(ctx: "Context", path: str) -> bool:
+    return any(check(ctx, path) for check in QUIET)
+
+
 @dataclass
 class Stream:
     """One page listening, with the loop its queue belongs to."""
@@ -211,7 +220,8 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         built = _built_at(ctx)
         hub.pending = None
         hub.send("built", {"builtAt": built})
-        say(ctx, "synced" if synced and not build_paths else "build finished", "reloaded")
+        if not all(_quiet(ctx, p) for p in build_paths + synced):
+            say(ctx, "synced" if synced and not build_paths else "build finished", "reloaded")
     for path in paths:
         if path.startswith("dashboards/") and path.endswith(".yml") and "/" not in path[len("dashboards/"):]:
             hub.send("dashboard-changed", {"name": path[len("dashboards/"):-4], "file": path, "at": _now()})
@@ -225,7 +235,8 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
             _needs_build(ctx, hub, found, message)
             say(ctx, f"{prefix} changed", outcome)
     raw = ctx.project is None or (ctx.project.root / "data" / "raw.duckdb").exists()
-    if "data/raw.duckdb" in paths and raw and not (build_paths or synced):  # a build makes an empty one first
+    if "data/raw.duckdb" in paths and raw and not (build_paths or synced) \
+            and not _quiet(ctx, "data/raw.duckdb"):  # a build makes an empty one first
         _needs_build(ctx, hub, ["data/raw.duckdb"], "New data from ml ingest. Run ml build to use it.")
         say(ctx, "new data from ml ingest", "run ml build to use it")
     if "ml.yml" in paths:

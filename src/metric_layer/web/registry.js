@@ -11,6 +11,8 @@
 //   registerFilterControl(kind, render)     render(ctx, {filter, page, change}) -> Node | null
 //   registerUrlParam(prefix, read, write, {request})
 //   registerPage({path, title, nav, action, feature, render})
+//   registerMount(fn)                       fn(ctx), once after the page mounts and /project has answered
+//   registerEvent(name, fn)                 fn(data, ctx) for the server's event `name`, on the page's one stream
 //   registerMetricSection(name, render)     render(metric, ctx) -> Node | null
 //   registerMetricsList(render)             render(main, ctx): /metrics' list, instead of the page's own
 //   registerMetricBadge(name, render)       render(metric, ctx) -> Node | null, beside a metric's title
@@ -36,6 +38,8 @@ function all() {
       filterControls: new Map(), // kind -> render
       urlParams: [], // [{prefix, read, write, request}]
       pages: [], // [{path, title, nav, action, feature, render}]
+      mounts: [], // [fn]
+      events: [], // [{name, fn}]
       metricSections: [], // [{name, render}]
       metricsList: null, // render(main, view) for /metrics, or null for the page's own list
       metricBadges: [], // [{name, render}]
@@ -169,6 +173,23 @@ export function registerPage(page) {
   });
 }
 export const pages = () => all().pages;
+
+// fn(ctx) runs once for each mounted page, after /project has first answered: ctx is
+// {root, settings, features, client, signal}, and signal ends with unmount().
+export function registerMount(fn) {
+  need(fn, "function", "registerMount's fn");
+  if (!all().mounts.includes(fn)) all().mounts.push(fn);
+}
+export const mounts = () => all().mounts;
+
+// fn(data, ctx) is called when ml dev's event stream sends `name` (the same ctx as registerMount's).
+// The page keeps one stream (events.js); a module never opens its own.
+export function registerEvent(name, fn) {
+  need(name, "string", "registerEvent's name");
+  need(fn, "function", "registerEvent's fn");
+  all().events.push({ name, fn });
+}
+export const events = () => all().events;
 
 // render(body, page) draws a dashboard whose `kind` isn't "blocks" under its title.
 export function registerDashboardBody(kind, render) {

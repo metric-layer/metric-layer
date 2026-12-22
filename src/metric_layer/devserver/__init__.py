@@ -292,6 +292,7 @@ def _when_started(server, stopped: threading.Event, app, port: int, bundle: Path
 
 def _print_start(app, port: int, bundle: Path | None) -> None:
     from ..dashboard_api import is_built, older_build
+    from .scheduler import environment_note, start_lines
 
     contexts = app.state.contexts
     url = f"http://localhost:{port}"
@@ -299,6 +300,7 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
     labels = [f"bundle {bundle}" if bundle else _target_label(ctx) for ctx in contexts]
     same = len(set(labels)) == 1
     lines = ["", f"  ml dev · {names} ({labels[0]})" if same else f"  ml dev · {names}"]
+    lines[-1] += environment_note(contexts)  # D24: " · environment production" for another environment's jobs
     for ctx in contexts:  # a Snowflake target: where it reads, as whom, and where each setting came from (2.1)
         target = ctx.served_target
         if target is not None and getattr(target, "type", None) == "snowflake":
@@ -318,6 +320,7 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
         for ctx, label in zip(contexts, labels):
             where = "" if same else f"  ({label})"
             lines.append(f"  {ctx.name.ljust(width)}{url}{ctx.base}{where}")
+    lines += start_lines(contexts)  # D24: the Schedules lines
     if any(ctx.features.get("events") for ctx in contexts):
         lines.append("  Watching    dashboards/ pipeline/ predictions/ ingestion/")
     for ctx in contexts:

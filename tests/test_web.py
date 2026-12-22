@@ -119,7 +119,7 @@ def test_health_and_project(client, project):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", info["builtAt"])
     # What ml dev really serves; MCP is P2's, Explore Part 12's XC (not built yet here).
     assert info["features"] == {"openFile": True, "events": True, "mcp": True, "logs": True, "changeColors": True,
-                                "explore": False}
+                                "explore": False, "jobs": True}
 
 
 def test_dashboards_describe_and_every_block(client):
@@ -702,7 +702,8 @@ def test_the_app_serves_exactly_the_route_table(project):
     with TestClient(cloud, base_url=BASE) as client:
         assert client.post("/api/dashboards/growth/blocks/0", json={}).status_code == 200
         assert client.get("/api/project").json()["features"] == {"openFile": False, "events": False, "mcp": False,
-                                                                 "logs": False, "changeColors": True, "explore": False}
+                                                                 "logs": False, "changeColors": True, "explore": False,
+                                                                 "jobs": False}
         assert client.get("/api/events").status_code == 404
     # Rows with a function are served by it, not by a stub.
     app = create_app(ws, project=project, port=4000)
