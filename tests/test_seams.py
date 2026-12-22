@@ -1645,3 +1645,26 @@ def test_ml_query_takes_descending_order_columns():
     assert parser().parse_args(_order_values("query spend --order -spend,cpa".split())).order == ["-spend,cpa"]
     assert parser().parse_args(_order_values("query spend --order -spend cpa --limit 2".split())).order == ["-spend", "cpa"]
     assert _order_values(["dbt", "run", "--order", "-x"]) == ["dbt", "run", "--order", "-x"]  # not ml query's
+
+
+def test_an_error_prints_after_what_the_command_printed_in_a_pipe():
+    """stdout is buffered in a pipe (a CI log) and stderr isn't: main flushes stdout
+    before it prints an error, so the error comes last, as in a terminal."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "import metric_layer.yamlformat as module\n"
+        "from metric_layer import cli\n"
+        "from metric_layer.files import ProjectError\n"
+        "def fake(args):\n"
+        "    print('  a line the command printed')\n"
+        "    raise ProjectError('the error')\n"
+        "module.run = fake\n"
+        "sys.exit(cli.main(['format']))\n"
+    )
+    run = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8")
+    assert run.returncode == 1
+    assert run.stdout.index("a line the command printed") < run.stdout.index("the error"), run.stdout
