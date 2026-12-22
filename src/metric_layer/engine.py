@@ -214,6 +214,26 @@ class DimensionInfo:
     metrics: tuple[str, ...]  # the requested metrics that have it
 
 
+def listed_dimensions(engine: EngineAPI, metric: str) -> list[dict]:
+    """What one metric can be split and filtered by, as list_dimensions and
+    GET /metrics/{name} list it: its time dimensions, its category dimensions (its
+    own model's too, like order__amount) and the entities that name a thing (brand:
+    split by its key, or filter by keys). Left out: metric_time (a grain stands for
+    it), the dates of the entity that identifies the metric's rows (metric_time
+    covers them) and that entity itself (2.4.4). Any engine: only EngineAPI's calls."""
+    rows = engine.row_entities(metric)
+    found = []
+    for name in engine.dimensions(metric):
+        time = name in engine.time_dimensions
+        if name.startswith("metric_time") or (time and name.split("__")[0] in rows):
+            continue
+        found.append({"name": name, "label": engine.dimension_label(name), "kind": "time" if time else "category"})
+    for name in engine.entities(metric):
+        if name not in rows:
+            found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
+    return found
+
+
 @dataclass(frozen=True)
 class Explained:
     """What one MetricFlow request runs: its SQL and MetricFlow's plan (Part 12,

@@ -199,19 +199,13 @@ def list_dimensions(
     engine.check_metric(metric)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_VALUES:
         raise ProjectError(f"limit must be a whole number from 1 to {MAX_VALUES}.")
-    rows = engine.row_entities(metric)
-    found = []
-    for name in engine.dimensions(metric):
-        if name.startswith("metric_time") or name.split("__")[0] in rows:
-            continue
-        if name in engine.time_dimensions:
-            found.append({"name": name, "label": engine.dimension_label(name), "kind": "time"})
-        else:
+    from .engine import listed_dimensions  # (MetricFlow loads only when the engine is used)
+
+    found = listed_dimensions(engine, metric)  # a model's own dimensions too (order__amount)
+    for entry in found:
+        if entry["kind"] == "category":
             # type (text, number, boolean) comes from filters.dimension_type once PD2's seam has it (Part 11 item 5)
-            found.append({"name": name, "label": engine.dimension_label(name), "kind": "category", "type": None})
-    for name in engine.entities(metric):
-        if name not in rows:
-            found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
+            entry["type"] = None
     categories = [d["name"] for d in found if d["kind"] == "category"]
     if dimension is not None and dimension not in categories:
         raise ProjectError(f"{metric} has no category dimension {_short(dimension)}."

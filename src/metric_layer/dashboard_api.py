@@ -1909,16 +1909,9 @@ def _dashboards_using(ws: Workspace) -> dict[str, list[str]]:
 
 def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> dict:
     metric = engine.metrics[name]
-    rows = engine.row_entities(name)
-    dimensions = []
-    for dimension in engine.dimensions(name):
-        if dimension.startswith("metric_time") or dimension.split("__")[0] in rows:
-            continue
-        kind = "time" if dimension in engine.time_dimensions else "category"
-        dimensions.append({"name": dimension, "label": engine.dimension_label(dimension), "kind": kind})
-    for entity in engine.entities(name):
-        if entity not in rows:
-            dimensions.append({"name": entity, "label": f"{engine.dimension_label(entity)} key", "kind": "entity"})
+    from .engine import listed_dimensions
+
+    dimensions = listed_dimensions(engine, name)  # a model's own dimensions too (order__amount)
     forecast = _forecast_info(ws, name, info) if metric.predicted else {}
     base = metric.base_grain
     return _with_good({

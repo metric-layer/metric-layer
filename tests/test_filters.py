@@ -813,3 +813,19 @@ def test_tools_read_metric_conditions_over_their_dates(demo, project, monkeypatc
     assert main(["query", "gross_adds", "--by", "brand", "--dates", "last_30_days", "--where",
                  json.dumps(_condition("top", 2)), "--format", "json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["rows"]) == 2
+
+
+# ---- what a metric is listed with (pd2-polish) ------------------------------------------------------
+
+
+def test_a_models_own_dimensions_are_listed(orders):
+    """list_dimensions and GET /metrics/{name} list what the metric's own model holds
+    (order__amount, order__is_paid), never its date (metric_time covers it) or the
+    entity that identifies its rows."""
+    from metric_layer import dashboard_api, tools
+
+    listed = [d["name"] for d in tools.list_dimensions(orders, "orders")["dimensions"]]
+    shown = [d["name"] for d in dashboard_api.metric(orders, "orders")["dimensions"]]
+    assert listed == shown
+    assert {"order__amount", "order__is_paid", "brand__name", "brand"} <= set(listed)
+    assert not {"order__order_date", "order", "metric_time"} & set(listed)
