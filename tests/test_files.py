@@ -76,7 +76,7 @@ def test_unknown_settings_suggest_and_mention_newer_versions():
 def write_ml(tmp_path: Path, text: str) -> Path:
     root = tmp_path / "p"
     root.mkdir(parents=True, exist_ok=True)
-    (root / "ml.yml").write_text(text)
+    (root / "ml.yml").write_text(text, encoding="utf-8")
     return root
 
 
@@ -169,7 +169,7 @@ formats: number_formats.yml
         ("warehouse:\n  pth: x.duckdb\n", 2, "Unknown setting pth. Did you mean path?"),
         ("targets:\n  local:\n    type: duckdb\n", 2, "local is the warehouse: above"),
         ("targets:\n  Prod:\n    type: duckdb\n", 2, "Prod can't be a target name"),
-        ("targets:\n  prod:\n    type: bigquery\n", 3, "prod needs type: duckdb or type: snowflake."),
+        ("targets:\n  prod:\n    type: bigquery\n", 3, "prod needs type: duckdb, type: snowflake or type: dbt_cloud."),
         ("targets:\n  sf:\n    type: snowflake\n    password: hunter2\n", 4,
          "Don't write secrets in ml.yml. Set SNOWFLAKE_PASSWORD in your environment instead."),
         ("targets:\n  sf:\n    type: snowflake\n    private_key: x\n", 4,
@@ -177,7 +177,7 @@ formats: number_formats.yml
         ("targets:\n  sf:\n    type: snowflake\n    schema: ML-DEV\n", 4, "schema must be a Snowflake name without quotes"),
         ("targets:\n  sf:\n    type: snowflake\n    authenticator: sso\n", 4, "authenticator must be one of"),
         ("targets:\n  sf:\n    type: snowflake\n    pool: many\n", 4, "pool must be a whole number"),
-        ("target: prod\n", 1, "No target named prod in ml.yml. Targets: local, snowflake."),
+        ("target: prod\n", 1, "No target named prod in ml.yml. Targets: dbt_cloud, local, snowflake."),
         ("name: on\n", 1, "Put the name in quotes"),
         ("profiles: dbt\n", 1, "profiles must be pipeline"),
         ("pipeline: 3\n", 1, "pipeline is a folder"),
@@ -197,15 +197,15 @@ def test_target_choice_and_unknown_names(tmp_path):
     assert project.target(env={}).name == "local"
     assert project.target(env={"ML_TARGET": "ci"}).name == "ci"
     assert project.target("snowflake", env={}).type == "snowflake"  # configured only by variables
-    with pytest.raises(ProjectError, match=r"No target named prod in ml.yml. Targets: ci, local, snowflake."):
+    with pytest.raises(ProjectError, match=r"No target named prod in ml.yml. Targets: ci, dbt_cloud, local, snowflake."):
         project.target("prod", env={})
-    with pytest.raises(ProjectError, match=r"^No target named cii in ml.yml. Targets: ci, local, snowflake. Did you mean ci\? ML_TARGET chose cii.$"):
+    with pytest.raises(ProjectError, match=r"^No target named cii in ml.yml. Targets: ci, dbt_cloud, local, snowflake. Did you mean ci\? ML_TARGET chose cii.$"):
         project.target(env={"ML_TARGET": "cii"})
 
 
 def test_snowflake_settings_from_variables(tmp_path):
     key = tmp_path / "key.p8"
-    key.write_text("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n")
+    key.write_text("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n", encoding="utf-8")
     env = {"SNOWFLAKE_ACCOUNT": "acme", "SNOWFLAKE_USER": "BUILD", "SNOWFLAKE_ROLE": "BUILDER", "SNOWFLAKE_WAREHOUSE": "WH",
            "SNOWFLAKE_DATABASE": "ANALYTICS", "SNOWFLAKE_SCHEMA": "ML_DEV", "SNOWFLAKE_PRIVATE_KEY_PATH": str(key),
            "SNOWFLAKE_POOL": "3"}
@@ -258,26 +258,33 @@ def test_today_and_the_time_zone(tmp_path):
     assert plain.zone({"TZ": "Asia/Tokyo"}) == "Asia/Tokyo"  # this computer's zone
 
 
-def test_this_computers_zone(tmp_path):
+def test_this_computers_zone(tmp_path, monkeypatch):
+    from metric_layer import oscompat
+
     link = tmp_path / "localtime"
     link.symlink_to("/var/db/timezone/zoneinfo/Asia/Tokyo")  # macOS's form; the target needn't exist
     missing = tmp_path / "missing"
-    assert computer_zone({}, localtime=link, timezone_file=missing) == "Asia/Tokyo"
-    assert computer_zone({"TZ": ":Europe/Paris"}, localtime=link, timezone_file=missing) == "Europe/Paris"
-    (tmp_path / "timezone").write_text("America/Chicago\n")  # Debian's form
-    assert computer_zone({}, localtime=missing, timezone_file=tmp_path / "timezone") == "America/Chicago"
-    assert computer_zone({"TZ": "Nowhere/Land"}, localtime=missing, timezone_file=missing) == "UTC"
+    monkeypatch.setattr(oscompat, "LOCALTIME", link)
+    monkeypatch.setattr(oscompat, "TIMEZONE_FILE", missing)
+    assert computer_zone({}) == "Asia/Tokyo"
+    assert computer_zone({"TZ": ":Europe/Paris"}) == "Europe/Paris"
+    (tmp_path / "timezone").write_text("America/Chicago\n", encoding="utf-8")  # Debian's form
+    monkeypatch.setattr(oscompat, "LOCALTIME", missing)
+    monkeypatch.setattr(oscompat, "TIMEZONE_FILE", tmp_path / "timezone")
+    assert computer_zone({}) == "America/Chicago"
+    monkeypatch.setattr(oscompat, "TIMEZONE_FILE", missing)
+    assert computer_zone({"TZ": "Nowhere/Land"}) == "UTC"
 
 
 def test_setup_writes_the_name_and_the_time_zone(tmp_path):
     from metric_layer.scaffold import create_project
 
     root = create_project(tmp_path / "zoned", zone="America/New_York")
-    text = (root / "ml.yml").read_text()
+    text = (root / "ml.yml").read_text(encoding="utf-8")
     assert 'name: "zoned"' in text and "timezone: America/New_York" in text and "version: 1" in text
     project = load_project(root)
     assert isinstance(project, Project) and project.timezone == "America/New_York"
-    assert (root / ".gitignore").read_text().count("pipeline/models/ingestion/") == 1
+    assert (root / ".gitignore").read_text(encoding="utf-8").count("pipeline/models/ingestion/") == 1
     assert (root / "pipeline" / "macros" / "ml_today.sql").exists()
     for name in ("on", "null", "2026-12-18"):  # names YAML would read as something else
         assert load_project(create_project(tmp_path / name)).name == name
@@ -293,7 +300,7 @@ def test_names_yaml_reads_otherwise_need_quotes(tmp_path):
 
 
 def run_python(code: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, encoding="utf-8")
 
 
 def test_importing_is_cheap():
@@ -354,14 +361,14 @@ def test_only_the_warehouse_modules_import_a_database_driver():
     assert imports_a_driver("import os, duckdb") and imports_a_driver("from snowflake import connector")
     assert imports_a_driver("importlib.import_module('duckdb')") and imports_a_driver("__import__('snowflake.connector')")
     assert not imports_a_driver("from .snowflake import x\nfrom metricflow.sql.render.duckdb_renderer import R")
-    found = sorted(path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py") if imports_a_driver(path.read_text()))
+    found = sorted(path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py") if imports_a_driver(path.read_text(encoding="utf-8")))
     assert set(found) <= {"warehouse.py", "rawstore.py"}, found
 
 
 def test_python_dash_m_runs_the_cli():
-    done = subprocess.run([sys.executable, "-m", "metric_layer", "--version"], capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, "-m", "metric_layer", "--version"], capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert done.returncode == 0 and done.stdout.strip() == f"ml {__version__}"
-    bad = subprocess.run([sys.executable, "-m", "metric_layer", "query"], capture_output=True, text=True, timeout=60)
+    bad = subprocess.run([sys.executable, "-m", "metric_layer", "query"], capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert bad.returncode == 2  # a bad command line
 
 

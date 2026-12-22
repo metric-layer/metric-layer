@@ -22,7 +22,7 @@ DAYS = "select cast(ts as date) as d from events order by id"
 
 def days_under(tz: str, code: str) -> list[str]:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
-                          env={"TZ": tz, "PATH": "/usr/bin:/bin"})
+                          env={"TZ": tz, "PATH": "/usr/bin:/bin"}, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return done.stdout.split()
 
@@ -78,7 +78,7 @@ def test_a_locked_warehouse_refuses_settings_files_and_writes(project):
 
 def test_settings_are_checked_before_they_reach_sql(project, tmp_path):
     secret = tmp_path / "secret.txt"
-    secret.write_text("TOP SECRET")
+    secret.write_text("TOP SECRET", encoding="utf-8")
     injected = f"UTC'; CREATE TABLE memory.main.leak AS SELECT content FROM read_text('{secret}'); SET GLOBAL TimeZone='UTC"
     warehouse = DuckDbWarehouse(project.warehouse, timezone=injected, limits=ServingLimits(), locked=True)
     with pytest.raises(ProjectError, match="isn't a time zone"):
@@ -145,7 +145,7 @@ def test_a_rebuild_under_a_running_workspace_serves_the_new_data(project_copy):
     assert "Aurora" in before and "Aurora2" not in before
     assert "Aurora" in workspace.values("brand__name")
     seed = project_copy.pipeline / "seeds" / "sample_brands.csv"
-    seed.write_text(seed.read_text().replace("Aurora", "Aurora2"))
+    seed.write_text(seed.read_text(encoding="utf-8").replace("Aurora", "Aurora2"), encoding="utf-8")
     build(project_copy, say=lambda line: None)  # swaps a new file in under the open connection
     after = {row[0] for row in tools.query_metrics(workspace, "gross_adds", ["brand__name"])["rows"]}
     assert "Aurora2" in after and "Aurora" not in after

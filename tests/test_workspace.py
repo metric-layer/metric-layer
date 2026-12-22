@@ -34,10 +34,10 @@ def test_values_with_odd_characters(workspace, monkeypatch):
     assert workspace.where("gross_adds", {"brand__name": ["50% off", "a{b}"]}) == [
         "{{ Dimension('brand__name') }} in ('50% off', 'a{b}')"
     ]
-    with pytest.raises(ProjectError, match="has a backslash"):
+    with pytest.raises(ProjectError, match="Values with a backslash can't be used as filters."):
         workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})
-    for value in ("{{ 7 * 7 }}", "x{%y"):
-        with pytest.raises(ProjectError, match=r"holds template text \(\{\{, \{% or \{#\), which can't be used in a filter"):
+    for value in ("{{ 7 * 7 }}", "x{%y"):  # literals.py's sentence (Part 12, 12.1.4 item 1)
+        with pytest.raises(ProjectError, match=r"Values with \{\{ or \{% can't be used as filters\."):
             workspace.where("gross_adds", {"brand__name": [value]})
 
 
@@ -45,7 +45,7 @@ def test_every_dashboard_file_is_listed(tmp_path):
     folder = tmp_path / "dashboards"
     folder.mkdir()
     for name in ("Sales.yml", "Q4 Report.yml", "growth.yml", ".hidden.yml"):
-        (folder / name).write_text("version: 1\n")
+        (folder / name).write_text("version: 1\n", encoding="utf-8")
     store = FileStore(folder)
     assert store.names() == ["Q4 Report", "Sales", "growth"] and store.read("Q4 Report") == "version: 1\n"
     with pytest.raises(ProjectError, match="can't be a dashboard file name"):
@@ -72,7 +72,7 @@ def test_picks_are_checked_with_one_bound_query(workspace):
         workspace.where("gross_adds", {"brand__name": ["Au\\rora"]})  # checked against the warehouse first
     with pytest.raises(ProjectError, match="Pick at most 200 values of brand__name; 201 were picked"):
         workspace.where("gross_adds", {"brand__name": [f"b{i}" for i in range(201)]})
-    with pytest.raises(ProjectError, match=r"can't be used as a filter value"):
+    with pytest.raises(ProjectError, match=r"Values with \{\{ or \{% can't be used as filters\."):
         filter_clause("brand__name", ["{{ 7 * 7 }}"])
 
 
@@ -123,7 +123,7 @@ class Old(DashboardStore):
 def test_the_layered_store(tmp_path):
     repo = FileStore(tmp_path / "dashboards", label="dashboards", read_only=True, origin="repo")
     (tmp_path / "dashboards").mkdir()
-    (tmp_path / "dashboards" / "growth.yml").write_text("version: 1\n")
+    (tmp_path / "dashboards" / "growth.yml").write_text("version: 1\n", encoding="utf-8")
     cloud = Versioned()
     store = LayeredStore(repo, cloud)
     saved = write_text(store, "spend", "version: 1\ntitle: Spend\n", SaveContext(author="ana@acme.com", source="ai", message="first"))

@@ -44,7 +44,7 @@ import shutil
 import threading
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Sequence
@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Iterator, Sequence
 import duckdb
 import pandas as pd
 
+from . import oscompat
 from .files import ProjectError
 
 if TYPE_CHECKING:
@@ -91,25 +92,92 @@ class ServingLimits:
     threads: int = 2  # DuckDB
     max_rows: int = 1000  # rows a block or tool returns; more → truncated: true
 
+    def __post_init__(self) -> None:
+        for name in ("timeout_seconds", "max_rows"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+                raise ProjectError(f"ServingLimits.{name} must be a number from 0, not {value!r}.")
+
+
+class QueryTimeout(ProjectError):
+    """A serving query ran past its limit and was stopped."""
+
 
 def timeout_error(seconds: float) -> ProjectError:
     shown = f"{seconds:g}"
-    return ProjectError(f"This query took longer than {shown} s, so it was stopped. Narrow the dates or the split.")
+    return QueryTimeout(f"This query took longer than {shown} s, so it was stopped. Narrow the dates or the split.")
 
 
 class Warehouse(ABC):
-    """Runs SQL for the engine and for the checks; knows nothing about metrics."""
+    """Runs SQL for the engine and for the checks; knows nothing about metrics.
+
+    Rule 21 (contract Part 11, N21): every query a served workspace runs goes
+    through query(), or stream() for downloads, with bound parameters: metric SQL,
+    values and picks, SQL blocks, pivots, explore and every later route. Nothing
+    else opens the warehouse file or a database connection for serving, which is
+    what lets the cloud's query worker (D45) take every DuckDB query out of its
+    API: its RemoteDuckDbWarehouse is one more Warehouse."""
 
     dialect: str = "duckdb"
 
     @abstractmethod
-    def run(self, sql: str, metrics: Sequence[str] = ()) -> pd.DataFrame:
-        """Runs one compiled metric query. `metrics` names the metric columns, so a
-        warehouse whose results need it (Snowflake) can cast them."""
+    def query(
+        self,
+        sql: str,
+        params: Sequence[object] = (),
+        limits: ServingLimits | None = None,
+        *,
+        metrics: Sequence[str] = (),
+    ) -> pd.DataFrame:
+        """Runs one statement with bound parameters and returns its rows.
 
-    @abstractmethod
+        `limits`, when given, bounds this query: its timeout_seconds replaces the
+        warehouse's own, and at most limits.max_rows rows come back (ask for one
+        more than you show to know a result was cut). Without it the warehouse's
+        own limits apply and every row comes back. `metrics` names the metric
+        columns, so a warehouse whose results need it (Snowflake) can cast them."""
+
+    def stream(
+        self,
+        sql: str,
+        params: Sequence[object] = (),
+        batch_rows: int = 10_000,
+        limits: ServingLimits | None = None,
+    ) -> Iterator[pd.DataFrame]:
+        """Runs one statement and yields its rows in frames of at most batch_rows
+        (downloads, N31). It stops after limits.max_rows rows, or when the timeout
+        passes; then the last frame's attrs["truncated"] says "rows" or "time".
+        This fallback runs one query (one row more than the cap, to know it was
+        cut); a warehouse with a cursor streams."""
+        batch_rows = max(int(batch_rows), 1)
+        cap = limits.max_rows if limits is not None and limits.max_rows else None
+        truncated = None
+        try:
+            frame = self.query(sql, params, replace(limits, max_rows=cap + 1) if cap else limits)
+        except QueryTimeout:
+            frame, truncated = pd.DataFrame(), "time"
+        if cap is not None and len(frame) > cap:
+            frame, truncated = frame.iloc[:cap], "rows"
+        for start in range(0, max(len(frame), 1), batch_rows):
+            out = frame.iloc[start : start + batch_rows].reset_index(drop=True)
+            if truncated and start + batch_rows >= len(frame):
+                out.attrs["truncated"] = truncated
+            yield out
+
+    def run(self, sql: str, metrics: Sequence[str] = ()) -> pd.DataFrame:
+        """Runs one compiled metric query: query() without parameters."""
+        return self.query(sql, (), None, metrics=metrics)
+
     def sql(self, text: str, params: Sequence[object] = ()) -> pd.DataFrame:
-        """Runs one statement with bound parameters (values, picks, SQL blocks)."""
+        """Runs one statement with bound parameters: query() with the warehouse's limits."""
+        return self.query(text, params)
+
+    def cache_key(self) -> str:
+        """Changes whenever the data served changes (a build swapped a file in, a
+        new bundle): caches of values and results key on it. This default keys on
+        this object and its stamp(): a warehouse whose data can change under the
+        same object (a build into the same schema) overrides stamp() or this."""
+        return f"{type(self).__name__}:{id(self)}:{self.stamp()!r}"
 
     @contextmanager
     def cursor(self) -> Iterator[object]:
@@ -175,6 +243,18 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _has_rows(cursor: duckdb.DuckDBPyConnection) -> bool:
+    chunk = cursor.fetch_df_chunk(1)
+    return chunk is not None and len(chunk) > 0
+
+
+def _execute(cursor: duckdb.DuckDBPyConnection, sql: str, params: Sequence[object]) -> None:
+    if params:
+        cursor.execute(sql, list(params))
+    else:
+        cursor.execute(sql)  # no parameters: a ? inside the SQL's text stays text
+
+
 class DuckDbWarehouse(Warehouse):
     """A DuckDB file, read through one private connection (see the module's notes)."""
 
@@ -202,6 +282,7 @@ class DuckDbWarehouse(Warehouse):
         self._lock = _ReadWriteLock()
         self._open_lock = threading.Lock()
         self._given = False
+        self._retired = False
 
     @classmethod
     def from_connection(cls, connection: duckdb.DuckDBPyConnection, path: Path | None = None) -> DuckDbWarehouse:
@@ -251,7 +332,7 @@ class DuckDbWarehouse(Warehouse):
             try:
                 for statement in self._settings():
                     connection.execute(statement)
-                path = str(self.path).replace("'", "''")
+                path = self.path.as_posix().replace("'", "''")  # rule 17; DuckDB takes / on Windows too
                 # TYPE duckdb: any other file type would load an extension before the lock.
                 connection.execute(f"ATTACH '{path}' AS {_quote(self.catalog)} (TYPE duckdb, READ_ONLY)")
                 connection.execute(f"USE {_quote(self.catalog)}")
@@ -272,6 +353,9 @@ class DuckDbWarehouse(Warehouse):
         """The connection, reopened first if the file changed since it was opened."""
         if self._given:
             return self._connection
+        if self._retired:
+            raise ProjectError("This build connection was closed for a later step, so it can't run queries. "
+                               "Ask the build for a new one (BuildContext.warehouse() or serving_connection()).")
         with self._open_lock:
             current = self._connection
             if current is not None and self.read_only and _file_stamp(self.path) != self._opened:
@@ -294,8 +378,11 @@ class DuckDbWarehouse(Warehouse):
     # ---- running ----------------------------------------------------------------
 
     @contextmanager
-    def cursor(self) -> Iterator[duckdb.DuckDBPyConnection]:
-        """A cursor on the warehouse for one query, with the timeout armed."""
+    def cursor(self, timeout: float | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
+        """A cursor on the warehouse for one query, with the timeout armed: `timeout`
+        seconds, else the limits' own."""
+        if timeout is None and self.limits is not None:
+            timeout = self.limits.timeout_seconds
         while True:
             connection = self._ready()
             with self._lock.read():
@@ -305,20 +392,20 @@ class DuckDbWarehouse(Warehouse):
                 try:
                     cursor.execute(f"USE {_quote(self.catalog)}")
                     timer, fired = None, threading.Event()
-                    if self.limits is not None and self.limits.timeout_seconds:
+                    if timeout:
 
                         def stop(cursor=cursor) -> None:
                             fired.set()
                             cursor.interrupt()
 
-                        timer = threading.Timer(self.limits.timeout_seconds, stop)
+                        timer = threading.Timer(timeout, stop)
                         timer.daemon = True
                         timer.start()
                     try:
                         yield cursor
                     except duckdb.InterruptException:
                         if fired.is_set():
-                            raise timeout_error(self.limits.timeout_seconds) from None
+                            raise timeout_error(timeout) from None
                         raise
                     finally:
                         if timer is not None:
@@ -327,15 +414,130 @@ class DuckDbWarehouse(Warehouse):
                     cursor.close()
             return
 
-    def run(self, sql: str, metrics: Sequence[str] = ()) -> pd.DataFrame:
+    def query(
+        self,
+        sql: str,
+        params: Sequence[object] = (),
+        limits: ServingLimits | None = None,
+        *,
+        metrics: Sequence[str] = (),
+    ) -> pd.DataFrame:
         self._one_select(sql)
-        with self.cursor() as cursor:
-            return cursor.execute(sql).df()
+        with self.cursor(limits.timeout_seconds if limits is not None else None) as cursor:
+            _execute(cursor, sql, params)
+            if limits is None or not limits.max_rows:
+                return cursor.df()
+            frames, count = [], 0
+            while count < limits.max_rows:
+                chunk = cursor.fetch_df_chunk(1)
+                if chunk is None or (len(chunk) == 0 and frames):
+                    break
+                frames.append(chunk)
+                count += len(chunk)
+                if len(chunk) == 0:
+                    break
+            frame = frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
+            return frame.iloc[: limits.max_rows].reset_index(drop=True)
 
-    def sql(self, text: str, params: Sequence[object] = ()) -> pd.DataFrame:
-        self._one_select(text)
-        with self.cursor() as cursor:
-            return cursor.execute(text, list(params)).df()
+    def stream(
+        self,
+        sql: str,
+        params: Sequence[object] = (),
+        batch_rows: int = 10_000,
+        limits: ServingLimits | None = None,
+    ) -> Iterator[pd.DataFrame]:
+        """Yields the rows in frames. The read lock is held only while DuckDB runs
+        and hands a chunk over, never while a frame is out with the consumer: a
+        slow or stalled download never holds up a reopen (a build swapped a file
+        in), and the same thread can query between frames. If the file was
+        swapped meanwhile, the download stops with a message; the timeout runs
+        from the start, so a stalled consumer still ends with truncated "time"."""
+        self._one_select(sql)
+        batch_rows = max(int(batch_rows), 1)
+        cap = limits.max_rows if limits is not None and limits.max_rows else None
+        timeout = limits.timeout_seconds if limits is not None else (self.limits.timeout_seconds if self.limits else None)
+        vectors = max(1, -(-batch_rows // 2048))  # DuckDB hands rows over 2,048 at a time
+        pending: list[pd.DataFrame] = []
+        columns: list[str] = []
+        sent, truncated = 0, None
+        state: dict = {"connection": None, "cursor": None}
+        timer, fired = None, threading.Event()
+
+        def under_lock(work):
+            """Runs work(cursor) under the read lock, on the connection the
+            download started on."""
+            with self._lock.read():
+                if not self._given and state["connection"] is not self._connection:
+                    raise ProjectError("The build changed while this download ran, so it stopped. Download it again.")
+                return work(state["cursor"])
+
+        try:
+            while True:  # start: like cursor(), without keeping the lock
+                connection = self._ready()
+                with self._lock.read():
+                    if connection is not self._connection and not self._given:
+                        continue  # reopened meanwhile; take the new one
+                    cursor = connection.cursor()
+                    state.update(connection=connection, cursor=cursor)
+                    cursor.execute(f"USE {_quote(self.catalog)}")
+                    if timeout:
+
+                        def stop(cursor=cursor) -> None:
+                            fired.set()
+                            cursor.interrupt()
+
+                        timer = threading.Timer(timeout, stop)
+                        timer.daemon = True
+                        timer.start()
+                    _execute(cursor, sql, params)
+                    columns = [d[0] for d in cursor.description or []]
+                break
+            while truncated is None:
+                chunk = under_lock(lambda c: c.fetch_df_chunk(vectors))
+                more = chunk is not None and len(chunk) > 0
+                if more:
+                    pending.append(chunk)
+                while pending and (sum(len(f) for f in pending) >= batch_rows or not more):
+                    frame = pd.concat(pending, ignore_index=True) if len(pending) > 1 else pending[0]
+                    out, rest = frame.iloc[:batch_rows], frame.iloc[batch_rows:]
+                    pending = [rest] if len(rest) else []
+                    if cap is not None and sent + len(out) >= cap:
+                        beyond = len(out) > cap - sent or bool(pending) or (more and under_lock(_has_rows))
+                        out = out.iloc[: cap - sent].reset_index(drop=True)
+                        if beyond:
+                            out.attrs["truncated"] = "rows"
+                        sent += len(out)
+                        truncated = "rows" if beyond else "done"
+                        break
+                    sent += len(out)
+                    yield out.reset_index(drop=True)
+                if truncated is not None:
+                    yield out
+                    return
+                if not more:
+                    break
+        except duckdb.InterruptException:
+            if not fired.is_set():
+                raise
+            truncated = "time"  # the time ran out: the download ends with what came
+        finally:
+            if timer is not None:
+                timer.cancel()
+            cursor = state["cursor"]
+            if cursor is not None:
+                try:
+                    with self._lock.read():
+                        cursor.close()
+                except Exception:  # its connection was closed by a reopen
+                    pass
+        if truncated == "time" or sent == 0:
+            frame = pd.concat(pending, ignore_index=True) if pending else pd.DataFrame(columns=columns)
+            if truncated:
+                frame.attrs["truncated"] = truncated
+            yield frame.reset_index(drop=True)
+
+    def cache_key(self) -> str:
+        return f"duckdb:{self.path.as_posix()}:{_file_stamp(self.path)}"
 
     def write_table(self, schema: str, name: str, frame: pd.DataFrame) -> None:
         """Stores a DataFrame as <schema>.<name>, replacing it (builds only)."""
@@ -348,6 +550,12 @@ class DuckDbWarehouse(Warehouse):
                 cursor.execute(f"create or replace table {_quote(schema)}.{_quote(name)} as select * from ml_frame")
             finally:
                 cursor.unregister("ml_frame")
+
+    def retire(self) -> None:
+        """Closes it for good: a build closes its connections between steps, and one
+        reopened later would sit beside the writer DuckDB allows (or dbt) and fail."""
+        self.close()
+        self._retired = True
 
     def close(self) -> None:
         if self._given:
@@ -383,6 +591,23 @@ def open_warehouse(
     raise ProjectError(f"Serving {target.type} targets isn't built yet in this branch.")
 
 
+def open_bundle_warehouse(
+    info: dict,
+    folder: Path,
+    *,
+    timezone: str,
+    limits: ServingLimits,
+    locked: bool = True,
+    credentials: SnowflakeSettings | None = None,
+) -> Warehouse:
+    """The warehouse that serves a bundle (Workspace.for_bundle): its DuckDB file,
+    or the reader's Snowflake connection once P4 fills that half (2.9; N3)."""
+    kind = info["warehouse"]["type"]
+    if kind == "duckdb":
+        return DuckDbWarehouse(folder / info["warehouse"]["file"], timezone=timezone, limits=limits, locked=locked)
+    raise ProjectError(f"Serving {kind} bundles isn't built yet in this branch.")
+
+
 # ---- building -------------------------------------------------------------------
 
 
@@ -400,6 +625,8 @@ class BuildContext(ABC):
         self.timezone = timezone
         self.partial = partial
         self.folder = target.building  # the build's own files until finish()
+        self.vars: dict = {}  # more dbt --vars next to ml_today (hook 2: calendar.dbt_vars, D11)
+        self.exports: list[dict] = []  # what the exports step made, for build.json (hook 9, D30)
 
     @property
     def manifest(self) -> Path:
@@ -411,10 +638,27 @@ class BuildContext(ABC):
         return self.folder / "build.json"
 
     @property
+    def dbt_manifest(self) -> Path:
+        """Where dbt's own manifest.json waits for finish() (hook 10, D27.6)."""
+        return self.folder / "dbt_manifest.json"
+
+    @property
     def lineage(self) -> Path:
         """Where lineage.write puts lineage.json for this build (the target's
         building/ folder); finish() moves it in with the rest."""
         return self.folder / "lineage.json"
+
+    @property
+    def catalog(self) -> Path:
+        """Where catalog.write puts catalog.json for this build (hook 5; it is
+        target.building / "catalog.json"); finish() moves it in with the rest."""
+        return self.folder / "catalog.json"
+
+    @property
+    def react(self) -> Path:
+        """The folder react.compile_all fills with this build's compiled dashboards
+        (hook 8); finish() moves it in as the target's react/ folder."""
+        return self.folder / "react"
 
     @property
     def warehouse_path(self) -> Path | None:
@@ -428,8 +672,22 @@ class BuildContext(ABC):
 
     @abstractmethod
     def warehouse(self) -> Warehouse:
-        """A connection for the predictions, @model code and the checks. Close it
+        """A read-write connection for the predictions and @model code. Close it
         before dbt runs again."""
+
+    def serving_connection(self) -> Warehouse:
+        """A locked, read-only connection over this build's warehouse, as serving
+        opens one (2.7.6), without serving's limits: the check step runs every
+        metric over all the data on it, and the metrics, SQL blocks and values_sql
+        (D27.9), so a SQL block can't read files or reach the network in a build
+        either. close() and finish() close it; build.py closes it before dbt runs
+        again (hook 7) and before the exports write (hook 9)."""
+        raise ProjectError(f"Checking {self.target.type} builds isn't built yet in this branch.")
+
+    def final_manifest(self, manifest: dict) -> dict:
+        """The built metrics as they will be served. The same, except on atomic
+        Snowflake builds, which point them at the schemas the swap renames (D23)."""
+        return manifest
 
     @abstractmethod
     def write_table(self, schema: str, name: str, frame: pd.DataFrame) -> None:
@@ -450,11 +708,12 @@ class DuckDbBuild(BuildContext):
     def __init__(self, project: Project, target: Target, *, today: date, timezone: str, partial: bool = False):
         super().__init__(project, target, today=today, timezone=timezone, partial=partial)
         self._warehouse: DuckDbWarehouse | None = None
+        self._serving: DuckDbWarehouse | None = None
         building = self.warehouse_path
         for folder in (self.folder, building.parent):
             folder.mkdir(parents=True, exist_ok=True)
         leftovers = [building, building.with_name(building.name + ".wal"), self.manifest, self.build_info, self.lineage,
-                     self._old_wal]
+                     self._old_wal, self.dbt_manifest, self.catalog, self.react]
         for kept in [_previous(path) for path in leftovers]:  # a swap that couldn't undo left the only old copy
             if kept.exists():
                 raise ProjectError(
@@ -462,7 +721,7 @@ class DuckDbBuild(BuildContext):
                     "Copy it back by hand (or delete it if the file in data/ is right), then build again."
                 )
         for leftover in leftovers:
-            leftover.unlink(missing_ok=True)
+            _remove(leftover)
         if partial:
             if not (target.path.exists() and target.manifest.exists() and target.build_info.exists()):
                 raise ProjectError(
@@ -490,27 +749,49 @@ class DuckDbBuild(BuildContext):
         return self.target.raw_path
 
     def warehouse(self) -> DuckDbWarehouse:
+        self._close_serving()  # DuckDB: one writer, or readers
         if self._warehouse is None:
             self._warehouse = DuckDbWarehouse(self.warehouse_path, timezone=self.timezone, read_only=False)
         return self._warehouse
 
+    def serving_connection(self) -> DuckDbWarehouse:
+        if self._serving is None:
+            if self._warehouse is not None:  # the writer lets go first
+                self._warehouse.retire()
+                self._warehouse = None
+            self._serving = DuckDbWarehouse(self.warehouse_path, timezone=self.timezone, limits=None, locked=True)
+        return self._serving
+
+    def _close_serving(self) -> None:
+        if self._serving is not None:
+            self._serving.retire()  # an engine still holding it gets an error, never a second connection
+            self._serving = None
+
     def close(self) -> None:
+        self._close_serving()
         if self._warehouse is not None:
-            self._warehouse.close()
+            self._warehouse.retire()
             self._warehouse = None
 
     def write_table(self, schema: str, name: str, frame: pd.DataFrame) -> None:
         self.warehouse().write_table(schema, name, frame)
 
     def finish(self) -> None:
-        """Moves the warehouse, then the metrics, lineage.json (when the build wrote
-        one) and build.json into place. Each was made next to where it goes, so no
-        move crosses a disk; if one fails anyway, the ones already moved go back."""
+        """Moves the warehouse, then the metrics, lineage.json and dbt's manifest
+        (when the build wrote them) and build.json into place. Each was made next to
+        where it goes, so no move crosses a disk; if one fails anyway, the ones
+        already moved go back."""
         self.close()
         target = self.target
         moves = [(self.warehouse_path, target.path), (self.manifest, target.manifest)]
         if self.lineage.exists():
             moves.append((self.lineage, target.folder / "lineage.json"))
+        if self.dbt_manifest.exists():
+            moves.append((self.dbt_manifest, target.dbt_manifest))
+        if self.catalog.exists():
+            moves.append((self.catalog, target.folder / "catalog.json"))
+        if self.react.is_dir():
+            moves.append((self.react, target.folder / "react"))
         moves.append((self.build_info, target.build_info))
         # A .wal next to the served file belongs to the file being replaced (a writer
         # that died before a checkpoint); left there, DuckDB would replay it into the
@@ -519,7 +800,7 @@ class DuckDbBuild(BuildContext):
         wal, kept = wal_of(target.path), self._old_wal
         if wal.exists():
             try:
-                os.replace(wal, kept)
+                oscompat.replace(wal, kept)
             except OSError as error:
                 raise ProjectError(f"{wal.as_posix()} couldn't be moved aside ({error.strerror or error}). "
                                    "Nothing was changed.") from None
@@ -527,7 +808,7 @@ class DuckDbBuild(BuildContext):
             swap(moves)
         except BaseException:
             if kept.exists() and not wal.exists():
-                os.replace(kept, wal)
+                oscompat.replace(kept, wal)
             raise
         try:
             kept.unlink(missing_ok=True)
@@ -567,13 +848,16 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.exists():
                 keep = _previous(source)
-                keep.unlink(missing_ok=True)
-                try:
-                    os.link(destination, keep)
-                except OSError:
-                    shutil.copy2(destination, keep)
+                _remove(keep)
+                if destination.is_dir():  # a folder (react/) is moved aside: a moment without it
+                    oscompat.replace(destination, keep)
+                else:
+                    try:
+                        os.link(destination, keep)
+                    except OSError:
+                        shutil.copy2(destination, keep)
                 kept[destination] = keep
-            os.replace(source, destination)
+            oscompat.replace(source, destination)
             done.append((source, destination))
             current = None
     except BaseException as error:
@@ -583,14 +867,17 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
         for source, destination in reversed(done):
             keep = kept.get(destination)
             try:
-                os.replace(destination, source)  # the new file back where it was made
+                oscompat.replace(destination, source)  # the new file back where it was made
                 if keep is not None:
-                    os.replace(keep, destination)  # and the old one back in place
+                    oscompat.replace(keep, destination)  # and the old one back in place
                 kept.pop(destination, None)
             except OSError:
                 stranded.append((destination, kept.pop(destination, None)))  # its copy stays, for whoever recovers it
-        for keep in kept.values():  # copies of files that were never replaced
-            keep.unlink(missing_ok=True)
+        for destination, keep in kept.items():  # copies of files that were never replaced
+            if keep.is_dir() and not destination.exists():
+                oscompat.replace(keep, destination)  # a folder moved aside before its move failed
+            else:
+                _remove(keep)
         if stranded:
             what = f"{error.strerror or error}: {getattr(error, 'filename', '')}" if isinstance(error, OSError) else "stopped"
             listed = "; ".join(f"{d.as_posix()} (its old file is kept at {k.as_posix()})" if k else d.as_posix()
@@ -606,7 +893,15 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
             ) from None
         raise
     for keep in kept.values():
-        keep.unlink(missing_ok=True)
+        _remove(keep)
+
+
+def _remove(path: Path) -> None:
+    """Deletes a file or a folder, if there is one."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def ensure_raw_store(path: Path | None) -> None:

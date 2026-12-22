@@ -130,8 +130,11 @@ def test_filters_are_values_from_the_warehouse_never_text(workspace):
     for value in ("{{ 7 * 7 }}", "Aurora' or '1'='1", "Nobody", "{% raw %}"):
         with pytest.raises(ProjectError, match="isn't a value of brand__name"):
             tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [value]})
-    with pytest.raises(ProjectError, match="can't be filtered by brand"):
-        tools.query_metrics(workspace, "gross_adds", filters={"brand": ["Aurora"]})
+    # An entity that names a thing filters by its keys (2.4.4; G132); one that names single rows can't.
+    by_entity = tools.query_metrics(workspace, "gross_adds", filters={"brand": ["Aurora"]})
+    assert by_entity["rows"] == tools.query_metrics(workspace, "gross_adds", filters={"brand__name": ["Aurora"]})["rows"]
+    with pytest.raises(ProjectError, match="fact identifies single rows, so it can't be a filter"):
+        tools.query_metrics(workspace, "gross_adds", filters={"fact": ["1"]})
     with pytest.raises(ProjectError, match="predicted_gross_adds can't be filtered by channel__group_name.*on its own"):
         tools.query_metrics(
             workspace, ["gross_adds", "predicted_gross_adds"], filters={"channel__group_name": ["Social"]}
@@ -184,7 +187,7 @@ def test_save_dashboard_checks_before_saving(workspace):
 
     saved = tools.save_dashboard(workspace, "spend", GOOD)
     assert saved == {"saved": True, "name": "spend", "where": "dashboards/spend.yml", "title": "Spend", "replaced": False}
-    assert (folder / "spend.yml").read_text() == GOOD
+    assert (folder / "spend.yml").read_text(encoding="utf-8") == GOOD
     assert [d["name"] for d in tools.list_dashboards(workspace)["dashboards"]] == ["growth", "spend"]
     assert tools.save_dashboard(workspace, "spend", GOOD)["replaced"]
 
@@ -195,7 +198,7 @@ def test_save_dashboard_checks_before_saving(workspace):
 
 
 def test_a_broken_dashboard_is_listed_with_its_error(workspace):
-    (workspace.store.folder / "old.yml").write_text(GOOD.replace("spend", "revenue"))
+    (workspace.store.folder / "old.yml").write_text(GOOD.replace("spend", "revenue"), encoding="utf-8")
     [growth, old] = tools.list_dashboards(workspace)["dashboards"]
     assert old["name"] == "old" and "line 5\nNo metric named revenue" in old["error"]
     got = tools.get_dashboard(workspace, "old")
@@ -236,12 +239,12 @@ def test_locked_engine_runs_metrics_but_reads_no_files(project):
 def test_locked_engine_stops_sql_in_metric_definitions(project, tmp_path):
     """A dimension defined as SQL that reads a file: what a hostile project could ship."""
     secret = tmp_path / "secret.txt"
-    secret.write_text("top secret")
-    manifest = json.loads(project.manifest.read_text())
+    secret.write_text("top secret", encoding="utf-8")
+    manifest = json.loads(project.manifest.read_text(encoding="utf-8"))
     brands = next(m for m in manifest["semantic_models"] if m["name"] == "brands")
     brands["dimensions"][0]["expr"] = f"(select content from read_text('{secret}'))"
     hostile = tmp_path / "semantic_manifest.json"
-    hostile.write_text(json.dumps(manifest))
+    hostile.write_text(json.dumps(manifest), encoding="utf-8")
 
     unlocked = Engine(hostile, project.warehouse).query(["gross_adds"], ["brand__name"])
     assert list(unlocked["brand__name"]) == ["top secret"]
@@ -255,11 +258,11 @@ def test_locked_engine_stops_sql_in_metric_definitions(project, tmp_path):
 def test_bundle_holds_what_a_server_needs(project, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder)
-    assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "semantic_manifest.json", "warehouse.duckdb"]
+    assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "dbt", "semantic_manifest.json", "warehouse.duckdb"]
     assert [p.name for p in (folder / "dashboards").iterdir()] == ["growth.yml"]
     assert read_bundle(folder) == info
     assert info["format"] == 1 and info["warehouse"] == {"type": "duckdb", "file": "warehouse.duckdb"}
-    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml"}]
+    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "kind": "blocks"}]
     assert "predicted_gross_adds" in [m["name"] for m in info["metrics"]] and info["built_at"].endswith("+00:00")
 
     workspace = Workspace.for_bundle(folder)
@@ -274,7 +277,7 @@ def test_bundle_holds_what_a_server_needs(project, tmp_path):
 
 
 def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):
-    (tmp_path / "notes.txt").write_text("mine")
+    (tmp_path / "notes.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't a bundle"):
         write_bundle(project, tmp_path)
     assert (tmp_path / "notes.txt").exists()
@@ -283,7 +286,7 @@ def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):
 
     forged = tmp_path / "forged"
     forged.mkdir()
-    (forged / FILE).write_text(json.dumps({"format": 1, "warehouse": {"type": "duckdb", "file": "../../elsewhere.duckdb"}, "files": {}}))
+    (forged / FILE).write_text(json.dumps({"format": 1, "warehouse": {"type": "duckdb", "file": "../../elsewhere.duckdb"}, "files": {}}), encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't a plain file name"):
         Workspace.for_bundle(forged)
 
@@ -296,7 +299,7 @@ def test_build_bundle_command(tmp_path, monkeypatch, capsys):
     assert read_bundle(tmp_path / "out")["project"] == "fresh"
 
     (tmp_path / "taken").mkdir()
-    (tmp_path / "taken" / "keep.txt").write_text("mine")
+    (tmp_path / "taken" / "keep.txt").write_text("mine", encoding="utf-8")
     before = load_project(root).warehouse.stat()
     assert main(["build", "--bundle", str(tmp_path / "taken")]) == 1
     out, err = capsys.readouterr()

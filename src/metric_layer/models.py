@@ -69,7 +69,7 @@ def discover(project: Project) -> list[Model]:
         try:
             spec.loader.exec_module(module)
         except Exception as error:
-            raise ProjectError(f"{path.relative_to(project.root)} failed to load: {error}") from error
+            raise ProjectError(f"{path.relative_to(project.root).as_posix()} failed to load: {error}") from error
     return list(_registered)
 
 
@@ -83,7 +83,7 @@ def run_models(project: Project, models: list[Model], context: BuildContext) -> 
     done = []
     try:
         for item in models:
-            where = item.file.relative_to(project.root)
+            where = item.file.relative_to(project.root).as_posix()
             try:
                 frame = item.function()
             except ProjectError:

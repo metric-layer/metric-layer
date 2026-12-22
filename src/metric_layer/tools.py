@@ -254,6 +254,8 @@ def save_dashboard(workspace: Workspace, name: str, yaml: str) -> dict:
 
 
 TOOLS = {f.__name__: f for f in (list_metrics, list_dimensions, query_metrics, list_dashboards, get_dashboard, save_dashboard)}
+# The modules that register tools and fields run from the entry points that list
+# them (mcp_server.make_server), never when this module is imported (12.5.1 item 2).
 
 
 def description(tool) -> str:
