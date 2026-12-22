@@ -34,7 +34,7 @@ from starlette.routing import BaseRoute, Route
 
 from ..dashboard_api import BadRequest, clip
 from ..files import ProjectError
-from ..mcp_server import (activity_log, clear_log, log_entry, log_file, make_server, playground_call,
+from ..mcp_server import (_plain, activity_log, clear_log, log_entry, log_file, make_server, playground_call,
                           playground_tools, read_log)
 
 if TYPE_CHECKING:
@@ -67,11 +67,13 @@ class _MemoryLog:
 
 def _send(entry: dict, project: str) -> None:
     """The live log's event (2.6.3 item 4): one call, as the log keeps it, to the
-    pages of the project it was made in (ml dev may serve several)."""
+    pages of the project it was made in (ml dev may serve several). Its text is
+    made encodable first: a line another ml wrote may hold a lone surrogate, which
+    the stream can't write as UTF-8."""
     from . import events
 
     try:
-        events.publish("mcp-call", entry, project=project)
+        events.publish("mcp-call", _plain(entry), project=project)
     except Exception:  # noqa: BLE001 - the live log never fails a call or stops the watcher
         pass
 

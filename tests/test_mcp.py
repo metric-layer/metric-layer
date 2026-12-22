@@ -468,6 +468,28 @@ def test_numbers_json_cant_hold_never_break_the_log(project_copy):
     json.dumps(newest, ensure_ascii=False).encode("utf-8")
 
 
+def test_every_log_entry_and_live_log_event_is_encodable(monkeypatch):
+    """A lone surrogate is valid JSON ("\\ud800") but can't be written as UTF-8: a
+    client's name, a tool's name or an error that echoes one still makes an entry a
+    response can send (a bundle's log is served straight from memory), and a line
+    an older ml wrote still makes an event the page's stream can send."""
+    from metric_layer.devserver import events
+    from metric_layer.devserver import mcp as page
+    from metric_layer.mcp_server import CallRecord, log_entry
+
+    odd = "\ud800"
+    entry = log_entry(CallRecord(f"get{odd}", {f"name{odd}": [odd]}, False, f"No tool named get{odd}.", 3, None,
+                                 f"client{odd}"), "http")
+    assert (entry["tool"], entry["client"], entry["error"]) == ("get?", "client?", "No tool named get?.")
+    assert entry["arguments"] == {"name?": ["?"]}
+    json.dumps(entry, ensure_ascii=False).encode("utf-8")  # what JSONResponse and the stream write
+    sent = []
+    monkeypatch.setattr(events, "publish", lambda event, data, project=None: sent.append(
+        events._event(event, data).encode("utf-8")))  # the stream's own framing, then the bytes it sends
+    page._send({"tool": f"older{odd}", "arguments": {odd: odd}, "ok": False}, "demo")
+    assert len(sent) == 1 and b'"tool": "older?"' in sent[0]
+
+
 def test_the_live_log_follows_the_file_whoever_writes_it(tmp_path):
     """2.6.3 item 4: ml mcp in another process only writes mcp.jsonl, so ml dev
     follows the file and sends each new call to the page as an mcp-call event."""

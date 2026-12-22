@@ -305,7 +305,9 @@ def log_file(project: Project) -> Path:
 
 def log_entry(record: CallRecord, transport: str) -> dict:
     """One call as the activity log keeps it: arguments cut to 2 KB (as text) and
-    the error to 1,000 characters, so a line stays small whatever was sent."""
+    the error to 1,000 characters, so a line stays small whatever was sent; its
+    text all encodable (_plain), wherever it goes: the file, a bundle's memory, the
+    live log's events."""
     try:
         arguments: object = _plain(record.arguments)
         text = json.dumps(arguments, default=str, allow_nan=False)
@@ -316,9 +318,9 @@ def log_entry(record: CallRecord, transport: str) -> dict:
     error = record.error
     if error is not None and len(error) > ERROR_LIMIT:
         error = error[: ERROR_LIMIT - 1] + "…"
-    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
-            "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments, "ok": record.ok,
-            "error": error, "ms": record.ms, "rows": record.rows}
+    return _plain({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
+                   "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments,
+                   "ok": record.ok, "error": error, "ms": record.ms, "rows": record.rows})
 
 
 def _text(value: str) -> str:
