@@ -1991,8 +1991,11 @@ def _source_entry(target: Target, name: str, data, freshness=None) -> dict:
             loads = f"{database}.{schema}._dlt_loads" if target.type == "duckdb" else (
                 f"{database}.{schema}._DLT_LOADS")
             entry["loaded_at_query"] = f"select max(inserted_at) from {loads} where status = 0"
-        else:
-            entry["loaded_at_field"] = freshness.column
+        else:  # dbt's freshness takes only a timestamp: a date column (the template's) counts from its
+            # midnight UTC, and a timestamp keeps its moment (DuckDB's epoch reads a naive time as UTC, as dbt does)
+            column = freshness.column
+            entry["loaded_at_field"] = (f"to_timestamp(epoch({column}))" if target.type == "duckdb"
+                                        else f"cast({column} as timestamp_ntz)")
     entry["tables"] = [{"name": table} for table in sorted(data.tables)]
     return entry
 

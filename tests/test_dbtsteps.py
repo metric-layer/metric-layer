@@ -244,6 +244,18 @@ def test_ml_freshness_without_freshness_settings(project_copy, monkeypatch, caps
     assert "No source sets freshness, so there is nothing to check." in capsys.readouterr().out
 
 
+def test_ml_freshness_reads_a_date_column(project_copy, monkeypatch, capsys):
+    """The template's freshness column is a DATE, which dbt's freshness takes only as a
+    timestamp: the generated sources give it one (to_timestamp(epoch(date)) on DuckDB)."""
+    with duckdb.connect(str(project_copy.data / "raw.duckdb")) as connection:  # as if ml ingest had loaded it
+        connection.execute("delete from _ml.samples where source = 'exchange_rates'")
+        newest = connection.execute("select max(date) from exchange_rates.rates").fetchall()[0][0]
+    code = run(project_copy, monkeypatch, "freshness")
+    captured = capsys.readouterr()
+    assert f" exchange_rates.rates newest row {newest.day} {newest:%b} (" in captured.out  # dbt read the dates
+    assert code in (0, 1) and "couldn't" not in captured.out + captured.err
+
+
 def test_ml_freshness_says_a_source_was_never_loaded(project_copy, monkeypatch, capsys):
     """The built template holds exchange_rates' offline sample: its dates say nothing about
     how fresh the source is, so dbt isn't asked about it."""
