@@ -653,7 +653,7 @@ def test_the_pickers_format_lock_refuses_other_formats_and_says_why(site, opened
     dialog = page.get_by_role("dialog", name="Add to the left axis")
     dialog.get_by_role("option").first.wait_for()
     dialog.get_by_role("button", name="All metrics").click()
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 7")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.metric-pop [role=option]').length === 8")
     assert "channel_count" not in options(page)  # excluded
     formats = {metric["name"]: metric["format"] for metric in api(site, "/metrics")["metrics"]}
     locked = page.evaluate(f"[...{ROOT}.querySelectorAll('.metric-pop [role=option][aria-disabled=true]')].map((each) => each.dataset.name)")
