@@ -3,6 +3,10 @@ name: Portability
 # EXPERIMENT ONLY (branch pp-win-flash): the Task Scheduler probe alone. Never merged.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: diagnose or schedule
+        default: schedule
 
 permissions:
   contents: read
@@ -11,7 +15,31 @@ env:
   PINNED_UV: "0.14.0" # the same uv as ci.yml
 
 jobs:
+  windows-test-diagnose:
+    if: inputs.only == 'diagnose'
+    # EXPERIMENT: which test is slow or hangs on Windows at main 7f0495a (verbose, stacks after 4 minutes).
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.14"
+      - run: uv sync --locked
+      - name: pytest -v with stacks after 4 minutes in one test
+        env:
+          PYTHONWARNDEFAULTENCODING: "1"
+        run: uv run pytest -v -W error::EncodingWarning -o faulthandler_timeout=240 --durations=40 -p no:cacheprovider
+
   windows-schedule:
+    if: inputs.only != 'diagnose'
     # PP-sched's ml schedule --once from Task Scheduler (docs/windows.md): does the job run, and does
     # a window show? On x64 Windows Server and on Windows 11 (the Arm runner, a desktop Windows).
     name: windows-schedule (${{ matrix.os }})
