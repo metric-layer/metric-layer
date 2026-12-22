@@ -1,0 +1,440 @@
+# CI for the ml package on macOS and Linux (contracts.md 2.10.4; Part 11, 11.6.5).
+# Windows runs in portability.yml and releases in release.yml; those two files belong to their own tracks.
+# Actions are pinned by commit SHA; the comment after each pin names its release.
+name: CI
+
+on:
+  # Every push and every pull request. A pull request from a branch of this repository runs twice
+  # (its push and its pull request); that is the price of CI on branches that have no pull request.
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels its older run. Every other run has a group of its own,
+  # because a shared group would also cancel a waiting run, and that commit would go untested.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The uv every job but smoke uses, through setup-uv. smoke installs uv the way a new user does.
+  PINNED_UV: "0.14.0"
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      # Browser and Snowflake tests are deselected by pyproject.toml; their own jobs run them.
+      - name: uv run pytest -q
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            # Part 11 rule 16: a text file opened without encoding="utf-8" fails here,
+            # before it fails on Windows.
+            export PYTHONWARNDEFAULTENCODING=1
+            uv run pytest -q -W error::EncodingWarning
+          else
+            uv run pytest -q
+          fi
+
+  snowflake-offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - run: uv sync --locked --extra snowflake
+      # The Snowflake tests skip themselves when the connector can't be imported: prove it can.
+      - name: The snowflake extra imports
+        run: uv run --extra snowflake python -c 'import snowflake.connector, dbt.adapters.snowflake'
+      # Offline only: the tests block every Snowflake connection.
+      - name: uv run pytest -q -m snowflake
+        run: |
+          status=0
+          uv run --extra snowflake pytest -q -rs -m snowflake || status=$?
+          # pytest exits 5 when it collects no test: expected only until P4's tests merge.
+          if [ "$status" -eq 5 ] && [ ! -e tests/test_snowflake_offline.py ]; then
+            echo "::notice title=snowflake-offline::No test is marked snowflake yet (P4 adds tests/test_snowflake_offline.py), so there was nothing to run."
+            exit 0
+          fi
+          if [ "$status" -eq 5 ]; then
+            echo "::error title=snowflake-offline::tests/test_snowflake_offline.py exists, but no test marked snowflake ran."
+          fi
+          exit "$status"
+
+  smoke:
+    # install.sh in a clean shell, then the commands a new user runs (2.10.3, 2.10.4).
+    # Each step after the first runs through /tmp/ml-smoke/clean: a new HOME, a bare PATH and no
+    # variable from this runner, so the install can't lean on anything set up here. uv isn't on
+    # that PATH, so install.sh installs it too, as it does for someone who has never used uv.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the clean shell
+        run: |
+          rm -rf /tmp/ml-smoke
+          mkdir -p /tmp/ml-smoke/home
+          cat > /tmp/ml-smoke/clean <<EOF
+          #!/bin/sh
+          exec env -i HOME=/tmp/ml-smoke/home LANG='${LANG:-C.UTF-8}' \\
+            PATH=/tmp/ml-smoke/home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin \\
+            ML_SOURCE='$GITHUB_WORKSPACE' \\
+            /bin/bash -euo pipefail "\$1"
+          EOF
+          chmod +x /tmp/ml-smoke/clean
+          cat /tmp/ml-smoke/clean
+      - name: ML_SOURCE=$GITHUB_WORKSPACE sh install.sh
+        shell: /tmp/ml-smoke/clean {0}
+        run: sh "$ML_SOURCE/install.sh"
+      - name: ml --version
+        shell: /tmp/ml-smoke/clean {0}
+        run: ml --version
+      - name: ml setup demo
+        shell: /tmp/ml-smoke/clean {0}
+        working-directory: /tmp/ml-smoke
+        run: ml setup demo
+      - name: ml build (the offline sample)
+        shell: /tmp/ml-smoke/clean {0}
+        working-directory: /tmp/ml-smoke/demo
+        run: ml build
+      - name: ml query gross_adds --by brand__name --last 30
+        shell: /tmp/ml-smoke/clean {0}
+        working-directory: /tmp/ml-smoke/demo
+        run: ml query gross_adds --by brand__name --last 30
+      - name: ml bundle ../bundle
+        shell: /tmp/ml-smoke/clean {0}
+        working-directory: /tmp/ml-smoke/demo
+        run: ml bundle ../bundle
+      - name: ml dev, /api/health, MCP initialize, Ctrl+C
+        shell: /tmp/ml-smoke/clean {0}
+        working-directory: /tmp/ml-smoke/demo
+        run: |
+          python="$(uv tool dir)/metric-layer/bin/python"
+          # A free port, never 4000 (4.4).
+          port="$("$python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          base="http://127.0.0.1:$port"
+          ml dev --port "$port" > ../dev.log 2>&1 &
+          pid=$!
+          trap 'kill -KILL "$pid" 2>/dev/null || true; echo "--- ml dev said:"; cat ../dev.log' EXIT
+
+          for _ in $(seq 60); do
+            curl -fsS -o /dev/null "$base/api/health" 2>/dev/null && break
+            kill -0 "$pid" 2>/dev/null || { echo "ml dev stopped before it answered."; exit 1; }
+            sleep 1
+          done
+          if ! curl -sS --fail-with-body "$base/api/health" > ../health.json; then
+            echo "GET /api/health failed:"; cat ../health.json; exit 1
+          fi
+          "$python" - ../health.json <<'PY'
+          import json, sys
+          health = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert health.get("ok") is True, health
+          print("GET /api/health:", json.dumps(health))
+          PY
+
+          # P2-py brings ml dev's /mcp together with the template's .mcp.json; from then on, every
+          # commit must answer the initialize request.
+          if [ -e "$ML_SOURCE/src/metric_layer/template/.mcp.json" ]; then
+            if ! curl -sS --fail-with-body -X POST "$base/mcp" \
+                -H 'Content-Type: application/json' \
+                -H 'Accept: application/json, text/event-stream' \
+                --data '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ml-ci-smoke", "version": "1"}}}' \
+                > ../initialize.json; then
+              echo "POST /mcp (initialize) failed:"; cat ../initialize.json; exit 1
+            fi
+            "$python" - ../initialize.json <<'PY'
+          import json, sys
+          answer = json.load(open(sys.argv[1], encoding="utf-8"))
+          result = answer.get("result") or {}
+          assert result.get("serverInfo", {}).get("name") and result.get("protocolVersion"), answer
+          print("MCP initialize:", result["serverInfo"], "protocol", result["protocolVersion"])
+          PY
+          else
+            echo "::notice title=smoke::This commit's ml doesn't serve MCP yet (P2-py adds it with template/.mcp.json), so the initialize check was skipped."
+          fi
+
+          # Stop it as Ctrl+C does; it exits 130 after a clean shutdown.
+          kill -INT "$pid"
+          for _ in $(seq 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$pid" 2>/dev/null; then echo "ml dev was still running 30 s after Ctrl+C."; exit 1; fi
+          code=0
+          wait "$pid" || code=$?
+          echo "ml dev stopped with exit code $code."
+          if [ "$code" -ne 130 ] && [ "$code" -ne 0 ]; then exit 1; fi
+          if curl -fsS -o /dev/null "$base/api/health" 2>/dev/null; then echo "Port $port still answers."; exit 1; fi
+
+  demo:
+    # A failure here means metric-layer/demo needs a refresh (P6, 2.10.2), or this commit broke
+    # projects made by an earlier ml.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+      # 2.10.3: install.sh is POSIX sh and shellcheck clean.
+      - name: shellcheck install.sh
+        run: uv tool run --from 'shellcheck-py==0.12.0.1' shellcheck -s sh install.sh
+      # install.sh's other path: uv is already installed.
+      - name: Install ml from this commit
+        run: |
+          ML_SOURCE="$GITHUB_WORKSPACE" sh install.sh
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - run: git clone --depth 1 https://github.com/metric-layer/demo "$RUNNER_TEMP/demo"
+      - name: ml build
+        working-directory: ${{ runner.temp }}/demo
+        env:
+          # This commit's ml, even if the demo's pyproject.toml ever lists packages (2.10.1).
+          ML_NO_DELEGATE: "1"
+        run: |
+          if ! ml build; then
+            echo "::error title=demo::metric-layer/demo doesn't build with this commit's ml. If that is intended, the demo needs a refresh (P6)."
+            exit 1
+          fi
+
+  browser:
+    # The page's Playwright tests, once per zone: dates are calendar days in the browser, so both
+    # runs must show the same days (2.4.7, F25). Only the browser moves: the tests pass
+    # ML_BROWSER_TIMEZONE to Playwright's timezone_id, and ml keeps this runner's zone.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        timezone: [Pacific/Kiritimati, America/Los_Angeles]
+    env:
+      ML_TODAY: "2026-12-18"
+      ML_BROWSER_TIMEZONE: ${{ matrix.timezone }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: uv run --with playwright playwright install --with-deps chromium
+        run: |
+          # One Playwright version for the browser it downloads and for the tests.
+          version="$(uv run --with playwright python -c 'import importlib.metadata as m; print(m.version("playwright"))')"
+          echo "PLAYWRIGHT=playwright==$version" >> "$GITHUB_ENV"
+          uv run --with "playwright==$version" playwright install --with-deps chromium
+      - name: uv run --with playwright pytest -m browser
+        run: |
+          if [ -e tests/test_page.py ] && ! grep -rqs ML_BROWSER_TIMEZONE tests; then
+            echo "::error title=browser::No test reads ML_BROWSER_TIMEZONE, so both runs would use the same zone. Pass it to Playwright's timezone_id."
+            exit 1
+          fi
+          status=0
+          uv run --with "$PLAYWRIGHT" pytest -q -rs -m browser || status=$?
+          # pytest exits 5 when it collects no test: expected only until P1-page's tests merge.
+          if [ "$status" -eq 5 ] && [ ! -e tests/test_page.py ]; then
+            echo "::notice title=browser::No test is marked browser yet (P1-page adds tests/test_page.py), so there was nothing to run."
+            exit 0
+          fi
+          if [ "$status" -eq 5 ]; then
+            echo "::error title=browser::tests/test_page.py exists, but no test marked browser ran."
+          fi
+          exit "$status"
+
+  starlette-floor:
+    # The cloud's fallback is FastAPI 0.115, which needs Starlette below 0.47 (2.5.1, AR22). This job
+    # resolves ml together with FastAPI 0.115 (it fails when that is no longer possible) and runs the
+    # HTTP and MCP tests in exactly that environment.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - name: Resolve ml with FastAPI 0.115
+        run: |
+          # httpx: Starlette's TestClient needs it before Starlette 1.0.
+          printf 'fastapi==0.115.*\nhttpx\n' > "$RUNNER_TEMP/floor.in"
+          uv pip compile pyproject.toml "$RUNNER_TEMP/floor.in" --group dev -o "$RUNNER_TEMP/floor.txt"
+          uv venv "$RUNNER_TEMP/floor"
+          uv pip install --python "$RUNNER_TEMP/floor/bin/python" -r "$RUNNER_TEMP/floor.txt"
+          uv pip install --python "$RUNNER_TEMP/floor/bin/python" --no-deps .
+      - name: The environment has Starlette 0.46
+        run: |
+          "$RUNNER_TEMP/floor/bin/python" -c '
+          import starlette
+          print("starlette", starlette.__version__)
+          assert starlette.__version__.startswith("0.46."), starlette.__version__
+          '
+      - name: pytest -q tests/test_web.py tests/test_mcp.py
+        run: PATH="$RUNNER_TEMP/floor/bin:$PATH" python -m pytest -q tests/test_web.py tests/test_mcp.py
+
+  licenses:
+    # 2.10.5, with Part 11's 11.3.0 and Part 12's 12.5.8: what users install (every extra, no dev
+    # tools) has no refused license and no dbt Fusion package. Checked twice: the versions uv.lock
+    # pins, and the newest versions pyproject.toml allows, which is what install.sh's
+    # `uv tool install` gets today.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        install: [locked, newest]
+    env:
+      INSTALL: ${{ matrix.install }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - name: Install every extra (${{ matrix.install }} versions)
+        run: |
+          if [ "$INSTALL" = locked ]; then
+            uv sync --locked --all-extras --no-dev
+            echo "PYTHON_UNDER_TEST=$PWD/.venv/bin/python" >> "$GITHUB_ENV"
+          else
+            uv venv "$RUNNER_TEMP/newest"
+            uv pip install --python "$RUNNER_TEMP/newest/bin/python" --all-extras -r pyproject.toml
+            echo "PYTHON_UNDER_TEST=$RUNNER_TEMP/newest/bin/python" >> "$GITHUB_ENV"
+          fi
+      - name: Every package's license
+        run: uv tool run --from 'pip-licenses==6.0.2' pip-licenses --python "$PYTHON_UNDER_TEST" --from=mixed --order=license --format=markdown
+      # pip-licenses' own --fail-on compares whole names: "GNU General Public License" wouldn't
+      # catch "GNU General Public License v3 (GPLv3)" or "GPL-3.0-only". So the rule is a pattern
+      # over every license field, and a dual-licensed package passes only through a reviewed entry.
+      - name: No GPL, AGPL, SSPL, Elastic, BUSL, Commons Clause or proprietary license
+        run: |
+          uv tool run --from 'pip-licenses==6.0.2' pip-licenses --python "$PYTHON_UNDER_TEST" --from=all --format=json --output-file "$RUNNER_TEMP/licenses.json"
+          "$PYTHON_UNDER_TEST" - "$RUNNER_TEMP/licenses.json" <<'PY'
+          import json, re, sys
+
+          REFUSED = re.compile(
+              r"(?<!lesser )(?<!library )(?<![a-z])a?gpl"  # GPL, AGPL, GPLv3, GPL-3.0; not LGPL or Lesser GPL
+              r"|gnu (affero )?general public license"
+              r"|\bsspl\b|server side public license"
+              r"|elastic[- ]license|\belastic-2\.0\b|\belv2\b"
+              r"|business source license|\bbusl\b|commons clause|proprietary",
+              re.IGNORECASE,
+          )
+          # Reviewed by hand: name -> (version, its exact license text). Anything else that matches fails.
+          REVIEWED = {
+              # dbt-core needs it through python-slugify. Dual-licensed: the Artistic License or the GPL
+              # (its metadata's License says "Artistic License"); ml uses it under the Artistic License.
+              "text-unidecode": ("1.3", "Artistic License; GNU General Public License (GPL); GNU General Public "
+                                        "License v2 or later (GPLv2+) | Artistic License"),
+          }
+          KEYS = ("Name", "Version", "License-Classifier", "License-Expression", "License-Metadata")
+
+          packages = json.load(open(sys.argv[1], encoding="utf-8"))
+          failures = []
+          if len(packages) < 30:
+              failures.append(f"pip-licenses listed only {len(packages)} packages: the install is incomplete.")
+          for package in packages:
+              missing = [key for key in KEYS if key not in package]
+              if missing:
+                  failures.append(f"pip-licenses' JSON has no {', '.join(missing)}: its format changed.")
+                  break
+              name, version = package["Name"].lower().replace("_", "-"), package["Version"]
+              fields = [package["License-Classifier"], package["License-Expression"],
+                        package["License-Metadata"][:1000]]  # a whole license text: its beginning
+              text = re.sub(r"\s+", " ", " | ".join(f for f in fields if f and f != "UNKNOWN")).strip()
+              reviewed = REVIEWED.get(name) == (version, text)
+              if reviewed:
+                  print(f"{name} {version}: {text} (reviewed)")
+              elif not text:
+                  failures.append(f"{name} {version} declares no license. Find it, then add a reviewed entry.")
+              elif REFUSED.search(text):
+                  failures.append(f"{name} {version}: {text}")
+          for failure in failures:
+              print(f"::error title=licenses::{failure}")
+          print(f"{len(packages)} packages checked, {len(failures)} refused.")
+          sys.exit(1 if failures else 0)
+          PY
+      # dbt Core only: no dbt Fusion engine package (2.10.5). dbt-core 1.12 itself requires
+      # dbt-core-experimental-parser, a Rust binary from dbt Labs' dbt v2 code, which its metadata
+      # licenses Apache-2.0 (Part 11, 11.3.0 finding 1). It is allowed while that stays so.
+      - name: No dbt Fusion package
+        run: |
+          "$PYTHON_UNDER_TEST" - <<'PY'
+          import importlib.metadata as metadata, pathlib, sys, sysconfig
+
+          problems = []
+          names = {dist.metadata["Name"].lower().replace("_", "-"): dist for dist in metadata.distributions()}
+          for name in sorted(names):
+              if "fusion" in name or name in {"dbt-sa-cli", "sdf-cli", "dbtf"}:
+                  problems.append(f"{name} is installed: it is dbt Fusion, or part of it.")
+          parser = names.get("dbt-core-experimental-parser")
+          if parser is not None:
+              licence = parser.metadata.get("License-Expression") or parser.metadata.get("License")
+              if licence != "Apache-2.0":
+                  problems.append(f"dbt-core-experimental-parser {parser.version} is now licensed {licence!r}, "
+                                  "not Apache-2.0: review it before it ships (Part 11, 11.3.0).")
+              print(f"dbt-core-experimental-parser {parser.version}: {licence} (allowed, 11.3.0)")
+          scripts = pathlib.Path(sysconfig.get_path("scripts"))
+          if (scripts / "dbtf").exists():
+              problems.append(f"{scripts / 'dbtf'} exists: that is dbt Fusion's command.")
+          owners = {ep.dist.name for ep in metadata.entry_points(group="console_scripts", name="dbt")}
+          if owners != {"dbt-core"}:
+              problems.append(f"The dbt command comes from {sorted(owners)}, not dbt-core.")
+          if not (scripts / "dbt").read_bytes().startswith(b"#!"):
+              problems.append(f"{scripts / 'dbt'} isn't dbt-core's Python script.")
+          for problem in problems:
+              print(f"::error title=dbt Fusion::{problem}")
+          if not problems:
+              print(f"No dbt Fusion package among {len(names)} installed packages; dbt is dbt-core's.")
+          sys.exit(1 if problems else 0)
+          PY
+      - name: No dbt Fusion in ml's code, and the vendored notices ship
+        if: matrix.install == 'locked'
+        run: |
+          if git grep -n -I -i -E 'dbt[-_]fusion|\bdbtf\b|sdf[-_]cli' -- src; then
+            echo "::error title=dbt Fusion::ml's code names a dbt Fusion package or command (2.10.5)."
+            exit 1
+          fi
+          # Apache ECharts ships with its NOTICE (2.10.5; Part 11 lists it in the wheel's license-files).
+          if compgen -G 'src/metric_layer/web/vendor/*echarts*' > /dev/null &&
+             ! compgen -G 'src/metric_layer/web/vendor/NOTICE*' > /dev/null; then
+            echo "::error title=licenses::src/metric_layer/web/vendor/ has ECharts but no NOTICE file."
+            exit 1
+          fi
+          echo "ml's code names no dbt Fusion package, and every vendored notice is in place."
