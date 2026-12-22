@@ -864,6 +864,7 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
         return
     report = result.report
     loaded = report.get("loaded") if isinstance(report.get("loaded"), dict) else {}
+    notes = report.get("notes") if mode == "load" and isinstance(report.get("notes"), dict) else {}
     parts = []
     for table, counts in result.tables.items():
         new, total = int(counts.get("new", 0)), int(counts.get("total", 0))
@@ -872,6 +873,9 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
             parts.append(f"{table}: {_rows(int(loaded.get(table, 0)))} loaded{replacing}")
         elif mode == "dev":
             parts.append(f"{table}: {_rows(total)}")
+        elif notes.get(table):  # the kind's own words (12.5.3): "2 new files, 1,204 rows"
+            replacing = ", replacing the offline sample" if result.replaced_sample else ""
+            parts.append(f"{table}: {notes[table]}{replacing}")
         elif result.replaced_sample:
             parts.append(f"{table}: {_rows(total)}, replacing the offline sample")
         else:
@@ -883,7 +887,8 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
     if checks and (checks.get("passed") or checks.get("warned")):
         warned = int(checks.get("warned") or 0)
         extras.append(f"checks: {int(checks.get('passed') or 0)} passed" + (f", {warned} warned" if warned else ""))
-    line = " · ".join(['; '.join(parts) or 'no tables', *extras, f"{result.seconds:.1f} s"])
+    tables = (" · " if notes else "; ").join(parts)  # a kind's words read as the contract's lake line
+    line = " · ".join([tables or 'no tables', *extras, f"{result.seconds:.1f} s"])
     say(f"  ✓ {result.source:<{width}}{line}")
     for warning in result.warnings:
         say(f"    ! {warning}")
@@ -1600,6 +1605,9 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
     report["backfill"] = _qualifies(name, source, items)
     contract = FREEZE if plan.settings.schema == "freeze" and before else None
     pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
+    noted = _notes(source)
+    if noted["tables"]:
+        report["notes"] = noted["tables"]
     # In place (atomic: false), the rows stay from here on; a clone's land only when it is swapped in.
     report["landed"] = target.type != "duckdb" and not swapped
     after = _counts(pipeline)
@@ -1618,7 +1626,7 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
             report["preview"] = _preview(adapter, tables, after)
     warnings = [r.message for r in results if r.warning] + ([stale] if stale else [])
     report.update(checks={"passed": sum(r.passed for r in results), "warned": sum(r.warning for r in results),
-                          "warnings": warnings}, warnings=warnings, freshness=freshness)
+                          "warnings": warnings}, warnings=noted["warnings"] + warnings, freshness=freshness)
     if plan.start is not None:
         report["continues_from"] = _continues_from(pipeline)
     failed = [r for r in results if not r.passed and r.check.severity == "error"]
@@ -1630,6 +1638,23 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
         if target.type == "snowflake" and not plan.dev:
             report["start_note"] = _start_note(name, plan, first, previous)
             _record_snowflake(pipeline, _facts(report, plan, first, previous))
+
+
+def _notes(source) -> dict:
+    """A kind's own words for its tables in the ingest line, and its warnings (Part 12,
+    12.5.3): a source may have ml_notes() -> {"tables": {table: text}, "warnings": [text]},
+    asked once its load ran. Lake sources say "2 new files, 1,204 rows" and
+    "no files match page_views/*.parquet". A kind whose notes fail still loads."""
+    ask = getattr(source, "ml_notes", None)
+    try:
+        said = ask() if callable(ask) else None
+    except Exception:  # noqa: BLE001 - words about a load never fail it
+        said = None
+    said = said if isinstance(said, dict) else {}
+    tables = said.get("tables") if isinstance(said.get("tables"), dict) else {}
+    warnings = said.get("warnings") if isinstance(said.get("warnings"), list) else []
+    return {"tables": {str(table): str(text) for table, text in tables.items() if text},
+            "warnings": [str(text) for text in warnings if text]}
 
 
 def _qualifies(name: str, source, items) -> bool:

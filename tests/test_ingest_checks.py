@@ -448,6 +448,50 @@ def test_a_kinds_make_gets_the_runs_flags(project_copy, http, monkeypatch):
         sys.modules.pop("runkind", None)
 
 
+NOTES_KIND = KIND.replace('ingest.register_source_kind("list", find, make)', "") + '''
+
+def make_with_notes(project, source, settings, credentials, limits):
+    made = make(project, source, settings, credentials, limits)
+    made.ml_notes = lambda: {"tables": {"numbers": "2 lines, 2 rows"},
+                             "warnings": [f"{source.name}.numbers: a word from the kind"]}
+    return made
+
+
+ingest.register_source_kind("list", find, make_with_notes)
+'''
+
+
+def test_a_kinds_notes_say_its_tables_and_warnings(project_copy, http, monkeypatch):
+    """ml_notes() (12.5.3): a kind's words replace "N new rows, M in all" in the load line, and its
+    warnings join the checks' in the result (so ml run's events and build.json get them), not
+    in the checks' own list."""
+    folder = http.routes.parent / "site"
+    (folder / "noteskind.py").write_text(NOTES_KIND, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    import importlib
+
+    module = importlib.import_module("noteskind")
+    (project_copy.ingestion / "lucky.list").write_text("7\n13\n", encoding="utf-8")
+    try:
+        lines: list[str] = []
+        result = ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=lines.append)[0]
+        assert result.ok, result.error
+        assert result.report["notes"] == {"numbers": "2 lines, 2 rows"}
+        assert result.warnings == ("lucky.numbers: a word from the kind",)
+        assert result.report["checks"]["warnings"] == []
+        done = next(line for line in lines if line.startswith("  ✓ lucky"))
+        assert done.split("lucky", 1)[1].strip().startswith("numbers: 2 lines, 2 rows · ") and "new row" not in done
+        assert "    ! lucky.numbers: a word from the kind" in lines
+        # --dev and backfills keep their own words.
+        dev: list[str] = []
+        ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=dev.append, dev=True)
+        assert "numbers: 2 rows" in next(line for line in dev if line.startswith("  ✓ lucky"))
+    finally:
+        ingest._kinds.pop("list", None)
+        ingest._registrants.discard(module.__name__)
+        sys.modules.pop("noteskind", None)
+
+
 def test_describe_tables(project_copy, http):
     http.answer(rates("2026-12-17", "2026-12-18"))
     ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
