@@ -173,7 +173,7 @@ def test_running_totals_on_an_open_range_end_with_the_data(weekly, weekly_projec
     workspace = Workspace.for_project(weekly_project)
     assert tools.query_metrics(workspace, "gross_adds_7d")["rows"] == [[pytest.approx(week)]]
     workspace.close()
-    built = json.loads((weekly_project.data / "build.json").read_text())
+    built = json.loads((weekly_project.data / "build.json").read_text(encoding="utf-8"))
     assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
 
 
@@ -189,7 +189,7 @@ def test_all_time_running_totals(weekly, weekly_project, raw):
     assert early == pytest.approx(total(raw, weekly_project, "gross_adds", date(2026, 8, 1), date(2026, 9, 30)))
     line = weekly.query(["gross_adds_total"], ["metric_time__day"], start=start)
     assert pd.to_datetime(line["metric_time__day"]).dt.date.max() == TODAY and len(line) == 30
-    built = json.loads((weekly_project.data / "build.json").read_text())
+    built = json.loads((weekly_project.data / "build.json").read_text(encoding="utf-8"))
     assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
 
 
@@ -207,12 +207,12 @@ def test_a_metric_that_would_add_currencies_together_is_refused(tmp_path):
         numerator: spend_local
         denominator: gross_adds
 """
-    metrics.write_text(metrics.read_text() + mixed)
-    (root / "pipeline" / "seeds" / "fixture_fx_rates.csv").write_text("currency_code,rate\nUSD,1.0\nEUR,0.9\n")
-    (root / "pipeline" / "models" / "dim_fixture_currencies.sql").write_text("select currency_code from {{ ref('fixture_fx_rates') }}\n")
+    metrics.write_text(metrics.read_text(encoding="utf-8") + mixed, encoding="utf-8")
+    (root / "pipeline" / "seeds" / "fixture_fx_rates.csv").write_text("currency_code,rate\nUSD,1.0\nEUR,0.9\n", encoding="utf-8")
+    (root / "pipeline" / "models" / "dim_fixture_currencies.sql").write_text("select currency_code from {{ ref('fixture_fx_rates') }}\n", encoding="utf-8")
     (root / "pipeline" / "models" / "fct_fixture_spend_fx.sql").write_text(
         "select row_number() over () as fx_id, m.date, m.brand_name, r.currency_code, m.ad_spend * r.rate as spend_converted\n"
-        "from {{ ref('fct_marketing') }} m cross join {{ ref('fixture_fx_rates') }} r\n")
+        "from {{ ref('fct_marketing') }} m cross join {{ ref('fixture_fx_rates') }} r\n", encoding="utf-8")
     with pytest.raises(ProjectError, match=r"spend_local_per_add is made of spend_local, which is in one fixture_currency__code at a time.*give spend_local a filter"):
         build(load_project(root), say=lambda line: None)
 
@@ -280,10 +280,10 @@ def test_rows_are_sorted_and_cut_after_joining(weekly):
 
 
 def test_an_empty_semantic_layer(project, tmp_path):
-    manifest = json.loads(project.manifest.read_text())
+    manifest = json.loads(project.manifest.read_text(encoding="utf-8"))
     manifest["metrics"] = []
     empty = tmp_path / "semantic_manifest.json"
-    empty.write_text(json.dumps(manifest))
+    empty.write_text(json.dumps(manifest), encoding="utf-8")
     engine = Engine(empty, project.warehouse)
     assert engine.metrics == {}
     with pytest.raises(ProjectError, match=r"No metrics yet\. Add one in pipeline/models/ \(docs/metrics\.md\)\."):

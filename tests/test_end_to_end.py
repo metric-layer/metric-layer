@@ -29,7 +29,7 @@ def raw(project, sql):
 
 
 def test_setup_refuses_a_folder_with_files(tmp_path):
-    (tmp_path / "keep.txt").write_text("mine")
+    (tmp_path / "keep.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(ProjectError):
         create_project(tmp_path)
 
@@ -78,24 +78,24 @@ def test_prediction_files_point_at_the_line_and_a_fix(project, tmp_path):
     engine = Engine(project.manifest, project.warehouse)
     copy = load_project(project.root)
     path = project.predictions / "predictions.yml"
-    original = path.read_text()
+    original = path.read_text(encoding="utf-8")
     try:
-        path.write_text(original.replace("by: [brand]", "by: [brand__name]"))
+        path.write_text(original.replace("by: [brand]", "by: [brand__name]"), encoding="utf-8")
         [prediction] = load_predictions(copy)
         with pytest.raises(ProjectError, match=r"line 8\n.*use brand"):
             check_prediction(prediction, engine)
-        path.write_text(original.replace("metric: gross_adds", "metric: cpa"))
+        path.write_text(original.replace("metric: gross_adds", "metric: cpa"), encoding="utf-8")
         [prediction] = load_predictions(copy)
         with pytest.raises(ProjectError, match="Only sum and count metrics"):
             check_prediction(prediction, engine)
-        path.write_text(original.replace("grain: day", "grain: hour"))
+        path.write_text(original.replace("grain: day", "grain: hour"), encoding="utf-8")
         with pytest.raises(ProjectError, match=r"line 9\n.*grain must be one of"):
             load_predictions(copy)
-        path.write_text(original.replace("horizon:", "horizn:"))
+        path.write_text(original.replace("horizon:", "horizn:"), encoding="utf-8")
         with pytest.raises(ProjectError, match="Did you mean horizon"):
             load_predictions(copy)
     finally:
-        path.write_text(original)
+        path.write_text(original, encoding="utf-8")
 
 
 def test_a_custom_method_and_removing_predictions(tmp_path):
@@ -107,10 +107,10 @@ def test_a_custom_method_and_removing_predictions(tmp_path):
         "import pandas as pd\n"
         "def predict(history, periods):\n"
         "    keys = history.groupby('brand', as_index=False)['value'].mean()\n"
-        "    return pd.concat([keys.assign(period=p) for p in periods])\n"
+        "    return pd.concat([keys.assign(period=p) for p in periods])\n", encoding="utf-8"
     )
     path = root / "predictions" / "predictions.yml"
-    path.write_text(path.read_text().replace("method: weekday_average", "method: flat.py"))
+    path.write_text(path.read_text(encoding="utf-8").replace("method: weekday_average", "method: flat.py"), encoding="utf-8")
     build(loaded, say=lambda line: None)
     engine = Engine(loaded.manifest, loaded.warehouse)
     by_day = engine.query(["predicted_gross_adds"], ["metric_time__day", "brand"])
@@ -131,11 +131,11 @@ def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
         "from metric_layer import model, query\n"
         "@model(output='brand_totals')\n"
         "def totals():\n"
-        "    return query(['gross_adds'], ['brand'])\n"
+        "    return query(['gross_adds'], ['brand'])\n", encoding="utf-8"
     )
     # A pipeline model reads it as a source without declaring one.
     (root / "pipeline" / "models" / "brand_count.sql").write_text(
-        "select count(*) as brands from {{ source('predictions', 'brand_totals') }}\n"
+        "select count(*) as brands from {{ source('predictions', 'brand_totals') }}\n", encoding="utf-8"
     )
     loaded = load_project(root)
     lines: list[str] = []
@@ -146,7 +146,7 @@ def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
         schemas = {row[0] for row in connection.sql("select distinct table_schema from information_schema.tables").fetchall()}
     assert "predictions" in schemas and "ml" not in schemas
 
-    (folder / "model.py").write_text((folder / "model.py").read_text().replace("brand_totals", "predicted_gross_adds"))
+    (folder / "model.py").write_text((folder / "model.py").read_text(encoding="utf-8").replace("brand_totals", "predicted_gross_adds"), encoding="utf-8")
     with pytest.raises(ProjectError, match=r"both make the table predictions\.predicted_gross_adds"):
         build(loaded, say=lambda line: None)
 
@@ -159,8 +159,8 @@ def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):
     broken = tmp_path / "copy"
     create_project(broken)
     path = broken / "dashboards" / "growth.yml"
-    text = path.read_text()
-    path.write_text(text.replace("- stat: gross_adds\n", "- stat: gross_add\n", 1))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("- stat: gross_adds\n", "- stat: gross_add\n", 1), encoding="utf-8")
     line = text.splitlines().index("  - stat: gross_adds") + 1
     [bad] = load_all(load_project(broken))
     with pytest.raises(DashboardError, match=rf"line {line}\nNo metric named gross_add\. Did you mean gross_adds\?"):

@@ -445,7 +445,7 @@ def test_build_dash_1_hidden_files_and_dangling_links_are_not_dashboards(project
     info = build(project_copy, say=lambda line: None)
     assert [d["name"] for d in info["dashboards"]] == ["growth"]
     assert sorted(write_bundle(project_copy, tmp_path / "bundle")["files"]) == [
-        "dashboards/growth.yml", "semantic_manifest.json", "warehouse.duckdb"]
+        "dashboards/growth.yml", "dbt/manifest.json", "semantic_manifest.json", "warehouse.duckdb"]
 
 
 def test_build_dash_2_a_dashboard_that_isnt_utf8(project_copy):
@@ -620,13 +620,13 @@ def test_seam_5_a_failed_step_prints_its_cross(project_copy):
 def test_msg_1_unknown_targets_use_2_1s_sentence(project_copy):
     from metric_layer.files import FileError
 
-    with pytest.raises(ProjectError, match=r"^No target named prod in ml.yml. Targets: local, snowflake.$"):
+    with pytest.raises(ProjectError, match=r"^No target named prod in ml.yml. Targets: dbt_cloud, local, snowflake.$"):
         project_copy.target("prod", env={})
     with (project_copy.root / "ml.yml").open("a", encoding="utf-8") as config:
         config.write("target: prod\n")
     with pytest.raises(FileError) as refused:
         load_project(project_copy.root)
-    assert refused.value.message == "No target named prod in ml.yml. Targets: local, snowflake."
+    assert refused.value.message == "No target named prod in ml.yml. Targets: dbt_cloud, local, snowflake."
 
 
 def test_ver_1_the_version_is_written_once():

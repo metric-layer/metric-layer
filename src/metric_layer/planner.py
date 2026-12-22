@@ -33,7 +33,8 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Mapping, Sequence
 
-from .files import LINE_BREAKS, ProjectError
+from . import literals
+from .files import ProjectError
 from .ranges import GRAINS, period_start, span
 
 if TYPE_CHECKING:
@@ -52,8 +53,9 @@ def is_name(value: object) -> bool:
     """Whether `value` can be written into a template as a dimension or entity name."""
     return isinstance(value, str) and len(value) <= MAX_NAME and DIMENSION_NAME.match(value) is not None
 # MetricFlow renders filters as Jinja templates, so a value must not open or close
-# a template tag; a backslash breaks Snowflake's quoting.
-UNSAFE = ("{{", "}}", "{%", "%}", "{#", "#}", "\\")
+# a template tag; a backslash breaks Snowflake's quoting. literals.py is the one
+# writer of values into templates; these are its rules.
+UNSAFE = (*literals.JINJA_MARKS, "\\")
 METRIC_TIME = "metric_time"
 
 
@@ -64,20 +66,16 @@ def unsafe(value: str) -> bool:
 def has_line_break(value: object) -> bool:
     """Any character str.splitlines() splits on. MetricFlow re-indents a long
     where-text with Jinja's indent, which would change the value (2.7.5)."""
-    return any(ch in LINE_BREAKS for ch in str(value))
+    return any(ch in literals.LINE_BREAKS for ch in str(value))
 
 
-LINE_BREAK_REFUSED = "Values with a line break can't be used as filters."
+LINE_BREAK_REFUSED = literals.LINE_BREAK_REFUSED
 
 
-def quote(value: str) -> str:
-    """A value as SQL text inside a MetricFlow filter."""
-    value = str(value)
-    if unsafe(value):
-        raise ProjectError(f"{value!r} can't be used as a filter value: it holds template text ({{{{, {{% or {{#) or a backslash.")
-    if has_line_break(value):
-        raise ProjectError(LINE_BREAK_REFUSED)
-    return "'%s'" % value.replace("'", "''")
+def quote(value: str, dialect: str = "duckdb") -> str:
+    """A value as SQL text inside a MetricFlow filter, through literals.literal,
+    the one writer: it refuses template text, a backslash and a line break."""
+    return literals.literal(str(value), dialect)
 
 
 def filter_clause(name: str, values: Sequence[str], entity: bool = False) -> str:
@@ -100,9 +98,9 @@ def day_filter(time: str, grain: str, start: date | None, end: date | None) -> l
     column = "{{ TimeDimension('%s', '%s') }}" % (time, grain)
     clauses = []
     if start is not None:
-        clauses.append(f"{column} >= '{period_start(start, grain).isoformat()}'")
+        clauses.append(f"{column} >= {literals.literal(period_start(start, grain).isoformat())}")
     if end is not None:
-        clauses.append(f"{column} <= '{end.isoformat()}'")
+        clauses.append(f"{column} <= {literals.literal(end.isoformat())}")
     return clauses
 
 

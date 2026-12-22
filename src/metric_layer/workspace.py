@@ -16,6 +16,7 @@ query; MetricFlow only ever sees names and values ml has checked (rule 3 of 2.0)
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
@@ -23,26 +24,31 @@ import re
 import stat
 import tempfile
 import threading
+import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping
 
+from . import oscompat
+from .dialects import quote_alias
 from .files import MAX_TEXT_FILE, NAME_RULE, FileError, ProjectError, safe_segment, suggestion
-from .planner import DIMENSION_NAME, LINE_BREAK_REFUSED, UNSAFE, filter_clause, has_line_break, is_name, unsafe
-from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_warehouse
+from .planner import DIMENSION_NAME, UNSAFE, is_name
+from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_bundle_warehouse, open_warehouse
 
 if TYPE_CHECKING:
+    from .catalog import Catalog
     from .dashboards import Dashboard
     from .engine import Engine
     from .project import Project
-    from .targets import SnowflakeSettings, Target
+    from .targets import DbtCloudSettings, SnowflakeSettings, Target
 
 __all__ = [
-    "DashboardInfo", "DashboardStore", "DashboardVersion", "FileStore", "LayeredStore", "SaveContext",
-    "read_dashboard_file",
-    "ServingLimits", "VersionConflict", "Workspace", "DIMENSION_NAME", "UNSAFE", "NAME", "MAX_VALUES", "MAX_PICKS",
+    "DashboardInfo", "DashboardStore", "DashboardVersion", "FileStore", "LayeredStore", "MetricOverrides",
+    "SaveContext", "ServingLimits", "VersionConflict", "Workspace", "DIMENSION_NAME", "UNSAFE", "NAME",
+    "MAX_VALUES", "MAX_PICKS", "read_dashboard_file",
 ]
 
 NAME = re.compile(r"^[a-z0-9_-]+\Z")  # dashboard names: safe as file names and in URLs
@@ -147,7 +153,7 @@ def read_dashboard_file(path: Path, where: str) -> bytes:
     anywhere), at most MAX_TEXT_FILE bytes, UTF-8 text. Its problems are FileErrors
     on line 1, in the words the dashboard API uses, so a listing shows them."""
     try:
-        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        handle = oscompat.open_no_follow(path)
     except OSError as error:
         if path.is_symlink():
             raise FileError(where, 1, "This is a link. ml reads only regular files here, so copy the file in instead.") from None
@@ -175,17 +181,6 @@ def read_dashboard_file(path: Path, where: str) -> bytes:
     except UnicodeDecodeError:
         raise FileError(where, 1, "This file isn't UTF-8 text. Save it as UTF-8.") from None
     return data
-
-
-_umask_lock = threading.Lock()
-
-
-def _new_file_mode() -> int:
-    """0666 less this process's umask, as open() would give a new file."""
-    with _umask_lock:
-        mask = os.umask(0o022)
-        os.umask(mask)
-    return 0o666 & ~mask
 
 
 class FileStore(DashboardStore):
@@ -237,12 +232,12 @@ class FileStore(DashboardStore):
             handle, partial = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.yml.", suffix=".saving")
             try:
                 with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
-                    out.write(text)
+                    out.write(text)  # the text's own line endings
                 try:  # the file's own mode, or what a new file gets here (mkstemp makes it 0600)
-                    os.chmod(partial, path.stat().st_mode & 0o777 if path.exists() else _new_file_mode())
+                    os.chmod(partial, path.stat().st_mode & 0o777 if path.exists() else oscompat.new_file_mode())
                 except OSError:
                     pass
-                os.replace(partial, path)  # a reader sees the old file or the new one, never half
+                oscompat.replace(partial, path)  # a reader sees the old file or the new one, never half
             except BaseException:
                 Path(partial).unlink(missing_ok=True)
                 raise
@@ -301,17 +296,54 @@ class LayeredStore(DashboardStore):
         self.cloud.check_writable(name)
 
 
+# ---- metric settings applied over a build (Part 12, 12.3.2) ------------------------------
+
+
+OVERRIDE_KEYS = ("format", "decimals", "currency", "featured", "category")
+
+
+@dataclass(frozen=True)
+class MetricOverrides:
+    """Metric settings the cloud applies over a build while a pull request that
+    makes them is open ("Apply now", 12.3.2). Locally there are none. P7's formats
+    and PD5+'s curation read them first; the result cache keys on `id`."""
+
+    settings: Mapping[str, Mapping[str, object]] = field(default_factory=dict)  # metric (or "*") -> {"format": "percent", "decimals": 1}
+    notes: Mapping[str, str] = field(default_factory=dict)  # metric -> "Applied now by Ada Lovelace · pull request #14"
+    id: str = ""  # a hash of settings; "" when empty; part of cache keys
+    EMPTY: ClassVar[MetricOverrides]
+
+    def __post_init__(self) -> None:
+        settings = {str(metric): dict(values) for metric, values in self.settings.items()}
+        for metric, values in settings.items():
+            unknown = sorted(set(values) - set(OVERRIDE_KEYS))
+            if unknown:
+                raise ValueError(f"{metric}: {unknown[0]} can't be overridden (only {', '.join(OVERRIDE_KEYS)}).")
+        if settings and not self.id:
+            text = json.dumps(settings, sort_keys=True, separators=(",", ":"), default=str)
+            object.__setattr__(self, "id", hashlib.sha256(text.encode("utf-8")).hexdigest()[:16])
+        # Read-only all the way down: one instance (EMPTY above all) is shared by every workspace.
+        object.__setattr__(self, "settings", MappingProxyType({m: MappingProxyType(v) for m, v in settings.items()}))
+        object.__setattr__(self, "notes", MappingProxyType(dict(self.notes)))
+
+    def __bool__(self) -> bool:
+        return bool(self.settings)
+
+
+MetricOverrides.EMPTY = MetricOverrides()
+
+
 # ---- the workspace ---------------------------------------------------------------
 
 
 class _State:
-    """What workspaces made by with_store() share: the engine and its caches."""
+    """What workspaces made by with_*() share: the engine and its caches."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.engine: Engine | None = None
         self.stamp: object = None
-        self.values: dict[tuple, list[str]] = {}
+        self.values: dict[tuple, tuple[list[str], float]] = {}  # (name, search, limit) -> (values, when read)
         self.build_info: dict | None = None
         self.build_info_stamp: object = None
 
@@ -325,31 +357,54 @@ def _stamp(path: Path) -> tuple | None:
 
 
 class Workspace:
-    """The metrics, the warehouse and the dashboards the tools work on."""
+    """The metrics, the warehouse and the dashboards the tools work on.
+
+    Every query a workspace runs goes through its warehouse (rule 21): the
+    engine's metric SQL, values and picks, and every route that reads data.
+    `kind` is the warehouse type (duckdb, snowflake, dbt_cloud), which picks the
+    engine (engines.py). `manifest` is the metrics file the engine reads:
+    semantic_manifest.json, or for dbt Cloud the sync's sl_snapshot.json; the
+    caches empty when it changes. The with_*() methods return a copy that shares
+    the engine and caches and keeps every other field."""
 
     def __init__(
         self,
         manifest: Path,
-        warehouse: Warehouse | Path,
+        warehouse: Warehouse | Path | None,
         store: DashboardStore,
         name: str = "",
         locked: bool = False,
         timezone: str | None = None,
         build_info: dict | None = None,
         limits: ServingLimits | None = None,
+        *,
+        kind: str | None = None,
+        credentials: SnowflakeSettings | DbtCloudSettings | None = None,
+        folder: Path | None = None,
+        overrides: MetricOverrides | None = None,
+        explores: Any = None,
+        default_refresh: str | None = None,
     ):
         self.manifest = Path(manifest)
         if isinstance(warehouse, Warehouse):
             if locked and not getattr(warehouse, "locked", False):
                 raise ValueError("locked=True needs a locked warehouse; this one isn't.")
-            self.warehouse = warehouse
+            self.warehouse: Warehouse | None = warehouse
+        elif warehouse is None:
+            self.warehouse = None  # dbt Cloud: metrics come from its API, not a warehouse
         else:
             self.warehouse = DuckDbWarehouse(Path(warehouse), timezone=timezone, limits=limits or ServingLimits(), locked=locked)
+        self.kind = kind or (getattr(self.warehouse, "dialect", None) or "duckdb")
         self.store = store
         self.name = name
         self.locked = locked
         self.timezone = timezone
         self.limits = limits or ServingLimits()
+        self.credentials = credentials
+        self.folder = Path(folder) if folder is not None else None  # a bundle's folder
+        self.overrides = overrides if overrides is not None else MetricOverrides.EMPTY
+        self.explores = explores  # an ExploreStore (12.2.3), or None
+        self.default_refresh = default_refresh  # a dbt Cloud environment's result reuse (NEW-1.7)
         self._build_info = build_info
         self._build_info_file: Path | None = None
         self._not_built: str | None = None
@@ -360,12 +415,18 @@ class Workspace:
         target = target or project.target()
         zone = project.zone()
         try:
-            label = str(project.dashboards.relative_to(project.root))
+            label = project.dashboards.relative_to(project.root).as_posix()
         except ValueError:
-            label = str(project.dashboards)
-        warehouse = open_warehouse(target, timezone=zone, locked=locked)
-        workspace = cls(target.manifest, warehouse, FileStore(project.dashboards, label), project.name,
-                        locked=locked, timezone=zone)
+            label = project.dashboards.as_posix()
+        credentials, metrics = None, target.manifest
+        if target.type == "dbt_cloud":  # no warehouse here: dbt Cloud's API, with the sync's snapshot
+            from .targets import dbt_cloud_settings
+
+            credentials, metrics, warehouse = dbt_cloud_settings(target), target.snapshot, None
+        else:
+            warehouse = open_warehouse(target, timezone=zone, locked=locked)
+        workspace = cls(metrics, warehouse, FileStore(project.dashboards, label), project.name,
+                        locked=locked, timezone=zone, kind=target.type, credentials=credentials)
         workspace._build_info_file = target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."
@@ -377,49 +438,85 @@ class Workspace:
         folder: Path,
         store: DashboardStore | None = None,
         locked: bool = True,
-        credentials: SnowflakeSettings | None = None,
+        credentials: SnowflakeSettings | DbtCloudSettings | None = None,
         verify: bool = False,
         limits: ServingLimits | None = None,
+        warehouse: Warehouse | None = None,
     ) -> Workspace:
         """A folder made by `ml bundle`. Locked unless asked otherwise, because a
-        bundle holds someone else's SQL."""
-        from .bundle import DASHBOARDS, MANIFEST, check_compatible, check_target, read_bundle
+        bundle holds someone else's SQL.
+
+        `warehouse` serves the bundle instead of opening its DuckDB file (N21: the
+        cloud's query worker). `credentials` are the Snowflake reader's settings or
+        dbt Cloud's. A dbt Cloud bundle has no warehouse, so passing one for it is
+        refused, and so are dbt Cloud settings for a DuckDB or Snowflake bundle."""
+        from .bundle import DASHBOARDS, MANIFEST, SNAPSHOT, check_compatible, check_target, read_bundle
+        from .targets import DbtCloudSettings
 
         folder = Path(folder)
         info = read_bundle(folder, verify=verify)
         check_compatible(info)
+        kind = info["warehouse"]["type"]
+        if kind == "dbt_cloud" and warehouse is not None:
+            raise ProjectError("This bundle reads metrics from dbt Cloud, which has no warehouse to pass.")
+        if kind != "dbt_cloud" and isinstance(credentials, DbtCloudSettings):
+            raise ProjectError(f"dbt Cloud settings can't serve a {kind} bundle.")
         check_target(info, credentials)
         limits = limits or ServingLimits()
         zone = info.get("timezone") or "UTC"
-        kind = info["warehouse"]["type"]
-        if kind != "duckdb":
-            raise ProjectError(f"Serving {kind} bundles isn't built yet in this branch.")
-        warehouse = DuckDbWarehouse(folder / info["warehouse"]["file"], timezone=zone, limits=limits, locked=locked)
+        if warehouse is not None:
+            if warehouse.dialect != kind:
+                raise ProjectError(f"This bundle was built for {kind}; the warehouse given is {warehouse.dialect}.")
+        elif kind != "dbt_cloud":
+            warehouse = open_bundle_warehouse(info, folder, timezone=zone, limits=limits, locked=locked,
+                                              credentials=credentials)
         store = store or FileStore(folder / DASHBOARDS, label=DASHBOARDS, read_only=True, origin="repo")
-        return cls(folder / MANIFEST, warehouse, store, str(info.get("project") or ""), locked=locked,
-                   timezone=zone, build_info=info, limits=limits)
+        metrics = folder / (SNAPSHOT if kind == "dbt_cloud" else MANIFEST)  # what the engine reads; caches follow it
+        return cls(metrics, warehouse, store, str(info.get("project") or ""), locked=locked,
+                   timezone=zone, build_info=info, limits=limits, kind=kind, credentials=credentials, folder=folder)
+
+    def _copy(self, **changes: Any) -> Workspace:
+        other = object.__new__(type(self))  # a subclass stays one
+        other.__dict__.update(self.__dict__)
+        other.__dict__.update(changes)
+        return other
 
     def with_store(self, store: DashboardStore) -> Workspace:
         """The same workspace with another dashboard store; shares the engine and caches."""
-        other = object.__new__(Workspace)
-        other.__dict__.update(self.__dict__)
-        other.store = store
-        return other
+        return self._copy(store=store)
+
+    def with_overrides(self, overrides: MetricOverrides | None) -> Workspace:
+        """The same workspace with metric settings applied over the build (12.3.2)."""
+        return self._copy(overrides=overrides if overrides is not None else MetricOverrides.EMPTY)
+
+    def with_explores(self, store: Any) -> Workspace:
+        """The same workspace with a store for saved explores (12.2.3)."""
+        return self._copy(explores=store)
+
+    def _data_stamp(self) -> tuple:
+        """Changes when the metrics or the data served change."""
+        return (_stamp(self.manifest), self.warehouse.cache_key() if self.warehouse is not None else None)
 
     def engine(self) -> Engine:
-        from .engine import Engine
+        from . import engines
 
         if self._not_built and not self.manifest.exists():
             raise ProjectError(self._not_built)
         state = self._state
         with state.lock:
-            stamp = (_stamp(self.manifest), self.warehouse.stamp())
+            stamp = self._data_stamp()
             if state.engine is None or stamp[0] != (state.stamp or (None,))[0]:
-                state.engine = Engine(self.manifest, self.warehouse)
+                state.engine = engines.create(self)
             if stamp != state.stamp:
                 state.values = {}
                 state.stamp = stamp
             return state.engine
+
+    def catalog(self) -> Catalog:
+        """The metric catalog (D25): catalog.json, or one built from the metrics."""
+        from . import catalog
+
+        return catalog.load(self)
 
     def today(self, as_of: date | None = None) -> date:
         """Today for date ranges: `as_of`, else ML_TODAY, else today in the
@@ -448,7 +545,7 @@ class Workspace:
         stamp = _stamp(path)
         if stamp != state.build_info_stamp:
             try:
-                state.build_info = json.loads(path.read_text()) if stamp else {}
+                state.build_info = json.loads(path.read_text(encoding="utf-8")) if stamp else {}
             except (OSError, ValueError):
                 state.build_info = {}
             state.build_info_stamp = stamp
@@ -456,71 +553,78 @@ class Workspace:
 
     # ---- values and filters -----------------------------------------------------------
 
+    def _query(self, sql: str, params: list[object]):
+        if self.warehouse is None:
+            raise ProjectError(f"Serving {self.kind} isn't built yet in this branch.")
+        return self.warehouse.query(sql, params)
+
     def _values_sql(self, name: str) -> str:
         if not is_name(name):
             raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
         engine = self.engine()
-        return f'select distinct cast("{name}" as varchar) as v from ({engine.compile([], [name])}) q where "{name}" is not null'
+        column = quote_alias(name, self.warehouse.dialect if self.warehouse is not None else "duckdb")
+        return f"select distinct cast({column} as varchar) as v from ({engine.compile([], [name])}) q where {column} is not null"
 
-    def values(self, name: str, search: str | None = None, limit: int | None = None) -> list[str]:
+    def values(self, name: str, search: str | None = None, limit: int | None = None, max_age: float | None = None) -> list[str]:
         """Values of a dimension in the warehouse, sorted: at most `limit` (200),
         those containing `search` when given. Check the name first: it is asked for
-        without a metric, so the engine can't check it."""
+        without a metric, so the engine can't check it. A list is kept until the
+        next build, or for at most `max_age` seconds (a person's filter-values
+        window, 12.4.8). An engine with its own values (dbt Cloud) answers itself."""
+        if not isinstance(name, str) or not is_name(name):  # before any engine sees it, its own values included
+            raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
         limit = MAX_VALUES if limit is None else max(1, min(int(limit), MAX_VALUES))
+        engine = self.engine()  # empties the cache when a build changed the metrics or the warehouse
+        own = getattr(engine, "values", None)
+        if callable(own):
+            return list(own(name, search=search, limit=limit))
         key = (name, search or "", limit)
         state = self._state
-        self.engine()  # empties the cache when a build changed the metrics or the warehouse
         with state.lock:
             cache = state.values  # the cache of the build this query reads
-        if key in cache:
-            return list(cache[key])
+        cached = cache.get(key)
+        if cached is not None and (max_age is None or time.monotonic() - cached[1] <= max_age):
+            return list(cached[0])
         sql = f"select v from ({self._values_sql(name)}) d"
         params: list[object] = []
-        if search:
-            sql += " where v ilike ? escape '\\'"
-            params.append("%" + re.sub(r"([%_\\])", r"\\\1", search) + "%")
-        sql += " order by v limit ?"
-        params.append(limit)
-        found = [str(v) for v in self.warehouse.sql(sql, params)["v"]]
+        if search:  # escape '!': escape '\' is an unterminated string on Snowflake
+            sql += " where v ilike ? escape '!'"
+            params.append("%" + re.sub(r"([!%_])", r"!\1", search) + "%")
+        sql += f" order by v limit {int(limit)}"  # a whole number, checked above: no parameter Snowflake refuses here
+        found = [str(v) for v in self._query(sql, params)["v"]]
         with state.lock:
-            if state.values is cache and state.stamp == (_stamp(self.manifest), self.warehouse.stamp()):
-                cache[key] = found  # never a list from before a build into the new cache
+            if state.values is cache and state.stamp == self._data_stamp():
+                cache[key] = (found, time.monotonic())  # never a list from before a build into the new cache
         return found
 
     def known(self, name: str, picks: list[str]) -> set[str]:
-        """Which of the picked values the warehouse holds: one bound query."""
+        """Which of the picked values the warehouse holds: one bound query. An
+        engine with its own values (dbt Cloud, which has no warehouse here)
+        answers itself through its known(name, picks)."""
         if not picks:
             return set()
+        if not isinstance(name, str) or not is_name(name):
+            raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
+        engine = self.engine()
+        own = getattr(engine, "known", None)
+        if callable(own):
+            return {str(v) for v in own(name, list(picks))}
         marks = ", ".join("?" for _ in picks)
-        found = self.warehouse.sql(f"select v from ({self._values_sql(name)}) d where v in ({marks})", picks)
+        found = self._query(f"select v from ({self._values_sql(name)}) d where v in ({marks})", list(picks))
         return {str(v) for v in found["v"]}
 
-    def where(self, metric: str, filters: Mapping[str, list[str]]) -> list[str]:
-        """Filter clauses for one metric: each dimension must apply to it and each
-        value must be one the warehouse holds, so no text from outside reaches
-        MetricFlow's templates."""
+    def where(self, metric: str, filters: Mapping[str, list[str]] | None, where: Mapping | None = None) -> list[str]:
+        """Filter clauses for one metric, written by filters.where_clauses: each
+        name is a category dimension or an entity that names a thing (brand:
+        `{{ Entity('brand') }}`, its values its keys; 2.4.4), never one that
+        identifies single rows (fact); each value must be one the warehouse holds.
+        Every name is written by the engine's template() and every text value by
+        its literal(), so no text from outside reaches MetricFlow's templates.
+        Tools and servers call this; they never write filter text themselves."""
+        from . import filters as filtering
+
         engine = self.engine()
-        clauses = []
-        for dimension, values in filters.items():
-            usable = [d for d in engine.dimensions(metric) if d not in engine.time_dimensions]
-            if dimension not in usable or not is_name(dimension):
-                raise ProjectError(f"{metric} can't be filtered by {dimension}.{suggestion(str(dimension), usable)}")
-            values = [str(v) for v in values]
-            if len(values) > MAX_PICKS:
-                raise ProjectError(f"Pick at most {MAX_PICKS} values of {dimension}; {len(values)} were picked.")
-            found = self.known(dimension, values)  # bound parameters: any text is safe here
-            for value in values:
-                if value not in found:
-                    raise ProjectError(f"{value!r} isn't a value of {dimension}.")
-                if "\\" in value:
-                    raise ProjectError(f"{value!r} has a backslash, which can't be used in a filter.")
-                if unsafe(value):
-                    raise ProjectError(f"{value!r} holds template text ({{{{, {{% or {{#), which can't be used in a filter.")
-                if has_line_break(value):
-                    raise ProjectError(LINE_BREAK_REFUSED)
-            if values:
-                clauses.append(filter_clause(dimension, values))
-        return clauses
+        return filtering.where_clauses(self, metric, filters, where, template=engine.template, literal=engine.literal)
 
     # ---- dashboards ---------------------------------------------------------------------
 
@@ -542,4 +646,5 @@ class Workspace:
         return [parse_dashboard(self.store.read(n) or "", n, self.store.where(n)) for n in self.store.names()]
 
     def close(self) -> None:
-        self.warehouse.close()
+        if self.warehouse is not None:
+            self.warehouse.close()

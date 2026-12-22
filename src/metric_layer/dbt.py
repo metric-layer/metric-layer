@@ -28,13 +28,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
 import yaml
 
+from . import oscompat
 from .files import ProjectError
 
 if TYPE_CHECKING:
@@ -73,7 +73,7 @@ class DbtError(ProjectError):
 
 
 def dbt_executable() -> Path:
-    path = Path(sys.executable).parent / "dbt"
+    path = oscompat.executable("dbt")  # dbt, or dbt.exe on Windows
     if not path.exists():
         raise DbtError(f"dbt isn't installed next to ml (looked for {path}).")
     return path
@@ -83,22 +83,23 @@ def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dic
     env = {k: v for k, v in (os.environ if base is None else base).items() if not is_flag_variable(k)}
     env.update({"TZ": context.timezone, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"})
     if context.warehouse_path is not None:
-        env["ML_WAREHOUSE_PATH"] = str(context.warehouse_path)
+        env["ML_WAREHOUSE_PATH"] = Path(context.warehouse_path).as_posix()
     if context.raw_path is not None:
-        env["ML_RAW_PATH"] = str(context.raw_path)
-    return env
+        env["ML_RAW_PATH"] = Path(context.raw_path).as_posix()
+    return oscompat.child_env(env)  # UTF-8 everywhere; no IANA TZ on Windows (rules 16 and 19)
 
 
 def dbt_args(context: BuildContext) -> list[str]:
     """--project-dir, --profiles-dir, --target and --vars for every dbt command."""
     project, target = context.project, context.target
-    folder = str(project.pipeline)
-    args = ["--project-dir", folder, "--target-path", str(project.dbt_target), "--no-use-colors"]
+    folder = project.pipeline.as_posix()  # paths handed to dbt use / everywhere (rule 17)
+    args = ["--project-dir", folder, "--target-path", project.dbt_target.as_posix(), "--no-use-colors"]
     if target.type == "duckdb" and project.profiles == "pipeline":
         args += ["--profiles-dir", folder]
     else:
-        args += ["--profiles-dir", str(write_profile(project, target)), "--target", target.name]
-    args += ["--vars", json.dumps({"ml_today": context.today.isoformat()})]
+        args += ["--profiles-dir", write_profile(project, target).as_posix(), "--target", target.name]
+    # ml_today, plus what the build's hooks add (calendar.dbt_vars, D11), which never replaces it.
+    args += ["--vars", json.dumps({**getattr(context, "vars", {}), "ml_today": context.today.isoformat()})]
     return args
 
 
@@ -106,8 +107,8 @@ def profile_name(project: Project) -> str:
     """The profile dbt_project.yml names."""
     path = project.pipeline / "dbt_project.yml"
     try:
-        config = yaml.safe_load(path.read_text()) or {}
-    except (OSError, yaml.YAMLError):
+        config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         config = {}
     name = config.get("profile") if isinstance(config, dict) else None
     return str(name) if name else "ml"
@@ -129,7 +130,7 @@ def write_profile(project: Project, target: Target) -> Path:
     document = {profile_name(project): {"target": target.name, "outputs": {target.name: output}}}
     folder = project.data / "dbt"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "profiles.yml").write_text(PROFILE_NOTE + yaml.safe_dump(document, sort_keys=False))
+    (folder / "profiles.yml").write_text(PROFILE_NOTE + yaml.safe_dump(document, sort_keys=False), encoding="utf-8", newline="\n")
     return folder
 
 
@@ -137,10 +138,11 @@ def run_dbt(context: BuildContext, args: list[str]) -> Counter:
     """Runs one dbt command and returns how many models, seeds and tests ran."""
     project = context.project
     command = [str(dbt_executable()), *args, *dbt_args(context)]
-    done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True, text=True)
+    done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
     if done.returncode != 0:
         output = (done.stdout + done.stderr).strip().splitlines()
         raise DbtError("dbt failed:\n" + "\n".join(output[-25:]))
 
-    results = json.loads((project.dbt_target / "run_results.json").read_text())
+    results = json.loads((project.dbt_target / "run_results.json").read_text(encoding="utf-8"))
     return Counter(r["unique_id"].split(".")[0] for r in results.get("results", []))

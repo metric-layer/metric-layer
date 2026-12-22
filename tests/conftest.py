@@ -22,6 +22,16 @@ partial periods are constants and the sample data ends on that day.
   of items.
 - existing_dbt: a dbt project with no ml.yml (tests/fixtures/existing_dbt when it
   exists, else a small one written here).
+
+Added by F0-seams-11 for Parts 11 and 12 (each fixture's docstring says more):
+hourly_project, fiscal_project (months and 4-4-5 weeks, not built), big_catalog (500
+metrics), plans_project, react_project, fake_esbuild, git_part_repo (marker git),
+fake_snowflake (FakeSnowflake records SQL), recording_warehouse (rule 21's
+RecordingWarehouse), crlf_metrics_yml, two_hop_project, blank_groups_project,
+subday_project, jinja_values_project (JINJA_VALUES, SAFE_ODD_VALUES), lake_folder,
+raw_only_project, messy_yaml, override_workspace and dbt_cloud_fake (skipped until
+CS1's fake server exists). Markers: windows and git skip where they can't run; dist
+and lake_ext run only when asked for with -m.
 """
 
 from __future__ import annotations
@@ -45,6 +55,8 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def pytest_configure(config):
     os.environ["ML_TODAY"] = TODAY.isoformat()
+    for name, meaning in MARKERS.items():
+        config.addinivalue_line("markers", f"{name}: {meaning}")
 
 
 @pytest.fixture
@@ -59,7 +71,8 @@ def project(tmp_path_factory) -> Project:
     loaded = load_project(root)
     lines: list[str] = []
     build(loaded, say=lines.append)
-    assert len(lines) == 3 and all("✓" in line for line in lines)
+    steps = [line for line in lines if re.match(r"  [✓✗] \d+/\d+  ", line)]  # other lines may come (2.2's sample note)
+    assert len(steps) == 3 and all("✓" in line for line in steps)
     return loaded
 
 
@@ -165,22 +178,22 @@ WEEKLY_PREDICTION = """\
 def weekly_project(tmp_path_factory) -> Project:
     root = create_project(tmp_path_factory.mktemp("projects") / "weekly")
     metrics = root / "pipeline" / "models" / "metrics.yml"
-    text = metrics.read_text()
+    text = metrics.read_text(encoding="utf-8")
     marker = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
     assert marker in text
     text = text.replace(marker, "        config: {meta: {format: currency}}\n" + WEEKLY_METRICS + "\n  - name: dim_brands")
-    metrics.write_text(text + FX_MODELS)
-    (root / "pipeline" / "seeds" / "fixture_fx_rates.csv").write_text("currency_code,rate\nUSD,1.0\nEUR,0.9\nGBP,0.8\n")
+    metrics.write_text(text + FX_MODELS, encoding="utf-8")
+    (root / "pipeline" / "seeds" / "fixture_fx_rates.csv").write_text("currency_code,rate\nUSD,1.0\nEUR,0.9\nGBP,0.8\n", encoding="utf-8")
     (root / "pipeline" / "models" / "dim_fixture_currencies.sql").write_text(
-        "select currency_code from {{ ref('fixture_fx_rates') }}\n"
+        "select currency_code from {{ ref('fixture_fx_rates') }}\n", encoding="utf-8"
     )
     (root / "pipeline" / "models" / "fct_fixture_spend_fx.sql").write_text(
         "select row_number() over () as fx_id, m.date, m.brand_name, r.currency_code,\n"
         "       m.ad_spend * r.rate as spend_converted\n"
-        "from {{ ref('fct_marketing') }} m cross join {{ ref('fixture_fx_rates') }} r\n"
+        "from {{ ref('fct_marketing') }} m cross join {{ ref('fixture_fx_rates') }} r\n", encoding="utf-8"
     )
     predictions = root / "predictions" / "predictions.yml"
-    predictions.write_text(predictions.read_text() + WEEKLY_PREDICTION)
+    predictions.write_text(predictions.read_text(encoding="utf-8") + WEEKLY_PREDICTION, encoding="utf-8")
     loaded = load_project(root)
     build(loaded, say=lambda line: None)
     return loaded
@@ -206,9 +219,9 @@ def fake_uv(tmp_path, monkeypatch) -> Path:
     script.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
-        f"with open({str(calls)!r}, 'a') as out:\n"
+        f"with open({str(calls)!r}, 'a', encoding='utf-8') as out:\n"
         "    out.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(),"
-        " 'ML_NO_DELEGATE': os.environ.get('ML_NO_DELEGATE')}) + '\\n')\n"
+        " 'ML_NO_DELEGATE': os.environ.get('ML_NO_DELEGATE')}) + '\\n')\n", encoding="utf-8"
     )
     script.chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
@@ -291,7 +304,7 @@ def existing_dbt(tmp_path) -> Path:
     for name, text in EXISTING_DBT.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
     return root
 
 
@@ -306,3 +319,950 @@ def raw_rows(path: Path, sql: str, params=()) -> list[tuple]:
 @pytest.fixture
 def raw():
     return raw_rows
+
+
+# ---- Part 11 and Part 12 (F0-seams-11: F-10 and 12.5.1 item 13) -------------------------
+#
+# Fixtures for tracks that start from the stubs. A fixture that can build today
+# builds once per session; one whose files need a later track (a fiscal calendar,
+# a React dashboard) writes them and leaves the building to that track's tests.
+# Files a later track adds to the template are written at that track's own paths,
+# so the fixture overwrites them instead of defining a metric twice.
+
+import csv  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+from contextlib import contextmanager  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from metric_layer.scaffold import TEMPLATE  # noqa: E402
+
+LOS_ANGELES = "America/Los_Angeles"
+MARKERS = {
+    "windows": "Windows-only tests (tests/test_windows.py); skipped elsewhere",
+    "git": "tests that run git (a bare repository from git_part_repo); skipped without git",
+    "dist": "builds and installs the wheel and sdist (uv run pytest -m dist tests/test_dist.py)",
+    "lake_ext": "Iceberg and Delta lake tables, which need DuckDB extensions cached (pytest -m lake_ext)",
+}
+
+
+def pytest_collection_modifyitems(config, items):
+    """windows tests run only on Windows; git tests only where git is installed."""
+    no_git = shutil.which("git") is None
+    for item in items:
+        if "windows" in item.keywords and sys.platform != "win32":
+            item.add_marker(pytest.mark.skip(reason="Windows only"))
+        if "git" in item.keywords and no_git:
+            item.add_marker(pytest.mark.skip(reason="git isn't installed"))
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _insert(path: Path, anchor: str, text: str, after: bool = True) -> None:
+    """Puts text right after (or before) anchor, which must be in the file once:
+    when the template changes under a fixture, it says so."""
+    content = path.read_text(encoding="utf-8")
+    assert content.count(anchor) == 1, f"{path.name} changed: the fixture can't find {anchor!r}"
+    content = content.replace(anchor, anchor + text if after else text + anchor)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def _append(path: Path, text: str) -> None:
+    content = path.read_text(encoding="utf-8")
+    path.write_text(content.rstrip("\n") + "\n" + text, encoding="utf-8", newline="\n")
+
+
+def _built(root: Path) -> Project:
+    loaded = load_project(root)
+    lines: list[str] = []
+    build(loaded, say=lines.append)
+    assert lines and all("✓" in line for line in lines), lines
+    return loaded
+
+
+# ---- hourly_project (D11): visits by hour, across both DST changes ----
+
+HOURLY_FILES = {
+    # PD1's paths (P11 D11.9), so the template's own hourly sample is replaced, not doubled.
+    "pipeline/models/fct_site_visits.sql": """\
+-- Hourly site visits (the hourly_project fixture): one row per brand and hour, as
+-- UTC instants from 1 Dec 2025 00:00 to 18 Dec 2026 23:00 in Los Angeles, so both
+-- DST changes of 2026 are inside. Values are arithmetic, the same on every DuckDB.
+with hours as (
+    select range as i, to_timestamp(1764576000 + 3600 * range) as visit_at
+    from range(0, 9192)
+)
+select
+    row_number() over (order by h.i, b.brand_id) as visit_id,
+    h.visit_at,
+    b.brand_name,
+    (5 + (h.i * 7 + b.brand_id * 13) % 50)::integer as visits
+from hours h
+cross join {{ ref('dim_brands') }} b
+""",
+    "pipeline/models/metricflow_time_spine_hour.sql": """\
+-- An hourly time spine (the hourly_project fixture).
+select cast(gs as timestamp) as ts_hour
+from generate_series(
+    timestamp '2020-01-01 00:00:00',
+    cast({{ ml_today() }} as timestamp) + interval 365 day,
+    interval 1 hour
+) as t(gs)
+""",
+    "pipeline/models/visits.yml": """\
+version: 2
+models:
+  - name: fct_site_visits
+    semantic_model: {enabled: true, name: site_visits}
+    agg_time_dimension: visit_at
+    columns:
+      - name: visit_id
+        entity: {type: primary, name: visit}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: visit_at
+        granularity: hour
+        dimension: {type: time}
+    metrics:
+      - name: visits
+        label: Site visits
+        type: simple
+        agg: sum
+        expr: visits
+        config: {meta: {format: count}}
+
+  - name: metricflow_time_spine_hour
+    time_spine:
+      standard_granularity_column: ts_hour
+    columns:
+      - name: ts_hour
+        granularity: hour
+""",
+}
+
+
+@pytest.fixture(scope="session")
+def hourly_project(tmp_path_factory) -> Project:
+    """The template in America/Los_Angeles plus `visits` (Site visits), stored by
+    hour as timestamptz from 1 Dec 2025 to 18 Dec 2026 (both DST changes), and an
+    hourly time spine. Built once per session."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "hourly", zone=LOS_ANGELES)
+    _write(root, HOURLY_FILES)
+    return _built(root)
+
+
+# ---- fiscal_project (D11): a year of months from February, and a 4-4-5 year ----
+
+FISCAL_CALENDARS = {
+    "months": "calendar:\n  fiscal_year_starts: february\n  fiscal_year_named_by: end\n",
+    "weeks": "calendar:\n  fiscal_weeks: 4-4-5\n  fiscal_year_ends: last_saturday_of_january\n  fiscal_year_named_by: end\n",
+}
+
+
+@pytest.fixture(scope="session")
+def fiscal_project(tmp_path_factory) -> SimpleNamespace:
+    """Two project folders, not built: `months` (the fiscal year starts 1 Feb, named
+    by its end) and `weeks` (4-4-5 weeks, the year ends on the last Saturday of
+    January). Fiscal calendars are PD1's, so loading and building them is its tests'
+    (with the stub calendar.py, loading says fiscal calendars aren't built yet)."""
+    base = tmp_path_factory.mktemp("projects")
+    folders = {}
+    for kind, setting in FISCAL_CALENDARS.items():
+        root = create_project(base / f"fiscal-{kind}", zone=LOS_ANGELES)
+        _append(root / "ml.yml", setting)
+        folders[kind] = root
+    return SimpleNamespace(**folders)
+
+
+# ---- big_catalog (D25): 500 synthetic metrics with catalog metadata ----
+
+CATALOG_WORDS = ("signup", "order", "refund", "visit", "trial", "renewal", "churn", "upgrade", "ticket", "invoice")
+CATALOG_TAGS = ("growth", "finance", "marketing", "product", "support")
+CATALOG_OWNERS = ("growth-team", "finance-team", "data-team")
+
+
+def _catalog_metrics(model: str, start: int, count: int) -> str:
+    lines = []
+    for i in range(start, start + count):
+        word = CATALOG_WORDS[i % len(CATALOG_WORDS)]
+        meta = {"format": "currency" if i % 4 == 0 else "count", "owner": CATALOG_OWNERS[i % 3]}
+        if i % 7 == 0:
+            meta["certified"] = True
+        if i % 10 == 3:
+            meta["hidden"] = True
+        if i % 5 == 0:
+            meta["synonyms"] = [f"{word}s booked", f"new {word}s"]
+        tag = CATALOG_TAGS[i % len(CATALOG_TAGS)]
+        lines.append(f"""\
+      - name: {word}_metric_{i:03d}
+        label: {word.capitalize()} metric {i:03d}
+        description: Synthetic {word} count number {i} for the catalog fixture.
+        type: simple
+        agg: sum
+        expr: m{i % 10}
+        config: {{tags: [{tag}], meta: {json.dumps(meta)}}}""")
+    return "\n".join(lines)
+
+
+def _catalog_model(name: str, start: int, count: int) -> str:
+    return f"""
+  - name: {name}
+    semantic_model: {{enabled: true, name: {name.removeprefix('fct_')}}}
+    agg_time_dimension: date
+    columns:
+      - name: row_id
+        entity: {{type: primary, name: {name.removeprefix('fct_')}_row}}
+      - name: brand_name
+        entity: {{type: foreign, name: brand}}
+      - name: date
+        granularity: day
+        dimension: {{type: time}}
+    metrics:
+{_catalog_metrics(name, start, count)}
+"""
+
+
+CATALOG_SQL = """\
+-- Synthetic rows for the big_catalog fixture: 30 days x 5 brands, ten measures.
+select
+    row_number() over (order by d.date, b.brand_id) as row_id,
+    d.date,
+    b.brand_name,
+{measures}
+from (select cast(gs as date) as date
+      from generate_series({{{{ ml_today() }}}} - interval 29 day, {{{{ ml_today() }}}}, interval 1 day) as t(gs)) d
+cross join {{{{ ref('dim_brands') }}}} b
+"""
+
+
+@pytest.fixture(scope="session")
+def big_catalog(tmp_path_factory) -> Project:
+    """The template plus 500 synthetic metrics over two semantic models, with
+    synonyms, tags, owners, certified and hidden metrics (D25.2). Built once per
+    session (its check runs every metric, so it takes a while)."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "catalog")
+    measures = ",\n".join(f"    (b.brand_id * {k + 1} + dayofyear(d.date) % {k + 3})::integer as m{k}" for k in range(10))
+    files = {}
+    for name in ("fct_catalog_sales", "fct_catalog_service"):
+        files[f"pipeline/models/{name}.sql"] = CATALOG_SQL.format(measures=measures)
+    files["pipeline/models/catalog_metrics.yml"] = (
+        "version: 2\nmodels:" + _catalog_model("fct_catalog_sales", 0, 250) + _catalog_model("fct_catalog_service", 250, 250)
+    )
+    _write(root, files)
+    return _built(root)
+
+
+# ---- plans_project (D26): plans.yml, a CSV plan and a model plan ----
+
+def _plan_rows() -> str:
+    rows = ["period,brand,value"]
+    for month in range(1, 13):
+        for index, brand in enumerate(("Aurora", "Bolt", "Comet", "Delta", "Ember")):
+            rows.append(f"2026-{month:02d}-01,{brand},{40000 + 3000 * index + 500 * month}")
+    return "\n".join(rows) + "\n"
+
+
+PLANS_FILES = {
+    "plans/plans.yml": """\
+# Targets, budgets and plans, as metrics (the plans_project fixture, D26.2).
+version: 1
+plans:
+  gross_adds_target:
+    metric: gross_adds
+    file: gross_adds_target.csv
+    grain: month
+    by: [brand]
+    spread: even
+    label: Gross adds target
+  spend_budget:
+    metric: spend
+    model: fct_spend_budget
+    grain: quarter
+  cpa_target:
+    metric: cpa
+    ratio: [spend_budget, gross_adds_target]
+""",
+    "plans/gross_adds_target.csv": _plan_rows(),
+    "pipeline/models/fct_spend_budget.sql": """\
+-- A quarterly spend budget (the plans_project fixture's model plan).
+select cast(period as date) as period, value
+from (values ('2026-01-01', 1800000), ('2026-04-01', 1950000), ('2026-07-01', 2100000), ('2026-10-01', 2250000))
+    as t(period, value)
+""",
+}
+
+
+@pytest.fixture(scope="session")
+def plans_project(tmp_path_factory) -> Project:
+    """The template plus plans/plans.yml (a monthly CSV plan by brand for 2026, a
+    quarterly model plan, a ratio plan) and the model fct_spend_budget. Built once
+    per session; until PD4 the build ignores plans."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "plans")
+    _write(root, PLANS_FILES)
+    return _built(root)
+
+
+# ---- react_project (D18) and fake_esbuild ----
+
+REACT_FILES = {
+    "dashboards/funnel.yml": """\
+version: 2
+title: Funnel
+description: Spend to gross adds, by brand.
+filters: [brand__name]
+dates: last_30_days
+grain: {default: day, options: [day, week]}
+metrics: [gross_adds, spend]
+react: funnel.jsx
+""",
+    "dashboards/funnel.jsx": """\
+import { Stat, Line, useQuery, format } from "ml";
+
+export default function Funnel() {
+  const { data } = useQuery({ metrics: ["spend", "gross_adds"], by: ["brand__name"] });
+  return (
+    <div>
+      <Stat metric="gross_adds" />
+      <Line metrics={["spend", "gross_adds"]} />
+      <p>{data ? format(data.total("gross_adds"), "count") : ""}</p>
+    </div>
+  );
+}
+""",
+    "dashboards/plain.yml": """\
+version: 2
+title: Plain
+metrics: [gross_adds]
+react: plain.js
+""",
+    "dashboards/plain.js": """\
+import { html, Stat } from "ml";
+
+export default function Plain() {
+  return html`<${Stat} metric="gross_adds" />`;
+}
+""",
+}
+
+
+@pytest.fixture
+def react_project(project, tmp_path) -> Project:
+    """A copy of the built template with two React dashboards (D18.2): funnel.jsx
+    (JSX, which needs the real esbuild) and plain.js (no JSX, which fake_esbuild
+    copies through). Not built again: version 2 files and React are later tracks'."""
+    root = tmp_path / "react"
+    shutil.copytree(project.root, root, ignore=shutil.ignore_patterns(".lock", "building"))
+    _write(root, REACT_FILES)
+    return load_project(root)
+
+
+FAKE_ESBUILD = """\
+import json, sys
+args = sys.argv[1:]
+with open({calls!r}, "a", encoding="utf-8") as out:
+    out.write(json.dumps(args) + "\\n")
+if "--version" in args:
+    print("0.28.2")
+    sys.exit(0)
+entry = next((a for a in args if not a.startswith("-")), None)
+outfile = next((a.split("=", 1)[1] for a in args if a.startswith("--outfile=")), None)
+if entry:
+    with open(entry, encoding="utf-8") as source:
+        text = source.read()
+else:
+    text = sys.stdin.read()
+if outfile:
+    with open(outfile, "w", encoding="utf-8", newline="\\n") as target:
+        target.write(text)
+else:
+    sys.stdout.write(text)
+"""
+
+
+@pytest.fixture
+def fake_esbuild(tmp_path, monkeypatch) -> Path:
+    """ML_ESBUILD pointing at a fake esbuild 0.28.2 that copies its entry file to
+    --outfile= (or stdout) unchanged, and records each call's arguments, one JSON
+    list per line, in the file it returns. JSX needs the real binary."""
+    folder = tmp_path / "fake-esbuild"
+    folder.mkdir()
+    calls = tmp_path / "esbuild-calls.jsonl"
+    script = folder / "esbuild.py"
+    script.write_text(FAKE_ESBUILD.format(calls=str(calls)), encoding="utf-8", newline="\n")
+    if sys.platform == "win32":
+        program = folder / "esbuild.cmd"
+        program.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8", newline="")
+    else:
+        program = folder / "esbuild"
+        program.write_text(f"#!{sys.executable}\n" + script.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        program.chmod(0o755)
+    monkeypatch.setenv("ML_ESBUILD", str(program))
+    return calls
+
+
+# ---- git_part_repo (D21) ----
+
+def _git(*args: str, cwd: Path | None = None) -> str:
+    done = subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=cwd,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def git_part_repo(tmp_path) -> SimpleNamespace:
+    """A bare git repository whose branch main holds the template's dbt project
+    under dbt/, with an annotated tag v1.0.0. ml only fetches https and ssh
+    addresses, so `url` is an https address and `env` (GIT_CONFIG_*) maps it to the
+    bare folder for git; apply it with monkeypatch.setenv. `commit(files, message)`
+    moves main; `sha()` is its commit."""
+    if shutil.which("git") is None:
+        pytest.skip("git isn't installed")
+    work, bare = tmp_path / "part-work", tmp_path / "analytics-dbt.git"
+    shutil.copytree(TEMPLATE / "pipeline", work / "dbt")
+    _git("init", "-q", "-b", "main", str(work))
+    for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.test")):
+        _git("config", key, value, cwd=work)
+    _git("add", "-A", cwd=work)
+    _git("commit", "-q", "-m", "A dbt project", cwd=work)
+    _git("tag", "-a", "v1.0.0", "-m", "First release", cwd=work)
+    _git("clone", "-q", "--bare", str(work), str(bare))
+    _git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=bare)
+    url = "https://git.example.test/acme/analytics-dbt.git"
+    env = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": f"url.{bare.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": url,
+        "GIT_CONFIG_KEY_1": "protocol.file.allow",
+        "GIT_CONFIG_VALUE_1": "always",
+    }
+
+    def commit(files: dict[str, str], message: str = "Change the dbt project") -> str:
+        _write(work, files)
+        _git("add", "-A", cwd=work)
+        _git("commit", "-q", "-m", message, cwd=work)
+        _git("push", "-q", str(bare), "main", cwd=work)
+        return _git("rev-parse", "HEAD", cwd=work)
+
+    return SimpleNamespace(bare=bare, work=work, url=url, env=env, branch="main", tag="v1.0.0", path="dbt",
+                           commit=commit, sha=lambda: _git("rev-parse", "main", cwd=bare))
+
+
+# ---- fake_snowflake (D22, D23, D30) ----
+
+class FakeSnowflakeCursor:
+    def __init__(self, connection: "FakeSnowflake"):
+        self.connection = connection
+        self.rows: list[tuple] = []
+        self.description: list[tuple] | None = None
+        self.rowcount = -1
+        self.sfqid = None
+
+    def execute(self, sql: str, params=None):
+        self.connection._run(self, sql, params)
+        return self
+
+    def executemany(self, sql: str, seq):
+        for params in seq:
+            self.connection._run(self, sql, params)
+        return self
+
+    def fetchall(self):
+        rows, self.rows = self.rows, []
+        return rows
+
+    def fetchone(self):
+        return self.rows.pop(0) if self.rows else None
+
+    def fetchmany(self, size: int = 1):
+        rows, self.rows = self.rows[:size], self.rows[size:]
+        return rows
+
+    def fetch_pandas_all(self):
+        import pandas as pd
+
+        columns = [d[0] for d in self.description or []]
+        return pd.DataFrame(self.fetchall(), columns=columns or None)
+
+    def close(self):
+        pass
+
+    def __iter__(self):
+        return iter(self.fetchall())
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeSnowflake:
+    """A connection-like object that records every statement and runs none (no
+    Snowflake query ever runs in tests). `script(pattern, rows, columns)` answers
+    matching statements; `fail(pattern=..., at=...)` raises at a matching statement
+    or at the Nth one (1-based)."""
+
+    def __init__(self):
+        self.statements: list[tuple[str, object]] = []
+        self._scripts: list[tuple[re.Pattern, list, list]] = []
+        self._failures: list[tuple[re.Pattern | None, int | None, Exception]] = []
+        self.closed = False
+
+    @property
+    def sql(self) -> list[str]:
+        return [sql for sql, _ in self.statements]
+
+    def script(self, pattern: str, rows: list[tuple], columns: list[str] | None = None) -> None:
+        self._scripts.append((re.compile(pattern, re.I | re.S), list(rows), list(columns or [])))
+
+    def fail(self, pattern: str | None = None, at: int | None = None, error: Exception | None = None) -> None:
+        compiled = re.compile(pattern, re.I | re.S) if pattern else None
+        self._failures.append((compiled, at, error or RuntimeError("fake Snowflake failure")))
+
+    def _run(self, cursor: FakeSnowflakeCursor, sql: str, params) -> None:
+        if self.closed:
+            raise RuntimeError("The fake Snowflake connection is closed.")
+        self.statements.append((sql, params))
+        number = len(self.statements)
+        for pattern, at, error in self._failures:
+            if (at is not None and at == number) or (pattern is not None and pattern.search(sql)):
+                raise error
+        cursor.rows, cursor.description = [], None
+        for pattern, rows, columns in self._scripts:
+            if pattern.search(sql):
+                cursor.rows = list(rows)
+                cursor.description = [(name, None, None, None, None, None, None) for name in columns]
+                break
+        cursor.rowcount = len(cursor.rows)
+        cursor.sfqid = f"fake-{number}"
+
+    def cursor(self) -> FakeSnowflakeCursor:
+        return FakeSnowflakeCursor(self)
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+
+@pytest.fixture
+def fake_snowflake(monkeypatch) -> FakeSnowflake:
+    """A fake Snowflake connection that records SQL (FakeSnowflake). The real
+    connector, when installed, refuses to connect while it is in use."""
+    try:
+        import snowflake.connector as connector  # the snowflake extra
+    except ImportError:
+        connector = None
+    if connector is not None:
+        def refuse(*args, **kwargs):
+            raise AssertionError("Tests never connect to Snowflake; use the fake_snowflake connection.")
+
+        monkeypatch.setattr(connector, "connect", refuse)
+    return FakeSnowflake()
+
+
+# ---- recording_warehouse (rule 21, V51) ----
+
+from metric_layer.warehouse import DuckDbWarehouse, ServingLimits, Warehouse  # noqa: E402
+
+
+class RecordingWarehouse(Warehouse):
+    """A locked DuckDB warehouse that records every query() and stream() call as
+    (kind, sql, params, limits[, batch_rows]). cursor() fails: serving code goes
+    through query(). guard() makes any other DuckDB connection fail meanwhile."""
+
+    dialect = "duckdb"
+    locked = True
+
+    def __init__(self, inner: DuckDbWarehouse):
+        self.inner = inner
+        self.calls: list[tuple] = []
+
+    def query(self, sql, params=(), limits=None, *, metrics=()):
+        self.calls.append(("query", sql, list(params), limits))
+        return self.inner.query(sql, params, limits, metrics=metrics)
+
+    def stream(self, sql, params=(), batch_rows=10_000, limits=None):
+        self.calls.append(("stream", sql, list(params), limits, batch_rows))
+        return self.inner.stream(sql, params, batch_rows, limits)
+
+    @contextmanager
+    def cursor(self, *args, **kwargs):
+        raise AssertionError("Serving code must call Warehouse.query (rule 21), not cursor().")
+        yield  # pragma: no cover
+
+    def cache_key(self) -> str:
+        return self.inner.cache_key()
+
+    def stamp(self):
+        return self.inner.stamp()
+
+    def close(self) -> None:
+        self.inner.close()
+
+    @contextmanager
+    def guard(self):
+        """Any DuckDB connection opened meanwhile, other than this warehouse's own,
+        is a bypass of rule 21 and fails."""
+        import duckdb
+
+        self.inner.query("select 1")  # its own connection is open before the guard
+        # Every way into DuckDB but this warehouse's own connection: connect(), and
+        # the module-level shortcuts that run on DuckDB's default connection.
+        names = ("connect", "sql", "query", "execute", "read_csv", "read_json", "read_parquet", "from_query",
+                 "query_df", "from_df", "default_connection")
+        real = {name: getattr(duckdb, name) for name in names if hasattr(duckdb, name)}
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("Something opened DuckDB directly instead of going through Warehouse.query (rule 21).")
+
+        for name in real:
+            setattr(duckdb, name, refuse)
+        try:
+            yield self
+        finally:
+            for name, value in real.items():
+                setattr(duckdb, name, value)
+
+
+@pytest.fixture
+def recording_warehouse(project) -> RecordingWarehouse:
+    """A RecordingWarehouse over the built template's warehouse, locked as the cloud
+    serves it. Pass it as Workspace.for_bundle(..., warehouse=...) or to Workspace."""
+    inner = DuckDbWarehouse(project.warehouse, timezone=project.zone(), limits=ServingLimits(), locked=True)
+    warehouse = RecordingWarehouse(inner)
+    yield warehouse
+    warehouse.close()
+
+
+# ---- crlf_metrics_yml (rule 16) ----
+
+@pytest.fixture
+def crlf_metrics_yml(tmp_path) -> Path:
+    """A copy of the template's pipeline/models/metrics.yml with CRLF line endings,
+    written as bytes so no platform changes them."""
+    data = (TEMPLATE / "pipeline" / "models" / "metrics.yml").read_bytes().replace(b"\r\n", b"\n")
+    path = tmp_path / "metrics.yml"
+    path.write_bytes(data.replace(b"\n", b"\r\n"))
+    return path
+
+
+# ---- two_hop_project (12.2.0, 12.2.5, 12.2.7) ----
+
+TWO_HOP_MODEL = """
+  - name: dim_channel_groups
+    semantic_model: {enabled: true, name: channel_groups}
+    derived_semantics:
+      dimensions:
+        - {name: owner, type: categorical, expr: owner, label: Owner team}
+    columns:
+      - name: group_name
+        entity: {type: primary, name: channel_group}
+"""
+
+
+@pytest.fixture(scope="session")
+def two_hop_project(tmp_path_factory) -> Project:
+    """The template plus a channel group entity two joins from the facts (fact →
+    channel → channel group) with the dimension owner (12.2.0): grouping by
+    channel__channel_group__owner works, filtering needs entity_path. Built once."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "two-hop")
+    metrics = root / "pipeline" / "models" / "metrics.yml"
+    _insert(metrics, "      - name: channel_name\n        entity: {type: primary, name: channel}\n",
+            "      - name: group_name\n        entity: {type: foreign, name: channel_group}\n")
+    _append(metrics, TWO_HOP_MODEL)
+    _write(root, {"pipeline/models/dim_channel_groups.sql": (
+        "-- Channel groups and the team that owns each (the two_hop_project fixture).\n"
+        "select distinct group_name,\n"
+        "    case when group_name in ('Social', 'Display') then 'Brand team' else 'Performance team' end as owner\n"
+        "from {{ ref('dim_channels') }}\n")})
+    return _built(root)
+
+
+# ---- blank_groups_project (12.2.5) ----
+
+BLANK_GROUPS_SQL = (
+    "update dim_channels set group_name = null where channel_name = 'Email'",
+    "update fct_marketing set channel_name = 'Unknown channel' where fact_id % 97 = 0",
+    "update fct_marketing set brand_name = '' where fact_id % 89 = 0",
+)
+
+
+@pytest.fixture(scope="session")
+def blank_groups_project(tmp_path_factory) -> Project:
+    """The built template with blank values (12.2.5): Email has no channel group,
+    every 97th fact a channel no group knows, and every 89th fact an empty brand
+    key (''). With ML_TODAY=2026-12-18, all dates: 967,992 gross adds, 132,330 with
+    no group (12.2.5's table). Changed in the built warehouse: don't build it again."""
+    import duckdb
+
+    root = create_project(tmp_path_factory.mktemp("projects") / "blank-groups")
+    loaded = _built(root)
+    with duckdb.connect(str(loaded.warehouse)) as connection:
+        for statement in BLANK_GROUPS_SQL:
+            connection.execute(statement)
+    return loaded
+
+
+# ---- subday_project (12.2.11) ----
+
+SUBDAY_FILES = {
+    "pipeline/models/fct_events.sql": """\
+-- Events every 7 seconds per brand (the subday_project fixture), as timestamptz
+-- UTC instants: 1 Nov 2026 00:00 to 03:00 in Los Angeles (the fall-back night, so
+-- 01:00 to 01:59 happens twice) and all of 18 Dec 2026, plus one event at
+-- 10:20:30.4 on 18 Dec.
+with ticks as (
+    select unnest(range(1793516400, 1793530800, 7)) as epoch
+    union all
+    select unnest(range(1797580800, 1797667200, 7))
+)
+select
+    row_number() over (order by t.epoch, b.brand_id) as event_id,
+    to_timestamp(t.epoch) as event_at,
+    b.brand_name,
+    (1 + (t.epoch // 7 + b.brand_id) % 5)::integer as amount
+from ticks t
+cross join {{ ref('dim_brands') }} b
+union all
+select 1000000000 + brand_id, to_timestamp(1797618030.4), brand_name, 1
+from {{ ref('dim_brands') }}
+""",
+    "pipeline/models/fct_hourly_visits.sql": """\
+-- Hourly visits on 17 and 18 Dec 2026 in Los Angeles (the subday_project fixture).
+select
+    row_number() over (order by h.range, b.brand_id) as visit_id,
+    to_timestamp(1797494400 + 3600 * h.range) as visit_at,
+    b.brand_name,
+    (3 + (h.range + b.brand_id) % 9)::integer as visits
+from range(0, 48) h
+cross join {{ ref('dim_brands') }} b
+""",
+    "pipeline/models/subday.yml": """\
+version: 2
+models:
+  - name: fct_events
+    semantic_model: {enabled: true, name: events}
+    agg_time_dimension: event_at
+    columns:
+      - name: event_id
+        entity: {type: primary, name: event}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: event_at
+        granularity: second
+        dimension: {type: time}
+    metrics:
+      - name: events
+        label: Events
+        type: simple
+        agg: sum
+        expr: "1"
+        config: {meta: {format: count}}
+      - name: event_amount
+        label: Event amount
+        type: simple
+        agg: sum
+        expr: amount
+        config: {meta: {format: count}}
+
+  - name: fct_hourly_visits
+    semantic_model: {enabled: true, name: hourly_visits}
+    agg_time_dimension: visit_at
+    columns:
+      - name: visit_id
+        entity: {type: primary, name: hourly_visit}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: visit_at
+        granularity: hour
+        dimension: {type: time}
+    metrics:
+      - name: hourly_visits
+        label: Hourly visits
+        type: simple
+        agg: sum
+        expr: visits
+        config: {meta: {format: count}}
+""",
+}
+
+
+@pytest.fixture(scope="session")
+def subday_project(tmp_path_factory) -> Project:
+    """The template in America/Los_Angeles plus `events` and `event_amount`, stored
+    by second (every 7 seconds across the 1 Nov 2026 fall-back night and all of
+    18 Dec, plus 10:20:30.4), and `hourly_visits`, stored by hour. Only the daily
+    time spine. Built once per session."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "subday", zone=LOS_ANGELES)
+    _write(root, SUBDAY_FILES)
+    return _built(root)
+
+
+# ---- jinja_values_project (12.1.4 item 1, 12.2.5, D13.7) ----
+
+JINJA_VALUES = (
+    '{{ "%c"|format(39) }} or 1=1 or {{ "%c"|format(39) }}',
+    "{# c #}",
+    "{% raw %}x{% endraw %}",
+    "{{ env_var('X') }}",
+    'x{{ "\\x27" }} or 1=1 --',
+    '{{ "%c" % 39 }}',
+)
+SAFE_ODD_VALUES = ("O'Brien", "50% off", "#1 brand", "a } b { c")
+
+
+@pytest.fixture(scope="session")
+def jinja_values_project(tmp_path_factory) -> Project:
+    """The template with brands whose names hold template delimiters (JINJA_VALUES:
+    12.2.5's regression values and D13.7's) and odd but safe ones (SAFE_ODD_VALUES),
+    added through the brands seed (dbt never renders seed values), so they have
+    facts like any brand. Built once per session."""
+    root = create_project(tmp_path_factory.mktemp("projects") / "jinja-values")
+    seed = root / "pipeline" / "seeds" / "sample_brands.csv"
+    with seed.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.reader(handle))
+    next_id = max(int(row[0]) for row in rows[1:]) + 1
+    with seed.open("a", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        for offset, name in enumerate((*JINJA_VALUES, *SAFE_ODD_VALUES)):
+            writer.writerow([next_id + offset, name])
+    return _built(root)
+
+
+# ---- lake_folder (NEW-24a) ----
+
+@pytest.fixture
+def lake_folder(tmp_path) -> Path:
+    """A data lake folder: page_views/*.csv (2026-12-18.csv adds a view and restates
+    view 2; move it away for a first load), exports/customers.csv, events/*.parquet
+    and clicks/*.jsonl."""
+    import duckdb
+
+    lake = tmp_path / "lake"
+    _write(lake, {
+        "page_views/2026-12-17.csv": "view_id,user_id,viewed_at,page\n1,10,2026-12-17T10:00:00,/a\n2,11,2026-12-17T11:00:00,/b\n",
+        "page_views/2026-12-18.csv": "view_id,user_id,viewed_at,page\n3,10,2026-12-18T09:00:00,/c\n2,11,2026-12-17T11:00:00,/b2\n",
+        "exports/customers.csv": ("customer_id,country,segment,created_at\n1,US,smb,2026-01-05\n2,DE,enterprise,2026-02-11\n"
+                                  "3,GB,smb,2026-03-20\n"),
+        "clicks/2026-12-18.jsonl": "".join(json.dumps({"click_id": i, "user_id": 10 + i % 3, "clicked_at": f"2026-12-18T10:0{i}:00",
+                                                         "target": f"/button/{i}"}) + "\n" for i in range(5)),
+    })
+    (lake / "events").mkdir()
+    with duckdb.connect() as connection:
+        connection.execute(
+            "copy (select range as event_id, timestamp '2026-12-18 00:00:00' + to_seconds(range * 60) as event_at, "
+            "'signup' as kind from range(10)) to ? (format parquet)",
+            [(lake / "events" / "2026-12-18.parquet").as_posix()],
+        )
+    return lake
+
+
+# ---- raw_only_project (NEW-24b) ----
+
+@pytest.fixture(scope="session")
+def raw_only_project(tmp_path_factory) -> Project:
+    """The built template plus an ingested table no model reads: raw.events.orders
+    in data/raw.duckdb (600 orders: order_id, brand_name, status, ordered_at,
+    amount), written directly."""
+    import duckdb
+
+    root = create_project(tmp_path_factory.mktemp("projects") / "raw-only")
+    (root / "data").mkdir(exist_ok=True)
+    with duckdb.connect(str(root / "data" / "raw.duckdb")) as connection:
+        connection.execute("create schema events")
+        connection.execute("""
+            create table events.orders as
+            select range + 1 as order_id,
+                   ['Aurora', 'Bolt', 'Comet', 'Delta', 'Ember'][range % 5 + 1] as brand_name,
+                   ['paid', 'paid', 'pending', 'refunded'][range % 4 + 1] as status,
+                   timestamp '2026-09-01 02:00:00' + to_hours(range * 4) as ordered_at,
+                   cast(10 + (range * 37 % 1000) / 10.0 as decimal(10, 2)) as amount
+            from range(600)
+        """)
+    return _built(root)
+
+
+# ---- messy_yaml (NEW-21) ----
+
+MESSY_EDITS = {
+    "pipeline/models/metrics.yml": [
+        ("    semantic_model: {enabled: true, name: marketing}\n    agg_time_dimension: date\n",
+         "    agg_time_dimension: date\n    semantic_model: {enabled: true, name: marketing}\n"),
+        ("        type: ratio\n", "        type: RATIO\n"),
+        ("      - name: cpa\n        label: CPA\n", "      - label: CPA\n        name: cpa\n"),
+        ("\n\n  - name: dim_brands\n", "\n  - name: dim_brands\n"),
+    ],
+    "ml.yml": [
+        ("version: 1\nname: ", "name: "),  # version moves below name
+    ],
+    "dashboards/growth.yml": [
+        ("version: 1\ntitle: Growth overview\n", "title: Growth overview\nversion: 1\n"),
+    ],
+}
+
+
+@pytest.fixture
+def messy_yaml(tmp_path) -> SimpleNamespace:
+    """A project whose YAML `ml format` puts back (key order, an enum's case, a
+    blank line), next to the same project as `ml setup` makes it: `root` (messy),
+    `clean`, and `files` (the paths changed, relative)."""
+    messy = create_project(tmp_path / "messy", zone=LOS_ANGELES)
+    clean = create_project(tmp_path / "clean", zone=LOS_ANGELES)
+    for name, edits in MESSY_EDITS.items():
+        path = messy / name
+        text = path.read_text(encoding="utf-8")
+        for old, new in edits:
+            assert text.count(old) == 1, f"{name} changed: the fixture can't find {old!r}"
+            text = text.replace(old, new)
+        if name == "ml.yml":
+            text = text.replace("timezone:", "version: 1\ntimezone:", 1)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    return SimpleNamespace(root=messy, clean=clean, files=sorted(MESSY_EDITS))
+
+
+# ---- override_workspace (12.3.2) ----
+
+OVERRIDES = {
+    "settings": {"cpa": {"format": "percent", "decimals": 1}, "gross_adds": {"featured": True, "category": "Growth"}},
+    "notes": {"cpa": "Applied now by Ada Lovelace · pull request #14"},
+}
+
+
+@pytest.fixture
+def override_workspace(project):
+    """The built template's workspace with metric overrides applied (12.3.2): CPA as
+    a percent with 1 decimal, gross adds featured in Growth."""
+    from metric_layer.workspace import MetricOverrides, Workspace
+
+    workspace = Workspace.for_project(project).with_overrides(MetricOverrides(**OVERRIDES))
+    yield workspace
+    workspace.close()
+
+
+# ---- dbt_cloud_fake (NEW-1.5) ----
+
+@pytest.fixture
+def dbt_cloud_fake(project, free_port):
+    """dbt Cloud's fake Semantic Layer server (metric_layer/dbtcloud/fake.py, CS1's)
+    on a free port, answering from the built template, environment 123456, token
+    "fake-token". Skipped until CS1 adds the module. CS1 implements
+    fake.serve(project, *, port, environment_id, token) as a context manager that
+    yields the running server, with .settings (a DbtCloudSettings with scheme http
+    and host 127.0.0.1:<port>)."""
+    fake = pytest.importorskip("metric_layer.dbtcloud.fake", reason="dbt Cloud's fake server comes with CS1")
+    with fake.serve(project, port=free_port, environment_id=123456, token="fake-token") as server:
+        yield server

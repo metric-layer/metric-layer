@@ -34,7 +34,7 @@ from metricflow_semantic_interfaces.references import MetricReference
 from metricflow_semantics.errors.error_classes import MetricFlowException
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
 
-from . import planner
+from . import literals, planner
 from .dialects import compile_client
 from .files import ProjectError, suggestion
 from .ranges import GRAINS, period_start
@@ -66,6 +66,94 @@ class MetricInfo:
     currency: object = None  # "EUR", or {"dimension", "default"}
     one_of: Mapping | None = None  # {"dimension", "default"}: always filtered to one value of it
     meta: Mapping = field(default_factory=dict, compare=False, repr=False)  # config.meta as written
+
+
+class ReadOnlyMeta(dict):
+    """A metric's config.meta as written, read-only (contract Part 11, F-13): tracks
+    read their keys (hidden, synonyms, plan, target_for, band_of) and nobody changes
+    them. A dict underneath (its lists are lists), so it still turns into JSON and
+    YAML."""
+
+    def __init__(self, *args, **kwargs):
+        if args or kwargs:  # filled once, by _frozen_meta
+            raise TypeError("MetricInfo.meta is read-only.")
+        super().__init__()
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("MetricInfo.meta is read-only.")
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _refuse
+
+    def __reduce__(self):
+        return (_frozen_meta, (_thawed(self),))
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+class ReadOnlyList(list):
+    """A list in a metric's meta, read-only like the meta."""
+
+    def __init__(self, *args, **kwargs):
+        if args or kwargs:  # filled once, by _frozen_meta
+            raise TypeError("MetricInfo.meta is read-only.")
+        super().__init__()
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("MetricInfo.meta is read-only.")
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = append = extend = insert = remove = pop = clear = sort = reverse = _refuse
+
+    def __reduce__(self):
+        return (_frozen_meta, (_thawed(self),))
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def _frozen_meta(value: object) -> object:
+    if isinstance(value, Mapping):
+        frozen = ReadOnlyMeta()
+        for key, item in value.items():
+            dict.__setitem__(frozen, key, _frozen_meta(item))
+        return frozen
+    if isinstance(value, list):
+        listed = ReadOnlyList()
+        list.extend(listed, (_frozen_meta(item) for item in value))
+        return listed
+    if isinstance(value, tuple):
+        return tuple(_frozen_meta(item) for item in value)
+    return value
+
+
+def _thawed(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {key: _thawed(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thawed(item) for item in value]
+    return value
+
+
+def _represent_read_only() -> None:
+    """YAML writers (PyYAML's, ruamel's) write the read-only meta as plain maps and lists."""
+    import yaml
+    from ruamel.yaml.representer import RoundTripRepresenter, SafeRepresenter
+
+    for dumper in (yaml.SafeDumper, yaml.Dumper):
+        dumper.add_representer(ReadOnlyMeta, yaml.representer.SafeRepresenter.represent_dict)
+        dumper.add_representer(ReadOnlyList, yaml.representer.SafeRepresenter.represent_list)
+    for representer in (SafeRepresenter, RoundTripRepresenter):
+        representer.add_representer(ReadOnlyMeta, representer.represent_dict)
+        representer.add_representer(ReadOnlyList, representer.represent_list)
+
+
+_represent_read_only()
 
 
 def _own_label(metric) -> str | None:
@@ -126,6 +214,7 @@ class Engine:
         self.manifest = manifest
         self.locked = locked or bool(getattr(self.warehouse, "locked", False))
         parsed = _parse_manifest(manifest)
+        self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
         self._lookup = SemanticManifestLookup(parsed)
         self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
@@ -160,7 +249,7 @@ class Engine:
                 # An amount in a currency named by a dimension can't be added across
                 # currencies, so `currency: {dimension, default}` implies one_of.
                 one_of=_mapping(meta.get("one_of")) or _mapping(meta.get("currency")),
-                meta=meta,
+                meta=_frozen_meta(meta),
             )
         for name in self.metrics:
             needs, note = self._over_time(name, set())
@@ -415,6 +504,23 @@ class Engine:
     def dimension_label(self, name: str) -> str:
         label = self.dimension_labels.get(name)
         return label or name.split("__")[0].replace("_", " ").capitalize()
+
+    # ---- writing filters (Part 12, 12.5.1 item 5) ------------------------------------
+
+    def template(self, name: str) -> str:
+        """How a where template names a dimension or an entity:
+        {{ Dimension('brand__name') }}, or {{ Entity('brand') }} for an entity.
+        Every filter's names are written here (filters.where_clauses); P1-api adds
+        entity_path for names reached through another entity (12.2.5)."""
+        if not planner.DIMENSION_NAME.match(str(name)):
+            raise ProjectError(f"{name!r} isn't a dimension name.")
+        kind = "Entity" if name in self._entity_names else "Dimension"
+        return "{{ %s('%s') }}" % (kind, name)
+
+    def literal(self, value: str) -> str:
+        """A text value as this warehouse's SQL string, through the one literal
+        writer (literals.py), which refuses template delimiters and backslashes."""
+        return literals.literal(str(value), self.warehouse.dialect)
 
     def check_dimension(self, name: str, metrics: Sequence[str]) -> None:
         """Refuses a group-by item that a metric doesn't have, or a time grain finer

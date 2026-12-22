@@ -23,9 +23,9 @@ from . import __version__
 from .files import ProjectError
 
 # The commands that run the project's own Python, and so may re-run themselves in
-# the project's environment (delegate.py).
-DELEGATED = ("build", "ingest", "run")
-GRAIN_CHOICES = ["day", "week", "month", "quarter", "year"]
+# the project's environment (delegate.py; Part 11's rule 20 adds test, freshness,
+# snapshot, dbt and export).
+DELEGATED = ("build", "ingest", "run", "test", "freshness", "snapshot", "dbt", "export")
 
 
 def _days(text: str) -> int:
@@ -63,7 +63,9 @@ def _dev(args: argparse.Namespace) -> None:
     if importlib.util.find_spec(f"{__package__}.devserver") is not None:
         importlib.import_module(f"{__package__}.devserver").run(args)
         return
-    for flag, value in (("--bundle", args.bundle), ("--no-mcp", args.no_mcp)):
+    for flag, value in (("--bundle", args.bundle), ("--no-mcp", args.no_mcp), ("--schedule", args.schedule),
+                        ("--environment", args.environment), ("--on-commit", args.on_commit),
+                        ("--catch-up", args.catch_up)):
         if value:
             raise ProjectError(f"ml dev {flag} isn't built yet in this branch.")
     if len(args.projects) > 1:
@@ -95,10 +97,15 @@ def parser() -> argparse.ArgumentParser:
     def target(sub: argparse.ArgumentParser) -> None:
         sub.add_argument("--target", metavar="NAME", help="the target in ml.yml to use (default: ML_TARGET, then ml.yml)")
 
+    def selection(sub: argparse.ArgumentParser, what: str) -> None:
+        sub.add_argument("--select", nargs="+", action="extend", metavar="SELECTOR", help=f"only these dbt {what}")
+        sub.add_argument("--exclude", nargs="+", action="extend", metavar="SELECTOR", help=f"leave these dbt {what} out")
+
     setup = command("setup", "scaffold:run", "create a new project with sample data")
     setup.add_argument("name", help="folder to create")
     setup.add_argument("--empty", action="store_true", help="only what a project needs, with no sample data")
     setup.add_argument("--git", action="store_true", help="also run git init and make a first commit")
+    setup.add_argument("--dbt-cloud", action="store_true", help="a project that reads metrics from dbt Cloud")
 
     init = command("init", "init:run", "use ml inside an existing dbt project")
     init.add_argument("path", nargs="?", metavar="PATH", help="the dbt project folder (default: here)")
@@ -110,15 +117,47 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--select", nargs="+", action="extend", metavar="SELECTOR",
                        help="build only these dbt models (from a copy of the last build)")
     build.add_argument("--exclude", nargs="+", action="extend", metavar="SELECTOR", help="leave these dbt models out")
+    build.add_argument("--test", action="store_true", help="run dbt's tests on the new build; swap it in only if they pass")
 
     bundle = command("bundle", "bundle:run", "pack the last build into a folder for hosting, without rebuilding")
-    bundle.add_argument("dir", metavar="DIR", help="folder to write")
+    bundle.add_argument("dir", metavar="DIR", help="folder to write (with --restore: the bundle to restore)")
     target(bundle)
+    bundle.add_argument("--restore", action="store_true", help="make the bundle in DIR this project's current build")
 
     ingest = command("ingest", "ingest:run", "load raw data from the sources in ingestion/")
     ingest.add_argument("sources", nargs="*", metavar="SOURCE", help="sources to load (default: all)")
     ingest.add_argument("--full-refresh", action="store_true", help="drop each source's data and state first")
     target(ingest)
+    ingest.add_argument("--start", metavar="DATE", help="backfill from DATE (one source)")
+    ingest.add_argument("--end", metavar="DATE", help="backfill up to DATE (one source)")
+    ingest.add_argument("--lookback", metavar="DURATION", help="reload this much recent data, like 7d")
+    ingest.add_argument("--dev", action="store_true", help="try a source into a scratch store; changes nothing")
+    ingest.add_argument("--keep", action="store_true", help="with --dev: keep the scratch store afterwards")
+
+    sync = command("sync", "parts:run", "fetch the parts that live in other repositories and write ml.lock")
+    sync.add_argument("parts", nargs="*", metavar="PART", help="parts to fetch (default: all)")
+    sync.add_argument("--check", action="store_true", help="change nothing; fail if ml.lock is out of date")
+
+    test = command("test", "dbtsteps:run_test", "run dbt's tests against the current build")
+    target(test)
+    selection(test, "tests")
+
+    freshness = command("freshness", "dbtsteps:run_freshness", "check how fresh the sources are")
+    freshness.add_argument("sources", nargs="*", metavar="SOURCE", help="sources to check (default: all)")
+    target(freshness)
+
+    snapshot = command("snapshot", "dbtsteps:run_snapshot", "take dbt snapshots, kept outside builds")
+    target(snapshot)
+    selection(snapshot, "snapshots")
+
+    dbt = command("dbt", "dbtsteps:run_dbt_command", "run one of the dbt commands ml allows")
+    target(dbt)  # also after the command's own arguments: `ml dbt COMMAND [ARGS ...] [--target NAME]` (D29.5)
+    dbt.add_argument("dbt_command", metavar="COMMAND", help="compile, ls, docs, parse, debug or run-operation")
+    dbt.add_argument("dbt_args", nargs=argparse.REMAINDER, metavar="ARGS", help="the command's own arguments")
+
+    export = command("export", "exports:run", "run the saved-query exports again on the current build")
+    export.add_argument("names", nargs="*", metavar="NAME", help="exports to run (default: all)")
+    target(export)
 
     run = command("run", "jobs:run", "run a job from jobs.yml")
     run.add_argument("job", nargs="?", metavar="JOB", help="the job's name in jobs.yml")
@@ -133,7 +172,7 @@ def parser() -> argparse.ArgumentParser:
     query = command("query", "query_command:run", "read metrics through the metric engine")
     query.add_argument("metrics", nargs="+", metavar="METRIC", help="metric names, like gross_adds")
     query.add_argument("--by", nargs="+", action="extend", default=[], metavar="DIM", help="dimensions, like brand__name")
-    query.add_argument("--grain", choices=GRAIN_CHOICES, help="split by time")
+    query.add_argument("--grain", metavar="GRAIN", help="split by time: day, week, month, quarter or year")
     dates = query.add_mutually_exclusive_group()
     dates.add_argument("--dates", metavar="PHRASE", help="a date range, like last_10_weeks or this_month")
     dates.add_argument("--last", type=_days, metavar="N", help="only the last N days (1 to 999)")
@@ -143,6 +182,10 @@ def parser() -> argparse.ArgumentParser:
     query.add_argument("--sql", action="store_true", help="print the SQL instead of running it")
     query.add_argument("--format", choices=["table", "csv", "json"], help="how to print the rows (default: table)")
     target(query)
+    query.add_argument("--where", metavar="JSON", help='a filter tree, like {"any": [...]}')
+    query.add_argument("--output", metavar="PATH", help="write the rows to a UTF-8 file")
+    query.add_argument("--order", nargs="+", action="extend", metavar="COLUMN", help="sort by these columns (-COLUMN: descending)")
+    query.add_argument("--plan", action="store_true", help="print how the query runs")
 
     dev = command("dev", "cli:_dev", "serve the dashboards locally")
     dev.add_argument("projects", nargs="*", metavar="PROJECT", help="project folders (default: the one here)")
@@ -151,6 +194,17 @@ def parser() -> argparse.ArgumentParser:
     target(dev)
     dev.add_argument("--bundle", metavar="DIR", help="serve a bundle, locked, as the cloud does")
     dev.add_argument("--no-mcp", action="store_true", help="don't serve MCP at /mcp")
+    dev.add_argument("--schedule", action="store_true", help="also run jobs.yml's schedules")
+    dev.add_argument("--environment", metavar="NAME", help="the jobs.yml environment to run (default: local)")
+    dev.add_argument("--on-commit", action="store_true", help="also run jobs on each new commit")
+    dev.add_argument("--catch-up", action="store_true", help="run a schedule missed while ml was stopped, once")
+
+    schedule = command("schedule", "scheduler:run", "run jobs.yml's schedules on this computer, without the web server")
+    schedule.add_argument("--project", metavar="PATH", help="the project folder (default: the one here)")
+    schedule.add_argument("--environment", metavar="NAME", help="the jobs.yml environment to run (default: local)")
+    schedule.add_argument("--on-commit", action="store_true", help="also run jobs on each new commit")
+    schedule.add_argument("--catch-up", action="store_true", help="run a schedule missed while ml was stopped, once")
+    schedule.add_argument("--once", action="store_true", help="run what is due now, then stop")
 
     mcp = command("mcp", "mcp_server:run", "let an AI client read metrics and save dashboards")
     mcp.add_argument("--project", metavar="PATH", help="the project folder (default: the one here)")
@@ -163,18 +217,84 @@ def parser() -> argparse.ArgumentParser:
     metrics = command("metrics", "listing:metrics", "list the metrics")
     metrics.add_argument("--format", choices=["table", "json"], default="table")
     target(metrics)
+    metrics.add_argument("--search", metavar="TEXT", help="only metrics matching these words")
+    metrics.add_argument("--tag", nargs="+", action="extend", metavar="TAG", help="only metrics with these tags")
+    metrics.add_argument("--featured", action="store_true", help="only featured metrics")
+    metrics.add_argument("--category", metavar="NAME", help="only metrics in this category")
+    metrics.add_argument("--kind", metavar="KIND", help="only metrics of this kind: simple, ratio, derived, cumulative, conversion")
 
     dashboards = command("dashboards", "listing:dashboards", "list the dashboards and whether each is valid")
     dashboards.add_argument("--format", choices=["table", "json"], default="table")
 
     check = command("check", "listing:check", "check every file against the last build, without building")
     target(check)
+
+    fmt = command("format", "yamlformat:run", "format ml's YAML and dbt's semantic YAML")
+    fmt.add_argument("paths", nargs="*", metavar="PATH", help="files or folders (default: every YAML file ml reads)")
+    fmt.add_argument("--check", action="store_true", help="change nothing; fail if a file would change")
+    fmt.add_argument("--diff", action="store_true", help="print a diff of each change")
+
+    preview = command("preview", "preview:run", "show a model's first rows")
+    preview.add_argument("model", nargs="?", metavar="MODEL", help="the model (default: list the models)")
+    preview.add_argument("--limit", type=int, default=20, metavar="N", help="at most N rows (default: 20)")
+    preview.add_argument("--format", choices=["table", "csv", "json"], default="table")
+    target(preview)
+
+    generate = command("generate", "generate:run", "write staging models, semantic models and marts")
+    kinds = generate.add_subparsers(dest="generate", required=True, metavar="what")
+    models = kinds.add_parser("models", help="staging and semantic models from ingested tables")
+    models.add_argument("tables", nargs="*", metavar="SOURCE.TABLE", help="the tables (default: ask)")
+    models.add_argument("--all", action="store_true", help="every ingested table")
+    models.add_argument("--key", metavar="COL", help="the primary key column")
+    models.add_argument("--time", metavar="COL", help="the time column")
+    models.add_argument("--dimension", nargs="+", action="extend", metavar="COL", help="dimension columns")
+    models.add_argument("--sum", nargs="+", action="extend", metavar="COL", help="columns to sum as measures")
+    mart = kinds.add_parser("mart", help="a mart from a model and its relationships")
+    mart.add_argument("model", metavar="MODEL", help="the model the mart starts from")
+    mart.add_argument("--depth", type=int, choices=[1, 2], default=1, help="joins to follow (default: 1)")
+    mart.add_argument("--semantic", action="store_true", help="also write its semantic model")
+    for sub in (models, mart):
+        sub.set_defaults(run="generate:run")
+        sub.add_argument("--yes", action="store_true", help="write without asking")
+        sub.add_argument("--diff", action="store_true", help="print what would change, write nothing")
+        sub.add_argument("--replace", action="store_true", help="replace files ml generated before")
+
+    dbt_cloud = command("dbt-cloud", "dbtcloud.sync:run", "work with dbt Cloud's Semantic Layer")
+    clouds = dbt_cloud.add_subparsers(dest="dbt_cloud_command", required=True, metavar="what")
+    cloud_sync = clouds.add_parser("sync", help="fetch the metrics of a dbt Cloud environment")
+    cloud_sync.set_defaults(run="dbtcloud.sync:run")
+    target(cloud_sync)
+    cloud_sync.add_argument("--timeout", type=int, default=900, metavar="SECONDS", help="give up after this long (default: 900)")
+    cloud_sync.add_argument("--no-lineage", action="store_true", help="skip lineage (the Discovery API)")
     return root
 
 
+def _target_after_dbt_args(args: argparse.Namespace) -> None:
+    """`ml dbt COMMAND [ARGS ...] --target NAME`: the target is ml's, not dbt's, so
+    it comes out of the arguments passed to dbt (dbt's own --target never reaches
+    dbt: ml's profiles name the targets)."""
+    rest, index = [], 0
+    while index < len(args.dbt_args):
+        item = args.dbt_args[index]
+        if item == "--target" and index + 1 < len(args.dbt_args):
+            args.target, index = args.dbt_args[index + 1], index + 2
+            continue
+        if item.startswith("--target="):
+            args.target, index = item.split("=", 1)[1], index + 1
+            continue
+        rest.append(item)
+        index += 1
+    args.dbt_args = rest
+
+
 def main(argv: list[str] | None = None) -> int:
+    from . import oscompat
+
+    oscompat.configure_console()  # first: ✓ and · must never fail in a pipe (D19.3)
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser().parse_args(argv)
+    if args.command == "dbt":
+        _target_after_dbt_args(args)
     try:
         if args.command in DELEGATED:
             from .delegate import maybe_reexec

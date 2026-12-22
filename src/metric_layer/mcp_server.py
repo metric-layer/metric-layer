@@ -33,6 +33,9 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_
 
 
 def make_server(workspace: Workspace, name: str = "ml") -> MCPServer:
+    from . import extensions
+
+    extensions.load()  # the modules that register tools have run first (12.5.1 item 2)
     server = MCPServer(name, instructions=tools.GUIDE, version=__version__, log_level="WARNING")
 
     def run(tool: Callable[..., dict], *args: Any, **kwargs: Any) -> CallToolResult:
