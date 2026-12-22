@@ -29,7 +29,8 @@ export function tipNode({ title, chip = null, groups = [], notes = [] }) {
 }
 
 // Shows build()'s node beside `target` while the pointer is over it or it has
-// the keyboard's focus. Escape hides it. The node lives inside the page's own
+// the keyboard's focus. Escape hides it, and only it: a second Escape reaches
+// whatever the target sits in. The node lives inside the page's own
 // root, so the page's styles and theme apply.
 export function attachTip(target, build) {
   let shown = null;
@@ -57,7 +58,11 @@ export function attachTip(target, build) {
   target.addEventListener("focus", show);
   target.addEventListener("blur", hide);
   target.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hide();
+    if (event.key !== "Escape" || !shown) return;
+    // Escape hides the tooltip and stops there: what holds it (full screen, a popover) stays open.
+    hide();
+    event.preventDefault();
+    event.stopPropagation();
   });
   return hide;
 }

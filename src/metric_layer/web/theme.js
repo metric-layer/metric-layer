@@ -25,7 +25,7 @@ export function writeStored(key, value) {
   }
 }
 
-// createTheme(wrapper, settings) -> {get(), set(name), onChange(fn)}
+// createTheme(wrapper, settings) -> {get(), set(name), onChange(fn), dispose()}
 export function createTheme(wrapper, settings) {
   const save = settings.host && typeof settings.host.savePreference === "function" ? settings.host.savePreference : null;
   const key = storageKey(settings.apiBase, "theme");
@@ -45,6 +45,10 @@ export function createTheme(wrapper, settings) {
 
   return {
     get: () => current,
+    // unmount(): ml dev's own document goes back to how it was, unless another page has set it since.
+    dispose() {
+      if (settings.chrome === "full" && document.documentElement.getAttribute("data-ml-theme") === current) document.documentElement.removeAttribute("data-ml-theme");
+    },
     set(name) {
       if (!THEMES.includes(name) || name === current) return;
       current = name;

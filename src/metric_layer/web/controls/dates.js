@@ -90,9 +90,13 @@ function openEditor(ctx, button, options, about) {
     tunit: (toDate[1] || toDate[0] || { unit: first }).unit, op: "between", d1: null, d2: null };
   let phrase = options.range.phrase;
   let asOf = options.asOf || null;
-  let preview = { state: "ok", range: options.range };
+  // The preview knows what it resolved (`key`: the phrase and the as-of day), so Apply never
+  // applies the range before the one that is typed.
+  const keyOf = (text) => `${text}|${asOf || ""}`;
+  let preview = { state: "ok", range: options.range, key: `${options.range.phrase}|${options.asOf || ""}` };
   let asked = 0;
   let timer = null;
+  let applying = false; // Apply was pressed before the preview caught up: apply when it does
 
   // ---- the phrase the editor describes, and the editor a phrase fills ----
   function phraseOf() {
@@ -152,31 +156,43 @@ function openEditor(ctx, button, options, about) {
     clearTimeout(timer);
     pop.close();
   };
+  // Apply, or Enter in a field: what is typed is applied. While an edit is still waiting to be
+  // resolved (the fields wait a moment before asking), the preview shows the range before it:
+  // then the server is asked first, and its answer is applied.
   function apply() {
-    if (preview.state !== "ok" || !preview.range) return;
     clearTimeout(timer);
-    pop.close();
-    options.onApply({ phrase: preview.range.phrase, asOf, range: preview.range });
+    const wanted = phraseOf();
+    if (wanted && preview.state === "ok" && preview.range && preview.key === keyOf(wanted)) {
+      pop.close();
+      options.onApply({ phrase: preview.range.phrase, asOf, range: preview.range });
+      return;
+    }
+    ask({ thenApply: true });
   }
 
-  function ask() {
+  function ask({ thenApply = false } = {}) {
+    applying = thenApply === true;
     const wanted = phraseOf();
     if (!wanted) {
+      applying = false;
       preview = { state: "error", message: form.op === "between" ? "Pick both dates." : "Pick a date." };
       sync();
       return;
     }
     phrase = wanted;
     const call = ++asked;
+    const key = keyOf(wanted);
     preview = { state: "loading", range: preview.range };
     sync();
     const query = `phrase=${encodeURIComponent(wanted)}${asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""}`;
     ctx.api.get(`/ranges?${query}`).then((found) => {
       if (call !== asked || !pop.isOpen()) return;
-      preview = { state: "ok", range: found, asked: wanted };
+      preview = { state: "ok", range: found, asked: wanted, key };
       sync();
+      if (applying) apply();
     }, (error) => {
       if (call !== asked || !pop.isOpen() || error.code === "aborted") return;
+      applying = false;
       preview = { state: "error", message: error.message };
       sync();
     });
@@ -362,9 +378,7 @@ function openEditor(ctx, button, options, about) {
     if (event.key !== "Enter" || event.target.closest("button, select")) return;
     event.preventDefault();
     // Enter in the stepper or a date field applies what is typed, once it has resolved.
-    clearTimeout(timer);
-    if (preview.state === "ok" && (preview.asked || preview.range.phrase) === phraseOf()) apply();
-    else ask();
+    apply();
   });
   rebuild();
   pop.place(presetButtons.find((node) => node.classList.contains("on")) || presetButtons[0] || null);

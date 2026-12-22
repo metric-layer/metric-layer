@@ -93,7 +93,7 @@ export function timeChart(card, block, data, page, slots) {
       };
     }).filter((group) => group.rows.length);
     const notes = [];
-    if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today));
+    if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today, data.labels));
     else if (p && p.toDate && grain !== "day" && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${dayLabel(today, today)}.`);
     if (series.some((s) => row[s.key] != null && startsInside(period, s))) notes.push(`Predicted from ${dayLabel(heldOutFirst, today)}.`);
     return tipNode({
@@ -264,7 +264,7 @@ export function timeChart(card, block, data, page, slots) {
     if (cutPeriods.length === 1) {
       const p = partial[cutPeriods[0]];
       const days = p.days < p.of ? ` (${p.days} of ${p.of} days)` : "";
-      slots.aside(`${mark}: ${periodName(cutPeriods[0], grain, today)}${p.toDate ? ", to date" : ""}${days}`);
+      slots.aside(`${mark}: ${periodName(cutPeriods[0], grain, today, data.labels)}${p.toDate ? ", to date" : ""}${days}`);
     } else {
       slots.aside(`${mark}s: partial ${grain}s`);
     }

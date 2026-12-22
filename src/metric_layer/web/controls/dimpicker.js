@@ -51,7 +51,9 @@ export function dimPicker(ctx, { label, metrics, value = null, text = null, none
   function open() {
     const made = openPopover(button, { label: "Pick a dimension", className: "dim-pop", signal: ctx.signal });
     const input = el("input", { type: "search", class: "field search-field", placeholder: "Search dimensions", "aria-label": "Search dimensions", autocomplete: "off", spellcheck: "false" });
-    const list = el("div", { class: "dim-list", role: "listbox", "aria-label": "Dimensions" }, el("div", { class: "pick-note", role: "status" }, "Loading…"));
+    // Not a listbox: a list of buttons, with each group's dimensions under a button that folds
+    // them away (a listbox may hold only options). The one picked now is marked aria-current.
+    const list = el("div", { class: "dim-list", role: "group", "aria-label": "Dimensions" }, el("div", { class: "pick-note", role: "status" }, "Loading…"));
     const closed = new Set(); // the groups folded away
     let groups = null;
     let failed = null;
@@ -81,7 +83,7 @@ export function dimPicker(ctx, { label, metrics, value = null, text = null, none
       const on = dimension.name === value;
       const has = Array.isArray(dimension.metrics) ? dimension.metrics : null;
       const partly = any && has && has.length < [].concat(metrics).length;
-      const node = el("button", { type: "button", role: "option", class: `dim-option${on ? " on" : ""}`, "aria-selected": String(on), tabindex: "-1" },
+      const node = el("button", { type: "button", class: `dim-option${on ? " on" : ""}`, ...(on ? { "aria-current": "true" } : {}), tabindex: "-1" },
         el("span", { class: "dim-text" }, el("span", { class: "dim-label" }, dimension.label || dimension.name), el("code", { class: "dim-name" }, dimension.name)),
         partly ? el("span", { class: "chip dim-only" }, `${has.map(metricLabel).join(", ")} only`) : null,
         MARKS[dimension.kind] ? el("span", { class: "dim-mark", title: dimension.kind === "time" ? "A time dimension" : "An entity's key" }, icon(MARKS[dimension.kind], 14)) : null,
@@ -100,7 +102,7 @@ export function dimPicker(ctx, { label, metrics, value = null, text = null, none
       const needle = input.value.trim().toLowerCase();
       const nodes = [];
       if (none && !needle) {
-        const node = el("button", { type: "button", role: "option", class: `dim-option dim-none${value == null || value === "" ? " on" : ""}`, "aria-selected": String(value == null || value === ""), tabindex: "-1" },
+        const node = el("button", { type: "button", class: `dim-option dim-none${value == null || value === "" ? " on" : ""}`, ...(value == null || value === "" ? { "aria-current": "true" } : {}), tabindex: "-1" },
           el("span", { class: "dim-text" }, el("span", { class: "dim-label" }, none)), value == null || value === "" ? icon("check", 14) : null);
         node.addEventListener("click", () => pick(null));
         nodes.push(node);
@@ -110,7 +112,8 @@ export function dimPicker(ctx, { label, metrics, value = null, text = null, none
           && (!needle || String(dimension.label || "").toLowerCase().includes(needle) || String(dimension.name).toLowerCase().includes(needle)));
         if (!found.length) continue;
         const folded = closed.has(group.key) && !needle;
-        const head = el("button", { type: "button", class: "dim-group", "aria-expanded": String(!folded), tabindex: "-1" },
+        const members = `${made.node.id}-group-${nodes.length}`;
+        const head = el("button", { type: "button", class: "dim-group", "aria-expanded": String(!folded), ...(folded ? {} : { "aria-controls": members }), tabindex: "-1" },
           icon(folded ? "right" : "chevron", 14), el("span", { class: "dim-group-label" }, group.label), el("span", { class: "dim-count" }, String(found.length)));
         head.dataset.group = group.key;
         head.addEventListener("click", () => {
@@ -120,7 +123,7 @@ export function dimPicker(ctx, { label, metrics, value = null, text = null, none
           list.querySelector(`.dim-group[data-group="${CSS.escape(group.key)}"]`)?.focus();
         });
         nodes.push(head);
-        if (!folded) nodes.push(...found.map((dimension) => option(dimension, group)));
+        if (!folded) nodes.push(el("div", { class: "dim-members", role: "group", id: members, "aria-label": group.label }, found.map((dimension) => option(dimension, group))));
       }
       if (!nodes.some((node) => node.classList.contains("dim-group"))) {
         nodes.push(el("div", { class: "pick-note" }, needle ? `No dimensions match “${input.value.trim()}”.` : "No dimensions to pick."));

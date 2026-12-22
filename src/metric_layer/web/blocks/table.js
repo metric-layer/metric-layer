@@ -17,7 +17,11 @@ import { sparkline } from "../sparkline.js";
 import { key } from "../tooltip.js";
 import { emptyState } from "./frame.js";
 
+// The rows as the card's table shows them now (after a click on a header), for Download CSV.
+const SHOWN = new WeakMap(); // a block's answer -> its rows in the order on screen
+
 export function table(card, block, data, page, slots = {}) {
+  if (!slots.full) SHOWN.delete(data); // drawn again: the file's order again
   const columns = data.columns || [];
   const today = page.info.today;
   if (!(data.rows || []).length) {
@@ -102,6 +106,7 @@ export function table(card, block, data, page, slots = {}) {
       if (x == null || y == null) return (x == null) - (y == null); // blanks last, either way
       return sign * (column.kind === "dimension" ? String(x).localeCompare(String(y)) : x - y);
     });
+    if (!slots.full) SHOWN.set(data, rows);
     draw();
   }
 
@@ -127,7 +132,8 @@ export function table(card, block, data, page, slots = {}) {
   card.append(el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), body, totals)));
 }
 
-// Download CSV: the visible columns without sparklines, then the Total row.
+// Download CSV: the visible columns without sparklines, the rows in the order the table
+// shows them (the header a person clicked sorts the file too), then the Total row.
 export function tableRows(block, data) {
   const columns = (data.columns || []).filter((column) => column.kind !== "sparkline");
   const first = columns.findIndex((column) => column.kind === "dimension");
@@ -135,7 +141,7 @@ export function tableRows(block, data) {
     const found = row[column.key];
     return found != null && typeof found === "object" ? JSON.stringify(found) : found ?? null;
   };
-  const rows = (data.rows || []).map((row) => columns.map((column) => value(row, column)));
+  const rows = (SHOWN.get(data) || data.rows || []).map((row) => columns.map((column) => value(row, column)));
   if (data.totals && typeof data.totals === "object") {
     rows.push(columns.map((column, index) => (column.kind === "dimension" ? (index === first ? "Total" : null) : value(data.totals, column))));
   }

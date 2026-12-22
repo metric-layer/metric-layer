@@ -142,12 +142,12 @@ export function periodLabel(period, grain, { labels = null, today = null } = {})
 
 // A period as a tooltip names it: "Fri 18 Dec", "14 – 20 Dec" (a week),
 // "December 2026" is "Dec 2026", "Q4 2026", "2026", "18 Dec, 14:00".
+// The server's own label wins here too ("Q4 FY27" for a fiscal quarter).
 export function periodTitle(period, grain, { labels = null, today = null } = {}) {
+  if (labels && typeof labels[period] === "string") return labels[period];
   const day = parseDay(period);
-  if (!day) return labels && typeof labels[period] === "string" ? labels[period] : period == null ? BLANK : String(period);
-  if (day.hour !== null && (grain === "hour" || grain === "minute" || grain === "second")) {
-    return labels && typeof labels[period] === "string" ? labels[period] : `${dayLabel(period, today)}, ${clock(day)}`;
-  }
+  if (!day) return period == null ? BLANK : String(period);
+  if (day.hour !== null && (grain === "hour" || grain === "minute" || grain === "second")) return `${dayLabel(period, today)}, ${clock(day)}`;
   if (grain === "year") return String(day.y);
   if (grain === "quarter") return `Q${Math.floor((day.m - 1) / 3) + 1} ${day.y}`;
   if (grain === "month") return `${MONTHS[day.m - 1]} ${day.y}`;
@@ -156,7 +156,8 @@ export function periodTitle(period, grain, { labels = null, today = null } = {})
 }
 
 // What a grain's period is called: "week of 14 Dec", "December", "18 Dec".
-export function periodName(period, grain, today = null) {
+export function periodName(period, grain, today = null, labels = null) {
+  if (labels && typeof labels[period] === "string") return labels[period];
   if (grain === "week") return `week of ${dayLabel(period, today)}`;
   if (grain === "day") return dayLabel(period, today);
   return periodTitle(period, grain, { today });
@@ -166,10 +167,10 @@ export function periodName(period, grain, today = null) {
 // "14 – 20 Dec: 5 of 7 days (14 – 18 Dec)". `partial` is the payload's
 // {days, of, toDate}; the days start at the range's start when that is later
 // than the period's own first day.
-export function partialText(period, grain, partial, range, today = null) {
+export function partialText(period, grain, partial, range, today = null, labels = null) {
   const first = range && range.start && range.start > period ? range.start : period;
   const last = addDays(first, partial.days - 1);
-  return `${periodTitle(period, grain, { today })}: ${partial.days} of ${partial.of} days (${rangeLabel(first, last, today)})`;
+  return `${periodTitle(period, grain, { labels, today })}: ${partial.days} of ${partial.of} days (${rangeLabel(first, last, today)})`;
 }
 
 // ---- changes ----------------------------------------------------------------------------

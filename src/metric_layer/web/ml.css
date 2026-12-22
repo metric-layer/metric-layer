@@ -242,6 +242,19 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .bars.no-axis .bar-track { border-left-color: transparent; }
 .bar-fill { height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--key, var(--accent)); }
 .bar-fill.negative { background: var(--faint); }
+/* What overlays add to bars (registry.js): a comparison is the bar's own colour, lighter and dashed;
+   a target is a dotted dark grey tick. */
+.bar-track { position: relative; }
+.bar-ghost { height: 4px; min-width: 2px; margin-top: -4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--accent)) 0 6px, transparent 6px 9px); }
+.bar-tick { position: absolute; top: -4px; bottom: -4px; width: 0; margin-left: -1px; border-left: 2px dotted var(--key, var(--ink-2)); }
+.bar-tick.dashed { border-left-style: dashed; }
+.bar-tick.solid { border-left-style: solid; }
+.bar-keys { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.bar-key-item { display: inline-flex; align-items: center; gap: 7px; }
+.bar-key.ghost { width: 18px; height: 4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--accent)) 0 6px, transparent 6px 9px); }
+.bar-key.tick { width: 0; height: 14px; border-left: 2px dotted var(--key, var(--ink-2)); }
+.bar-key.tick.dashed { border-left-style: dashed; }
+.bar-key.tick.solid { border-left-style: solid; }
 
 /* ---- table ---- */
 .table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
@@ -600,6 +613,11 @@ thead.plain-head th { padding-bottom: 10px; }
 .page-tab { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 8px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; }
 .page-tab:hover { background: var(--card); }
 .page-tab.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+/* The dashboards, up to 6, as a row under the bar on a dashboard's page (2.5.7); the phone's drawer lists them instead. */
+.page-tab { gap: 6px; }
+.page-tab.broken svg { flex: none; color: var(--bad); }
+.dim-members { display: flex; flex-direction: column; flex: none; }
+@media (max-width: 900px) { .page-tabs.dashboard-tabs { display: none; } }
 .dashboard-body { min-width: 0; }
 
 /* ---- the dimension picker (Part 12, 12.2.7; board P12-Pickers) ---- */

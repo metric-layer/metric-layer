@@ -29,7 +29,8 @@ import { href } from "./router.js";
 import { sqlToggle } from "./sql.js";
 import { readStored, storageKey, writeStored } from "./theme.js";
 import { key } from "./tooltip.js";
-import { normal, readUrl, writeUrl } from "./url.js";
+import { toast } from "./toast.js";
+import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
 import { emptyState, errorCard, notes, skeleton } from "./blocks/frame.js";
 import { timeChart } from "./blocks/timechart.js";
 import { dateControl } from "./controls/dates.js";
@@ -310,7 +311,9 @@ function recent(view) {
   const read = () => {
     try {
       const found = JSON.parse(readStored(storage) || "[]");
-      return Array.isArray(found) ? found.filter((each) => each && typeof each.url === "string") : [];
+      // Only this page's own explores: a stored address that leads anywhere else is never made a link.
+      const own = `${view.settings.basePath}/metrics/`;
+      return Array.isArray(found) ? found.filter((each) => each && typeof each.url === "string" && each.url.startsWith(own) && !each.url.includes("\\")) : [];
     } catch (_) {
       return [];
     }
@@ -373,14 +376,17 @@ async function explore(area, view, metric) {
   };
   const labelOf = (dimension) => (dimensions.find((each) => each.name === dimension) || {}).label || dimension;
 
-  function change(patch, { focus = null, again = true } = {}) {
+  // A pick that changes nothing draws the controls again (a filter added and left at All
+  // goes away) and asks the server nothing.
+  function change(patch, { focus = null, again = false } = {}) {
+    const before = urlFor();
     if (patch.filters) Object.assign(state.filters, patch.filters);
     for (const name of ["dates", "asOf", "grain"]) if (name in patch) state[name] = patch[name];
     Object.assign(state, normal(state, info));
     view.setUrl(urlFor());
     drawControls();
     if (focus) controls.querySelector(focus)?.focus({ preventScroll: true });
-    if (again) load();
+    if (again || urlFor() !== before) load();
   }
 
   function drawControls() {
@@ -417,16 +423,17 @@ async function explore(area, view, metric) {
         onPick: (dimension) => {
           const name = dimension ? dimension.name : "";
           if (name && !dimensions.some((each) => each.name === name)) return;
+          const same = name === by;
           by = name;
-          change({}, { focus: ".control-split .trigger" });
+          change({}, { focus: ".control-split .trigger", again: !same });
         },
       }) : null,
       ...picked.map((filter) => filterControl(ctx, {
         filter, pick: state.filters[filter.dimension] || { ...ALL },
-        onApply: (pick) => {
+        onApply: (pick, how = {}) => {
           if (adding === filter.dimension) adding = null;
-          delete state.filters[filter.dimension];
-          change({ filters: { [filter.dimension]: pick } }, { focus: `.control-filter[data-dimension="${CSS.escape(filter.dimension)}"] .trigger, .control-add .trigger` });
+          // A press outside applies too, and leaves the focus where the press put it.
+          change({ filters: { [filter.dimension]: pick } }, { focus: how.outside ? null : `.control-filter[data-dimension="${CSS.escape(filter.dimension)}"] .trigger, .control-add .trigger` });
         },
       })),
       free.length ? dimPicker(ctx, {
@@ -464,7 +471,11 @@ async function explore(area, view, metric) {
   // The answer as the time chart's payload: one series for the metric, or one for each value of the split.
   function chartData(found, grain) {
     const columns = found.columns || [];
-    const at = { time: columns.findIndex((name) => /__(second|minute|hour|day|week|month|quarter|year)$/.test(name) || name === "metric_time"), by: by ? columns.indexOf(by) : -1, value: columns.indexOf(metric.name) };
+    // The time column: metric_time at any grain, a fiscal one included (metric_time__fiscal_quarter).
+    const others = (name) => name !== by && name !== metric.name;
+    let time = columns.findIndex((name) => others(name) && (/^metric_time(__\w+)?$/.test(name) || /__(second|minute|hour|day|week|month|quarter|year)$/.test(name)));
+    if (time < 0) time = columns.findIndex(others);
+    const at = { time, by: by ? columns.indexOf(by) : -1, value: columns.indexOf(metric.name) };
     const series = new Map();
     const periods = new Map();
     for (const line of found.rows || []) {
@@ -590,23 +601,22 @@ async function explore(area, view, metric) {
     dispose();
   }, { once: true });
 
-  // The range first (its label, days and grains), with the link's phrase checked by the server.
-  const resolve = (phrase) => ctx.api.get(`/ranges?phrase=${encodeURIComponent(phrase)}${state.asOf ? `&as_of=${encodeURIComponent(state.asOf)}` : ""}`);
+  // The range first (its label, days and grains), with the link's phrase and as_of day checked
+  // by the server: one it refuses is dropped, and said, like every parameter that can't be used.
+  const dropped = [...read.dropped];
   try {
-    range = await resolve(state.dates || EXPLORE_DATES);
+    range = await resolveRange(ctx.api, state, EXPLORE_DATES, dropped, `the ${EXPLORE_DATES.replace(/_/g, " ")}`);
   } catch (error) {
     if (error.code === "aborted") return;
-    if (!state.dates || error.status !== 400) {
-      result.replaceChildren(errorCard(error, view));
-      return;
-    }
-    state.dates = null;
-    range = await resolve(EXPLORE_DATES);
+    result.replaceChildren(errorCard(error, view));
+    for (const text of dropped) toast(view.root, text);
+    return;
   }
   if (view.stale()) return;
   if (state.dates) state.dates = range.phrase;
   Object.assign(state, normal(state, info));
   if (urlFor() !== view.path + (view.route.query.toString() ? `?${view.route.query.toString()}` : "")) view.setUrl(urlFor(), { replace: true });
+  for (const text of dropped) toast(view.root, text);
   drawControls();
   presets(view).then((found) => {
     if (view.stale()) return;

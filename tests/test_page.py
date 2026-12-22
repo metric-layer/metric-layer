@@ -19,7 +19,10 @@ What is here:
 - a brand and a metric label that hold HTML show as text, with no request;
 - calendar days stay the same days in Pacific/Kiritimati and America/Los_Angeles;
 - the seams other modules use (a test plug-in registers each one and sees it called), the block
-  menu, Download CSV and PNG, full screen, About this block, the dimension picker and print mode.
+  menu, Download CSV and PNG, full screen, About this block, the dimension picker and print mode;
+- the adversarial review's findings (the last section): overlays on a bar block, an as_of day that
+  is no day, the keyboard in a one-value filter, when a multi-select applies, links spelled wrong,
+  the server's period labels, the first build, full screen in a host, and what unmount leaves.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import signal
 from pathlib import Path
@@ -769,6 +773,15 @@ def query(page) -> str:
     return page.evaluate("location.search")
 
 
+def until(page, check, timeout: int = 15_000) -> None:
+    """Waits for something the test itself sees (a request it recorded), not the page."""
+    waited = 0
+    while not check():
+        assert waited < timeout, "waited too long"
+        page.wait_for_timeout(50)
+        waited += 50
+
+
 def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
     o = opened()
     page = o.dashboard(site, "growth")
@@ -1123,7 +1136,6 @@ def test_download_logs_saves_a_file(site, opened):
     with page.expect_download() as download:
         bar.get_by_role("button", name="Download logs").click()
     saved = download.value
-    import re
     assert re.fullmatch(r"ml-dev-logs-\d{4}-\d{2}-\d{2}-\d{4}\.json", saved.suggested_filename)
     logs = json.loads(Path(saved.path()).read_text())
     assert logs["project"] and isinstance(logs["lines"], list) and "failedRequests" in logs
@@ -1140,14 +1152,20 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     assert top.locator("nav").inner_text().split("\n") == expected
     assert top.locator(".pill").inner_text() == project["source"]["label"]
     built = top.locator(".built").inner_text()
-    assert built.startswith(project["source"]["verb"] + " ") and built[-6] == "," or built[-7] == ","
+    assert re.fullmatch(re.escape(project["source"]["verb"]) + r" \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d", built), built
     top.locator(".built").hover()
     assert page.locator(".tip.dark").inner_text().endswith("ago") or page.locator(".tip.dark").inner_text() == "Just now"
-    # the dashboards menu lists each with its file
-    top.get_by_role("button", name="Dashboards: Dashboards").click()
-    assert "dashboards/channels.yml" in page.get_by_role("option", name="Channels and brands").inner_text()
-    page.get_by_role("option", name="Channels and brands").click()
+    # up to 6 dashboards are a list (2.5.7): a row under the bar, the one on screen marked
+    listed = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => d.title))")
+    assert 1 < len(listed) <= 6
+    row = page.get_by_role("navigation", name="Dashboards")
+    assert row.get_by_role("link").all_inner_texts() == listed
+    assert row.locator("[aria-current=page]").inner_text() == "Growth overview"
+    assert top.get_by_role("button", name="Dashboards").count() == 0  # no menu yet
+    assert row.get_by_role("link", name="Channels and brands").get_attribute("href") == "/dashboards/channels"
+    row.get_by_role("link", name="Channels and brands").click()
     settle(page)
+    assert page.get_by_role("navigation", name="Dashboards").locator("[aria-current=page]").inner_text() == "Channels and brands"
     assert page.url.endswith("/dashboards/channels") and page.locator("h1").inner_text() == "Channels and brands"
     # the theme: the system's until picked; the pick is saved and kept on a reload
     root = "document.getElementById('ml').shadowRoot.querySelector('.ml')"
@@ -1460,6 +1478,47 @@ EMBED = """async ([base]) => {
   return Object.keys(window.handle).sort();
 }"""
 
+# What a test can see of a page's leftovers: the listeners the page's own modules (anything under
+# /assets/) have on the document and the window now (window.live()), and every EventSource the
+# page opened (window.sources). The browser driver's own listeners aren't counted.
+TRACK = """(() => {
+  const held = new Map();
+  for (const target of [document, window]) {
+    const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target);
+    const keyOf = (type, options) => `${target === document ? "document" : "window"} ${type} ${Boolean(typeof options === "object" && options ? options.capture : options)}`;
+    target.addEventListener = (type, fn, options) => {
+      const key = keyOf(type, options);
+      if (String(new Error().stack).includes("/assets/") && !(options && options.once)) {
+        if (!held.has(key)) held.set(key, new Set());
+        held.get(key).add(fn);
+      }
+      return add(type, fn, options);
+    };
+    target.removeEventListener = (type, fn, options) => {
+      held.get(keyOf(type, options))?.delete(fn);
+      return remove(type, fn, options);
+    };
+  }
+  window.live = () => [...held.values()].reduce((count, set) => count + set.size, 0);
+  window.liveKeys = () => [...held].filter(([, set]) => set.size).map(([key, set]) => `${key} x${set.size}`);
+  window.sources = [];
+  const Real = window.EventSource;
+  window.EventSource = class extends Real {
+    constructor(...args) {
+      super(...args);
+      window.sources.push(this);
+    }
+  };
+})()"""
+
+
+def _host_page(page, site) -> None:
+    """A host's own page: empty, with nothing of ml on it until a test mounts the module."""
+    page.add_init_script(TRACK)
+    page.route("**/host.html", lambda route: route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>A host</title><body></body>"))
+    page.goto(f"{site}/host.html")
+
+
 HOSTED = """() => {
   const root = document.getElementById("host")?.shadowRoot;
   const cards = root ? [...root.querySelectorAll(".card")] : [];
@@ -1470,7 +1529,9 @@ HOSTED = """() => {
 def test_the_page_mounts_in_a_host(site, opened):
     """2.5.8: the cloud mounts the same module in its own shadow root, owns the address and saves the theme."""
     o = opened()
-    page = o.dashboard(site, "growth")
+    page = o.page
+    _host_page(page, site)
+    before = page.evaluate("window.live()")
     page.evaluate("localStorage.setItem('ml:/api:theme', 'light')")  # ml dev's own pick: a host's page doesn't read it
     keys = page.evaluate(EMBED, [site])
     assert {"navigate", "refresh", "unmount"} <= set(keys)
@@ -1494,11 +1555,16 @@ def test_the_page_mounts_in_a_host(site, opened):
     page.wait_for_function(HOSTED)
     assert page.locator("#host").get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Day"
     assert page.evaluate("window.went.length") == 1
-    # refresh() keeps the view
+    # refresh() runs every block again, skipping kept results like the Refresh button, and keeps the view
+    posted: list = []
+    page.on("request", lambda r: posted.append(r.post_data_json) if "/blocks/" in r.url else None)
+    blocks = page.locator("#host .card").count()
     page.evaluate("window.handle.refresh()")
-    page.wait_for_timeout(200)
+    until(page, lambda: len(posted) >= blocks)  # the refresh has started: every block was asked again
     page.wait_for_function(HOSTED)
+    assert len(posted) == blocks and all(body == {"dates": "last_10_weeks", "refresh": True} for body in posted), posted
     assert "Last 10 weeks" in page.locator("#host .date-trigger").inner_text()
+    assert page.evaluate("window.went.length") == 1 and page.evaluate("window.handle.ready()")["blocks"] == blocks
     # the theme is saved through the host, not in this browser
     page.locator("#host").get_by_role("button", name="Theme: Dark").click()
     page.locator("#host").get_by_role("option", name="Light").click()
@@ -1511,11 +1577,56 @@ def test_the_page_mounts_in_a_host(site, opened):
     page.locator("#host .card[data-state=error]").wait_for()
     assert page.locator("#host .card[data-state=error]").get_by_role("button", name="Copy error details").count() == 1
     assert page.locator("#host").get_by_role("button", name="Download logs").count() == 0
-    # unmount leaves nothing behind
+    page.wait_for_function(HOSTED)
+    # unmount leaves nothing behind: no element, no listener on the document or the window (an open
+    # popover has one), no chart, and nobody left waiting on ready()
     page.locator("#host .date-trigger").click()
-    page.evaluate("window.handle.unmount()")
+    assert page.evaluate("window.live()") > before
+    charts = page.evaluate("""async () => {
+        const echarts = await import("/assets/vendor/echarts.esm.min.js");
+        window.charted = [...document.getElementById("host").shadowRoot.querySelectorAll("*")].filter((node) => echarts.getInstanceByDom(node));
+        return window.charted.length;
+    }""")
+    assert charts >= 1
+    # (a refresh is under way and someone waits on ready() when the page is unmounted)
+    page.evaluate("window.handle.refresh(); window.waited = null; window.handle.ready().then((found) => { window.waited = found; }); window.handle.unmount()")
     assert page.evaluate(f"{root}.childElementCount") == 0
+    assert page.evaluate("window.live()") == before, page.evaluate("window.liveKeys()")
+    assert page.evaluate("""async () => {
+        const echarts = await import("/assets/vendor/echarts.esm.min.js");
+        return window.charted.filter((node) => echarts.getInstanceByDom(node)).length;
+    }""") == 0
+    gone = {"blocks": 0, "errors": 0, "unmounted": True}
+    assert page.evaluate("window.waited") == gone and page.evaluate("window.handle.ready()") == gone
+    assert page.evaluate("document.documentElement.hasAttribute('data-ml-theme')") is False  # an embedded page never set it
     assert [e for e in o.errors if "500" not in e] == []
+
+
+def test_unmount_closes_the_event_stream_and_gives_the_document_back(site, opened):
+    """ml dev's own chrome: the page listens to /events and themes the document around it. unmount() ends both."""
+    o = opened()
+    page = o.page
+    _host_page(page, site)
+    before = page.evaluate("window.live()")
+    page.evaluate("""async () => {
+        const { mount } = await import("/assets/ml.js");
+        const host = document.createElement("div");
+        host.id = "host";
+        document.body.append(host);
+        history.replaceState(null, "", "/dashboards/channels");
+        window.handle = mount(host, { apiBase: "/api", basePath: "", chrome: "full" });
+        await window.handle.ready();
+    }""")
+    page.wait_for_function("() => window.sources.length === 1 && window.sources[0].readyState === 1")
+    assert page.evaluate("window.sources[0].url").endswith("/api/events")
+    assert page.evaluate("document.documentElement.getAttribute('data-ml-theme')") == "system"
+    assert page.evaluate("window.live()") > before
+    page.evaluate("window.handle.unmount()")
+    assert page.evaluate("window.sources[0].readyState") == 2  # closed
+    assert page.evaluate("document.documentElement.hasAttribute('data-ml-theme')") is False
+    assert page.evaluate("document.getElementById('host').shadowRoot.childElementCount") == 0
+    assert page.evaluate("window.live()") == before, page.evaluate("window.liveKeys()")
+    assert o.errors == []
 
 
 def test_before_the_first_build_the_page_says_what_the_server_says(site, opened):
@@ -1594,7 +1705,8 @@ const text = (tag, className, words) => {
   node.textContent = words;
   return node;
 };
-const hostOf = (ctx) => ({ propose: typeof ctx.propose, writes: ctx.writes, apply: typeof ctx.host.applyOverride, remove: typeof ctx.host.removeOverride, saved: typeof ctx.host.onSaved });
+const kind = (value) => (value === null ? "null" : typeof value); // typeof null is "object"
+const hostOf = (ctx) => ({ propose: kind(ctx.propose), writes: ctx.writes, apply: kind(ctx.host.applyOverride), remove: kind(ctx.host.removeOverride), saved: kind(ctx.host.onSaved) });
 
 registerOverlay("first", (option, payload, ctx) => {
   seen.overlay.push({ name: "first", block: ctx.block.type, rows: payload.rows.length, series: option.series.length, width: ctx.width, theme: ctx.theme.name, categories: ctx.categories.length });
@@ -1750,14 +1862,14 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
     nav = page.locator(".top nav")
     links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
-    assert links[0] == "Metrics" and links[-2:] == ["Jobs", "Editor"] and "Exports" not in links
+    assert links[:2] == ["Dashboards", "Metrics"] and links[-2:] == ["Jobs", "Editor"] and "Exports" not in links
     nav.get_by_role("link", name="Jobs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
     assert nav.get_by_role("link", name="Jobs").get_attribute("aria-current") == "page"
     # ml dev has no proposals: a page may write files, because features.openFile is on
     assert seen()["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
-                                   "propose": "object", "writes": "file", "apply": "object", "remove": "object", "saved": "object"}
+                                   "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
     page.goto(f"{site}/jobs/run-7")  # a path under the page's own
     page.locator(".test-page").wait_for()
     assert page.evaluate("window.seen.pages.at(-1).rest") == "/run-7"
@@ -1787,7 +1899,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     page.goto(f"{site}/metrics/cpa")
     page.locator(".explore-result canvas").wait_for()
     assert page.locator(".test-section").inner_text() == "Backtest of CPA"
-    assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "object", "writes": "file", "apply": "object", "remove": "object", "saved": "object"}
+    assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
     page.locator(".head .actions").get_by_role("button", name="Display…").click()
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
     assert page.evaluate("window.seen.explorer[0]") == {"metric": "cpa", "grain": None, "request": {}}
@@ -1835,7 +1947,7 @@ def test_a_host_hands_propose_and_overrides_to_registered_pages(site, opened):
     assert seen["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
                                  "propose": "function", "writes": "propose", "apply": "function", "remove": "function", "saved": "function"}
     # Explore is in the nav when features.explore is on; Editor needs save_dashboard, which this role lacks
-    assert page.locator("#host .top nav a").all_inner_texts() == ["Metrics", "Explore", "Jobs"]
+    assert page.locator("#host .top nav a").all_inner_texts() == ["Dashboards", "Metrics", "Explore", "Jobs"]
     assert page.locator("#host .top nav a", has_text="Explore").get_attribute("href") == "/acme/production/explore"
     page.evaluate("window.handle.navigate('/acme/production/editor')")
     page.locator("#host").get_by_text("Nothing here. Pick a dashboard above.").wait_for()
@@ -1983,10 +2095,21 @@ def test_download_csv_saves_the_rows_the_block_shows(site, opened):
     assert name == "growth-gross-adds-2026-09-20_2026-12-18.csv"
     assert rows[0] == ["Metric", "Value", "From", "To", "Compared value", "Change"]
     assert rows[1][:4] == ["Gross adds", "725212", "2026-09-20", "2026-12-18"] and float(rows[1][5]) > 0
-    # a bar: the by label, the metric, the sublabel's metric
-    # (the description's `metrics` doesn't list the sublabel's metric yet, so its header is the metric's name)
+    # a bar: the by label, the metric, the sublabel's metric. Headers are labels: the description's
+    # `metrics` doesn't list the sublabel's metric yet, so the page asks the metric's own page for it
+    label = page.evaluate("fetch('/api/metrics/channel_count').then((r) => r.json()).then((m) => m.label)")
+    assert label and label != "channel_count"
     rows = _rows(_download_csv(page, page.locator(".b-bar"))[1])
-    assert rows[0] == ["Channel group", "Gross adds", "channel_count"] and rows[1] == ["Social", "267647", "3"]
+    assert rows[0] == ["Channel group", "Gross adds", label] and rows[1] == ["Social", "267647", "3"]
+    # a table's file follows the header a person clicked: the rows the block shows, in its order
+    table_card = page.locator(".b-table")
+    table_card.get_by_role("button", name="Spend").click()  # largest first
+    table_card.get_by_role("button", name="Spend").click()  # then smallest first
+    shown = table_card.locator("tbody tr th").all_inner_texts()
+    assert shown != [row["brand__name"] for row in api["rows"]]  # the clicks changed the order
+    rows = _rows(_download_csv(page, table_card)[1])
+    assert [row[0].lstrip("'") for row in rows[1:6]] == shown and rows[6][0] == "Total"
+    assert [float(row[2]) for row in rows[1:6]] == sorted(float(row["spend"]) for row in api["rows"])
 
     # a week grain: partial weeks say how many days they hold; a split names the metric and the value
     o.dashboard(site, "page_options")
@@ -2049,7 +2172,8 @@ def test_download_png_saves_a_picture(site, opened, scheme):
     assert got.value.suggested_filename == "growth-gross-adds-by-channel-group-2026-09-20_2026-12-18.png"
     width, height = _png_size(Path(got.value.path()).read_bytes())
     assert width > 600 and height > 500
-    assert not any(url.startswith("data:") for url in o.requests if "fetch" in url)  # nothing is fetched from a data: URL
+    # the pictures are drawn on a canvas and saved from a blob: nothing is ever loaded from a data: URL
+    assert o.requests and not any(url.startswith("data:") for url in o.requests)
     assert o.errors == []
 
 
@@ -2190,7 +2314,13 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     assert any(url.endswith("/api/dimensions?metrics=gross_adds") for url in o.requests)
     # groups by join path with their counts; a split takes categories and keys, so Time isn't offered
     assert [g.replace("\n", " ") for g in pick.locator(".dim-group").all_inner_texts()] == ["Brand 2", "Channel 3"]
-    assert pick.get_by_role("option").all_inner_texts()[0] == "Nothing"
+    # a list of buttons with a button over each group, not a listbox: a listbox may hold only options
+    assert pick.get_by_role("listbox").count() == 0 and pick.get_by_role("option").count() == 0
+    assert pick.get_by_role("group", name="Dimensions").get_by_role("button").all_inner_texts()[0] == "Nothing"
+    assert pick.locator(".dim-option[aria-current=true]").inner_text() == "Nothing"
+    brand = pick.locator(".dim-group", has_text="Brand")
+    assert pick.locator(f"#{brand.get_attribute('aria-controls')}").get_attribute("role") == "group"
+    assert pick.get_by_role("group", name="Brand").get_by_role("button").count() == 2
     assert pick.locator(".dim-option[data-name=brand__name]").inner_text().split("\n") == ["Brand", "brand__name"]
     assert pick.locator(".dim-option[data-name]").evaluate_all("(nodes) => nodes.map((n) => n.dataset.name)") == [
         "brand__name", "brand", "channel__group_name", "channel__name", "channel"]  # dimensions, then the entity's key
@@ -2316,3 +2446,671 @@ def test_ready_counts_the_blocks_that_failed(site, opened):
     page2 = o2.dashboard(site, "growth")
     assert o2.errors == []
     assert page2.evaluate("import('/assets/ml.js').then((m) => typeof m.mount)") == "function"
+
+
+# ---- the adversarial review's findings (pass 4) -----------------------------------------------------------------
+
+# Overlays on a bar block (11.6.5 item 1): a comparison, a target and a line, as PD1 and PD4 will add them.
+BAR_PLUGIN = """
+import { registerOverlay } from "./ml.js";
+
+window.barSeen = [];
+registerOverlay("compare", (option, payload, ctx) => {
+  if (!ctx.bars) return;
+  window.barSeen.push({ block: ctx.block.type, rows: payload.rows.length, categories: ctx.categories, yAxis: option.yAxis, xAxis: option.xAxis,
+    series: option.series.map((s) => [s.type, s.name, s.data]), theme: ctx.theme.name, panel: ctx.panel });
+  option.series.push({ type: "bar", name: "Previous period", data: option.series[0].data.map((value) => value / 2) });
+});
+registerOverlay("broken", () => { throw new Error("an overlay that fails"); });
+registerOverlay("target", (option, payload, ctx) => {
+  if (!ctx.bars) return;
+  window.barSeen.push({ sawCompare: option.series.some((s) => s.name === "Previous period") });
+  option.series[0].markPoint = { data: [{ name: "Target", coord: [300000, "Social"] }, { name: "Target", xAxis: 50000, yAxis: 1 }] };
+  option.series[0].markLine = { data: [{ name: "Floor", xAxis: 20000, lineStyle: { type: "dashed", color: "#b45309" } }] };
+  option.series.push({ type: "scatter", name: "Plan", data: [[100000, "Owned"]], itemStyle: { color: "url(/api/project?stolen)" } });
+  option.series.push({ type: "line", name: "Not drawn", data: [1, 2, 3] });
+});
+"""
+
+
+def test_overlays_draw_on_a_bar_block(site, opened):
+    """Blocking finding 1: a bar block's overlays get an option that stands for the bars, and what
+    they add is drawn: a lighter bar under each bar, a tick at a target, a line across the rows."""
+    o = opened()
+    page = o.page
+    script = {"status": 200, "content_type": "text/javascript"}
+    page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./bar-plugin.js";\n', **script))
+    page.route("**/assets/bar-plugin.js", lambda route: route.fulfill(body=BAR_PLUGIN, **script))
+    o.dashboard(site, "growth")
+    api = page.evaluate("fetch('/api/dashboards/growth/blocks/6', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then((r) => r.json())")
+    names = [row[api["by"]] for row in api["rows"]]
+    values = [row["gross_adds"] for row in api["rows"]]
+    assert names[0] == "Social" and "Owned" in names and max(values) < 300000
+
+    # what an overlay is handed: the rows as categories, the values as the first series, in registration order
+    first, second = page.evaluate("window.barSeen.slice(0, 2)")
+    assert first["block"] == "bar" and first["rows"] == 5 and first["categories"] == names and first["panel"] is None
+    assert first["yAxis"]["type"] == "category" and first["yAxis"]["data"] == names
+    assert first["xAxis"]["type"] == "value" and first["xAxis"]["min"] == 0 and first["xAxis"]["max"] == max(values)
+    assert first["series"] == [["bar", "Gross adds", values]]
+    assert second == {"sawCompare": True}  # the overlay that threw in between left the others alone
+
+    bars = page.locator(".grid .b-bar")
+    row = lambda name: bars.locator(f".bar-row[data-value='{name}']")  # noqa: E731
+    width = lambda node: node.evaluate("(n) => n.getBoundingClientRect().width")  # noqa: E731
+    track = width(row("Social").locator(".bar-track"))
+    # the scale grew to hold the target past the longest bar
+    assert abs(width(row("Social").locator(".bar-fill")) / track - max(values) / 300000) < 0.01
+    # a comparison: a thin bar under each bar, half as long here, in the bar's own colour, lighter
+    assert bars.locator(".bar-ghost").count() == 5
+    ghost = row("Social").locator(".bar-ghost")
+    assert abs(width(ghost) / width(row("Social").locator(".bar-fill")) - 0.5) < 0.01
+    assert ghost.evaluate("(n) => n.getBoundingClientRect().height") == 4 and float(ghost.evaluate("(n) => getComputedStyle(n).opacity")) < 1
+    assert ghost.evaluate("(n) => n.getBoundingClientRect().top") >= row("Social").locator(".bar-fill").evaluate("(n) => n.getBoundingClientRect().bottom")
+    # ticks: the target on the rows that have one, the plan on Owned, and the floor on every row
+    counts = {name: row(name).locator(".bar-tick").count() for name in names}
+    assert counts == {name: 2 if name in ("Social", names[1], "Owned") else 1 for name in names}
+    style = lambda node: node.evaluate("(n) => [getComputedStyle(n).borderLeftStyle, getComputedStyle(n).borderLeftColor]")  # noqa: E731
+    target, floor = row("Social").locator(".bar-tick").first, row("Social").locator(".bar-tick").last
+    assert style(target) == ["dotted", _token(page, "ink-2")]  # a target is dotted dark grey
+    assert style(floor) == ["dashed", "rgb(180, 83, 9)"]
+    left = lambda node: node.evaluate("(n) => (n.getBoundingClientRect().left + 1 - n.parentElement.getBoundingClientRect().left) / n.parentElement.getBoundingClientRect().width")  # noqa: E731
+    assert abs(left(target) - 1) < 0.01 and abs(left(floor) - 20000 / 300000) < 0.01
+    assert abs(left(row(names[1]).locator(".bar-tick").first) - 50000 / 300000) < 0.01  # a row named by its index
+    # a colour that isn't a plain colour is never put in a style: the plan's tick is the default grey
+    assert style(row("Owned").locator(".bar-tick").first) == ["dotted", _token(page, "ink-2")]
+    assert not any("stolen" in url for url in o.requests)
+    # the marks are named: in the row's tooltip, for screen readers, and in a key under the bars
+    said = row("Social").locator(".sr").inner_text()
+    assert said.startswith(", Previous period ") and ", Target 300,000" in said and said.endswith(", Floor 20,000")
+    hover(page, row("Social"), 0.5)
+    tip = page.locator(".tip.float").inner_text().split("\n")
+    assert tip[0] == "Social" and tip[1:3] == ["Gross adds", f"{max(values):,}"]
+    assert [tip[i] for i in range(5, len(tip), 2)] == ["Previous period", "Target", "Floor"]
+    page.mouse.move(0, 0)
+    assert bars.locator(".bar-keys").inner_text().split("\n") == ["Previous period", "Target", "Plan", "Floor 20,000"]
+    assert "Not drawn" not in bars.inner_text()
+    # full screen and the picture draw them too
+    bars.locator(".block-menu-button").click()
+    with page.expect_download() as got:
+        bars.get_by_role("menuitem", name="Download PNG").click()
+    assert _png_size(Path(got.value.path()).read_bytes())[1] > 500
+    bars.locator(".block-menu-button").click()
+    bars.get_by_role("menuitem", name="Full screen").click()
+    full = page.get_by_role("dialog", name="Gross adds by channel group, full screen")
+    assert full.locator(".bar-ghost").count() == 5 and full.locator(".bar-keys").count() == 1
+    page.keyboard.press("Escape")
+    # time charts were handed their own option, as before
+    assert page.locator(".grid .b-line .chart canvas").count() == 1 and page.locator(".card[data-state=error]").count() == 0
+    assert [e for e in o.errors if "an overlay that fails" not in e] == [] and o.dialogs == []
+
+
+def test_a_bar_block_without_overlays_is_as_it_was(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    bars = page.locator(".grid .b-bar")
+    assert bars.locator(".bar-row").count() == 5
+    assert bars.locator(".bar-ghost, .bar-tick, .bar-keys, .sr").count() == 0
+    fill = bars.locator(".bar-row[data-value=Social] .bar-fill")
+    assert fill.evaluate("(n) => n.getBoundingClientRect().width / n.parentElement.getBoundingClientRect().width") > 0.99
+    assert o.errors == []
+
+
+def _toasts(page) -> list[str]:
+    return page.locator(".toast").all_inner_texts()
+
+
+def test_an_as_of_day_that_is_no_day_is_dropped_with_a_toast(site, opened):
+    """Blocking finding 2: 2026-02-30 has the right shape and is no day. It never reaches the server."""
+    o = opened()
+    page = o.page
+    for bad in ("2026-02-30", "2026-13-01", "1899-12-31", "2027-02-29", "2026-00-10", "2200-01-01"):
+        page.goto(f"{site}/dashboards/growth?as_of={bad}&grain=week")
+        settle(page)
+        assert f"\"{bad}\" isn't a date; showing today's view" in _toasts(page), bad
+        assert query(page) == "?grain=week" and page.locator(".card[data-state=error]").count() == 0
+        assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    assert not any("as_of" in url for url in o.requests if "/api/ranges" in url)
+    # a real leap day is a day
+    page.goto(f"{site}/dashboards/growth?as_of=2024-02-29")
+    settle(page)
+    assert query(page) == "?as_of=2024-02-29" and "as of 29 Feb 2024" in page.locator(".date-trigger").inner_text()
+    # the Metrics page's explorer reads the link the same way, and says what it dropped
+    page.goto(f"{site}/metrics/gross_adds?as_of=2026-02-30&f.nope=1&grain=day")
+    page.locator(".explore-result canvas").wait_for()
+    page.wait_for_function("() => location.search === '?grain=day'")
+    assert "\"2026-02-30\" isn't a date; showing today's view" in _toasts(page)
+    assert "Gross adds has no filter nope; it was left out" in _toasts(page)
+    assert o.errors == []
+
+
+def test_an_as_of_day_the_server_refuses_is_dropped_and_the_page_draws(site, opened):
+    """The server may refuse a day the page can't judge. The dashboard still draws, from today."""
+    o = opened()
+    page = o.page
+
+    def ranges(route):
+        if "as_of=2026-11-30" in route.request.url:
+            route.fulfill(status=400, json={"error": "as_of can't be 2026-11-30.", "code": "bad_request", "requestId": "r-1"})
+        else:
+            route.continue_()
+    page.route("**/api/ranges*", ranges)
+    refused = "\"2026-11-30\" can't be used as the day to look from; showing today's view"
+    # with no dates in the link: before, the whole page was the server's error
+    page.goto(f"{site}/dashboards/growth?as_of=2026-11-30")
+    settle(page)
+    assert _toasts(page) == [refused] and query(page) == ""
+    assert page.locator("h1").inner_text() == "Growth overview" and page.locator(".card[data-state=error]").count() == 0
+    # with dates: the day is dropped, not the dates
+    page.goto(f"{site}/dashboards/growth?dates=last_10_weeks&as_of=2026-11-30")
+    settle(page)
+    assert _toasts(page) == [refused] and query(page) == "?dates=last_10_weeks"
+    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
+    # a good day with a bad phrase keeps the day
+    page.goto(f"{site}/dashboards/growth?dates=nope&as_of=2026-06-30")
+    settle(page)
+    assert _toasts(page) == ["\"nope\" isn't a date range; showing the file's default"] and query(page) == "?as_of=2026-06-30"
+    # both bad: both said, and the file's default from today
+    page.goto(f"{site}/dashboards/growth?dates=nope&as_of=2026-11-30")
+    settle(page)
+    assert sorted(_toasts(page)) == sorted(["\"nope\" isn't a date range; showing the file's default", refused]) and query(page) == ""
+    assert page.locator(".card[data-state=error]").count() == 0
+    # the explorer
+    page.goto(f"{site}/metrics/gross_adds?as_of=2026-11-30")
+    page.locator(".explore-result canvas").wait_for()
+    assert _toasts(page) == [refused] and query(page) == ""
+    assert [e for e in o.errors if "400" not in e] == []
+
+
+def test_a_one_value_filter_applies_on_a_click_enter_or_space_not_on_the_arrows(site, opened):
+    """Finding 3: the arrow keys move through the radios; they don't run the dashboard."""
+    o = opened()
+    page = o.dashboard(site, "every_option")
+    posted: list = []
+    page.on("request", lambda r: posted.append(r.url) if "/blocks/" in r.url else None)
+    trigger = page.locator(".control-filter[data-dimension=channel__name] .trigger")
+    assert trigger.get_attribute("aria-label") == "Channel name: Facebook" or trigger.get_attribute("aria-label").endswith(": Facebook")
+    with page.expect_response("**/api/values/channel__name*"):  # the list as the warehouse has it
+        trigger.click()
+    pop = page.locator(".filter-pop")
+    pop.locator(".pick[data-value=Facebook]").wait_for()
+    page.wait_for_timeout(150)
+    shown = pop.locator(".pick[data-value]").evaluate_all("(nodes) => nodes.map((n) => n.dataset.value)")
+    at = shown.index("Facebook")
+    assert len(shown) > 2 and at + 2 < len(shown) or at >= 2
+    step = "ArrowDown" if at + 2 < len(shown) else "ArrowUp"
+    moved = [shown[at + (1 if step == "ArrowDown" else -1)], shown[at + (2 if step == "ArrowDown" else -2)]]
+    pop.locator(".pick[data-value=Facebook] input").focus()
+    page.keyboard.press(step)
+    page.wait_for_timeout(150)
+    assert pop.is_visible() and query(page) == "" and posted == []  # still open, nothing ran
+    assert pop.locator(".pick.on").get_attribute("data-value") == moved[0]
+    page.keyboard.press(step)
+    page.wait_for_timeout(150)
+    assert pop.is_visible() and query(page) == "" and posted == []
+    assert pop.locator("input:checked").evaluate("(n) => n.closest('.pick').dataset.value") == moved[1]
+    # Escape leaves the filter as it was
+    page.keyboard.press("Escape")
+    assert page.locator(".filter-pop").count() == 0 and query(page) == "" and posted == []
+    assert trigger.get_attribute("aria-label").endswith(": Facebook")
+    # Enter applies the radio the arrows reached
+    trigger.click()
+    pop.locator(".pick[data-value=Facebook]").wait_for()
+    pop.locator(".pick[data-value=Facebook] input").focus()
+    page.keyboard.press(step)
+    page.keyboard.press("Enter")
+    settle(page)
+    assert query(page) == "?f.channel__name=" + moved[0].replace(" ", "+") and len(posted) > 0
+    # Space on a radio applies it too, and so does a click
+    trigger = page.locator(".control-filter[data-dimension=channel__name] .trigger")
+    trigger.click()
+    pop.locator(".pick[data-value=Facebook]").wait_for()
+    pop.locator(f".pick[data-value='{moved[1]}'] input").focus()
+    page.keyboard.press("Space")
+    settle(page)
+    assert query(page) == "?f.channel__name=" + moved[1].replace(" ", "+")
+    page.locator(".control-filter[data-dimension=channel__name] .trigger").click()
+    pop.locator(".pick[data-value=Facebook]").click()
+    settle(page)
+    assert query(page) == ""  # the file's default again
+    assert o.errors == []
+
+
+def test_a_multi_select_applies_when_it_closes_and_a_close_with_no_change_runs_nothing(site, opened):
+    """Finding 4 (2.4.4): the popover applies when it closes; Escape and Cancel cancel. A close that
+    changes nothing runs no block and takes neither the focus nor the click that closed it."""
+    o = opened()
+    page = o.dashboard(site, "channels")
+    posted: list = []
+    page.on("request", lambda r: posted.append(r.url) if "/blocks/" in r.url else None)
+    button = lambda: page.locator(".control-filter[data-dimension=channel__group_name] .trigger")  # noqa: E731
+    open_ = lambda: (button().click(), page.locator(".filter-pop .pick[data-value=Owned]").wait_for())  # noqa: E731
+    pop = page.locator(".filter-pop")
+    # a press outside with nothing changed: no block runs, the card is the same card, the link is the same
+    page.evaluate("document.getElementById('ml').shadowRoot.querySelector('.controls').dataset.kept = 'yes'")
+    open_()
+    page.locator("h1").click()
+    page.wait_for_timeout(400)
+    assert page.locator(".filter-pop").count() == 0 and posted == [] and query(page) == ""
+    assert page.locator(".controls").get_attribute("data-kept") == "yes"  # the controls weren't drawn again
+    # the press that closes it still does its own work: it opens the control it landed on
+    open_()
+    page.locator(".date-trigger").click()
+    assert page.get_by_role("dialog", name="Dates").count() == 1 and page.locator(".filter-pop").count() == 0
+    assert posted == [] and _focused(page).startswith("Last 90 days") is False  # focus went into the date popover
+    page.keyboard.press("Escape")
+    # the same values ticked again, then Apply: nothing to run either
+    open_()
+    pop.get_by_text("Owned").click()
+    pop.get_by_text("Owned").click()
+    pop.get_by_role("button", name="Apply").click()
+    page.wait_for_timeout(300)
+    assert posted == [] and query(page) == ""
+    # the filter's own button again applies what is ticked
+    open_()
+    pop.get_by_text("Owned").click()
+    button().click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Owned" and len(posted) > 0
+    open_()
+    pop.get_by_text("Social").click()
+    button().click()
+    settle(page)
+    assert query(page) == "?f.channel__group_name=Owned&f.channel__group_name=Social"
+    # on a phone the sheet has a × button: it applies too
+    o2 = opened(width=390, height=844)
+    page2 = o2.dashboard(site, "channels")
+    page2.locator(".control-filter[data-dimension=channel__group_name] .trigger").click()
+    sheet = page2.locator(".filter-pop")
+    sheet.locator(".pick[data-value=Owned]").click()
+    sheet.get_by_role("button", name="Close").click()
+    settle(page2)
+    assert query(page2) == "?f.channel__group_name=Owned" and o2.errors == []
+    # Cancel and Escape drop the ticks
+    del posted[:]
+    for leave in (lambda: pop.get_by_role("button", name="Cancel").click(), lambda: page.keyboard.press("Escape")):
+        open_()
+        pop.get_by_text("Display").click()
+        leave()
+        page.wait_for_timeout(200)
+        assert page.locator(".filter-pop").count() == 0 and posted == []
+        assert query(page) == "?f.channel__group_name=Owned&f.channel__group_name=Social"
+    # the explorer: a filter added and left at All goes away without asking the server again
+    page.goto(f"{site}/metrics/gross_adds")
+    page.locator(".explore-result canvas").wait_for()
+    explores: list = []
+    page.on("request", lambda r: explores.append(r.url) if r.url.endswith("/api/explore") else None)
+    page.locator(".explore-card").get_by_role("button", name="Filters: Add a filter").click()
+    page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
+    page.get_by_role("dialog", name="Brand").locator(".pick[data-value]").first.wait_for()
+    page.locator("h1").click()
+    page.wait_for_timeout(300)
+    assert page.locator(".control-filter").count() == 0 and explores == [] and query(page) == ""
+    assert o.errors == []
+
+
+def test_apply_in_the_date_popover_applies_what_is_typed(site, opened):
+    """Finding 5: the fields wait a moment before they ask the server. Apply pressed in that moment
+    applied the range before the one that was typed."""
+    o = opened()
+    page = o.dashboard(site, "growth")
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    assert pop.locator(".date-preview .phrase").inner_text() == "last_90_days"
+    # typed, and Apply pressed in the same instant: no time for the preview to catch up
+    page.evaluate("""() => {
+        const root = document.getElementById("ml").shadowRoot;
+        const field = root.querySelector(".date-pop .stepper-value");
+        field.value = "45";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        [...root.querySelectorAll(".date-pop .pop-buttons button")].find((b) => b.textContent === "Apply").click();
+    }""")
+    page.wait_for_function("() => location.search === '?dates=last_45_days'")
+    settle(page)
+    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 45 days · 4 Nov – 18 Dec"
+    assert page.locator(".b-stat .stat-note").first.inner_text() == "4 Nov – 18 Dec"
+    # the as-of day waits the same way
+    page.locator(".date-trigger").click()
+    page.evaluate("""() => {
+        const root = document.getElementById("ml").shadowRoot;
+        const field = root.querySelector(".date-pop .date-asof input");
+        field.value = "2026-11-30";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+        [...root.querySelectorAll(".date-pop .pop-buttons button")].find((b) => b.textContent === "Apply").click();
+    }""")
+    page.wait_for_function("() => location.search === '?dates=last_45_days&as_of=2026-11-30'")
+    settle(page)
+    assert page.locator(".b-stat .stat-note").first.inner_text() == "17 Oct – 30 Nov"
+    # a phrase the server refuses isn't applied: the popover stays, with the server's sentence
+    page.locator(".date-trigger").click()
+    page.route("**/api/ranges?phrase=last_46_days*", lambda route: route.fulfill(status=400, json={"error": "No.", "code": "bad_request", "requestId": "r-1"}))
+    page.evaluate("""() => {
+        const root = document.getElementById("ml").shadowRoot;
+        const field = root.querySelector(".date-pop .stepper-value");
+        field.value = "46";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        [...root.querySelectorAll(".date-pop .pop-buttons button")].find((b) => b.textContent === "Apply").click();
+    }""")
+    page.locator(".date-preview-error").wait_for()
+    assert page.locator(".date-preview-error").inner_text() == "No." and query(page) == "?dates=last_45_days&as_of=2026-11-30"
+    assert [e for e in o.errors if "400" not in e] == []
+
+
+def test_a_filter_the_link_spells_wrong_is_left_out_and_said(site, opened):
+    """Finding 6: operators the filter doesn't have, unknown operators, more than 200 values, values
+    with {{ or {%, and several values for a one-value filter."""
+    o = opened()
+    page = o.page
+    posted: list = []
+    page.on("request", lambda r: posted.append(r.post_data_json or {}) if "/blocks/" in r.url and r.method == "POST" else None)
+
+    def opens(link: str) -> list[str]:
+        del posted[:]
+        page.goto(f"{site}/dashboards/{link}")
+        settle(page)
+        assert page.locator(".card[data-state=error]").count() == 0, link
+        return _toasts(page)
+
+    # this filter's `ops` doesn't list not_in: an excluding link can't apply
+    for op in ("not_in", "not_in_blank", "is_not_null"):
+        assert opens(f"channels?f.channel__group_name=Owned&op.channel__group_name={op}") == ["Channel group can't exclude values; the filter was left out"]
+        assert query(page) == "" and all("filters" not in body for body in posted)
+    # an operator nobody knows isn't read as an include
+    assert opens("channels?f.channel__group_name=Owned&op.channel__group_name=notin") == ["\"notin\" isn't a way to filter Channel group; the filter was left out"]
+    assert query(page) == "" and all("filters" not in body for body in posted)
+    # a value that can't be a filter is left out; the rest of the pick stays
+    assert opens("channels?f.channel__group_name=Owned&f.channel__group_name=%7B%7B+x+%7D%7D&f.channel__group_name=%7B%25+y") == [
+        "Values with {{ or {% can't be used as filters. 2 were left out of Channel group"]
+    assert query(page) == "?f.channel__group_name=Owned" and all(body["filters"] == {"channel__group_name": ["Owned"]} for body in posted)
+    assert opens("channels?f.channel__group_name=%7B%7B+x+%7D%7D") == ["Values with {{ or {% can't be used as filters. 1 was left out of Channel group"]
+    assert query(page) == ""
+    # more than 200 values
+    many = "&".join(f"f.channel__group_name=v{i}" for i in range(201))
+    assert opens(f"channels?{many}") == ["The link picks more than 200 values for Channel group; the filter was left out"]
+    assert query(page) == "" and all("filters" not in body for body in posted)
+    # a one-value filter: empty and excluding links are left out, and of several values the first is kept
+    label = page.evaluate("fetch('/api/dashboards/every_option').then((r) => r.json()).then((d) => d.filters.find((f) => f.dimension === 'channel__name').label)")
+    assert opens("every_option?f.channel__name=") == [f"{label} takes one value; the link's was left out"]
+    assert query(page) == ""
+    assert opens("every_option?f.channel__name=Instagram&op.channel__name=not_in") == [f"{label} can't exclude values; the filter was left out"]
+    assert opens("every_option?op.channel__name=is_null&f.channel__name=Instagram&op.channel__name=in_blank") == [f"{label} takes one value; Instagram was kept"]
+    names = page.evaluate("fetch('/api/values/channel__name?limit=200').then((r) => r.json()).then((b) => b.values)")
+    one, two = [name for name in names if name != "Facebook"][:2]
+    assert opens(f"every_option?f.channel__name={one}&f.channel__name={two}".replace(" ", "+")) == [f"{label} takes one value; {one} was kept"]
+    assert query(page) == f"?f.channel__name={one}".replace(" ", "+")
+    assert all(body["filters"]["channel__name"] == [one] for body in posted)
+    # with the operators the filter does have, nothing is dropped
+    _with_exclusions(page, [])
+    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in")
+    settle(page)
+    assert _toasts(page) == [] and query(page) == "?f.channel__group_name=Owned&op.channel__group_name=not_in"
+    assert o.errors == []
+
+
+def test_the_servers_period_labels_are_used_everywhere_a_period_is_named(site, opened):
+    """Finding 7 (11.6.5 item 8): payload.labels[period] names a period on the axis, in the tooltip,
+    in the partial-period note and in the footer; the explorer finds a fiscal time column."""
+    o = opened()
+    page = o.page
+
+    def labelled(body):
+        periods = [row["period"] for row in body["rows"]]
+        body["labels"] = {period: f"P{index + 1} FY27" for index, period in enumerate(periods)}
+    _edit(page, "**/api/dashboards/page_options/blocks/*", lambda body: labelled(body) if body.get("rows") and "period" in body["rows"][0] else None)
+    o.dashboard(site, "page_options")
+    card = page.locator(".card", has=page.locator("h2", has_text="Columns side by side"))
+    chart = card.locator(".chart")
+    hover(page, chart, 0.97)  # the last week, which is partial
+    tip = card.locator(".chart .tip").inner_text().split("\n")
+    assert re.fullmatch(r"P\d+ FY27", tip[0]), tip
+    assert any(re.fullmatch(rf"{re.escape(tip[0])}: 5 of 7 days \(14 – 18 Dec\)", line) for line in tip), tip
+    assert re.search(r": P\d+ FY27 \(5 of 7 days\)$|: P\d+ FY27, to date \(5 of 7 days\)$", card.locator(".card-aside").inner_text())
+    page.mouse.move(0, 0)
+
+    # the explorer: a fiscal grain's time column is metric_time__fiscal_quarter
+    def fiscal(route):
+        response = route.fetch()
+        body = response.json()
+        at = next(i for i, name in enumerate(body["columns"]) if name.startswith("metric_time"))
+        body["columns"][at] = "metric_time__fiscal_quarter"
+        body["labels"] = {row[at]: f"W{index + 1} FY27" for index, row in enumerate(body["rows"])}
+        route.fulfill(response=response, json=body)
+    page.route("**/api/explore", fiscal)
+    page.goto(f"{site}/metrics/gross_adds?show=table")
+    page.locator(".explore-result table").wait_for()
+    heads = page.locator(".explore-result tbody th").all_inner_texts()
+    assert len(heads) >= 10 and heads[:2] == ["W1 FY27", "W2 FY27"] and heads[-1] == f"W{len(heads)} FY27"
+    assert page.locator(".explore-result tbody td").first.inner_text() not in ("", "–")
+    assert o.errors == []
+
+
+FAKE_EVENTS = """(() => {
+  window.streams = [];
+  window.EventSource = class extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      window.streams.push(this);
+      setTimeout(() => this.dispatchEvent(new Event("open")));
+    }
+    say(type, data) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
+    close() { this.readyState = 2; }
+  };
+})()"""
+
+
+def test_a_page_opened_before_the_first_build_draws_when_ml_dev_comes_back_built(site, opened):
+    """Finding 8: ml dev restarted with a build says hello with its build time; the page had none."""
+    o = opened()
+    page = o.page
+    page.add_init_script(FAKE_EVENTS)
+    state = {"built": False}
+
+    def project(route):
+        response = route.fetch()
+        body = response.json()
+        if not state["built"]:
+            body.update(built=False, builtAt=None, source={**body["source"], "at": None})
+        route.fulfill(response=response, json=body)
+    page.route("**/api/project", project)
+    page.goto(f"{site}/dashboards/growth")
+    page.locator(".not-built").wait_for()
+    page.wait_for_function("() => window.streams.length === 1")
+    built_at = page.evaluate("fetch('/api/project').then((r) => r.json())")["builtAt"]
+    assert built_at is None
+    # hello with no build changes nothing
+    page.evaluate("window.streams[0].say('hello', { builtAt: null })")
+    page.wait_for_timeout(300)
+    assert page.locator(".not-built").count() == 1
+    state["built"] = True
+    real = page.evaluate("fetch('/api/project').then((r) => r.json())")["builtAt"]
+    page.evaluate("(at) => window.streams[0].say('hello', { builtAt: at })", real)
+    page.wait_for_function(DRAWN, timeout=30_000)
+    assert page.locator("h1").inner_text() == "Growth overview" and page.locator(".not-built").count() == 0
+    # the same build said again draws nothing again
+    blocks = sum(1 for url in o.requests if "/blocks/" in url)
+    page.evaluate("(at) => window.streams[0].say('hello', { builtAt: at })", real)
+    page.wait_for_timeout(400)
+    assert sum(1 for url in o.requests if "/blocks/" in url) == blocks
+    assert o.errors == []
+
+
+def test_recent_explores_lists_only_this_pages_own_addresses(site, opened):
+    """Finding 9: what is kept in the browser is read back as data. An address that leads anywhere
+    but a metric's page is never made a link."""
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    kept = [
+        {"url": "https://example.test/metrics/gross_adds", "label": "Elsewhere", "detail": "x", "at": "2026-12-18T10:00:00Z"},
+        {"url": "//example.test/metrics/gross_adds", "label": "No scheme", "detail": "x", "at": "2026-12-18T10:00:00Z"},
+        {"url": "javascript:alert(1)", "label": "A script", "detail": "x", "at": "2026-12-18T10:00:00Z"},
+        {"url": "/dashboards/growth", "label": "Another page", "detail": "x", "at": "2026-12-18T10:00:00Z"},
+        {"url": "/metrics/spend?grain=day", "label": "Spend", "detail": "Last 10 weeks · day", "at": "2026-12-18T10:00:00Z"},
+    ]
+    page.evaluate("(kept) => localStorage.setItem('ml:/api:explores', JSON.stringify(kept))", kept)
+    page.goto(f"{site}/metrics/gross_adds")
+    page.locator(".explore-result canvas").wait_for()
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.recent').length === 2")
+    links = page.locator(".recent").evaluate_all("(nodes) => nodes.map((n) => n.getAttribute('href'))")
+    assert links == ["/metrics/gross_adds", "/metrics/spend?grain=day"]
+    assert page.evaluate("JSON.parse(localStorage.getItem('ml:/api:explores')).map((e) => e.url)") == links  # and they aren't kept
+    assert o.errors == [] and o.dialogs == []
+
+
+HISTORY_HOST = """async () => {
+  const { mount } = await import("/assets/ml.js");
+  const host = document.createElement("div");
+  host.id = "host";
+  document.body.append(host);
+  history.replaceState(null, "", "/acme/production/metrics");  // the page before
+  history.pushState(null, "", "/acme/production/dashboards/growth");
+  // A host whose router owns the address, as the cloud's does: it writes the history and tells the page.
+  window.handle = mount(host, {
+    apiBase: "/api", basePath: "/acme/production", chrome: "embedded", features: { events: false, logs: false, mcp: false, openFile: false },
+    onNavigate: (fullPath, how) => history[how.replace ? "replaceState" : "pushState"](null, "", fullPath),
+  });
+  window.addEventListener("popstate", () => window.handle.navigate(location.pathname + location.search));
+  await window.handle.ready();
+}"""
+
+
+def test_full_screen_in_a_host_and_escape_on_a_tooltip(site, opened):
+    """Finding 10: with a host's router, Close is one step Back, so history never holds the view
+    twice; Escape on a tooltip inside full screen hides the tooltip and leaves full screen open."""
+    o = opened()
+    page = o.page
+    _host_page(page, site)
+    page.evaluate(HISTORY_HOST)
+    page.wait_for_function(HOSTED, timeout=30_000)
+    entries = page.evaluate("history.length")
+    chart = page.locator("#host .grid .b-line")
+    gone = "() => !document.getElementById('host').shadowRoot.querySelector('.fullscreen')"
+    for close in (lambda: page.locator("#host .fullscreen-close").click(), lambda: page.keyboard.press("Escape")):
+        chart.locator(".block-menu-button").click()
+        chart.get_by_role("menuitem", name="Full screen").click()
+        page.locator("#host .fullscreen .chart canvas").wait_for()
+        assert query(page) == "?full=4" and page.evaluate("history.length") == entries + 1
+        close()
+        page.wait_for_function(gone)
+        page.wait_for_function("() => location.search === ''")
+        assert page.evaluate("location.pathname") == "/acme/production/dashboards/growth"
+    # Back now leaves the dashboard: the view isn't in history twice
+    page.evaluate("history.back()")
+    page.wait_for_function("() => location.pathname === '/acme/production/metrics'")
+    page.locator("#host .metrics-table").wait_for()
+    # Back closes it too, and a host that only records the address still gets a link without full=
+    page.evaluate("history.forward()")
+    page.wait_for_function(HOSTED, timeout=30_000)
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="Full screen").click()
+    page.locator("#host .fullscreen .chart canvas").wait_for()
+    # Escape with a tooltip showing hides the tooltip only
+    status = page.locator("#host .fullscreen .status-button")
+    status.focus()
+    assert page.locator("#host .queries-tip").count() == 1
+    page.keyboard.press("Escape")
+    assert page.locator("#host .queries-tip").count() == 0 and page.locator("#host .fullscreen").count() == 1
+    assert query(page) == "?full=4"
+    page.keyboard.press("Escape")
+    page.wait_for_function(gone)
+    page.wait_for_function("() => location.search === ''")
+    assert o.errors == []
+
+
+def test_a_refused_block_reads_the_file_again_on_every_run(site, opened):
+    """Finding 12: the recheck after a 400 was remembered for the page's life, so only the first
+    run ever read the dashboard again."""
+    o = opened()
+    page = o.page
+    page.route("**/api/events", lambda route: route.abort())
+    page.route("**/api/dashboards/channels/blocks/0", lambda route: route.fulfill(
+        status=400, json={"error": "No filter named nope.", "code": "bad_request", "requestId": "r-1"}))
+    reads = lambda: sum(1 for url in o.requests if url.endswith("/api/dashboards/channels"))  # noqa: E731
+    o.dashboard(site, "channels")
+    settle(page)
+    assert page.locator(".card[data-state=error]").count() == 1 and reads() == 2  # the page's own read, and one recheck
+    page.get_by_role("group", name="Grain").get_by_role("button", name="Month").click()
+    settle(page)
+    assert reads() == 3  # a new run rechecks once more
+    page.get_by_role("group", name="Grain").get_by_role("button", name="Day").click()
+    settle(page)
+    assert reads() == 4 and page.locator(".card[data-state=error]").count() == 1
+    assert [e for e in o.errors if "400" not in e and "ERR_FAILED" not in e] == []  # the 400s, and the event stream this test cut
+
+
+def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_menu_past_six(site, opened):
+    """Finding 13: on a phone the drawer and a popover's sheet cover the page, so Tab stays in them;
+    the Dashboards item is a list up to 6 dashboards and a menu past that, with one name."""
+    o = opened(width=390, height=844)
+    page = o.dashboard(site, "growth")
+    inside = lambda selector: page.evaluate(  # noqa: E731
+        "(selector) => document.getElementById('ml').shadowRoot.activeElement?.closest(selector) !== null", selector)
+    assert page.get_by_role("navigation", name="Dashboards").is_hidden()  # the drawer lists them on a phone
+    page.get_by_role("button", name="Menu", exact=True).click()
+    drawer = page.get_by_role("dialog", name="Menu")
+    assert _focused(page) == "Close the menu"
+    seen = set()
+    for _ in range(24):
+        page.keyboard.press("Tab")
+        assert inside(".drawer"), _focused(page)
+        seen.add(_focused(page))
+    assert {"Close the menu", "Metrics", "Dark"} <= seen  # it went round
+    page.keyboard.press("Shift+Tab")
+    assert inside(".drawer")
+    page.keyboard.press("Escape")
+    assert drawer.count() == 0 and _focused(page) == "Menu"
+    # a filter's sheet
+    page.get_by_role("button", name="Brand: All").click()
+    page.get_by_role("dialog", name="Brand").locator(".pick[data-value]").first.wait_for()
+    seen = set()
+    for _ in range(16):
+        page.keyboard.press("Tab")
+        assert inside(".filter-pop"), _focused(page)
+        seen.add(_focused(page))
+    assert {"Close", "Apply", "Cancel", "Select all"} <= seen
+    page.keyboard.press("Shift+Tab")
+    assert inside(".filter-pop")
+    page.keyboard.press("Escape")
+
+    # a wide screen, with more than 6 dashboards: a menu, named once, which says what is open
+    o2 = opened()
+    page2 = o2.page
+
+    def more(body):
+        first = body["dashboards"][0]
+        body["dashboards"] += [{**first, "name": f"extra_{i}", "title": f"Extra {i}", "file": f"dashboards/extra_{i}.yml"} for i in range(7 - len(body["dashboards"]))]
+        body["dashboards"][-1]["error"] = {"message": "dashboards/extra.yml, line 3:\nNo metric named nope."}
+    _edit(page2, "**/api/dashboards", more)
+    o2.dashboard(site, "growth")
+    assert page2.get_by_role("navigation", name="Dashboards").is_hidden()
+    menu = page2.locator(".top").get_by_role("button", name="Dashboards: Growth overview", exact=True)
+    assert menu.count() == 1 and page2.locator(".top").get_by_role("button", name="Dashboards: Dashboards").count() == 0
+    menu.click()
+    options = page2.get_by_role("option")
+    assert options.count() == 7 and "dashboards/channels.yml" in page2.get_by_role("option", name="Channels and brands").inner_text()
+    assert "No metric named nope." in options.last.inner_text()  # a broken one says why
+    page2.get_by_role("option", name="Channels and brands").click()
+    settle(page2)
+    assert page2.url.endswith("/dashboards/channels")
+    assert page2.locator(".top").get_by_role("button", name="Dashboards: Channels and brands", exact=True).count() == 1
+    page2.locator(".top nav a", has_text="Metrics").click()
+    page2.locator(".metrics-table").wait_for()
+    assert page2.locator(".top").get_by_role("button", name="Dashboards", exact=True).count() == 1  # nothing open: just its name
+    # in a list, a broken dashboard is marked and says why
+    o3 = opened()
+    page3 = o3.page
+
+    def broken(body):
+        body["dashboards"][1]["error"] = {"message": "dashboards/x.yml, line 3:\nNo metric named nope."}
+    _edit(page3, "**/api/dashboards", broken)
+    o3.dashboard(site, "growth")
+    item = page3.get_by_role("navigation", name="Dashboards").locator(".page-tab.broken")
+    assert item.count() == 1 and item.locator("svg").count() == 1
+    assert item.locator(".sr").inner_text().strip() == "(dashboards/x.yml, line 3: · No metric named nope.)"
+    item.hover()
+    assert page3.locator(".tip.dark").inner_text() == "dashboards/x.yml, line 3: · No metric named nope."
+    assert o.errors == [] and o2.errors == [] and o3.errors == []

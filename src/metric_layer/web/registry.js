@@ -79,6 +79,26 @@ export const blocks = () => all().blocks;
 // apply(option, payload, ctx) changes the ECharts option of a line, area, column or bar
 // chart before it is drawn: once for each chart, and once for each panel of small multiples.
 // payload is the block's answer; ctx is {block, page, theme, width, categories, series, panel}.
+//
+// A `bar` block isn't a canvas: the page draws its bars as elements (blocks/bar.js). Its
+// overlays get an option in the same shape, which stands for the bars (ctx.bars is true):
+//
+//   {grid: {}, xAxis: {type: "value", min: 0, max}, yAxis: {type: "category", data: [each row's name]},
+//    series: [{id: <metric>, name: <its label>, type: "bar", data: [each row's value]}]}
+//
+// and what they add is read back and drawn on the bars:
+//
+//   a series of type "bar"       a thin bar under each row's bar, in the row's own colour, lighter
+//                                and dashed (a comparison); itemStyle.color gives another colour
+//   a series of type "scatter",  a tick across a row's bar at its value, dotted dark grey (a target);
+//   or markPoint.data items      itemStyle.color and lineStyle.type ("dotted" | "dashed" | "solid") change it
+//   markLine.data: [{xAxis: n}]  the same tick on every row at n, with its value in the key under the bars
+//
+// A data item is a number aligned to the rows, {value}, [value, row], {coord: [value, row]} or
+// {xAxis: value, yAxis: row}, where row is a row's name or its index. A mark's `name` is shown in
+// the row's tooltip, to screen readers and in a key under the bars; the scale grows to hold a mark
+// past the longest bar. Colours must be "#rrggbb" or rgb(…). Anything else an overlay adds to a bar
+// block's option (lines, areas, graphics, axis changes) is ignored.
 export function registerOverlay(name, apply) {
   need(name, "string", "registerOverlay's name");
   need(apply, "function", "registerOverlay's apply");

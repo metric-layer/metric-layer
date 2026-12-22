@@ -6,10 +6,13 @@
 // a time), Include | Exclude when the filter's `ops` lists not_in, Select all
 // (the values shown), Clear, and (blank) first, in italics, when the data has
 // rows with no value. A value that can't be used as a filter is greyed out with
-// its reason. `select: one` is a list of radios: picking one applies it.
+// its reason. `select: one` is a list of radios: picking one applies it (a
+// click, Enter or Space; the arrow keys only move through the list).
 //
-// A multi-select applies with Apply, and when the popover closes by a press
-// outside; Escape and Cancel change nothing.
+// A multi-select applies when its popover closes (2.4.4): Apply, the × button,
+// the filter's own button again, or a press outside. Escape and Cancel change
+// nothing. onApply(pick, {outside}) is told when a press outside closed it, so
+// the page leaves the focus where the press put it.
 
 import { el } from "../dom.js";
 import { BLANK } from "../format.js";
@@ -34,7 +37,7 @@ export function filterControl(ctx, { filter, pick, onApply }) {
   control.dataset.dimension = filter.dimension;
   let pop = null;
   button.addEventListener("click", () => {
-    if (pop && pop.isOpen()) pop.close();
+    if (pop && pop.isOpen()) pop.done();
     else pop = openPicker(ctx, button, { filter, pick, onApply });
   });
   return control;
@@ -58,21 +61,25 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
     if (draft.values.size > MAX_PICKS) return;
     clearTimeout(timer);
     pop.close();
-    onApply(result());
+    onApply(result(), { outside: false });
   };
   const cancel = () => {
     clearTimeout(timer);
     pop.close();
   };
+  // Closing by any way but Escape and Cancel applies what is ticked. A one-value
+  // filter has nothing waiting: its picks apply as they are made.
+  const done = ({ outside = false } = {}) => {
+    clearTimeout(timer);
+    pop.close({ focus: !outside });
+    if (!one && draft.values.size <= MAX_PICKS) onApply(result(), { outside });
+  };
   const pop = openPopover(button, {
     label: filter.label, className: "filter-pop", signal: ctx.signal,
-    onOutside: one ? null : () => {
-      clearTimeout(timer);
-      pop.close({ focus: false });
-      if (draft.values.size <= MAX_PICKS) onApply(result());
-    },
+    onOutside: () => done({ outside: true }),
     onEscape: cancel,
   });
+  pop.done = done;
 
   const input = el("input", { type: "search", class: "field search-field", placeholder: `Search ${many(filter.label)}`, "aria-label": `Search ${many(filter.label)}`, autocomplete: "off", spellcheck: "false" });
   const list = el("div", { class: "pick-list", role: one ? "radiogroup" : "group", "aria-label": filter.label });
@@ -86,6 +93,21 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
     });
     return node;
   }) : [];
+
+  // `select: one`: while an arrow key is down, the radio the browser ticks isn't a pick.
+  let arrowed = false;
+  if (one) {
+    list.addEventListener("keydown", (event) => {
+      arrowed = event.key.startsWith("Arrow");
+      if (event.key !== "Enter" || !event.target.matches("input.radio") || event.target.disabled) return;
+      event.preventDefault();
+      event.target.checked = true; // the radio with the focus is the pick
+      event.target.dispatchEvent(new Event("change"));
+      apply();
+    });
+    list.addEventListener("keyup", () => { arrowed = false; });
+    list.addEventListener("pointerdown", () => { arrowed = false; });
+  }
 
   function load() {
     const call = ++asked;
@@ -122,11 +144,21 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
     const box = el("input", { type: one ? "radio" : "checkbox", class: one ? "radio" : "check", name: "ml-pick" });
     box.checked = ticked;
     box.disabled = disabled;
+    if (one) {
+      // A click, or Space on the radio (the browser sends a click for it), applies. The arrow
+      // keys tick the next radio as they move, and that only moves: Enter applies it (below).
+      box.addEventListener("click", () => {
+        if (arrowed || box.disabled) return;
+        draft.values = new Set(blank ? [] : [value]);
+        draft.blank = blank;
+        apply();
+      });
+    }
     box.addEventListener("change", () => {
       if (one) {
         draft.values = new Set(blank ? [] : [value]);
         draft.blank = blank;
-        apply();
+        for (const other of list.querySelectorAll(".pick")) other.classList.toggle("on", other === row);
         return;
       }
       if (blank) draft.blank = box.checked;
@@ -185,7 +217,7 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
 
   pop.node.append(...[
     el("div", { class: "sheet-head" }, el("h2", {}, filter.label),
-      el("button", { type: "button", class: "icon-button", "aria-label": "Close", onclick: cancel }, icon("x", 16))),
+      el("button", { type: "button", class: "icon-button", "aria-label": "Close", onclick: () => done() }, icon("x", 16))),
     filter.kind === "entity" ? el("div", { class: "pick-kind" }, el("code", {}, `dimension: ${filter.dimension}`), el("span", { class: "chip" }, "entity")) : null,
     el("div", { class: "search-box" }, icon("search", 14), input),
     modes.length ? el("div", { class: "segmented pick-modes", role: "group", "aria-label": "Include or exclude" }, modes) : null,

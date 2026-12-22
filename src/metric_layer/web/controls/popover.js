@@ -1,10 +1,11 @@
 // A popover under a button, inside the page's own root (so the page's styles and
 // theme apply, and nothing is drawn in the host's document). On a phone it is a
-// full-screen sheet (ml.css). Escape and a press outside call the handlers the
-// control gives: a date popover cancels on both; a filter applies on a press
-// outside. Focus moves in on open and back to the button on close.
+// full-screen sheet (ml.css), which keeps the focus inside it. Escape and a
+// press outside call the handlers the control gives: a date popover cancels on
+// both; a filter applies on a press outside. Focus moves in on open and back to
+// the button on close.
 
-import { el } from "../dom.js";
+import { el, keepFocus } from "../dom.js";
 import { icon } from "../icons.js";
 
 let serial = 0;
@@ -36,6 +37,8 @@ export function openPopover(anchor, { label, className = "", onOutside = null, o
     else close({ focus: false });
   }
   node.addEventListener("keydown", (event) => {
+    // On a phone the popover is a sheet over the whole page: the focus stays in it.
+    keepFocus(node, event, () => getComputedStyle(node).position === "fixed");
     if (event.key !== "Escape") return;
     event.stopPropagation();
     if (onEscape) onEscape();

@@ -21,7 +21,7 @@ import { ALL, defaultPick, isAll, pickRequest, pickText, samePick } from "./pick
 import { dashboardBodies, filterControls, urlParams } from "./registry.js";
 import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
-import { normal, readUrl, writeUrl } from "./url.js";
+import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
@@ -45,18 +45,14 @@ export async function showDashboard(view, name) {
   if (view.settings.chrome === "full") document.title = `${info.title} · ml`;
 
   const { state, rest, dropped } = readUrl(view.route.query, info);
-  // The server resolves the range: its label and days for the date button, and the grains it allows.
-  const resolve = (phrase) => view.api.get(`/ranges?phrase=${encodeURIComponent(phrase)}${state.asOf ? `&as_of=${encodeURIComponent(state.asOf)}` : ""}`);
-  const fallback = (info.dates && info.dates.default) || "all";
+  // The server resolves the range: its label and days for the date button, and the grains it
+  // allows. A phrase or an as_of day it refuses is dropped, and said (url.js).
   let range;
   try {
-    range = await resolve(state.dates || fallback);
+    range = await resolveRange(view.api, state, (info.dates && info.dates.default) || "all", dropped);
   } catch (error) {
     if (error.code === "aborted") return;
-    if (!state.dates || error.status !== 400) throw error;
-    dropped.push(`"${state.dates}" isn't a date range; showing the file's default`);
-    state.dates = null;
-    range = await resolve(fallback);
+    throw error;
   }
   if (view.stale()) return;
   if (state.dates) state.dates = range.phrase; // the canonical phrase: "Last 10 weeks" becomes last_10_weeks
@@ -64,6 +60,17 @@ export async function showDashboard(view, name) {
     ...view, info, rest, range,
     state: normal(state, info),
     metricLabel: (metric) => (metrics[metric] || {}).label || metric,
+  };
+  // A metric's label when the description doesn't list it (a bar's sublabel): asked once, from
+  // the metric's own page; its name when that can't be read.
+  const asked = new Map();
+  page.labelFor = (metric) => {
+    if ((metrics[metric] || {}).label) return Promise.resolve(metrics[metric].label);
+    if (!asked.has(metric)) {
+      asked.set(metric, view.client(view.signal).get(`/metrics/${encodeURIComponent(metric)}`)
+        .then((found) => (found && typeof found.label === "string" && found.label) || metric, () => metric));
+    }
+    return asked.get(metric);
   };
   const query = writeUrl(page.state, info, rest);
   const was = view.route.query.toString();
@@ -136,10 +143,14 @@ function request(page) {
 const pickOf = (page, filter) => page.state.filters[filter.dimension] || defaultPick(filter);
 
 // A pick in a control: the new state goes to the link, then the page draws it.
+// A pick that changes nothing (the same values ticked again, a popover closed
+// as it was opened) does nothing: no block runs, and the focus stays put.
 function change(page, patch, { range = null, focus = null } = {}) {
   const filters = patch.filters ? { ...page.state.filters, ...patch.filters } : page.state.filters;
   const extra = patch.extra ? { ...page.state.extra, ...patch.extra } : page.state.extra;
-  page.state = normal({ ...page.state, ...patch, filters, extra }, page.info);
+  const next = normal({ ...page.state, ...patch, filters, extra }, page.info);
+  if (writeUrl(next, page.info, page.rest) === writeUrl(page.state, page.info, page.rest)) return;
+  page.state = next;
   if (range) page.range = range;
   page.setUrl(page.path + writeUrl(page.state, page.info, page.rest));
   render(page);
@@ -210,7 +221,8 @@ function controlsRow(page) {
     if (kind === "category" || kind === "entity") {
       row.append(filterControl(ctx, {
         filter, pick: pickOf(page, filter),
-        onApply: (pick) => change(page, { filters: { [filter.dimension]: pick } }, { focus }),
+        // A press outside applies too, and leaves the focus where the press put it.
+        onApply: (pick, how = {}) => change(page, { filters: { [filter.dimension]: pick } }, { focus: how.outside ? null : focus }),
       }));
     } else if (FILTER_CONTROLS.has(kind)) {
       const node = FILTER_CONTROLS.get(kind)(ctx, { filter, page, change: (patch) => change(page, patch) });
@@ -274,6 +286,7 @@ function render(page) {
 // pick before stop: a late answer can't land on the new one or reach onError.
 function blocksApi(page) {
   page.endRun?.();
+  page.rechecking = null; // each run reads the file again, once, if a block is refused
   const run = new AbortController();
   const end = () => run.abort();
   if (page.signal.aborted) run.abort();
@@ -351,8 +364,9 @@ export function openFileButton(view, body) {
 
 // A 400 on a block may mean the file changed under the page: a filter that was
 // picked is gone, or a grain. The description is read again, once for all the
-// blocks of a run, and if its controls differ the dashboard is drawn again from
-// the link, which drops what no longer fits (the F0-web review's stale filter).
+// blocks of a run (blocksApi starts each run with none), and if its controls
+// differ the dashboard is drawn again from the link, which drops what no longer
+// fits (the F0-web review's stale filter).
 function recheck(page) {
   if (!page.rechecking) {
     page.rechecking = (async () => {
@@ -384,12 +398,11 @@ function menuFor(page, card, block, kind, drawn) {
     groups: [[
       { label: "Full screen", glyph: "expand", run: () => openFull(page, card, { push: true }) },
       kind.exportRows ? { label: "Download CSV", glyph: "download", run: () => {
-        try {
-          downloadCsv(root(), kind.exportRows(block, data, page), name("csv", data.truncated && count !== null ? count : null));
+        // The rows may wait for a label the page has to ask for (a bar's sublabel).
+        Promise.resolve().then(() => kind.exportRows(block, data, page)).then((rows) => {
+          downloadCsv(root(), rows, name("csv", data.truncated && count !== null ? count : null));
           if (data.truncated && count !== null) toast(root(), `Only the first ${count.toLocaleString("en-US")} rows are in the file.`);
-        } catch (error) {
-          failed("The CSV")(error);
-        }
+        }).catch(failed("The CSV"));
       } } : null,
       kind.exportImage && card.querySelector(".chart, .bars") ? { label: "Download PNG", glyph: "image", run: () => {
         const footer = ["ml", page.info.name, range.label, range.start && range.end ? rangeLabel(range.start, range.end, page.info.today) : null].filter(Boolean).join(" · ");
@@ -515,16 +528,25 @@ function shut(page) {
   open?.end();
 }
 
-// Close or Escape: the link loses full=. When the menu opened it, that is one step Back.
+// Close or Escape: the link loses full=. When the menu opened it, that is one step Back,
+// so history never holds the same view twice.
 function closeFull(page) {
   if (!page.fullOpen) return;
-  if (page.fullPushed && !page.settings.onNavigate) {
-    page.fullPushed = false;
+  const pushed = page.fullPushed;
+  page.fullPushed = false;
+  if (pushed && !page.settings.onNavigate) {
     history.back(); // popstate comes back through intercept(), which closes the overlay
     return;
   }
-  page.fullPushed = false;
+  const withFull = page.path + writeUrl(page.state, page.info, page.rest);
   page.state.full = null;
+  if (pushed && location.pathname + location.search === withFull) {
+    // The host's router put the full= entry in the address: one step Back takes it out,
+    // and the router says so with navigate(), which finds the overlay already closed.
+    shut(page);
+    history.back();
+    return;
+  }
   page.setUrl(page.path + writeUrl(page.state, page.info, page.rest), { replace: true });
   shut(page);
 }
@@ -568,7 +590,10 @@ async function drawBlock(page, api, card, block, index, { fresh = false } = {}) 
     const drawn = {
       block, kind, data, path, sent, key: keyOf(block, index),
       // Refresh this block: run it again, skipping any kept result.
-      again: () => drawBlock(page, page.client(page.run), card, block, index, { fresh: true }),
+      again: () => {
+        page.rechecking = null;
+        return drawBlock(page, page.client(page.run), card, block, index, { fresh: true });
+      },
     };
     card.drawn = drawn;
     card.redraw = () => {

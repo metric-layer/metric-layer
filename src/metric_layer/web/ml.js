@@ -10,7 +10,8 @@
 // What people pick on a dashboard lives in its link (url.js): the page writes
 // the address itself, or hands it to the host's onNavigate, which then calls
 // handle.navigate(fullPath) with it. navigate() with the address already on
-// screen does nothing; refresh() runs every block again and keeps the view.
+// screen does nothing; refresh() runs every block again, skipping kept results
+// like the Refresh button, and keeps the view.
 //
 // Other modules add pages, overlays, cells, controls and tabs through the
 // register functions this module exports (registry.js says what each takes).
@@ -73,6 +74,7 @@ const notBuiltText = (project, said) => {
   return project && project.olderBuild ? `Built with an older ml. Run ${command} once.` : `Not built yet. Run ${command}.`;
 };
 const pathOf = (fullPath) => String(fullPath).split("?")[0];
+const GONE = { blocks: 0, errors: 0, unmounted: true }; // what ready() says once the page is unmounted
 
 // The page's own fonts, once it ships some: {family: "ml-Inter", file: "fonts/inter.woff2", weight: "400 700"}.
 // @font-face inside a shadow root is ignored by some browsers, so they go in the host's head.
@@ -291,7 +293,9 @@ export function mount(root, options = {}) {
     stopEvents = listen(settings.apiBase, {
       hello: (data) => {
         shell.banner("down", null);
-        if (data.builtAt && builtAt && data.builtAt !== builtAt) again();
+        // Another build than the one on screen, the first one included: a page loaded before
+        // the first build draws when ml dev comes back with it.
+        if ((data.builtAt || null) !== builtAt) again();
       },
       dashboardChanged: again,
       catalogChanged: again,
@@ -358,11 +362,13 @@ export function mount(root, options = {}) {
     },
     // Runs every block again, keeping what people picked.
     refresh() {
-      if (shown !== null) show(shown, { keep: true });
+      if (shown !== null) show(shown, { keep: true, fresh: true }); // like the Refresh button: skip kept results
     },
     // Resolves to {blocks, errors} when every block of the page on screen has its data or its
     // error card and the charts have painted. A report's renderer waits for it (print mode).
+    // After unmount() it resolves to {blocks: 0, errors: 0, unmounted: true}: nobody waits for ever.
     ready() {
+      if (unmounted) return Promise.resolve({ ...GONE });
       if (result) return Promise.resolve(result);
       return new Promise((done) => waiting.push(done));
     },
@@ -376,8 +382,10 @@ export function mount(root, options = {}) {
       clearTimeout(resizing);
       observer.disconnect();
       window.removeEventListener("popstate", onPopState);
+      theme.dispose();
       stylesheet.remove();
       wrapper.remove();
+      for (const done of waiting.splice(0)) done({ ...GONE });
       if (MOUNTS.get(root) === handle) MOUNTS.delete(root);
     },
   };

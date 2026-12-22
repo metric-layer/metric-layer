@@ -5,7 +5,7 @@
 // browser's tabs and address bar stay. Focus moves in and is kept in; Escape
 // and Close ask the caller to close, which also puts the focus back.
 
-import { el } from "./dom.js";
+import { el, keepFocus } from "./dom.js";
 import { icon } from "./icons.js";
 
 // openFullscreen(root, {title, className, onClose}) -> {node, body, close()}
@@ -16,8 +16,6 @@ export function openFullscreen(root, { title, className = "", onClose }) {
   const body = el("section", { class: `full-card ${className}`.trim() });
   const node = el("div", { class: "fullscreen", role: "dialog", "aria-modal": "true", "aria-label": `${title}, full screen` },
     el("div", { class: "fullscreen-head" }, el("h2", {}, title), closeButton), body);
-  const focusable = () => [...node.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")]
-    .filter((each) => !each.disabled && each.getClientRects().length);
   node.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (event.defaultPrevented) return;
@@ -25,15 +23,7 @@ export function openFullscreen(root, { title, className = "", onClose }) {
       onClose();
       return;
     }
-    if (event.key !== "Tab") return;
-    const list = focusable();
-    if (!list.length) return;
-    const active = node.getRootNode().activeElement;
-    const edge = event.shiftKey ? list[0] : list[list.length - 1];
-    if (active === edge || !node.contains(active)) {
-      event.preventDefault();
-      (event.shiftKey ? list[list.length - 1] : list[0]).focus();
-    }
+    keepFocus(node, event);
   });
   root.append(node);
   root.classList.add("has-fullscreen");
