@@ -567,6 +567,30 @@ def spine_granularities(manifest: Mapping) -> set[str]:
     return names
 
 
+def spine_notes(engine: Any) -> list[str]:
+    """The check step's warning about time spines finer than a day (D11.4): metrics
+    stored by the hour (or minute, second) in a project whose finest time spine is
+    coarser. Charts by hour work with a daily spine; a running total or an offset
+    needs a spine at its grain (the check step refuses those, V-EC6), so this only
+    warns, one line per grain."""
+    from .ranges import RANK, SUBDAY
+
+    finest = getattr(engine, "finest_spine", None)
+    if finest not in RANK:
+        return []
+    notes = []
+    for grain in sorted(SUBDAY, key=RANK.__getitem__, reverse=True):
+        names = sorted(name for name, info in engine.metrics.items() if getattr(info, "base_grain", None) == grain)
+        if not names or RANK[grain] >= RANK[finest]:
+            continue
+        shown = names if len(names) <= 3 else [*names[:3], f"{len(names) - 3} more"]
+        listed = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+        spine = "hourly time spine" if grain == "hour" else f"time spine by {grain}"
+        notes.append(f"{listed} {'is' if len(names) == 1 else 'are'} stored by {grain}, but the project has no {spine}. "
+                     f"Charts work; cumulative metrics by {grain} need one (docs/calendars.md).")
+    return notes
+
+
 def now(zone: str, env: Mapping[str, str] | None = None) -> datetime:
     """Now in the project's zone: ML_NOW (YYYY-MM-DDTHH:MM, seconds optional), else
     noon of ML_TODAY, else the clock (tests stay deterministic)."""

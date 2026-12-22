@@ -480,6 +480,54 @@ def test_a_running_total_finer_than_the_time_spines_is_refused_with_the_spine_it
         build(load_project(root), say=lambda line: None)
 
 
+HOURLY_NOTE = ("visits is stored by hour, but the project has no hourly time spine. Charts work; cumulative metrics "
+               "by hour need one (docs/calendars.md).")
+
+
+def test_hours_without_an_hourly_spine_build_with_a_warning(tmp_path, project):
+    """D11.4: hour queries work with a daily time spine, so the check step only warns,
+    on the line after its own, in the contract's words. The template brings its
+    hourly spine, so it gets no warning."""
+    from metric_layer.build import build
+    from metric_layer.calendar import spine_notes
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+    from metric_layer.workspace import Workspace
+
+    workspace = Workspace.for_project(project)
+    try:
+        assert spine_notes(workspace.engine()) == []
+    finally:
+        workspace.close()
+    root = create_project(tmp_path / "daily", zone="America/Los_Angeles")
+    models = root / "pipeline" / "models"
+    (models / "metricflow_time_spine_hour.sql").unlink()
+    text = (models / "visits.yml").read_text(encoding="utf-8")
+    (models / "visits.yml").write_text(text[:text.index("  - name: metricflow_time_spine_hour")], encoding="utf-8")
+    lines: list[str] = []
+    build(load_project(root), say=lines.append)
+    check = next(at for at, line in enumerate(lines) if line.startswith("  ✓ 3/") and "check" in line)
+    assert lines[check + 1] == f"    ! {HOURLY_NOTE}"
+    assert sum("time spine" in line for line in lines) == 1
+
+
+def test_the_spine_warning_names_each_grain_finer_than_the_finest_spine():
+    from metric_layer.calendar import spine_notes
+
+    def engine(finest, **grains):
+        return SimpleNamespace(finest_spine=finest, metrics={n: SimpleNamespace(base_grain=g) for n, g in grains.items()})
+
+    assert spine_notes(engine("day", visits="hour", adds="day")) == [HOURLY_NOTE]
+    assert spine_notes(engine("hour", visits="hour", ticks="second")) == [
+        ("ticks is stored by second, but the project has no time spine by second. Charts work; cumulative metrics by "
+         "second need one (docs/calendars.md).")]
+    assert spine_notes(engine("day", d="minute", c="minute", b="minute", a="minute", e="hour", f="hour"))[1] == (
+        "a, b, c and 1 more are stored by minute, but the project has no time spine by minute. Charts work; "
+        "cumulative metrics by minute need one (docs/calendars.md).")
+    assert spine_notes(engine("day", e="hour", f="hour"))[0].startswith("e and f are stored by hour, but")
+    assert spine_notes(engine("second", ticks="second")) == spine_notes(engine(None, visits="hour")) == []
+
+
 def test_a_pinned_grain_against_a_longer_default_range():
     """12.2.11 rule 3: the sentence a file's line gets when it pins hours, minutes or
     seconds with a default range longer than the grain allows."""

@@ -155,7 +155,9 @@ hours by the offset the zone has when the project is built.
 
 ### Time spines finer than a day
 
-Charts by hour work with a daily spine. A running total or an offset of a metric
+Charts by hour work with a daily spine, and ml build's check step only warns:
+`visits is stored by hour, but the project has no hourly time spine. Charts work; cumulative metrics by hour need one (docs/calendars.md).`
+A running total or an offset of a metric
 stored by the hour (or minute, second) needs a spine at that grain, whatever grain it is
 shown by: MetricFlow can't run it otherwise, and ml's check step says so:
 `Ticks to date is a running total stored by second, so it needs a time spine by second. This project's finest time spine is by hour; docs/calendars.md shows how to add one.`

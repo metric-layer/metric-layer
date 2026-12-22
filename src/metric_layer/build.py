@@ -315,6 +315,8 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     checked = _checked_files(project)  # in the check step, so a bad file name fails it with its ✗ line
     plural = "" if len(dashboards) == 1 else "s"
     steps.done("check", f"{len(metrics)} metrics run, {len(dashboards)} dashboard{plural} valid")
+    for note in calendar.spine_notes(engine):  # D11.4: hours without an hourly time spine
+        say(f"    ! {note}")
 
     # 10 and 11's files, kept now: what was checked is what is served, even though
     # dbt parses the project again for its tests (hook 7). The metrics go through
