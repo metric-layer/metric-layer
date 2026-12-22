@@ -295,6 +295,8 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
         "buildCommand": build_command,
         "builtAt": built_at,
         "today": ws.today().isoformat(),
+        "now": ws.now().isoformat(),
+        "calendar": _calendar(ws),
         "timezone": info.get("timezone") or ws.timezone,
         "weekStart": "monday",
         "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
@@ -302,11 +304,19 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
         "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
         "features": {"changeColors": True, **dict(features or {})},  # Q-EC1 answered (round 5): on by default
         "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
-        "units": [{"unit": u + "s", "label": u + "s", "available": True} for u in _ranges.UNITS],
+        "units": _ranges.units(ws, _ranges.available_grains(ws)),
         "source": {"kind": "dbt_cloud" if synced else "build",
                    "label": (target or {}).get("label") if isinstance(target, dict) else None,
                    "verb": "Synced" if synced else "Built", "at": built_at},
     }
+
+
+def _calendar(ws: Workspace) -> dict | None:
+    """GET /project's calendar (Part 11, D11.8): a fiscal calendar's kind, start and
+    label; the calendar year is {"kind": "calendar"}."""
+    from . import calendar
+
+    return calendar.describe(ws).get("calendar") or {"kind": "calendar"}
 
 
 def _samples(ingestion: object) -> list[str]:
@@ -378,16 +388,19 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
     data = _data_range(ws)
     used = list(dict.fromkeys(m for b in dashboard.blocks
                               for m in [*(getattr(b, "metrics", ()) or ()), getattr(b, "sublabel", None)] if m))
-    page = _page_range(dashboard, None, today)
+    now, calendar = ws.now(), ws.calendar
+    page = _page_range(dashboard, None, today, now=now, calendar=calendar)
     followed = any(_follows_grain(b) for b in dashboard.blocks)
+    available = set(_ranges.available_grains(ws, used))
+    grains = [g for g in dashboard.grains if g in available]  # Hour where a metric is stored by hour (D11.1)
 
     def preset(phrase: str) -> dict:
         try:
-            found = _ranges.resolve(phrase, today)
+            found = _ranges.resolve(phrase, today, now=now, calendar=calendar)
         except _ranges.RangeError as error:
             raise FileError(dashboard.file, dashboard.lines.get("dates", 1), str(error)) from None
         return {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end),
-                "grains": [g for g in dashboard.grains if _ranges.grain_allowed(found, g)]}
+                "grains": [g for g in grains if _ranges.grain_allowed(found, g)], **_ranges.extras(found)}
 
     blocks = []
     for index, block in enumerate(dashboard.blocks):
@@ -407,8 +420,8 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "today": today.isoformat(),
         "dataRange": {"first": _iso(data[0]), "last": _iso(data[1])} if data else None,
         "dates": {"default": dashboard.dates, "presets": [preset(p) for p in dashboard.presets]},
-        "grain": {"default": dashboard.grain, "options": list(dashboard.grains), "followed": followed,
-                  "labels": {g: grain_label(g) for g in dashboard.grains}},
+        "grain": {"default": dashboard.grain, "options": grains, "followed": followed,
+                  "labels": {g: grain_label(g) for g in grains}},
         "compare": {"default": dashboard.compare, "options": list(_ranges.COMPARE)},
         "time": dashboard.time,
         "colors": dashboard.colors,
@@ -527,14 +540,16 @@ def _describe_block(ws: Workspace, engine, dashboard: Dashboard, block: Block, i
     if block.extra:
         found["extra"] = block.extra
     try:
-        block_range = _ranges.resolve(block.dates, today) if block.dates else page
+        now, calendar = ws.now(), ws.calendar
+        block_range = _ranges.resolve(block.dates, today, now=now, calendar=calendar) if block.dates else page
         grain = block.grain or dashboard.grain
         compare = _stat_compare(block, dashboard.compare) if block.type == "stat" else "none"
         metric = engine.metrics.get(block.metrics[0]) if block.type == "stat" and block.metrics else None
         if metric is not None and metric.predicted and not block.dates:  # a predicted stat shows the days ahead
             block_range = _days_ahead(*forecast_window(ws, engine, block.metrics[0], today), today) or block_range
             compare = "none" if block.compare in (None, "page") else compare
-        compared = _ranges.compare(block_range, compare, today) if compare != "none" else None
+        compared = _ranges.compare(block_range, compare, today, now=now, calendar=calendar) \
+            if compare != "none" else None
         filters = {f.dimension: list(f.default) for f in dashboard.filter_specs if f.default}
         found["summary"] = summary.block_summary(engine, block, range=block_range, grain=grain, compare=compared,
                                                  filters=filters, where=None, as_of=None)
@@ -754,6 +769,8 @@ class Settings:
     filters: dict[str, object]  # the page filters that apply to this block, with their picks
     changed: frozenset[str]  # filters whose pick isn't the file's default
     refresh: bool = False
+    now: datetime | None = None  # now in the project's zone: hours count from it (Part 11, D11)
+    calendar: Any = None  # the project's calendar.Calendar: fiscal periods (Part 11, D11)
 
 
 @dataclass
@@ -903,7 +920,7 @@ def _summary(run: BlockRun) -> str:
     compared = None
     if run.block.type == "stat" and s.compare != "none" and run.shown is None:
         try:
-            compared = _ranges.compare(s.range, s.compare, s.today)
+            compared = _ranges.compare(s.range, s.compare, s.today, now=s.now, calendar=s.calendar)
         except _ranges.RangeError:
             compared = None
     try:
@@ -914,9 +931,14 @@ def _summary(run: BlockRun) -> str:
 
 
 def _query(run: BlockRun, purpose: str, metrics: Sequence[str], group_by: Sequence[str] = (), **options) -> Any:
+    """`within` (default: the block's range) bounds a query that reads that range's
+    own days by its first and last instant: ranges of hours (Part 11, D11.6)."""
     import pandas as pd
 
     _check_gone()
+    within = options.pop("within", run.settings.range if run.settings is not None else None)
+    if within is not None:
+        options.update(_ranges.instants(within, options.get("start"), options.get("end")))
     engine = run.ws.engine()
     metrics = list(dict.fromkeys(metrics))
     group_by = list(dict.fromkeys(group_by))
@@ -1006,11 +1028,12 @@ def _phrase(value: object, key: str = "dates") -> _ranges.Spec:
         raise BadRequest(str(error), error.suggestions) from None
 
 
-def _page_range(dashboard: Dashboard, request: dict | None, today: date) -> _ranges.DateRange:
+def _page_range(dashboard: Dashboard, request: dict | None, today: date, *, now: datetime | None = None,
+                calendar: Any = None) -> _ranges.DateRange:
     value = (request or {}).get("dates")
     phrase = _phrase(value) if value is not None else dashboard.dates
     try:
-        return _ranges.resolve(phrase, today)
+        return _ranges.resolve(phrase, today, now=now, calendar=calendar)
     except _ranges.RangeError as error:
         if value is None:  # the file's own default
             raise FileError(dashboard.file, dashboard.lines.get("dates", 1), str(error)) from None
@@ -1033,10 +1056,11 @@ def _follows_grain(block: Any) -> bool:
 
 def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: dict) -> Settings:
     today, as_of = _today(ws, request)
-    page = _page_range(dashboard, request, today)
+    now, calendar = ws.now(), ws.calendar
+    page = _page_range(dashboard, request, today, now=now, calendar=calendar)
     pinned = getattr(block, "dates", None)
     try:
-        block_range = _ranges.resolve(pinned, today) if pinned else page
+        block_range = _ranges.resolve(pinned, today, now=now, calendar=calendar) if pinned else page
     except _ranges.RangeError as error:  # the file's pinned range: its error, on the block's line
         raise FileError(dashboard.file, getattr(block, "line", 1), str(error)) from None
     grain = request.get("grain")
@@ -1057,7 +1081,7 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
     if scope is not None:
         picks = {k: v for k, v in picks.items() if k in scope}
     return Settings(today, as_of, block_range, grain, _stat_compare(block, compare), picks, frozenset(changed),
-                    request.get("refresh") is True)
+                    request.get("refresh") is True, now, calendar)
 
 
 def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
@@ -1196,7 +1220,8 @@ def _text(value: object) -> str | None:
 
 
 def _range_payload(found: _ranges.DateRange, **extra: object) -> dict:
-    payload = {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end)}
+    payload = {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end),
+               **_ranges.extras(found)}
     payload.update({k: v for k, v in extra.items() if v is not None})
     return payload
 
@@ -1317,7 +1342,8 @@ def _stat_compare_payload(run: BlockRun, metric: str, how: str, shown_range: _ra
     engine = run.ws.engine()
     info = engine.metrics[metric]
     try:
-        compared = _ranges.compare(shown_range, how, run.settings.today)
+        compared = _ranges.compare(shown_range, how, run.settings.today, now=run.settings.now,
+                                   calendar=run.settings.calendar)
     except _ranges.RangeError as error:
         run.added_notes.append(str(error))
         return None
@@ -1329,7 +1355,8 @@ def _stat_compare_payload(run: BlockRun, metric: str, how: str, shown_range: _ra
         target = info.predicts
         label = f"vs actual {_ranges.span(compared.start, compared.end, run.settings.today)}"
         where = _where(run, [target])
-    frame = run.query("compare", [target], [], start=compared.start, end=compared.end, where=where, time=time)
+    frame = run.query("compare", [target], [], start=compared.start, end=compared.end, where=where, time=time,
+                      within=compared)
     previous = _number(frame[target].iloc[0]) if len(frame) and target in frame else None
     change, kind = _change(value, previous, info.format)
     good, guessed = _good_from(run.ws, engine, metric)
@@ -1362,11 +1389,12 @@ def _change(current: object, previous: object, format: str) -> tuple[float | Non
 def _grain_for(engine, metrics: Sequence[str], grain: str, time: str) -> str:
     """The grain a group of metrics is shown by: the one asked for, unless a metric
     is stored by a coarser one (2.4.2 rule 8)."""
-    finest = _ranges.GRAINS.index(grain)
+    shown = grain
     for metric in metrics:
         stored = engine.time_dimensions_of(metric).get(time) or engine.metrics[metric].base_grain
-        finest = max(finest, _ranges.GRAINS.index(stored) if stored in _ranges.GRAINS else finest)
-    return _ranges.GRAINS[finest]
+        if stored in _ranges.RANK and _ranges.RANK[stored] > _ranges.RANK[shown]:
+            shown = stored
+    return shown
 
 
 def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.DateRange, where: dict, time: str,
@@ -1383,32 +1411,40 @@ def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.Date
     end = shown.end or (data[1] if data else s.today)
     if not engine.metrics[metric].predicted:
         end = min(end, s.today)
-    last = _ranges.period_start(end, grain)
-    start = _ranges.shift(last, grain, -(int(options["periods"]) - 1))
+    span = _ranges.periods_ending(end, grain, int(options["periods"]), s.today, now=s.now, calendar=s.calendar)
     column = f"{time}__{grain}"
-    frame = run.query("sparkline", [metric], [column, *by], start=start, end=end, where=where, time=time)
-    span = _ranges.DateRange(f"between_{start}_{end}", "", start, end, grain, start <= s.today <= end, s.today)
-    partial = _partial(span, grain, s.today)
+    frame = run.query("sparkline", [metric], [column, *by], start=span.start, end=end, where=where, time=time,
+                      within=span)
+    partial = _partial(span, grain, s.today, now=s.now, calendar=s.calendar)
     if not by:
-        points = [[_iso(r[column]), _number(r[metric])] for _, r in frame.sort_values(column).iterrows()] \
+        points = [[_period(r[column], grain, run.ws), _number(r[metric])]
+                  for _, r in frame.sort_values(column).iterrows()] \
             if len(frame) else []
         return {"grain": grain, "points": points, "partial": partial}
     rows: dict[tuple, list] = {}
     if len(frame):
         for _, r in frame.sort_values(column).iterrows():
             key = tuple(_text(r[d]) for d in by)
-            rows.setdefault(key, []).append([_iso(r[column]), _number(r[metric])])
+            rows.setdefault(key, []).append([_period(r[column], grain, run.ws), _number(r[metric])])
     del pd
     return rows
 
 
-def _partial(span: _ranges.DateRange, grain: str, today: date) -> dict:
-    """The periods of a span that are partial or hold today: {period: {days, of, toDate}}."""
+def _partial(span: _ranges.DateRange, grain: str, today: date, *, now: datetime | None = None,
+             calendar: Any = None) -> dict:
+    """The periods of a span that are partial or hold today: {period: {days, of, toDate}}
+    (hours: {minutes, of, toDate}, Part 11, D11.6)."""
     found = {}
-    for bucket in _ranges.buckets(span, grain, today):
+    for bucket in _ranges.buckets(span, grain, today, now=now, calendar=calendar):
         if bucket.partial or bucket.to_date:
-            found[bucket.start.isoformat()] = {"days": bucket.days, "of": bucket.of, "toDate": bucket.to_date}
+            found[bucket.key] = bucket.payload()
     return found
+
+
+def _period(value: object, grain: str, ws: Workspace) -> str | None:
+    """A period read from the warehouse, as payloads key it: its first day, or for
+    hours its first instant with the zone's offset (Part 11, D11.5)."""
+    return _ranges.period_key(value, grain, ws.timezone) or _iso(value)
 
 
 def _series_chart(run: BlockRun) -> dict:
@@ -1462,7 +1498,7 @@ def _series_chart(run: BlockRun) -> dict:
                 for _, r in frame.iterrows() if len(frame) else ():
                     value = _text(r[split])
                     if value in values:
-                        rows.setdefault(_iso(r[column]), {})[f"{metric}|{value}"] = _number(r[metric])
+                        rows.setdefault(_period(r[column], grain, run.ws), {})[f"{metric}|{value}"] = _number(r[metric])
             else:
                 purpose = "forecast" if info.predicted else "rows"
                 frame = run.query(purpose, [metric], [column], start=start, end=end, where=where, time=time)
@@ -1473,32 +1509,32 @@ def _series_chart(run: BlockRun) -> dict:
                 series.append({"key": metric, "metric": metric, "label": label, "predicted": info.predicted,
                                "axis": axis, "type": kind, "stack": stack})
                 for _, r in frame.iterrows() if len(frame) else ():
-                    rows.setdefault(_iso(r[column]), {})[metric] = _number(r[metric])
+                    rows.setdefault(_period(r[column], grain, run.ws), {})[metric] = _number(r[metric])
     keys = [entry["key"] for entry in series]
     ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted(p for p in rows if p)]
     max_rows = run.ws.limits.max_rows
     truncated = len(ordered) > max_rows
     partial = {}
-    for grain in sorted(grains_used, key=_ranges.GRAINS.index):
+    for grain in sorted(grains_used, key=_ranges.RANK.__getitem__):
         actual_last = actual_end or (data[1] if data else None)
         if start is not None and actual_last is not None and start <= actual_last:
             span = _ranges.DateRange("span", "", start, actual_last, None, True, s.today)
-            partial.update(_partial(span, grain, s.today))
+            partial.update(_partial(span, grain, s.today, now=s.now, calendar=s.calendar))
         if predicted and query_end is not None and (actual_last is None or query_end > actual_last):
             ahead_start = actual_last + timedelta(days=1) if actual_last is not None else start
             if ahead_start is not None and ahead_start <= query_end:
                 span = _ranges.DateRange("span", "", ahead_start, query_end, None, False, s.today)
-                for period, facts in _partial(span, grain, s.today).items():
+                for period, facts in _partial(span, grain, s.today, now=s.now, calendar=s.calendar).items():
                     partial.setdefault(period, facts)  # the bucket holding today keeps the actuals' days
     result = {
         "type": block.type,
         "range": _range_payload(s.range, queryEnd=_iso(query_end) if query_end != s.range.end else None),
         "grain": s.grain if len(grains_used) <= 1 and s.grain in grains_used else
-        (sorted(grains_used, key=_ranges.GRAINS.index)[-1] if grains_used else s.grain),
+        (sorted(grains_used, key=_ranges.RANK.__getitem__)[-1] if grains_used else s.grain),
         "series": series, "rows": ordered[:max_rows], "partial": partial, "today": s.today.isoformat(),
         "forecast": None, "truncated": truncated,
     }
-    labels = {p: label for p in rows if (label := _ranges.period_label(_parse_day(p), result["grain"]))}
+    labels = _ranges.labels(rows, result["grain"], s.calendar, run.ws.timezone)
     if labels:
         result["labels"] = labels
     if predicted:
@@ -1866,7 +1902,7 @@ def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> d
         "name": name, "label": metric.label, "description": metric.description, "format": metric.format,
         "currency": metric.currency, "kind": metric.kind, "agg": metric.agg, "predicted": metric.predicted,
         "predicts": metric.predicts, "heldOutError": forecast.get("held_out_error"), "baseGrain": base,
-        "grains": list(_ranges.GRAINS[_ranges.GRAINS.index(base):]) if base in _ranges.GRAINS else list(_ranges.GRAINS),
+        "grains": _ranges.grains_from(base, ws.calendar),
         "dimensions": dimensions, "dashboards": used.get(name, []),
     }, ws, engine, name)
 
@@ -1916,7 +1952,7 @@ def dimensions(ws: Workspace, metrics: str | None = None, mode: str | None = Non
         entry = {"name": item.name, "label": item.label, "kind": item.kind}
         if item.kind == "time":
             base = item.base_grain or "day"
-            entry.update(baseGrain=base, grains=list(_ranges.GRAINS[_ranges.GRAINS.index(base):]))
+            entry.update(baseGrain=base, grains=_ranges.grains_from(base, ws.calendar))
         if (mode or "all") == "any":
             entry["metrics"] = list(item.metrics)
         group["dimensions"].append(entry)
@@ -1941,7 +1977,7 @@ def _explore_request(ws: Workspace, body: object) -> dict:
         raise BadRequest('by is a list of dimension names, like ["brand__name"].')
     today, as_of = _today(ws, body)
     phrase = _phrase(body["dates"]) if body.get("dates") is not None else _ranges.parse("last_90_days")
-    found = _ranges.resolve(phrase, today)
+    found = _ranges.resolve(phrase, today, now=ws.now(), calendar=ws.calendar)
     order = body.get("orderBy") or []
     order = [order] if isinstance(order, str) else order
     if not isinstance(order, list) or not all(isinstance(o, str) for o in order):
@@ -2022,17 +2058,13 @@ def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> 
         last = _actual_end(found, today) or (data[1] if data else None)
         if start is not None and last is not None and start <= last:
             span = _ranges.DateRange("span", "", start, last, None, True, today)
-            result["partial"] = _partial(span, grain, today)
+            result["partial"] = _partial(span, grain, today, now=ws.now(), calendar=ws.calendar)
         column = f"{METRIC_TIME}__{grain}"
         columns = list(result.get("columns") or [])
         if column in columns:
             at = columns.index(column)
-            labels = {}
-            for row in result.get("rows") or []:
-                period = _parse_day(row[at]) if isinstance(row, (list, tuple)) else None
-                label = _ranges.period_label(period, grain) if period else None
-                if label:
-                    labels[period.isoformat()] = label
+            keys = [row[at] for row in result.get("rows") or [] if isinstance(row, (list, tuple))]
+            labels = _ranges.labels(keys, grain, ws.calendar, ws.timezone)
             if labels:
                 result["labels"] = labels
     return result
@@ -2057,11 +2089,15 @@ def _explore_frame(ws: Workspace, asked: dict) -> dict:
                 raise ProjectError(f"{error} Query {metric} on its own, without that filter.") from error
             raise
     limit = min(asked["limit"], ws.limits.max_rows)
-    frame = _reading(ws, lambda: engine.query(asked["metrics"], group_by, start=found.start,
-                                              end=_actual_end(found, asked["today"]), where=where,
-                                              order_by=asked["order"], limit=limit + 1))
+    end = _actual_end(found, asked["today"])
+    frame = _reading(ws, lambda: engine.query(asked["metrics"], group_by, start=found.start, end=end, where=where,
+                                              order_by=asked["order"], limit=limit + 1,
+                                              **_ranges.instants(found, found.start, end)))
     columns = list(frame.columns)
-    rows = [[_cell(v) for v in row] for row in frame.head(limit).itertuples(index=False)]
+    time_column = f"{METRIC_TIME}__{asked['grain']}" if asked["grain"] else None
+    at = columns.index(time_column) if time_column in columns else None
+    rows = [[_period(v, asked["grain"], ws) if i == at else _cell(v) for i, v in enumerate(row)]
+            for row in frame.head(limit).itertuples(index=False)]
     return {"columns": columns, "rows": rows, "truncated": len(frame) > limit, "range": _range_payload(found),
             "notes": list(frame.attrs.get("notes", [])),
             "summary": summary.query_summary(engine, asked["metrics"], asked["by"], grain=asked["grain"], range=found,
@@ -2102,7 +2138,8 @@ def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
     queries_found = []
     end = _actual_end(found, asked["today"])
     for part, explained in engine.requests(asked["metrics"], group_by, start=found.start, end=end, where=where,
-                                           order_by=asked["order"], limit=asked["limit"]):
+                                           order_by=asked["order"], limit=asked["limit"],
+                                           **_ranges.instants(found, found.start, end)):
         queries_found.append({"purpose": "rows", "metrics": list(part.metrics),
                               "request": {"metrics": list(part.metrics), "groupBy": list(part.group_by),
                                           "where": list(part.where), "start": _iso(found.start), "end": _iso(end),
@@ -2142,13 +2179,14 @@ def ranges(ws: Workspace, phrase: str | None = None, as_of: str | None = None) -
         raise BadRequest(f"phrase names a date range, like last_30_days. {_ranges.EXAMPLES}")
     today, _ = _today(ws, {"asOf": as_of})
     try:
-        found = _ranges.resolve(phrase, today)
+        found = _ranges.resolve(phrase, today, now=ws.now(), calendar=ws.calendar)
     except _ranges.RangeError as error:
         raise BadRequest(str(error), error.suggestions) from None
     data = _data_range(ws) if is_built(ws) else None
     return {"phrase": found.phrase, "label": found.label, "start": _iso(found.start), "end": _iso(found.end),
             "days": found.days(), "describe": found.describe(data),
-            "grains": [g for g in _ranges.GRAINS if _ranges.grain_allowed(found, g)]}
+            "grains": [g for g in _ranges.available_grains(ws) if _ranges.grain_allowed(found, g)],
+            **_ranges.extras(found)}
 
 
 

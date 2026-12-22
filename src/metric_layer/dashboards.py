@@ -47,6 +47,7 @@ LATEST = 2
 BLOCK_TYPES = ("stat", "line", "area", "column", "table", "bar", "footnote")
 V1_TYPES = ("stat", "line", "table", "bar", "footnote")
 V1_OPTIONS = ("label", "title", "by", "grain", "dates")  # version 1 took these on every block
+V1_GRAINS = ("day", "week", "month", "quarter", "year")  # version 1's grains; hours and fiscal ones need version 2
 DATE_PRESETS = ("last_30_days", "last_90_days", "next_14_days", "all")  # version 1's dates, as written
 GRAINS = ranges.GRAINS  # the grains (ranges' list: no module keeps its own)
 TOP_LEVEL = ("version", "title", "description", "filters", "dates", "grain", "compare", "time", "blocks",
@@ -571,6 +572,8 @@ def parse_block(item: object, file: str, version: int = LATEST, line: int = 1,
             need("dates", f"dates: {item['dates']}")
     if "grain" in item:
         block.grain = _grain(item["grain"], "grain", fail)
+        if block.grain not in V1_GRAINS:
+            need("grain", f"grain: {block.grain}")
     elif kind == "line" and version == 1:
         block.grain = "day"  # version 1 lines kept their own grain, day unless set
     if "time" in item:
