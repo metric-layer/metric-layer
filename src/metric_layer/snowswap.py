@@ -47,8 +47,9 @@ if TYPE_CHECKING:
     from .targets import SchemaNames, SnowflakeSettings
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,254}\Z")
-# A privilege or an object kind as SHOW GRANTS prints it (CREATE TABLE, MATERIALIZED_VIEW).
-_WORDS = re.compile(r"^[A-Z][A-Z_ ]{0,62}[A-Z]\Z")
+# A privilege or an object kind as SHOW GRANTS prints it (CREATE TABLE, MATERIALIZED_VIEW,
+# CREATE SNOWFLAKE.ML.FORECAST): letters, digits, _, spaces and dots, nothing that ends a word.
+_WORDS = re.compile(r"^[A-Z][A-Z0-9_ .]{0,126}[A-Z0-9_]\Z")
 LEFTOVER_AGE = timedelta(hours=24)  # a copy older than this belongs to a build that crashed
 RETRIES = 3  # a swap statement that fails is tried again this many times
 OFF = "set atomic: false"
@@ -221,7 +222,8 @@ def _objects(conn: Any, database: str, schema: str) -> set[str]:
 
 
 def preflight(conn: Any, settings: SnowflakeSettings, dbt_manifest: dict | None,
-              *, schemas: Sequence[str] | None = None, folder: str = "pipeline/") -> list[str]:
+              *, schemas: Sequence[str] | None = None, folder: str = "pipeline/",
+              build_id: str | None = None) -> list[str]:
     """What stops an all-or-nothing build of this target, as sentences that name the
     fix; empty when nothing does. Read-only: SHOW commands only (D23.3 step 0). The
     cloud's credentials test runs it without a manifest (D23.5).
@@ -235,21 +237,25 @@ def preflight(conn: Any, settings: SnowflakeSettings, dbt_manifest: dict | None,
 
     `schemas` are the build's schemas (plan()'s); by default <S>, <S>_PREDICTIONS and,
     with a manifest, every schema dbt builds into. `folder`: the dbt project's, for
-    the file names messages give."""
+    the file names messages give. `build_id`: the build the manifest was parsed for
+    (every model must build into its copies)."""
     try:
-        return _preflight(conn, settings, dbt_manifest, schemas=schemas, folder=folder)
+        return _preflight(conn, settings, dbt_manifest, schemas=schemas, folder=folder, build_id=build_id)
     except Exception as error:  # noqa: BLE001 - said plainly; a bug goes on as it is
         raise plainly(error, "checking the build's schemas (SHOW commands)") from None
 
 
 def _preflight(conn: Any, settings: SnowflakeSettings, dbt_manifest: dict | None,
-               *, schemas: Sequence[str] | None = None, folder: str = "pipeline/") -> list[str]:
+               *, schemas: Sequence[str] | None = None, folder: str = "pipeline/",
+               build_id: str | None = None) -> list[str]:
     names = names_for(settings)
     database, role = names.database, _name(settings.role, "role")
     if schemas is None:
-        schemas = swap_set(names, dbt_manifest) if dbt_manifest is not None else [names.predictions, names.main]
+        schemas = (swap_set(names, dbt_manifest, build_id=build_id) if dbt_manifest is not None
+                   else [names.predictions, names.main])
     wanted = [_name(s, "schema") for s in schemas]
-    problems = list(manifest_problems(names, dbt_manifest, wanted, folder)) if dbt_manifest is not None else []
+    problems = (list(manifest_problems(names, dbt_manifest, wanted, folder, build_id=build_id))
+                if dbt_manifest is not None else [])
     present = _schemas(conn, database, names.main)
     existing = [s for s in ([names.main] + [s for s in wanted if s != names.main]) if s in present]
     roles = _roles(conn, role)
@@ -279,13 +285,16 @@ def _preflight(conn: Any, settings: SnowflakeSettings, dbt_manifest: dict | None
                 shown = listed(found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")
                 problems.append(f"{database}.{schema} holds {label} ({shown}), and {why}, so swapping the schema "
                                 f"would break them. Move them to another schema, or {OFF}.")
-        for row in conn.execute(f"show grants on schema {database}.{schema}"):
+        for row in _shown(conn, f"show grants on schema {database}.{schema}") or []:  # refused: ownership says why
             privilege = str(row.get("privilege", "")).upper()
             kind = str(row.get("granted_to", "")).upper()
             grantee = str(row.get("grantee_name") or "")
             if privilege == "OWNERSHIP":
                 continue
-            if kind not in ("ROLE", "DATABASE_ROLE"):
+            if not _WORDS.match(privilege):
+                problems.append(f"{database}.{schema} has a grant of {privilege[:60]!r}, a privilege ml can't write "
+                                f"into a grant to replay it on the build's copy. Revoke it, or {OFF}.")
+            elif kind not in ("ROLE", "DATABASE_ROLE"):
                 problems.append(f"{database}.{schema} is granted to {kind.lower().replace('_', ' ')} {grantee} "
                                 f"({privilege}), and a swap replays only grants to roles. Grant it again after each "
                                 f"build, or {OFF}.")
@@ -296,13 +305,16 @@ def _preflight(conn: Any, settings: SnowflakeSettings, dbt_manifest: dict | None
 
 
 def manifest_problems(names: SchemaNames, dbt_manifest: dict, schemas: Sequence[str],
-                      folder: str = "pipeline/") -> list[str]:
+                      folder: str = "pipeline/", *, build_id: str | None = None) -> list[str]:
     """Preflight's offline half, from dbt's manifest: every model and seed builds
     under <S>; a view reads no other schema of the build and no source in one (a
     source keeps its full name, which the swap changes); materialized views and
     dynamic tables read none at all; snapshots aren't stored under the build's
     name; sources under the build's name are schemas the build copies; and the
     project defines no ref macro of its own (ml's override needs the name).
+    A model or seed must build into a copy of this build (`build_id`, any build's
+    without one): a schema that keeps its own name under the parse would be written
+    in place, before the swap, and the swap would then put the old copy back.
     `folder` is the dbt project's folder, for the file names messages give."""
     from .predictions import GENERATED
 
@@ -339,16 +351,27 @@ def manifest_problems(names: SchemaNames, dbt_manifest: dict, schemas: Sequence[
             under = final == names.main or final.startswith(names.main + "_")
             outside = (final == names.snapshots or final.startswith(names.custom("RAW_"))
                        or final.endswith("__ML_PREV") or "__ML_I" in final or final.endswith("__ML_DEV"))
+            copy_of = names.build_id_of(schema)
             if database != names.database or not under or outside:
                 problems.append(
                     f"{file_of(node)} builds {node.get('name')} into {database}.{final}, outside the schemas an "
                     f"all-or-nothing build of {names.database}.{names.main} swaps ({names.main} and {names.main}_<NAME>). "
                     f"Build it under {names.main} (dbt's custom schemas do), or {OFF}.")
+            elif copy_of is None or (build_id is not None and copy_of != str(build_id).upper()):
+                problems.append(
+                    f"{file_of(node)} builds {node.get('name')} into {schema} by that schema's own name, so dbt would "
+                    f"write it in place, before the swap. Let dbt name its schema after target.schema (dbt's default "
+                    f"generate_schema_name does), or {OFF}.")
+            quoted = re.findall(r'"(?:[^"]|"")*"|[^.]+', str(node.get("relation_name") or ""))
+            if len(quoted) >= 2 and quoted[-2].startswith('"') and quoted[-2][1:-1] != quoted[-2][1:-1].upper():
+                problems.append(
+                    f"{file_of(node)} quotes its schema ({quoted[-2]}), and an all-or-nothing build names schemas in "
+                    f"upper case without quotes. Remove quoting: schema: true from dbt_project.yml, or {OFF}.")
         elif node.get("resource_type") == "snapshot" and schema.startswith(marked):
             problems.append(
                 f"{file_of(node)} stores {node.get('name')} in {schema}, a name made from this build's own schema "
-                f"({{{{ target.schema }}}}), which an all-or-nothing build renames. Store it with "
-                f"ml_snapshot_schema(), or var('ml_schema') ~ '_snapshots'.")
+                f"({{{{ target.schema }}}}), which an all-or-nothing build renames. Name its schema from "
+                f"var('ml_schema', target.schema) instead, as in {{{{ var('ml_schema', target.schema) }}}}_snapshots.")
     for source in sources.values():
         if not isinstance(source, dict):
             continue
@@ -403,10 +426,43 @@ def manifest_problems(names: SchemaNames, dbt_manifest: dict, schemas: Sequence[
     return list(dict.fromkeys(problems))
 
 
+def ref_override_problems(dbt_manifest: dict, folder: str = "pipeline/") -> list[str]:
+    """After `dbt parse`: dbt must have loaded ml's ref override (a macro path dbt
+    doesn't read, or none it can use, would leave views naming the copies)."""
+    root = str((dbt_manifest.get("metadata") or {}).get("project_name") or "")
+    for macro in (dbt_manifest.get("macros") or {}).values():
+        if (isinstance(macro, dict) and macro.get("name") == "ref" and (not root or macro.get("package_name") == root)
+                and Path(str(macro.get("original_file_path") or "")).as_posix().split("/")[-2:] == list(REF_FILE.parts)):
+            return []
+    return [f"dbt didn't load ml's ref override ({REF_FILE.as_posix()} in the first of macro-paths in "
+            f"{folder}dbt_project.yml), and views need it to read the swapped-in tables. Give macro-paths a folder "
+            f"of letters, digits, _, - and /, or {OFF}."]
+
+
+def views_naming_copies(dbt_manifest: dict, plan: SwapPlan, folder: str = "pipeline/") -> list[str]:
+    """Before the swap: views (and materialized views, dynamic tables) whose compiled
+    SQL names one of this build's copies, through {{ target.schema }} or
+    {{ this.schema }} rather than ref() and source(), would break after it."""
+    marker = f"{plan.main}__ML_B{_id_of(plan)}".upper()
+    problems = []
+    for node in ((dbt_manifest or {}).get("nodes") or {}).values():
+        if not isinstance(node, dict) or node.get("resource_type") != "model":
+            continue
+        kind = (node.get("config") or {}).get("materialized")
+        if (kind in VIEWS or kind in STORED_QUERIES) and marker in str(node.get("compiled_code") or "").upper():
+            label = "a view" if kind in VIEWS else f"a {STORED_QUERIES[kind]}"
+            problems.append(
+                f"{folder}{node.get('original_file_path') or node.get('name')} is {label} whose SQL names {marker}, "
+                f"this build's copy, so it would break after the swap. Name tables with ref() and source() rather "
+                "than {{ target.schema }}, or make it a table: {{ config(materialized='table') }}.")
+    return problems
+
+
 # ---- step 1: the plan ------------------------------------------------------------------------
 
 
-def swap_set(names: SchemaNames, dbt_manifest: dict, also: Iterable[str] = ()) -> list[str]:
+def swap_set(names: SchemaNames, dbt_manifest: dict, also: Iterable[str] = (), *,
+             build_id: str | None = None) -> list[str]:
     """The schemas a build swaps (D23.2), main last: <S>_PREDICTIONS when the
     project has predictions or @model outputs (ml's source), the export schemas
     (`also`), every schema dbt builds a model or a seed into, and <S>. Not raw
@@ -418,7 +474,9 @@ def swap_set(names: SchemaNames, dbt_manifest: dict, also: Iterable[str] = ()) -
     for node in nodes.values():
         if (isinstance(node, dict) and node.get("resource_type") in ("model", "seed")
                 and (node.get("config") or {}).get("materialized") != "ephemeral"):
-            built.add(names.final(str(node.get("schema") or "")))
+            copy_of = names.build_id_of(str(node.get("schema") or ""))
+            if copy_of is not None and (build_id is None or copy_of == str(build_id).upper()):
+                built.add(names.final(str(node.get("schema") or "")))  # anything else the preflight refuses
     sources = (dbt_manifest or {}).get("sources") or {}
     predictions = any(isinstance(s, dict) and s.get("source_name") == SOURCE for s in sources.values())
     order = ([names.predictions] if predictions else []) + [_name(s, "schema") for s in also] + sorted(built)
@@ -431,7 +489,9 @@ def plan(settings: SnowflakeSettings, build_id: str, dbt_manifest: dict, *, also
     <S>_<X> -> <S>__ML_B<ID>_<X> (D23.3 step 1). `also`: more final schemas to
     swap (the exports')."""
     names = names_for(settings)
-    pairs = tuple((final, names.build(build_id, final)) for final in swap_set(names, dbt_manifest, also))
+    build_id = _build_id(build_id)
+    pairs = tuple((final, names.build(build_id, final)) for final in swap_set(names, dbt_manifest, also,
+                                                                              build_id=build_id))
     return SwapPlan(names.database, pairs, bool(settings.keep_previous))
 
 
@@ -459,12 +519,13 @@ def prepare(conn: Any, plan: SwapPlan, say: Callable[[str], None], *, role: str 
     grants replayed (a clone keeps its objects' grants and future grants, not the
     schema's own) and its objects compared, or an empty schema. A failure drops the
     copies made so far."""
+    _checked_plan(plan)
     started = time.monotonic()
     database = plan.database
-    present = _schemas(conn, database, plan.main)
-    _drop_old_copies(conn, database, plan.main, present, _id_of(plan), now)
     cloned, created, made = [], [], []
     try:
+        present = _schemas(conn, database, plan.main)
+        _drop_old_copies(conn, database, plan.main, present, _id_of(plan), now)
         for final, build in plan.schemas:
             copy_schema(conn, database, final, build, present, role=role, made=made)
             (cloned if final in present else created).append(final)
@@ -571,21 +632,23 @@ def _drop_old_copies(conn: Any, database: str, main: str, present: Mapping[str, 
                      now: datetime | None) -> list[str]:
     """Drops this schema's build copies that are older than a day: what a build that
     crashed left (a newer one may be another machine's build, still running)."""
-    pattern = re.compile(rf"^{re.escape(main)}__ML_B([0-9A-F]{{8}})(_[A-Z0-9_$]+)?\Z")
+    pattern = re.compile(rf"^{re.escape(main)}__ML_B([0-9A-F]{{8}})(_[A-Za-z0-9_$]+)?\Z")
     now = now or datetime.now(timezone.utc)
     dropped = []
     for name, row in present.items():
         found = pattern.match(name)
         created = _created(row)
         if found and found.group(1) != own and created is not None and now - created > LEFTOVER_AGE:
-            conn.execute(f"drop schema if exists {database}.{name} cascade")
+            conn.execute(f"drop schema if exists {database}.{_stored(name, 'schema')} cascade")
             dropped.append(name)
     return dropped
 
 
-def _drop_quietly(conn: Any, database: str, schema: str) -> bool:
+def _drop_quietly(conn: Any, database: str, schema: str, stored: bool = False) -> bool:
+    """Drops a schema, best effort. `stored`: a name as SHOW printed it, quoted so its
+    case is kept (dbt may have made it with quotes)."""
     try:
-        conn.execute(f"drop schema if exists {database}.{schema} cascade")
+        conn.execute(f"drop schema if exists {database}.{_stored(schema, 'schema') if stored else schema} cascade")
         return True
     except Exception:  # noqa: BLE001 - best effort; a later build drops it after a day
         return False
@@ -596,166 +659,237 @@ def _drop_quietly(conn: Any, database: str, schema: str) -> bool:
 
 def swap(conn: Any, plan: SwapPlan, say: Callable[[str], None], *,
          sleep: Callable[[float], None] | None = None) -> None:
-    """Step 5: swaps each copy in, the main schema last (`alter schema X swap with
-    X'`, or `alter schema X' rename to X` when X doesn't exist yet). A statement that
-    fails is tried again, three times, each time after checking whether it ran (a
-    lost connection may hide that it did). If the swap can't finish it raises
-    SwapStopped, which names what moved and the statements that undo it; if nothing
-    moved, the error itself (the copies can then go, as for any failure).
-
-    Step 6: what was replaced (now under the copy's name) becomes X__ML_PREV, after
-    dropping an older one, or is dropped without keep_previous; then this build's
-    other schemas (dbt's test failures) go. Step 6 never fails the build: the new
-    build is in place by then."""
-    try:
-        _swap(conn, plan, say, sleep or time.sleep)
-    except Exception as error:  # noqa: BLE001 - SwapStopped and ProjectErrors pass as they are
-        converted = plainly(error, "swapping the build in")
-        if converted is error:
-            raise
-        raise converted from None
-
-
-def _swap(conn: Any, plan: SwapPlan, say: Callable[[str], None], sleep: Callable[[float], None]) -> None:
+    """Steps 5 and 6 (D23.4's one call): swap_in, then keep_or_drop. A stop in step 6
+    leaves the new build in place (see keep_or_drop)."""
     started = time.monotonic()
-    moved = _swap_pairs(conn, plan.database, list(plan.schemas), "build", sleep)
-    seconds = time.monotonic() - started
-    swapped = [final for final, _, was_swap in moved if was_swap]
-    kept, trouble = [], []
+    moved = swap_in(conn, plan, say, sleep=sleep)
+    keep_or_drop(conn, plan, moved, say, time.monotonic() - started)
+
+
+def swap_in(conn: Any, plan: SwapPlan, say: Callable[[str], None] | None = None, *,
+            sleep: Callable[[float], None] | None = None) -> list[tuple[str, str, bool]]:
+    """Step 5: swaps each copy in, the main schema last (`alter schema X swap with X'`,
+    or `alter schema X' rename to X` when X doesn't exist yet); returns (final, copy,
+    swapped) for each. A statement that fails is checked before anything else runs (a
+    lost reply can hide that it ran: the schema named X then has the copy's creation
+    time), and runs again, up to three times, only when it certainly didn't. When the
+    check itself can't reach Snowflake, it is tried again; a statement whose outcome
+    stays unknown never runs twice (a second swap would swap back).
+
+    If the swap can't finish it raises SwapStopped, which says what moved and gives
+    the statements that undo it; the copies must stay. A stop (Ctrl+C) gets the same
+    text through `say` and as `swap_ending`. When nothing moved for certain, the error
+    is raised as it is, plainly, with `swap_nothing_moved` set: the copies can go."""
+    _checked_plan(plan)
+    return _swap_pairs(conn, plan.database, list(plan.schemas), "build", sleep or time.sleep, say=say)
+
+
+def keep_or_drop(conn: Any, plan: SwapPlan, moved: Sequence[tuple[str, str, bool]],
+                 say: Callable[[str], None], seconds: float = 0.0) -> bool:
+    """Step 6, after swap_in: what each swap replaced (now under the copy's name)
+    becomes X__ML_PREV, after dropping an older one, or is dropped without
+    keep_previous; then this build's other schemas (dbt's test failures) go, and
+    the line that says so. It never fails the build: the new build is in place.
+    Returns False when it was stopped (Ctrl+C): what is left keeps the copies' names,
+    for a later build to drop."""
+    _checked_plan(plan)
+    database = plan.database
+    kept, trouble, finished = [], [], True
     for final, build, was_swap in moved:
         if not was_swap:
             continue  # renamed into place: nothing was replaced
         previous = f"{final}__ML_PREV"
         try:
-            conn.execute(f"drop schema if exists {plan.database}.{previous} cascade")
+            conn.execute(f"drop schema if exists {database}.{previous} cascade")
             if plan.keep_previous:
-                conn.execute(f"alter schema {plan.database}.{build} rename to {plan.database}.{previous}")
+                conn.execute(f"alter schema {database}.{build} rename to {database}.{previous}")
                 kept.append(previous)
             else:
-                conn.execute(f"drop schema if exists {plan.database}.{build} cascade")
+                conn.execute(f"drop schema if exists {database}.{build} cascade")
+        except (KeyboardInterrupt, SystemExit):
+            trouble.append(f"  ! Stopped while keeping the previous build: what {final} held stays as {build}, and "
+                           "a later build drops it after a day.")
+            finished = False
+            break
         except Exception as error:  # noqa: BLE001 - the new build is in; this is housekeeping
             trouble.append(f"  ! What {final} held before stays as {build} ({first_line(error)}); "
                            "a later build drops it after a day.")
-    renamed = {build for _, build, _ in moved}
-    try:
-        others = [n for n in _schemas(conn, plan.database, f"{plan.main}__ML_B{_id_of(plan)}") if n not in renamed]
-    except Exception:  # noqa: BLE001
-        others = []
-    for name in others:  # this build's own extra schemas (dbt's test failures), never swapped
-        _drop_quietly(conn, plan.database, name)
+    if finished:
+        renamed = {build for _, build, _ in moved}
+        try:
+            others = [n for n in _schemas(conn, database, f"{plan.main}__ML_B{_id_of(plan)}") if n not in renamed]
+            for name in others:  # this build's own extra schemas (dbt's test failures), never swapped
+                _drop_quietly(conn, database, name, stored=True)
+        except (KeyboardInterrupt, SystemExit):
+            finished = False
+        except Exception:  # noqa: BLE001 - a later build drops them after a day
+            pass
     order = [plan.main] + [f for f, _ in plan.schemas[:-1]]
     shown = [f for f in order if any(f == m[0] for m in moved)]
-    verb = "swapped in" if swapped else "put"
-    text = f"  · {verb} {listed(shown)}{' in place' if not swapped else ''} · {seconds:.1f} s"
-    if swapped:
+    if any(was_swap for _, _, was_swap in moved):
+        text = f"  · swapped in {listed(shown)} · {seconds:.1f} s"
         main_kept = f"{plan.main}__ML_PREV"
         if kept:
             text += f"; the previous build is kept as {main_kept if main_kept in kept else listed(kept)}"
-        elif not plan.keep_previous:
+        elif not plan.keep_previous and finished:
             text += "; the previous build was dropped"
+    else:
+        text = f"  · put {listed(shown)} in place · {seconds:.1f} s"
     say(text)
     for line in trouble:
         say(line)
+    return finished
 
 
 def _swap_pairs(conn: Any, database: str, pairs: list[tuple[str, str]], what: str,
-                sleep: Callable[[float], None], outcome: str = "") -> list[tuple[str, str, bool]]:
-    """Moves each (final, copy) pair in order; returns (final, copy, swapped) for each.
-    See swap()."""
-    names = {final for final, _ in pairs} | {build for _, build in pairs}
-    prefix = _common_prefix(names)
-    present = _schemas(conn, database, prefix)
-    before: dict[str, tuple[bool, datetime | None]] = {}
-    for final, build in pairs:
-        if build not in present:
-            raise ProjectError(f"{database}.{build}, the {what}'s copy of {final}, is gone, so nothing was swapped.")
-        before[final] = (final in present, _created(present[build]))
+                sleep: Callable[[float], None], outcome: str = "",
+                say: Callable[[str], None] | None = None) -> list[tuple[str, str, bool]]:
+    """Moves each (final, copy) pair in order; returns (final, copy, swapped) for
+    each. See swap_in."""
     moved: list[tuple[str, str, bool]] = []
-    failures = 0
     pending = list(pairs)
-    while pending:
-        final, build = pending[0]
-        existed, copy_created = before[final]
-        statement = (f"alter schema {database}.{final} swap with {database}.{build}" if existed
-                     else f"alter schema {database}.{build} rename to {database}.{final}")
-        try:
-            conn.execute(statement)
-        except BaseException as error:  # Ctrl+C too: what moved is said either way
-            interrupted = isinstance(error, (KeyboardInterrupt, SystemExit))
-            state = _moved(conn, database, final, build, existed, copy_created)
-            if state is True:  # it ran: the error came after (a lost reply)
-                moved.append((final, build, existed))
-                pending.pop(0)
-                if not interrupted or not pending:
+    before: dict[str, tuple[bool, datetime | None]] = {}
+    doubt = False  # the current statement may have run: it must never run again
+    try:
+        present = _schemas(conn, database, _common_prefix({f for f, _ in pairs} | {b for _, b in pairs}))
+        for final, build in pairs:
+            if build not in present:
+                raise ProjectError(f"{database}.{build}, the {what}'s copy of {final}, is gone, so nothing was "
+                                   "swapped.")
+            before[final] = (final in present, _created(present[build]))
+        failures = 0
+        while pending:
+            final, build = pending[0]
+            existed, copy_created = before[final]
+            statement = (f"alter schema {database}.{final} swap with {database}.{build}" if existed
+                         else f"alter schema {database}.{build} rename to {database}.{final}")
+            try:
+                conn.execute(statement)
+            except BaseException as error:  # Ctrl+C too: what moved is said either way
+                interrupted = isinstance(error, (KeyboardInterrupt, SystemExit))
+                doubt = True
+                state = _moved_checked(conn, database, final, build, existed, copy_created, sleep,
+                                       tries=1 if interrupted else 1 + RETRIES)
+                if state is None:
+                    raise  # unknown: never run it again
+                doubt = False
+                if state:  # it ran: the error came after it (a lost reply)
+                    moved.append((final, build, existed))
+                    pending.pop(0)
+                    if interrupted and pending:
+                        raise
                     continue  # a stop after the last statement: the swap is whole
-                state = False  # the next statement never ran
-            elif not interrupted:
-                failures += 1
-                if failures <= RETRIES:
-                    sleep(min(2.0 ** (failures - 1), 8.0))
-                    continue
-            stopped = _stopped(database, moved, pending, state, error, what)
-            if interrupted:
-                if stopped is not None:
-                    error.swap_ending = str(stopped)  # type: ignore[attr-defined]
-                    error.swap_undo = stopped.undo  # type: ignore[attr-defined]
-                raise
-            if stopped is None:  # nothing moved: the copies can go, as for any failure before the swap
-                converted = plainly(error, f"swapping {final} in", outcome)
-                if converted is error:
+                if interrupted:
                     raise
-                raise converted from None
-            raise stopped from None
-        moved.append((final, build, existed))
-        pending.pop(0)
-    return moved
+                failures += 1
+                if failures > RETRIES:
+                    raise
+                sleep(min(2.0 ** (failures - 1), 8.0))  # it certainly didn't run: it may run again
+                continue
+            moved.append((final, build, existed))
+            pending.pop(0)
+        return moved
+    except SwapStopped:
+        raise
+    except BaseException as error:
+        interrupted = isinstance(error, (KeyboardInterrupt, SystemExit))
+        if not moved and not doubt:  # nothing moved, for certain: the copies can go
+            if interrupted:
+                error.swap_nothing_moved = True  # type: ignore[attr-defined]
+                raise
+            converted = plainly(error, f"swapping {pending[0][0]} in" if pending else "swapping", outcome)
+            converted.swap_nothing_moved = True  # type: ignore[attr-defined]
+            if converted is error:
+                raise
+            raise converted from None
+        stopped = _stopped(database, moved, pending, doubt, error, what, before)
+        if interrupted:
+            if say is not None:
+                for line in str(stopped).splitlines():
+                    say(f"  {line}")
+            error.swap_ending = (f"The swap was stopped half-way; the lines above say what moved and how to undo "  # type: ignore[attr-defined]
+                                 f"it." if say is not None else str(stopped))
+            error.swap_undo = stopped.undo  # type: ignore[attr-defined]
+            raise
+        raise stopped from None
+
+
+def _moved_checked(conn: Any, database: str, final: str, build: str, existed: bool,
+                   copy_created: datetime | None, sleep: Callable[[float], None], tries: int) -> bool | None:
+    """_moved, tried again (after 1, 2, 4 s) while Snowflake can't be reached."""
+    for attempt in range(tries):
+        state = _moved(conn, database, final, build, existed, copy_created)
+        if state is not None:
+            return state
+        if attempt + 1 < tries:
+            sleep(min(2.0 ** attempt, 8.0))
+    return None
 
 
 def _moved(conn: Any, database: str, final: str, build: str, existed: bool,
            copy_created: datetime | None) -> bool | None:
-    """Whether a swap statement that failed had run anyway: the schema named `final`
-    now has the copy's creation time (a swap moves names, not schemas), or a rename
-    left only `final`. None when that can't be checked."""
+    """Whether a statement that failed had run anyway: the schema named `final` now has
+    the copy's creation time (a swap moves names, not schemas), or a rename left only
+    `final`. None when that can't be told (no connection, or the schemas changed)."""
     try:
         present = _schemas(conn, database, _common_prefix({final, build}))
-    except BaseException:  # noqa: BLE001 - still no connection
+    except Exception:  # noqa: BLE001 - still no connection
         return None
     if not existed:
-        return final in present and build not in present
+        if final in present and build not in present:
+            return True
+        return False if build in present and final not in present else None
     if final not in present or build not in present or copy_created is None:
         return None
     return _created(present[final]) == copy_created
 
 
 def _stopped(database: str, moved: list[tuple[str, str, bool]], pending: list[tuple[str, str]],
-             state: bool | None, error: BaseException, what: str) -> SwapStopped | None:
-    """The error for a swap that couldn't finish, or None when nothing moved and
-    nothing is in doubt (the caller re-raises the error as it was)."""
-    if not moved and state is not None:
-        return None
+             doubt: bool, error: BaseException, what: str,
+             before: Mapping[str, tuple[bool, datetime | None]]) -> SwapStopped:
+    """The error for a swap that couldn't finish: what moved, what may have, and the
+    statements that undo it."""
+    interrupted = isinstance(error, (KeyboardInterrupt, SystemExit))
     undo = [f"alter schema {database}.{final} swap with {database}.{build};" if was_swap
             else f"alter schema {database}.{final} rename to {database}.{build};"
             for final, build, was_swap in reversed(moved)]
-    interrupted = isinstance(error, (KeyboardInterrupt, SystemExit))
     new = [final for final, _, _ in moved]
     old = [final for final, _ in pending]
-    where = "half-way" if new else "before it was clear what moved"
+    where = "half-way" if new else "before it could tell what moved"
     lines = [f"The swap was stopped {where} (Ctrl+C)." if interrupted else f"The swap stopped {where}: {first_line(error)}."]
-    if new:
+    if new and old:
         lines.append(f"{listed(new)} {'has' if len(new) == 1 else 'have'} the new {what}; {listed(old)} "
                      f"{'still has' if len(old) == 1 else 'still have'} the previous one, so readers may see the two "
                      f"mixed until you undo it or {'build' if what == 'build' else 'ingest'} again.")
-    if state is None and pending:
+    if doubt and pending:
         final, build = pending[0]
-        lines.append(f"Whether {final} moved{' too' if new else ''} couldn't be checked: if it holds the new {what} "
-                     f"(its creation time is {build}'s before the swap; show schemas in database {database} "
-                     f"starts with '{final}'), {'also ' if new else ''}run alter schema {database}.{final} swap with "
-                     f"{database}.{build}; to undo it.")
+        existed, created = before.get(final, (True, None))
+        too, also = (" too", "also ") if new else ("", "")
+        if existed:
+            when = f"created at {created:%Y-%m-%d %H:%M:%S.%f %Z}".rstrip() if created else "the newer one"
+            lines.append(f"Whether {final} moved{too} couldn't be checked. It did if the schema named {final} is the "
+                         f"copy ({when}; show schemas in database {database} starts with '{final}'); then "
+                         f"{also}run alter schema {database}.{final} swap with {database}.{build}; to undo it.")
+        else:
+            lines.append(f"Whether {build} was renamed to {final}{too} couldn't be checked. It was if {final} exists "
+                         f"and {build} doesn't; then {also}run alter schema {database}.{final} rename to "
+                         f"{database}.{build}; to undo it.")
     if undo:
         lines.append("To undo what moved, run:")
         lines += [f"  {line}" for line in undo]
     lines.append(f"The {what}'s copies stay as they are; a later {what} drops them after a day.")
     return SwapStopped("\n".join(lines), undo, new)
+
+
+def _checked_plan(plan: SwapPlan) -> None:
+    """A plan's names, checked before any reaches SQL (3.5.3): plan() makes them so, but
+    a SwapPlan is public, and one may be made by hand."""
+    _name(plan.database, "database")
+    if not plan.schemas:
+        raise ProjectError("A swap plan names no schema.")
+    for final, build in plan.schemas:
+        if _name(final, "schema") != final or _name(build, "schema") != build:
+            raise ProjectError(f"{final!r} -> {build!r} isn't a pair of upper-case Snowflake names ml can swap.")
 
 
 def _common_prefix(names: Iterable[str]) -> str:
@@ -810,6 +944,7 @@ def add_schema(conn: Any, plan: SwapPlan, final: str, *, role: str | None = None
 def discard(conn: Any, plan: SwapPlan) -> None:
     """Step 8: drops every copy of this build (and anything else made under its
     name, such as dbt's test-failure schemas): the live schemas never changed."""
+    _checked_plan(plan)
     discard_build(conn, plan.database, plan.main, _id_of(plan))
 
 
@@ -824,8 +959,9 @@ def discard_build(conn: Any, database: str, main: str, build_id: str) -> list[st
     prefix = f"{_name(main, 'schema')}__ML_B{_build_id(build_id)}"
     dropped = []
     for name in _schemas(conn, _name(database, "database"), prefix):
-        conn.execute(f"drop schema if exists {database}.{name} cascade")
-        dropped.append(name)
+        if IDENTIFIER.match(name):  # anything else isn't a name ml makes
+            conn.execute(f"drop schema if exists {_name(database, 'database')}.{_stored(name, 'schema')} cascade")
+            dropped.append(name)
     return dropped
 
 
@@ -998,11 +1134,11 @@ def own_ref_macros(project: Project) -> list[str]:
     return found
 
 
-def refusal(where: str, problems: Sequence[str]) -> str:
-    """The message for a build the preflight stops."""
+def refusal(where: str, problems: Sequence[str], what: str = "can't start") -> str:
+    """The message for a build the preflight (or the last check before the swap) stops."""
     if len(problems) == 1:
-        return f"An all-or-nothing build of {where} can't start: {problems[0]}"
-    return f"An all-or-nothing build of {where} can't start:\n" + "\n".join(f"- {p}" for p in problems)
+        return f"An all-or-nothing build of {where} {what}: {problems[0]}"
+    return f"An all-or-nothing build of {where} {what}:\n" + "\n".join(f"- {p}" for p in problems)
 
 
 # ---- D22.7: an ingest ---------------------------------------------------------------------------
@@ -1042,7 +1178,7 @@ def _swap_raw(conn: Any, settings: SnowflakeSettings, source: str, load: Callabl
     for name, row in present.items():  # the copies of an ingest that crashed
         created = _created(row)
         if names.ingest_id_of(source, name) and name not in (copy, staging) and created and now - created > LEFTOVER_AGE:
-            conn.execute(f"drop schema if exists {database}.{name} cascade")
+            conn.execute(f"drop schema if exists {database}.{_stored(name, 'schema')} cascade")
     if raw in present:
         owner = str(present[raw].get("owner") or "")
         if owner not in _roles(conn, role):

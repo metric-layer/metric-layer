@@ -245,8 +245,10 @@ ingestion has its own), snapshots (`S_SNAPSHOTS`) or dbt's test-failure schemas.
    database; those schemas hold no tasks, pipes, streams, external or hybrid tables or
    named internal stages (a clone suspends tasks and doesn't copy external tables or
    internal stages); no grant on them goes to a share or an application (a swap can
-   replay only grants to roles); every model and seed builds under `S`; views follow the
-   rule below; and the project has no macro named `ref`. Each problem names its fix:
+   replay only grants to roles); every model and seed builds into the build's copies (a
+   `generate_schema_name` that names a schema in full, or `quoting: {schema: true}`,
+   would have dbt write the live schema itself); views follow the rule below; and the
+   project has no macro named `ref`. Each problem names its fix:
    `ML_BUILDER doesn't own ANALYTICS.ML_PROD (SYSADMIN does), and Snowflake swaps only schemas the role owns. Run: grant ownership on schema ANALYTICS.ML_PROD to role ML_BUILDER copy current grants; or set atomic: false.`
 2. **Copies** each schema as `S__ML_B<id>` and `S__ML_B<id>_<suffix>` (8 hexadecimal
    characters per build): a zero-copy clone of one that exists, or an empty schema the
@@ -279,7 +281,10 @@ a source in one, can't keep a right name across the swap and stops the build:
 `pipeline/models/marts/v_orders.sql is a view that reads ML_PROD_PREDICTIONS, another schema of this build. After the swap it would read the old data. Make it a table: {{ config(materialized='table') }}.`
 Materialized views and dynamic tables that read the build's schemas are refused the
 same way. References outside the build (raw schemas, other tools' data) keep their
-full names and stay right.
+full names and stay right. If dbt didn't load ml's override (a macro path it doesn't
+read), the build stops before copying anything; and before the swap, a view whose
+compiled SQL names a copy (through `{{ target.schema }}` rather than `ref()`) stops it
+too, with nothing changed.
 
 **Part of the pipeline.** `ml build --select …` (or `--exclude`) follows the same
 steps: the copies hold every current table, dbt rebuilds the selected models in them,
@@ -289,9 +294,12 @@ machine: a cloud run, which starts from a fresh checkout, can run it.
 **If the swap stops half-way.** Each `alter schema … swap with …` is atomic, and all of
 them take well under a second, but there is no transaction around several. Between two
 statements a reader can see new predictions next to the old main schema. A statement
-that fails is tried three more times (after checking whether it ran: a lost reply can
-hide that it did). If the swap still can't finish, the build exits 1, says which
-schemas have the new build and prints the statements that undo them:
+that fails is checked first, because a lost reply can hide that it ran: the schema
+named `X` then has the copy's creation time. Only a statement that certainly didn't run
+runs again, up to three more times. When the check itself can't reach Snowflake, it is
+tried again; a statement whose outcome stays unknown never runs twice (a second swap
+would swap back). If the swap still can't finish, the build exits 1, says which schemas
+have the new build (and which may have) and prints the statements that undo them:
 
 ```
   The swap stopped half-way: Connection reset by peer (Snowflake error 250003).
@@ -301,10 +309,15 @@ schemas have the new build and prints the statements that undo them:
   The build's copies stay as they are; a later build drops them after a day.
 ```
 
-Running the lines, or building again, puts one build back in place.
+Running the lines, or building again, puts one build back in place. Ctrl+C during the
+swap does the same: it prints those lines and keeps the copies. Ctrl+C after the last
+swap, while the previous build is being kept, leaves the new build in place and served,
+and a later build drops what wasn't tidied.
 
-**Failed builds.** Any failure before the swap drops the copies. Set
-`ML_KEEP_FAILED_BUILD=1` to keep them for a look; a later build drops them after a day.
+**Failed builds.** A failure before the swap that ml reports (a failing step, a refusal,
+Ctrl+C) drops the copies, and says so: `Nothing was changed: …`. Set
+`ML_KEEP_FAILED_BUILD=1` to keep them for a look. An unexpected error (a crash in ml
+itself) leaves them; either way a later build drops copies that are a day old.
 
 **Two machines** building one schema at the same time each stay consistent, and the
 last swap wins (the cloud runs one job per environment anyway). **Other tools' tables**
@@ -407,7 +420,8 @@ once (Time Travel still keeps it for the account's retention).
 | `Snowflake has no warehouse to run this query: …` | The warehouse is suspended without auto-resume, or the role can't use it. |
 | `Only one SELECT statement can run here.` | Serving runs one SELECT at a time. |
 | `Signing in to Snowflake with a password.` (a warning) | Switch to a key pair or a token. |
-| `An all-or-nothing build of ANALYTICS.ML_PROD can't start: …` | Each line names its fix (ownership, CREATE SCHEMA, tasks or stages in the schema, a view over another schema of the build, a model outside the schema, a project `ref` macro); or set `atomic: false`. |
+| `An all-or-nothing build of ANALYTICS.ML_PROD can't start: …` | Each line names its fix (ownership, CREATE SCHEMA, tasks or stages in the schema, a view over another schema of the build, a model outside the schema or named in full, a project `ref` macro); or set `atomic: false`. |
+| `An all-or-nothing build of ANALYTICS.ML_PROD can't be swapped in: … is a view whose SQL names ML_PROD__ML_B…` | Name tables with `ref()` and `source()` in that view, or make it a table; nothing changed. |
 | `The clone of ML_PROD skipped LEGACY_COSTS, which ML_BUILDER can't read; …` | Grant the builder SELECT on it, or move it out of the build's schemas. |
 | `The swap stopped half-way: …` | Run the undo lines it printed, or build again. |
 | `The connection to Snowflake was lost while copying the build's schemas (…)` | Nothing changed; run the build again. |
@@ -488,8 +502,11 @@ variables and keep the reader's at hand.
    replaced in `ML_DEV` itself.
 
 Also worth a look while there: a schema the builder doesn't own (the preflight's
-message, nothing created), a managed-access schema (the grants after the swap), and a
-table the builder can't read inside `ML_DEV` (the clone check stops the build).
+message, nothing created), a managed-access schema (the grants after the swap), a table
+the builder can't read inside `ML_DEV` (does `show objects` list it to the builder, and
+does the clone check stop the build?), a transient `ML_DEV` (its copy is transient
+too), and which `SHOW GRANTS` commands a builder without MANAGE GRANTS may run (the
+preflight skips what it can't see).
 
 ## What was tested without an account
 
@@ -512,14 +529,19 @@ table the builder can't read inside `ML_DEV` (the clone check stops the build).
 - All-or-nothing builds and ingests on a fake account that keeps schemas in memory,
   behind the real connection pool: the statements of a first build, a rebuild, a
   partial build and an ingest, with `keep_previous` on and off; a failure at each step
-  (the checks, the copies, dbt, a prediction, the check step, the swap before anything
-  moved, Ctrl+C) leaving the live schemas untouched and the copies dropped; a swap that
-  stops half-way (three retries, the undo lines, exit 1); a lost reply that ran (never
-  swapped twice); every refusal of the checks; a clone that skipped a table; the grants
-  replayed; old copies dropped and recent ones kept; the served manifests rewritten;
-  names checked before any SQL.
-- The `ref` override compiled offline with dbt's DuckDB adapter: a view's reference to
-  its own schema has no database and schema, a table's keeps them, a view over another
+  (the checks, the copies, dbt, a prediction, the swap before anything moved, Ctrl+C)
+  leaving the live schemas untouched and the copies dropped, and an unexpected error
+  leaving them; a swap that stops half-way (three retries, the undo lines, exit 1);
+  Ctrl+C in a swap statement, in the wait before a retry and while keeping the previous
+  build; a lost reply that ran, and one whose check couldn't reach Snowflake either
+  (never swapped twice); every refusal of the checks, Snowflake's own privilege
+  refusals of SHOW skipped; a clone that skipped a table; the grants replayed (dotted
+  privileges too); old copies dropped and recent ones kept; schemas dbt made with quotes
+  dropped by their own name; the served manifests rewritten; names, hand-made plans
+  included, checked before any SQL.
+- The `ref` override compiled offline with dbt's DuckDB adapter and with dbt-snowflake
+  (in the guarded process, no connection): a view's reference to a model or seed in its
+  own schema has no database and schema, a table's keeps them, a view over another
   schema of the build is refused, and without `ml_atomic` nothing changes.
 - `dbt parse` of the template with a copy's schema, in the guarded process: the plan
   from dbt's manifest, and every metric compiled to SQL on the final schema.

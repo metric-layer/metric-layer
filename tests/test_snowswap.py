@@ -71,10 +71,17 @@ def lost(message: str = "Connection reset by peer"):
     return errors.OperationalError(msg=message, errno=250003)
 
 
-def refused(message: str = "Insufficient privileges to operate on schema"):
+def refused(message: str = "Object does not exist, or operation cannot be performed"):
     from snowflake.connector import errors
 
     return errors.ProgrammingError(msg=message, errno=2043)
+
+
+def forbidden(message: str = "SQL access control error: Insufficient privileges to operate on database"):
+    """Snowflake's own refusal of a privilege (errno 3001)."""
+    from snowflake.connector import errors
+
+    return errors.ProgrammingError(msg=message, errno=3001)
 
 
 class Account:
@@ -177,8 +184,8 @@ class Account:
             assert m.group(2) not in self.schemas, sql
             self.schemas[m.group(2)] = self.schemas.pop(m.group(1))
             return [{"status": "ok"}]
-        if m := re.fullmatch(rf"drop schema if exists {db}\.([A-Z0-9_$]+) cascade", sql):
-            self.schemas.pop(m.group(1), None)
+        if m := re.fullmatch(rf'drop schema if exists {db}\.("?)([A-Za-z0-9_$]+)\1 cascade', sql):
+            self.schemas.pop(m.group(2) if m.group(1) else m.group(2).upper(), None)
             return [{"status": "ok"}]
         self.writes.append(sql)  # a table write (predictions): put the table in its schema
         if m := re.search(r'create or replace table "?ANALYTICS"?\."?([A-Z0-9_$]+)"?\."?([A-Z0-9_$]+)"?', sql, re.I):
@@ -273,7 +280,9 @@ def manifest(schema: str = "ML_PROD__ML_B1A2B3C4D", *, views=(), extra_nodes=Non
         "resource_type": "source", "source_name": "predictions", "name": "predicted_gross_adds",
         "database": "ANALYTICS", "schema": f"{schema}_predictions", "original_file_path": "models/predictions/_p.yml"}}
     found.update(sources or {})
-    return {"metadata": {"project_name": "pipeline"}, "nodes": nodes, "sources": found, "macros": {}}
+    macros = {"macro.pipeline.ref": {"name": "ref", "package_name": "pipeline",  # ml's override, as dbt loads it
+                                    "original_file_path": "macros/ml/ml_ref.sql"}}
+    return {"metadata": {"project_name": "pipeline"}, "nodes": nodes, "sources": found, "macros": macros}
 
 
 def plan_for(**more) -> snowswap.SwapPlan:
@@ -474,6 +483,18 @@ def test_a_partial_build_copies_the_whole_schema_and_swaps_it_too(tmp_path, key,
     staged(context)
     context.finish()
     assert account.schemas["ML_PROD"]["objects"] == {"FCT_MARKETING", "DIM_BRANDS"} and account.copies() == []
+    assert account.ddl() == [  # D23.7: the same statements as a full build's
+        "create schema ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS clone ANALYTICS.ML_PROD_PREDICTIONS",
+        'grant USAGE on schema ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS to role "ML_READER"',
+        "create schema ANALYTICS.ML_PROD__ML_B1A2B3C4D clone ANALYTICS.ML_PROD",
+        'grant USAGE on schema ANALYTICS.ML_PROD__ML_B1A2B3C4D to role "ML_READER"',
+        'grant MONITOR on schema ANALYTICS.ML_PROD__ML_B1A2B3C4D to role "ML_ADMIN" with grant option',
+        "alter schema ANALYTICS.ML_PROD_PREDICTIONS swap with ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS",
+        "alter schema ANALYTICS.ML_PROD swap with ANALYTICS.ML_PROD__ML_B1A2B3C4D",
+        "drop schema if exists ANALYTICS.ML_PROD_PREDICTIONS__ML_PREV cascade",
+        "alter schema ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS rename to ANALYTICS.ML_PROD_PREDICTIONS__ML_PREV",
+        "drop schema if exists ANALYTICS.ML_PROD__ML_PREV cascade",
+        "alter schema ANALYTICS.ML_PROD__ML_B1A2B3C4D rename to ANALYTICS.ML_PROD__ML_PREV"]
 
 
 # ---- the build: what each step changes ------------------------------------------------------
@@ -597,8 +618,10 @@ def test_an_atomic_build_writes_into_its_copies_and_swaps_them_in(tmp_path, key,
 
 @pytest.mark.parametrize("where", ["preflight", "copy", "dbt", "prediction", "check", "swap-before-moving", "ctrl-c"])
 def test_a_failure_before_the_swap_changes_nothing(where, tmp_path, key, monkeypatch):
-    """D23.3 step 8: whatever step fails, the live schemas stay as they were, the
-    copies go, and the build says what still serves."""
+    """D23.3 step 8: whatever step fails, the live schemas stay as they were, and for
+    every failure ml reports (a ProjectError, Ctrl+C) the copies go and the build says
+    what still serves. An unexpected error ("check" here: a DatabaseError the step
+    didn't turn into a sentence) leaves the copies for a later build to drop."""
     from metric_layer.warehouse import DatabaseError
 
     account = Account()
@@ -633,7 +656,9 @@ def test_a_failure_before_the_swap_changes_nothing(where, tmp_path, key, monkeyp
         go()
     after = {name: (set(s["objects"]), list(s["grants"])) for name, s in account.schemas.items() if "__ML_B" not in name}
     assert after == before  # nothing live changed
-    if where != "check":  # an unexpected error: build.py says nothing, and the copies wait for the next build
+    if where == "check":  # an unexpected error: build.py says nothing, and the copies wait for a later build
+        assert sorted(account.copies()) == ["ML_PROD__ML_B1A2B3C4D", "ML_PROD__ML_B1A2B3C4D_PREDICTIONS"]
+    else:
         assert account.copies() == []
         ending = getattr(failed.value, "ending", None) if where == "ctrl-c" else str(failed.value)
         assert ending.endswith("Nothing was changed: ANALYTICS.ML_PROD still serves the build from 18 Dec, 11:40."), ending
@@ -739,6 +764,76 @@ def test_a_lost_reply_never_swaps_twice(tmp_path, key, monkeypatch):
     assert len([s for s in account.log if s.startswith("alter schema ANALYTICS.ML_PROD swap")]) == 1
 
 
+class ChecksFail(Account):
+    """The check after a lost reply can't reach Snowflake either, `times` times."""
+
+    def __init__(self, *args, times: int = 1, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.check_failures, self.armed = times, False
+
+    def run(self, sql):
+        if self.armed and sql.startswith("show schemas") and self.check_failures > 0:
+            self.check_failures -= 1
+            self.log.append(sql)
+            raise lost("still no connection")
+        try:
+            return super().run(sql)
+        except Exception:
+            self.armed = sql.startswith("alter schema")
+            raise
+
+
+@pytest.mark.parametrize("keep", ["true", "false"])
+def test_a_swap_whose_reply_and_check_were_lost_never_runs_twice(keep, key):
+    """Review, finding 2: the main swap ran, its reply was lost, and the first check
+    couldn't reach Snowflake. The check is tried again (never the swap): the swap is
+    seen to have run, and the new build stays in place."""
+    account, lines, naps = ChecksFail(times=1), [], []
+    live(account)
+    conn, plan = statements(account, SNOWFLAKE_KEEP_PREVIOUS=keep), plan_for(SNOWFLAKE_KEEP_PREVIOUS=keep)
+    snowswap.prepare(conn, plan, lines.append)
+    new = account.schemas["ML_PROD__ML_B1A2B3C4D"]
+    account.fail(r"alter schema ANALYTICS\.ML_PROD swap", lost(), after=True)
+    snowswap.swap(conn, plan, lines.append, sleep=naps.append)
+    assert account.schemas["ML_PROD"] is new and naps == [1.0]
+    assert len([s for s in account.log if s.startswith("alter schema ANALYTICS.ML_PROD swap")]) == 1
+
+
+def test_a_swap_whose_outcome_stays_unknown_stops_and_says_so(tmp_path, key, monkeypatch):
+    """When the check never gets an answer, the statement isn't run again: the build
+    stops, says which schema may have moved and how to tell, and keeps the copies."""
+    account = ChecksFail(times=99)
+    live(account)
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    fake_parse(monkeypatch, manifest())
+    account.fail(r"alter schema ANALYTICS\.ML_PROD swap", lost(), after=True)
+    monkeypatch.setattr(snowswap.time, "sleep", lambda seconds: None)
+    contexts, go = run_build(project, target, env, account, monkeypatch, swapping_steps)
+    with pytest.raises(snowswap.SwapStopped) as stopped:
+        go()
+    message = str(stopped.value)
+    assert "Whether ML_PROD moved too couldn't be checked." in message
+    assert ("then also run alter schema ANALYTICS.ML_PROD swap with ANALYTICS.ML_PROD__ML_B1A2B3C4D; to undo it."
+            in message) and stopped.value.undo == [UNDO_PREDICTIONS]
+    assert len([s for s in account.log if s.startswith("alter schema ANALYTICS.ML_PROD swap")]) == 1
+    assert sorted(account.copies()) == ["ML_PROD__ML_B1A2B3C4D", "ML_PROD__ML_B1A2B3C4D_PREDICTIONS"]
+
+
+def test_an_unknown_first_build_rename_says_how_to_undo_a_rename(key):
+    """Review, finding 7: a rename that may have run is undone with a rename, not a swap."""
+    account = ChecksFail(times=99)
+    conn, plan = statements(account), plan_for()
+    snowswap.prepare(conn, plan, lambda line: None)
+    account.fail(r"rename to ANALYTICS\.ML_PROD_PREDICTIONS$", lost(), after=True)
+    with pytest.raises(snowswap.SwapStopped) as stopped:
+        snowswap.swap(conn, plan, lambda line: None, sleep=lambda seconds: None)
+    assert ("Whether ML_PROD__ML_B1A2B3C4D_PREDICTIONS was renamed to ML_PROD_PREDICTIONS couldn't be checked. It was "
+            "if ML_PROD_PREDICTIONS exists and ML_PROD__ML_B1A2B3C4D_PREDICTIONS doesn't; then run alter schema "
+            "ANALYTICS.ML_PROD_PREDICTIONS rename to ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS; to undo it."
+            ) in str(stopped.value)
+    assert not any(" swap with " in s for s in account.log)
+
+
 def test_a_lost_reply_on_a_rename_is_checked_too(key):
     account, lines = Account(), []
     conn, plan = statements(account), plan_for()
@@ -748,25 +843,71 @@ def test_a_lost_reply_on_a_rename_is_checked_too(key):
     assert sorted(account.schemas) == ["ML_PROD", "ML_PROD_PREDICTIONS"]
 
 
+UNDO_PREDICTIONS = "alter schema ANALYTICS.ML_PROD_PREDICTIONS swap with ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS;"
+
+
+def swapping_steps(context):
+    context.before_dbt(["build"])
+    staged(context)
+    return {}
+
+
 def test_ctrl_c_during_the_swap_says_what_moved(tmp_path, key, monkeypatch):
-    account = Account()
+    """A stop during a swap statement: the lines that say what moved go through the
+    build's own output (ml run shows them too), the ending points at them, and the
+    copies stay: the undo needs them."""
+    account, lines = Account(), []
     live(account)
     project, target, env = sf_project(tmp_path, monkeypatch)
     fake_parse(monkeypatch, manifest())
     account.fail(r"alter schema ANALYTICS\.ML_PROD swap", KeyboardInterrupt())
-
-    def steps(context):
-        context.before_dbt(["build"])
-        staged(context)
-        return {}
-
-    contexts, go = run_build(project, target, env, account, monkeypatch, steps)
+    contexts, go = run_build(project, target, env, account, monkeypatch, swapping_steps, lines)
     with pytest.raises(KeyboardInterrupt) as stopped:
         go()
-    assert stopped.value.ending.startswith("The swap was stopped half-way (Ctrl+C).")
-    assert "alter schema ANALYTICS.ML_PROD_PREDICTIONS swap with ANALYTICS.ML_PROD__ML_B1A2B3C4D_PREDICTIONS;" in \
-        stopped.value.ending
-    assert "ML_PROD__ML_B1A2B3C4D" in account.copies()
+    assert stopped.value.ending == "The swap was stopped half-way; the lines above say what moved and how to undo it."
+    assert "  The swap was stopped half-way (Ctrl+C)." in lines and f"    {UNDO_PREDICTIONS}" in lines
+    assert sorted(account.copies()) == ["ML_PROD__ML_B1A2B3C4D", "ML_PROD__ML_B1A2B3C4D_PREDICTIONS"]
+    assert not target.manifest.exists()
+
+
+def test_ctrl_c_while_waiting_to_retry_keeps_what_the_undo_needs(tmp_path, key, monkeypatch):
+    """Review, finding 1: the main schema's swap lost its connection (it certainly
+    didn't run), and Ctrl+C came during the wait before the retry: the predictions had
+    moved, so the copies stay, and the ending never says "Nothing was changed"."""
+    account, lines = Account(), []
+    live(account)
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    fake_parse(monkeypatch, manifest())
+    account.fail(r"alter schema ANALYTICS\.ML_PROD swap", lost())
+
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(snowswap.time, "sleep", interrupted)
+    contexts, go = run_build(project, target, env, account, monkeypatch, swapping_steps, lines)
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        go()
+    assert "Nothing was changed" not in stopped.value.ending and f"    {UNDO_PREDICTIONS}" in lines
+    assert "ML_PROD__ML_B1A2B3C4D_PREDICTIONS" in account.copies()  # the previous predictions: the undo's source
+    assert not any(s.startswith("drop schema") for s in account.log)
+
+
+def test_ctrl_c_while_keeping_the_previous_build_still_serves_the_new_one(tmp_path, key, monkeypatch):
+    """Review, finding 1: the swap was whole when Ctrl+C came during step 6. The new
+    build stays in place and its metrics are moved in; only the tidying stops."""
+    account, lines = Account(), []
+    live(account)
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    fake_parse(monkeypatch, manifest())
+    account.fail(r"drop schema if exists ANALYTICS\.ML_PROD_PREDICTIONS__ML_PREV", KeyboardInterrupt())
+    contexts, go = run_build(project, target, env, account, monkeypatch, swapping_steps, lines)
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        go()
+    assert stopped.value.ending.startswith("The new build is in place; it was stopped while keeping the previous one")
+    assert target.manifest.exists()  # the new metrics serve the new data
+    assert account.schemas["ML_PROD"]["created_on"] > account.schemas["ML_PROD__ML_B1A2B3C4D"]["created_on"]
+    assert any(line.startswith("  ! Stopped while keeping the previous build") for line in lines)
+    assert not any("ML_PROD__ML_B1A2B3C4D" in s and s.startswith("drop") for s in account.log)
 
 
 def test_a_failure_after_the_swap_says_the_data_moved(tmp_path, key, monkeypatch):
@@ -805,7 +946,7 @@ def test_old_leftovers_go_and_recent_ones_stay(key):
     account.add("ML_PROD__ML_B0000BBBB", age=timedelta(hours=2))
     account.add("ML_PROD_EU__ML_B0000CCCC", age=timedelta(days=9))  # another environment's
     snowswap.prepare(statements(account), plan_for(), lambda line: None, now=account.clock)
-    assert "drop schema if exists ANALYTICS.ML_PROD__ML_B0000AAAA cascade" in account.log
+    assert 'drop schema if exists ANALYTICS."ML_PROD__ML_B0000AAAA" cascade' in account.log  # as SHOW names it
     assert "ML_PROD__ML_B0000BBBB" in account.schemas and "ML_PROD_EU__ML_B0000CCCC" in account.schemas
     assert "ML_PROD__ML_B0000AAAA_PREDICTIONS" not in account.schemas
 
@@ -853,8 +994,10 @@ def test_grants_the_builder_may_not_see_are_left_to_snowflake(key):
     statements themselves, instead of refusing every build."""
     account = Account()
     live(account)
-    account.fail(r"^show grants to role", refused("Insufficient privileges to operate on role"), times=9)
-    account.fail(r"^show grants on database", refused("Insufficient privileges to operate on database"), times=9)
+    account.fail(r"^show grants to role", forbidden("SQL access control error: Insufficient privileges to operate on "
+                                                     "role"), times=9)
+    account.fail(r"^show grants on database", forbidden(), times=9)
+    account.fail(r"^show grants on schema", forbidden("SQL access control error: Insufficient privileges"), times=9)
     assert snowswap.preflight(statements(account), settings(), None) == []
     account.schemas["ML_PROD"]["owner"] = "SYSADMIN"
     assert snowswap.preflight(statements(account), settings(), None)[0].startswith(
@@ -924,6 +1067,37 @@ def test_a_view_over_an_ephemeral_model_is_checked_through_it(key):
                         "{{ config(materialized='table') }}."]
 
 
+@pytest.mark.parametrize("schema", ["ML_PROD_STAGING", "ML_PROD"])
+def test_a_model_that_keeps_its_own_schema_name_is_refused(schema, key):
+    """Review, finding 3: a model whose schema doesn't come from the copy's name
+    (a generate_schema_name that names it in full) would be written in place, and the
+    swap would put the old copy back over it."""
+    parsed = manifest(extra_nodes={"model.pipeline.stg": {
+        "resource_type": "model", "name": "stg", "database": "ANALYTICS", "schema": schema,
+        "original_file_path": "models/stg.sql", "config": {"materialized": "table"}}})
+    names = schema_names(settings())
+    problems = snowswap.manifest_problems(names, parsed, ["ML_PROD_PREDICTIONS", "ML_PROD"], build_id="1A2B3C4D")
+    assert problems == [f"pipeline/models/stg.sql builds stg into {schema} by that schema's own name, so dbt would "
+                        "write it in place, before the swap. Let dbt name its schema after target.schema (dbt's "
+                        "default generate_schema_name does), or set atomic: false."]
+    assert [f for f, _ in snowswap.plan(settings(), "1A2B3C4D", parsed).schemas] == ["ML_PROD_PREDICTIONS", "ML_PROD"]
+    other_build = manifest("ML_PROD__ML_BFFFFFFFF")  # parsed for another build's copy
+    assert "by that schema's own name" in snowswap.manifest_problems(names, other_build, ["ML_PROD"],
+                                                                      build_id="1A2B3C4D")[0]
+
+
+def test_a_project_that_quotes_schema_names_is_refused(key):
+    parsed = manifest(extra_nodes={"model.pipeline.q": {
+        "resource_type": "model", "name": "q", "database": "ANALYTICS", "schema": "ML_PROD__ML_B1A2B3C4D_marts",
+        "original_file_path": "models/q.sql", "config": {"materialized": "table"},
+        "relation_name": '"ANALYTICS"."ML_PROD__ML_B1A2B3C4D_marts"."q"'}})
+    problems = snowswap.manifest_problems(schema_names(settings()), parsed,
+                                          ["ML_PROD_PREDICTIONS", "ML_PROD_MARTS", "ML_PROD"])
+    assert problems == ['pipeline/models/q.sql quotes its schema ("ML_PROD__ML_B1A2B3C4D_marts"), and an all-or-nothing '
+                        "build names schemas in upper case without quotes. Remove quoting: schema: true from "
+                        "dbt_project.yml, or set atomic: false."]
+
+
 def test_views_ml_writes_are_fixed_in_dbt_project(key):
     parsed = manifest(views=[("fct_predicted_gross_adds", "source.pipeline.predictions.predicted_gross_adds", "view")])
     parsed["nodes"]["model.pipeline.fct_predicted_gross_adds"]["original_file_path"] = \
@@ -965,6 +1139,126 @@ def test_a_clone_that_skipped_an_object_stops_the_build(key):
     assert str(failed.value) == ("The clone of ML_PROD skipped LEGACY_COSTS, which ML_BUILDER can't read; swapping would "
                                  "hide it. Grant ML_BUILDER select on it, or move it to another schema.")
     assert account.copies() == []  # the copies made so far went
+
+
+class LosesShowSchemas(Account):
+    """The n-th SHOW SCHEMAS loses its connection (the preflight's is the first, the
+    copies' the second)."""
+
+    def __init__(self, *args, nth: int, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.nth, self.seen = nth, 0
+
+    def run(self, sql):
+        if sql.startswith("show schemas"):
+            self.seen += 1
+            if self.seen == self.nth:
+                self.log.append(sql)
+                raise lost()
+        return super().run(sql)
+
+
+def test_a_lost_connection_while_copying_is_said_plainly(tmp_path, key, monkeypatch):
+    """Review, finding 6: the copies' first statement losing its connection ends the
+    build with a sentence, and nothing changed, not a traceback."""
+    account = LosesShowSchemas(nth=2)
+    live(account)
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    fake_parse(monkeypatch, manifest())
+
+    def steps(context):
+        context.before_dbt(["build"])
+        return {}
+
+    contexts, go = run_build(project, target, env, account, monkeypatch, steps)
+    with pytest.raises(ProjectError) as failed:
+        go()
+    assert str(failed.value).startswith("The connection to Snowflake was lost while copying the build's schemas")
+    assert str(failed.value).endswith("Nothing was changed: ANALYTICS.ML_PROD still serves the build from 18 Dec, 11:40.")
+    assert not any(s.startswith("create") for s in account.log)
+
+
+def test_privileges_with_dots_are_replayed(key):
+    """Review, finding 8: schema privileges like CREATE SNOWFLAKE.ML.FORECAST."""
+    account = Account()
+    account.add("ML_PROD", grants=[("CREATE SNOWFLAKE.ML.FORECAST", "ROLE", "ML_ANALYST", False)])
+    account.add("ML_PROD__ML_BFFFFFFFF")
+    assert snowswap.replay_grants(statements(account), "ANALYTICS", "ML_PROD", "ML_PROD__ML_BFFFFFFFF") == [
+        'grant CREATE SNOWFLAKE.ML.FORECAST on schema ANALYTICS.ML_PROD__ML_BFFFFFFFF to role "ML_ANALYST"']
+
+
+def test_a_hand_made_plan_is_checked_before_any_sql(key):
+    """Review, finding 9: SwapPlan is public; its names are checked like plan()'s."""
+    account = Account()
+    for bad in (snowswap.SwapPlan("ANALYTICS", (("ML_PROD x", "ML_PROD__ML_B1A2B3C4D"),), True),
+                snowswap.SwapPlan("ANALYTICS", (("ML_PROD", "ML_PROD__ML_B1A2B3C4D'; drop"),), True),
+                snowswap.SwapPlan("ANALYTICS", (("ml_prod", "ML_PROD__ML_B1A2B3C4D"),), True)):
+        for call in (lambda: snowswap.prepare(statements(account), bad, print),
+                     lambda: snowswap.swap(statements(account), bad, print), lambda: snowswap.discard(statements(account), bad)):
+            with pytest.raises(ProjectError):
+                call()
+    assert account.log == []
+
+
+def test_schemas_dbt_made_with_quotes_are_dropped_as_named(key):
+    """Review, finding 9: names from SHOW keep their case: dbt's test-failure schema made
+    with quotes under the copy's name is dropped by that exact name."""
+    account = Account()
+    account.add("ML_PROD__ML_B1A2B3C4D", age=timedelta(0))
+    account.add("ML_PROD__ML_B1A2B3C4D_dbt_test__audit", age=timedelta(0))
+    assert snowswap.discard_build(statements(account), "ANALYTICS", "ML_PROD", "1A2B3C4D") == [
+        "ML_PROD__ML_B1A2B3C4D", "ML_PROD__ML_B1A2B3C4D_dbt_test__audit"]
+    assert account.schemas == {}
+    assert 'drop schema if exists ANALYTICS."ML_PROD__ML_B1A2B3C4D_dbt_test__audit" cascade' in account.log
+
+
+def test_the_override_must_be_loaded_and_views_must_not_name_the_copies(tmp_path, key, monkeypatch):
+    """Review, finding 10: dbt must have loaded ml_ref.sql (a macro path dbt doesn't
+    read would leave views naming the copies), and before the swap no view's
+    compiled SQL may name a copy ({{ target.schema }} in raw SQL)."""
+    account = Account()
+    live(account)
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    unloaded = manifest()
+    unloaded["macros"] = {}
+    fake_parse(monkeypatch, unloaded)
+    contexts, go = run_build(project, target, env, account, monkeypatch, swapping_steps)
+    with pytest.raises(ProjectError) as failed:
+        go()
+    assert "dbt didn't load ml's ref override (ml/ml_ref.sql in the first of macro-paths in" in str(failed.value)
+    assert not any(s.startswith("create") for s in account.log)
+
+    fake_parse(monkeypatch, manifest())
+
+    def steps(context):
+        context.before_dbt(["build"])
+        staged(context)
+        built = manifest(views=[("v_raw", "model.pipeline.fct_marketing", "view")])
+        built["nodes"]["model.pipeline.v_raw"]["compiled_code"] = "select * from ANALYTICS.ml_prod__ml_b1a2b3c4d.FCT"
+        context.dbt_manifest.write_text(json.dumps(built), encoding="utf-8")
+        return {}
+
+    contexts, go = run_build(project, target, env, account, monkeypatch, steps)
+    with pytest.raises(ProjectError) as failed:
+        go()
+    assert str(failed.value).startswith(
+        "An all-or-nothing build of ANALYTICS.ML_PROD can't be swapped in: pipeline/models/v_raw.sql is a view whose "
+        "SQL names ML_PROD__ML_B1A2B3C4D, this build's copy, so it would break after the swap.")
+    assert account.copies() == [] and str(failed.value).endswith("still serves the build from 18 Dec, 11:40.")
+    assert not any(s.startswith("alter schema") for s in account.log)
+
+
+def test_commands_that_run_dbt_in_place_ask_for_no_copies(tmp_path, key, monkeypatch):
+    """Review, finding 12: ml test and ml dbt (D29) get their context from begin_build
+    with atomic=False: no copies, no swap, dbt writes the schema itself."""
+    from metric_layer import warehouse
+
+    project, target, env = sf_project(tmp_path, monkeypatch)
+    monkeypatch.setattr(warehouse, "require_snowflake", lambda build=False: None)
+    context = warehouse.begin_build(project, target, today=TODAY, timezone="UTC", atomic=False)
+    assert isinstance(context, SnowflakeBuild) and not context.atomic and context.vars == {}
+    assert dbt.dbt_env(context, base={})["SNOWFLAKE_SCHEMA"] == "ML_PROD"
+    assert warehouse.begin_build(project, target, today=TODAY, timezone="UTC").atomic  # the target's setting
 
 
 def test_names_are_checked_before_any_sql(key):
@@ -1064,6 +1358,54 @@ def test_the_ref_override_compiles_with_duckdb(tmp_path):
     assert '"main"."base"' in (compiled / "v_same.sql").read_text(encoding="utf-8")
     snowswap.remove_ref_macro(project)
     assert not path.exists()
+
+
+def test_the_ref_override_compiles_with_dbt_snowflake(tmp_path_factory, key):
+    """V34 on the Snowflake adapter too (the review's check), offline: dbt compile in
+    the guarded process with no cache and no introspection, every connection blocked.
+    A view over a model or a seed in its own schema names it alone; a table keeps the
+    copy's full name; a view in a custom schema over the main one is refused."""
+    from metric_layer.scaffold import create_project
+
+    root = create_project(tmp_path_factory.mktemp("v34") / "demo", zone="UTC")
+    models = root / "pipeline" / "models"
+    (models / "v_same.sql").write_text("{{ config(materialized='view') }}\nselect * from {{ ref('fct_marketing') }}\n",
+                                       encoding="utf-8")
+    (models / "t_ref.sql").write_text("select * from {{ ref('fct_marketing') }}\n", encoding="utf-8")
+    (models / "v_seed.sql").write_text("{{ config(materialized='view') }}\nselect * from {{ ref('sample_brands') }}\n",
+                                       encoding="utf-8")
+    (models / "marts").mkdir()
+    (models / "marts" / "v_other.sql").write_text(
+        "{{ config(materialized='view', schema='marts') }}\nselect * from {{ ref('fct_marketing') }}\n", encoding="utf-8")
+    project = load_project(root)
+    env = {**BASE, **method_env("key_pair", key)}
+    target = project.target("snowflake", env=env)
+    sf = SnowflakeSettings.from_env(env, base=target.settings)
+    prepare_like_ml_build(project, target, sf, env, atomic=True)
+    context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=sf)
+    context.build_id = "1A2B3C4D"
+    snowswap.write_ref_macro(project)
+    guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
+    guard.write_text(GUARD, encoding="utf-8")
+    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+                                       "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
+    args = dbt.dbt_args(context)
+
+    def compile_(*select):
+        return subprocess.run([sys.executable, "-I", str(guard), "compile", "--no-populate-cache", "--no-introspect",
+                               "--select", *select, *args], env=child, capture_output=True, text=True,
+                              encoding="utf-8", cwd=root / "pipeline")
+
+    done = compile_("v_same", "t_ref", "v_seed")
+    assert "== success=True connect_attempts=0" in done.stdout, done.stdout + done.stderr
+    compiled = project.dbt_target / "compiled" / "pipeline" / "models"
+    assert (compiled / "v_same.sql").read_text(encoding="utf-8").strip().endswith("from fct_marketing")
+    assert (compiled / "v_seed.sql").read_text(encoding="utf-8").strip().endswith("from sample_brands")
+    assert "ANALYTICS.ML_DEV__ML_B1A2B3C4D.fct_marketing" in (compiled / "t_ref.sql").read_text(encoding="utf-8")
+    done = compile_("v_other")
+    assert "connect_attempts=0" in done.stdout
+    assert ("pipeline/models/marts/v_other.sql is a view that reads ML_DEV, another schema of this build. After the swap "
+            "it would read the old data.") in done.stdout + done.stderr
 
 
 def test_the_ref_override_never_replaces_a_file_ml_didnt_write(tmp_path):
@@ -1178,17 +1520,33 @@ def test_a_failed_ingest_changes_nothing(failure, key):
         assert not any(s.startswith("create") for s in account.log)
 
 
-def test_an_unconfirmed_ingest_swap_says_so(key):
+def test_an_ingest_swap_that_keeps_failing_changes_nothing(key):
+    """Four tries, each checked first (the swap never ran), then the plain error."""
     account = Account()
     account.add("ML_PROD_RAW_RATES", objects={"RATES"})
     account.fail(r"alter schema", lost(), times=9)
-    account.fail(r"show schemas in database ANALYTICS starts with 'ML_PROD_RAW_RATES'$", lost(), times=0)
     with pytest.raises(ProjectError) as failed:
         snowswap.swap_raw(statements(account), settings(), "rates", lambda d: None, lambda d: [], lambda line: None,
                           copy_id="1A2B3C4D", sleep=lambda s: None)
-    # the check after each failure saw the swap hadn't run: four tries, then the plain error
-    assert "Connection reset by peer" in str(failed.value)
-    assert sorted(account.schemas) == ["ML_PROD_RAW_RATES"]
+    assert str(failed.value).startswith("The connection to Snowflake was lost while swapping ML_PROD_RAW_RATES in")
+    assert "Nothing was changed." in str(failed.value)
+    assert len([s for s in account.log if s.startswith("alter schema")]) == 4
+    assert sorted(account.schemas) == ["ML_PROD_RAW_RATES"] and account.schemas["ML_PROD_RAW_RATES"]["objects"] == {"RATES"}
+
+
+def test_an_unconfirmed_ingest_swap_says_so(key):
+    """Review, finding 11: the swap ran, its reply and every check were lost: the copy
+    goes (it holds the old rows or the new ones, either way not needed) and the
+    message says the rows may or may not be in."""
+    account = ChecksFail(times=99)
+    account.add("ML_PROD_RAW_RATES", objects={"RATES"})
+    account.fail(r"alter schema", lost(), after=True)
+    with pytest.raises(ProjectError) as failed:
+        snowswap.swap_raw(statements(account), settings(), "rates", lambda d: None, lambda d: [], lambda line: None,
+                          copy_id="1A2B3C4D", sleep=lambda s: None)
+    assert str(failed.value).startswith("ANALYTICS.ML_PROD_RAW_RATES may or may not have the new rows: the swap couldn't "
+                                        "be confirmed (The swap stopped before it could tell what moved")
+    assert len([s for s in account.log if s.startswith("alter schema")]) == 1
 
 
 # ---- the cloud's recording fake (conftest's FakeSnowflake) -------------------------------------------

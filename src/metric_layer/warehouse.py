@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -943,12 +944,17 @@ def ensure_raw_store(path: Path | None) -> None:
     duckdb.connect(str(path)).close()
 
 
-def begin_build(project: Project, target: Target, *, today: date, timezone: str, partial: bool = False) -> BuildContext:
+def begin_build(project: Project, target: Target, *, today: date, timezone: str, partial: bool = False,
+                atomic: bool | None = None) -> BuildContext:
+    """The context one build (or one command that runs dbt) writes through. `atomic`
+    (Snowflake): None for the target's setting; False for commands that run dbt in
+    place rather than build, such as ml test and ml dbt (D29), which mustn't copy
+    and swap the schemas."""
     if target.type == "duckdb":
         return DuckDbBuild(project, target, today=today, timezone=timezone, partial=partial)
     if target.type == "snowflake":
         require_snowflake(build=True)
-        return SnowflakeBuild(project, target, today=today, timezone=timezone, partial=partial)
+        return SnowflakeBuild(project, target, today=today, timezone=timezone, partial=partial, atomic=atomic)
     raise ProjectError(f"Building {target.type} targets isn't built yet in this branch.")
 
 
@@ -1646,8 +1652,14 @@ class _Statements:
             if _session_gone(error):
                 warehouse._forget_idle()  # the idle sessions likely went with it
                 raise Uncertain(_message(error)) from None
-            warehouse._raise(error, None)
-            raise  # pragma: no cover - _raise always raises
+            if _is_timeout(error) or _is_cancelled(error) or _errno(error) in _WAREHOUSE_ERRNOS:
+                warehouse._raise(error, None)  # a timeout, a cancel, no warehouse: said as such
+            errors = _connector_errors()
+            if errors is not None and isinstance(error, errors.Error):
+                # A refusal, a missing privilege (3001) included: snowswap tells it from a lost session
+                # (a SHOW it may skip, a statement whose failure it says plainly).
+                raise SnowflakeQueryError(_message(error)) from None
+            raise
 
 
 class _StagingFailed(Exception):
@@ -1881,7 +1893,7 @@ class SnowflakeBuild(BuildContext):
         if self.atomic:
             if self.state in ("building", "preparing", "prepared"):
                 return self.abandon()
-            if self.state == "interrupted":
+            if self.state in ("interrupted", "done"):  # stopped in the swap, or after it while tidying up
                 return self._ending
             if self.state == "swapped":
                 return (f"The new build's data is already in {self._where()} (its schemas were swapped in), but its "
@@ -1955,11 +1967,13 @@ class SnowflakeBuild(BuildContext):
             run_dbt(self, ["parse"])
             manifest = _read_json_file(project.dbt_target / "manifest.json")
             semantic = _read_json_file(project.dbt_manifest)
+            folder = snowswap.pipeline_folder(project)
             also = [self.names.custom(spec.schema) for spec in exports.specs(semantic) if getattr(spec, "schema", None)]
             plan = snowswap.plan(self.settings, self.build_id, manifest, also=also)
             statements = self._statements()
-            problems = snowswap.preflight(statements, self.settings, manifest, schemas=[f for f, _ in plan.schemas],
-                                          folder=snowswap.pipeline_folder(project))
+            problems = snowswap.ref_override_problems(manifest, folder)
+            problems += snowswap.preflight(statements, self.settings, manifest, schemas=[f for f, _ in plan.schemas],
+                                           folder=folder, build_id=self.build_id)
             if problems:
                 raise ProjectError(snowswap.refusal(where, problems))
             self.state = "preparing"
@@ -2038,28 +2052,37 @@ class SnowflakeBuild(BuildContext):
         (when the build made them) and build.json move into the target's folder, as
         DuckDbBuild moves them, each put back if one fails."""
         self.close()
+        finished = True
         if self.atomic:
             from . import snowswap
 
             if self.plan is None:
                 raise ProjectError("This build made no copy of its schemas, so there is nothing to swap in. Build again.")
+            folder = snowswap.pipeline_folder(self.project)
+            problems = snowswap.views_naming_copies(_read_json_file(self.dbt_manifest), self.plan, folder)
+            if problems:  # before the swap: nothing moved, the copies go
+                raise ProjectError(snowswap.refusal(self._where(), problems, "can't be swapped in"))
             snowswap.rewrite_manifest_file(self.dbt_manifest, self.plan)
+            statements = self._statements()
             self.state = "swapping"
+            started = time.monotonic()
             try:
-                snowswap.swap(self._statements(), self.plan, self.say)
+                moved = snowswap.swap_in(statements, self.plan, self.say)
             except snowswap.SwapStopped:
-                self.state = "stopped"
+                self.state = "stopped"  # its message says what moved and how to undo it; the copies stay
                 raise
-            except (KeyboardInterrupt, SystemExit) as stop:
-                self._ending = getattr(stop, "swap_ending", None)
-                self.state = "interrupted" if self._ending else "prepared"
+            except BaseException as error:
+                if getattr(error, "swap_nothing_moved", False):
+                    self.state = "prepared"  # nothing moved, for certain: the copies go, as after any failure
+                else:  # a stop with what moved said through `say`, or one nothing could tell: the copies stay
+                    self.state = "interrupted"
+                    self._ending = getattr(error, "swap_ending", None) or (
+                        f"The swap stopped and what moved couldn't be told, so the build's copies stay. Compare the "
+                        f"schemas of {self._where()} (show schemas), then build again.")
                 raise
-            except BaseException:
-                self.state = "prepared"  # nothing moved: the copies go, as after any failure
-                raise
-            finally:
-                self.close()
             self.state = "swapped"
+            finished = snowswap.keep_or_drop(statements, self.plan, moved, self.say, time.monotonic() - started)
+            self.close()
         target = self.target
         moves = [(self.manifest, target.manifest)]
         if self.lineage.exists():
@@ -2072,6 +2095,12 @@ class SnowflakeBuild(BuildContext):
             moves.append((self.react, target.folder / "react"))
         moves.append((self.build_info, target.build_info))
         swap(moves)
+        if self.atomic:
+            self.state = "done"
+            if not finished:  # Ctrl+C while tidying up: the new build is whole, and now served
+                self._ending = ("The new build is in place; it was stopped while keeping the previous one, so some of "
+                                "what it replaced keeps its copy's name until a later build drops it.")
+                raise KeyboardInterrupt
 
 
 def _say(line: str) -> None:
