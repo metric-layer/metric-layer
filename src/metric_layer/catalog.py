@@ -477,6 +477,8 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "relation": relation,
             "sqlFile": _file(node.get("original_file_path")),
             "yamlFile": _file(str(node.get("patch_path") or "").split("://", 1)[-1] or None),
+            # where the semantic model is written (an older project's semantic_models: can be anywhere; PD6 edits it)
+            "semanticModelFile": _file((dbt_sms.get(sm_name) or {}).get("original_file_path")) if sm_name else None,
             "style": ("semantic_models" if measures else "models") if sm_name else None,
             "semanticModel": sm_name,
             "primaryEntity": primary,
@@ -494,6 +496,7 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "tags": _strings(node.get("tags") or []),
             "group": node.get("group") or (node.get("config") or {}).get("group") or None,
             "sources": _sources(node_id, nodes),
+            "parents": _parents(node, nodes),
         })
     kinds, resources = {"fact": 0, "dimension": 1, "other": 2}, {"model": 0, "snapshot": 1, "seed": 2}
     found.sort(key=lambda m: (kinds.get(m["tableType"], 3), resources.get(m["resourceType"], 3), str(m["name"])))
@@ -517,6 +520,14 @@ def _table_type(node: dict, meta: dict, held: list, entities: list[dict], foreig
     if name.startswith("dim_"):
         return "dimension", "name"
     return "other", "other"
+
+
+def _parents(node: dict, nodes: dict) -> list[str]:
+    """The models, seeds and snapshots a node selects from directly, by name (PD6's
+    suggestions skip a table's own upstream)."""
+    names = {str((nodes.get(parent) or {}).get("name")) for parent in (node.get("depends_on") or {}).get("nodes") or []
+             if (nodes.get(parent) or {}).get("resource_type") in ("model", "seed", "snapshot")}
+    return sorted(names)
 
 
 def _sources(node_id: str, nodes: dict) -> list[str]:

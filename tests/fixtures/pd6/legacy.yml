@@ -1,0 +1,37 @@
+# Orders and customers in the older semantic_models: style (a project adopted with
+# ml init). PD6's writer edits it in place: entities and dimensions as list items.
+version: 2
+semantic_models:
+  - name: orders
+    description: One row per order.
+    model: ref('fct_orders')
+    defaults:
+      agg_time_dimension: ordered_at
+    entities:
+      - name: order
+        type: primary
+        expr: order_id
+      # the store each order came from
+      - name: store
+        type: foreign
+        expr: store_id
+    measures:
+      - name: revenue
+        agg: sum
+        expr: amount
+    dimensions:
+      - name: ordered_at
+        type: time
+        type_params:
+          time_granularity: day
+
+  - name: customers
+    model: ref('dim_customers')
+    entities:
+      - name: customer
+        type: primary
+        expr: customer_id
+    dimensions:
+      - name: country
+        label: Country
+        type: categorical
