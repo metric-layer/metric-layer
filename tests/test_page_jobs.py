@@ -1,0 +1,118 @@
+"""The Jobs view in a real browser (contract Part 11, D24.7; track PP-sched).
+
+Run with:  uv run --with playwright pytest -m browser tests/test_page_jobs.py
+
+`ml dev` serves a copy of the built template whose jobs.yml has one job with one step, started
+without --schedule. Chromium opens the Jobs view, presses Run now and watches the run pass: the
+row, the list of recent runs, the run's steps and its log, and the line in the top bar.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+
+import pytest
+
+from test_page import Opened, _serve, _stop, browser  # noqa: F401  (browser is the session's Chromium fixture)
+
+pytestmark = pytest.mark.browser
+
+HTML_TITLE = "Refresh <b>now</b><img src=x onerror=alert(1)>"
+JOBS_YML = f"""\
+version: 1
+jobs:
+  refresh:
+    title: "{HTML_TITLE}"
+    steps: [ml build]
+"""
+RUN_TIMEOUT = 180_000  # one ml build of the template, in a child process
+
+
+@pytest.fixture(scope="module")
+def jobs_site(project, tmp_path_factory):
+    """ml dev (no --schedule) on a copy of the built template with a one-step job."""
+    root = tmp_path_factory.mktemp("page-jobs") / "demo"
+    shutil.copytree(project.root, root, ignore=shutil.ignore_patterns(".lock", "building"))
+    (root / "jobs.yml").write_text(JOBS_YML, encoding="utf-8")
+    process, base = _serve(root)
+    yield base
+    _stop(process)
+
+
+@pytest.fixture
+def opened(browser):  # noqa: F811
+    made: list[Opened] = []
+
+    def make(**options) -> Opened:
+        made.append(Opened(browser, **options))
+        return made[-1]
+
+    yield make
+    for each in made:
+        each.close()
+
+
+def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
+    o = opened()
+    page = o.page
+    page.goto(f"{jobs_site}/jobs")
+    row = page.locator('.jobs-row[data-job="refresh"]')
+    row.wait_for(timeout=30_000)
+
+    # the nav: Jobs is there and lit, and MCP, when it is served, comes last
+    links = page.locator(".top nav a").all_inner_texts()
+    assert links[0] == "Dashboards" and "Jobs" in links, links
+    assert "MCP" not in links or links[-1] == "MCP", links
+    assert page.locator(".top nav").get_by_role("link", name="Jobs").get_attribute("aria-current") == "page"
+    assert page.locator("h1").inner_text() == "Jobs"
+
+    # started without --schedule: the page says so, and Run now is still there
+    assert "Schedules off" in page.locator(".jobs-notice").inner_text()
+    assert "ml dev --schedule" in page.locator(".jobs-notice").inner_text()
+    # the title from jobs.yml is text, never markup
+    assert row.locator(".jobs-title").inner_text() == HTML_TITLE
+    assert page.locator(".jobs b, .jobs img").count() == 0
+    assert row.locator(".jobs-id").inner_text() == "refresh"
+    assert row.locator(".jobs-step").inner_text().split() == ["1", "ml", "build"]
+    assert "Not run yet" in row.locator(".jobs-last").inner_text()
+
+    row.get_by_role("button", name="Run now").click()
+    # the run shows with its log, the row offers Cancel, and the top bar says what is running
+    run = page.locator(".jobs-run")
+    run.wait_for(timeout=30_000)
+    row.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
+    page.wait_for_function(
+        """() => /^Job refresh running( · step 1 of 1 \\(ml build\\))?$/.test(
+            document.getElementById("ml").shadowRoot.querySelector(".jobs-status")?.textContent || "")""", timeout=60_000)
+
+    # it passes
+    row.locator(".jobs-pill.ok").wait_for(timeout=RUN_TIMEOUT)
+    assert row.locator(".jobs-pill").inner_text() == "Succeeded"
+    row.get_by_role("button", name="Run now").wait_for()
+    run.locator(".jobs-run-title .jobs-pill.ok").wait_for(timeout=30_000)
+    assert re.fullmatch(r"run \d{8}-\d{6}-refresh", run.locator(".jobs-id").inner_text())
+    step = run.locator(".jobs-step-row")
+    assert step.count() == 1 and "ml build" in step.inner_text() and "Succeeded" in step.inner_text()
+    first = page.locator(".jobs-recent tbody tr").first
+    assert first.locator("a").inner_text() == "refresh" and "Run now" in first.inner_text() and "Succeeded" in first.inner_text()
+    # the log is the run's own, read whole once it ended
+    page.wait_for_function(
+        """() => {
+          const root = document.getElementById("ml").shadowRoot;
+          const count = root.querySelector(".jobs-log-count")?.textContent || "";
+          return root.querySelectorAll(".jobs-lg").length > 0 && /^[\\d,]+ lines?/.test(count);
+        }""", timeout=30_000)
+    log = page.locator(".jobs-log-lines").inner_text()
+    assert "ml build" in log, log
+    assert run.locator(".jobs-log-file").get_attribute("href").endswith("/log")
+    page.wait_for_function('() => document.getElementById("ml").shadowRoot.querySelector(".jobs-status")?.hidden === true', timeout=30_000)
+    assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
+
+    # a phone: the same page, and nothing scrolls sideways
+    phone = opened(width=390, height=844)
+    phone.page.goto(f"{jobs_site}/jobs")
+    phone.page.locator('.jobs-row[data-job="refresh"] .jobs-pill.ok').wait_for(timeout=30_000)
+    phone.page.locator(".jobs-lg").first.wait_for(timeout=30_000)
+    assert phone.page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert phone.errors == [], phone.errors
