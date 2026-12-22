@@ -15,7 +15,7 @@ export function createShell(wrapper, { chrome, basePath, go }) {
   chip.hidden = true;
   const brand = embedded ? null : el("div", { class: "brand" }, el("span", { class: "logo" }, "ml"), name);
   const main = el(embedded ? "div" : "main", { class: "page" }, el("p", { class: "muted" }, "Loading…"));
-  wrapper.replaceChildren(el(embedded ? "div" : "header", { class: "bar" }, brand, nav, chip), main);
+  wrapper.replaceChildren(el(embedded ? "div" : "header", { class: "top" }, brand, nav, chip), main);
 
   // A plain click on a link moves within the page; anything else (a new tab) is the browser's.
   function link(to, text, on) {

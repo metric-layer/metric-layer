@@ -1,15 +1,8 @@
-// A select per filter: All, then every value the warehouse holds.
+// The filters (contracts.md 2.4.4 and Part 12, 12.2.5): one control per filter
+// of the dashboard, with search, Select all, Clear, (blank) and Include or
+// Exclude. The controls pass of track P1-page writes it; until then every
+// filter stays on the file's default.
 
-import { el } from "../dom.js";
-
-export function filterControls(info, state, changed) {
-  return info.filters.map((f) =>
-    el("label", {}, f.label,
-      el("select", { onchange: (e) => { state.filters[f.name] = e.target.value; changed(); } },
-        el("option", { value: "" }, "All"),
-        f.values.map((v) => {
-          const option = el("option", { value: v }, v);
-          option.selected = state.filters[f.name] === v;
-          return option;
-        }))));
+export function filterControls() {
+  return [];
 }

@@ -1,79 +1,253 @@
 /* The page's styles, inside its shadow root, so they never reach the host page.
    :host starts from initial values, so nothing the host page sets (line height,
    font size, letter spacing...) is inherited either, except what lets the host
-   hide, disable or theme its part of the page. Every colour and font is a design
-   token below; a dark variant redefines them on .ml[data-theme="dark"], where the
-   page's own colour and font are set. Blue is actual, dashed orange is predicted. */
+   hide, disable or theme its part of the page.
+
+   Every colour and font is a design token on .ml. The light values come first;
+   the dark values follow, for data-theme="dark" and for data-theme="system" when
+   the system is dark. Charts are drawn on a canvas, so web/colors.js reads these
+   same tokens from the page: a theme change swaps tokens and nothing else.
+
+   Blue is the accent and the first series. Orange only ever means predicted. */
 :host {
   all: initial;
   visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
   display: block;
-  --ink: #14161a; --muted: #5b6270; --faint: #8b93a1; --line: #e2e5ea; --hair: #eef0f3;
-  --bg: #f4f5f7; --card: #fff; --blue: #2d5be3; --orange: #c2570c; --tint: #fbf7f2;
-  --on-ink: #fff;
-  --nav: #3a404c; --nav-on: #1e3fa8; --nav-on-bg: #eef2fd;
-  --control-line: #d5d9e0;
-  --predicted: var(--orange); --predicted-line: #e0a477;
-  --series-1: var(--blue); --series-2: #0f9d8a; --series-3: #7a4fd6; --series-4: #d9467a;
-  --chart-grid: var(--hair); --chart-today: var(--faint);
-  --error: #9b1c1c; --error-bg: #fdf2f2; --error-line: #f5c2c2;
-  --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: ui-monospace, Menlo, monospace;
 }
 :host([hidden]) { display: none; }
-/* Custom properties inherit even past all: initial, and the host page's rules on the
-   element beat :host, so the card widths' own are reset inside, on .ml. */
-.ml { font-family: var(--font); color: var(--ink); --ml-span: initial; --ml-type-span: initial; }
-.ml[data-chrome="full"] { background: var(--bg); }
-.bar { display: flex; align-items: center; gap: 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
-.logo { width: 28px; height: 28px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 600 13px var(--mono); display: grid; place-items: center; }
-nav { display: flex; gap: 4px; }
-nav a { padding: 7px 12px; border-radius: 8px; color: var(--nav); text-decoration: none; font-weight: 500; font-size: 14px; }
-nav a.on { background: var(--nav-on-bg); color: var(--nav-on); font-weight: 600; }
-.pill { margin-left: auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font: 12px var(--mono); color: var(--muted); }
-.page { max-width: 1240px; margin: 0 auto; padding: 28px 32px 48px; }
-.head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
-.file { font: 12px var(--mono); color: var(--muted); }
-h1 { margin: 4px 0 0; font-size: 28px; letter-spacing: -0.01em; }
-.controls { display: flex; flex-wrap: wrap; gap: 10px; }
-.controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
-select { font: inherit; font-size: 14px; color: var(--ink); min-width: 160px; min-height: 40px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); }
-.actions { display: flex; flex-wrap: wrap; gap: 10px; }
-.actions button { font: inherit; font-size: 14px; color: var(--ink); min-height: 40px; padding: 0 14px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); cursor: pointer; }
-/* Narrow, cards stack: stats two to a row, everything else full width. ml dev's
-   page fills the window, so it narrows where today's did: at a 900 px window,
-   scroll bar included. Embedded, it follows the space the host gives it: the grid
-   is a container, and 836 px of grid is a 900 px window less the page's padding.
-   Wide, a card is as wide as registerBlock's span for its type (--ml-span, on
-   the card), else its type's width here (--ml-type-span), else the full width. */
-.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
-.card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; min-width: 0; }
-.card.predicted { border: 1px dashed var(--predicted-line); }
-.stat { --ml-type-span: 3; }
-.line { --ml-type-span: 12; }
-.table { --ml-type-span: 7; }
-.bar-chart { --ml-type-span: 5; }
-@media (max-width: 900px) { .ml[data-chrome="full"] .card { grid-column: span 12; } .ml[data-chrome="full"] .stat { grid-column: span 6; } }
-@container (max-width: 836px) { .ml:not([data-chrome="full"]) .card { grid-column: span 12; } .ml:not([data-chrome="full"]) .stat { grid-column: span 6; } }
-.card h2 { margin: 0 0 12px; font-size: 16px; }
-.label { font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
-.value { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; margin: 8px 0 6px; font-variant-numeric: tabular-nums; }
-.sub { font-size: 12px; color: var(--muted); border-top: 1px solid var(--hair); padding-top: 8px; }
-.tag { color: var(--predicted); font-weight: 500; }
-.legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin: -4px 0 8px; }
-.key { display: inline-block; width: 16px; border-top: 2px solid var(--blue); vertical-align: middle; margin-right: 6px; }
-.key.dash { border-top: 2px dashed var(--predicted); }
-svg text { font-size: 11px; fill: var(--muted); font-family: inherit; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-th, td { padding: 10px 8px; border-bottom: 1px solid var(--hair); text-align: right; }
-th { font-size: 12px; font-weight: 500; color: var(--muted); }
-th:first-child, td:first-child { text-align: left; }
-tr:last-child td { border-bottom: none; }
-.row { margin-bottom: 12px; }
-.row-head { display: flex; justify-content: space-between; font-size: 14px; margin-bottom: 5px; }
-.track { height: 10px; border-radius: 5px; background: var(--hair); }
-.fill { height: 10px; border-radius: 5px; background: var(--blue); }
-.note { font-size: 12px; color: var(--muted); margin-top: 8px; }
-.error { white-space: pre-wrap; font: 13px/1.5 var(--mono); color: var(--error); background: var(--error-bg); border: 1px solid var(--error-line); border-radius: 10px; padding: 14px 16px; }
+
+.ml {
+  --theme: light;
+  --ink: #14161a; --ink-2: #3a404c; --muted: #5b6270; --faint: #7c8494;
+  --line: #e2e5ea; --hair: #eef0f3; --control-line: #d5d9e0;
+  --bg: #f4f5f7; --card: #ffffff; --raised: #ffffff; --sunken: #f7f8fa; --chip: #f4f5f7;
+  --accent: #2d5be3; --accent-ink: #1e3fa8; --accent-bg: #eef2fd; --on-accent: #ffffff;
+  --on-ink: #ffffff;
+  --shadow: 0 1px 2px rgba(20, 22, 26, 0.04); --shadow-pop: 0 8px 24px rgba(20, 22, 26, 0.14);
+  /* Predictions: the dashed line, the dashed outline of a predicted stat, the tinted days ahead. */
+  --predicted: #c2571a; --predicted-line: #d9a583; --tint: #fbf5ef;
+  /* The eight series colours (Part 12, P12-Palette). Each reaches 3:1 on the card in its theme. */
+  --series-1: #2d5be3; --series-2: #0e9f8e; --series-3: #ad8400; --series-4: #b02a7e;
+  --series-5: #5229aa; --series-6: #3f6b14; --series-7: #136b94; --series-8: #c364d9;
+  /* A change that moves the good way, or the bad way. Both pass 4.5:1 as text on the card. */
+  --ok: #157f3b; --bad: #c81e1e;
+  --chart-grid: #e9ebef; --chart-axis: #c2c7cf; --chart-today: #5b6270;
+  --error: #9b1c1c; --error-bg: #fdf2f2; --error-line: #f5c2c2;
+  --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --chart-height: 280px;
+  /* Custom properties inherit even past all: initial, and the host page's rules on the
+     element beat :host, so the card widths' own are reset here. */
+  --ml-span: initial; --ml-type-span: initial;
+  font-family: var(--font); font-size: 14px; line-height: 1.45; color: var(--ink);
+  -webkit-font-smoothing: antialiased; text-size-adjust: 100%;
+}
+.ml[data-theme="dark"] {
+  --theme: dark;
+  --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
+  --line: #272c35; --hair: #20242c; --control-line: #3a414d;
+  --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
+  --accent: #6c96ff; --accent-ink: #b9ccff; --accent-bg: #1c2a4f; --on-accent: #0f1115;
+  --on-ink: #14161a;
+  --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
+  --series-1: #6c96ff; --series-2: #12a594; --series-3: #b58a00; --series-4: #e86bb5;
+  --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
+  --ok: #4cc27a; --bad: #ff7a7a;
+  --chart-grid: #232830; --chart-axis: #464d5a; --chart-today: #9ba3b2;
+  --error: #ffb4b4; --error-bg: #2a1517; --error-line: #5c2a2e;
+}
+@media (prefers-color-scheme: dark) {
+  .ml[data-theme="system"] {
+    --theme: dark;
+    --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
+    --line: #272c35; --hair: #20242c; --control-line: #3a414d;
+    --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
+    --accent: #6c96ff; --accent-ink: #b9ccff; --accent-bg: #1c2a4f; --on-accent: #0f1115;
+    --on-ink: #14161a;
+    --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
+    --series-1: #6c96ff; --series-2: #12a594; --series-3: #b58a00; --series-4: #e86bb5;
+    --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
+    --ok: #4cc27a; --bad: #ff7a7a;
+    --chart-grid: #232830; --chart-axis: #464d5a; --chart-today: #9ba3b2;
+    --error: #ffb4b4; --error-bg: #2a1517; --error-line: #5c2a2e;
+  }
+}
+.ml[data-chrome="full"] { background: var(--bg); min-height: 100vh; min-height: 100dvh; }
+.ml *, .ml *::before, .ml *::after { box-sizing: border-box; }
+.ml [hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--muted); }
+.mono { font-family: var(--mono); }
+
+/* ---- the frame: top bar and page ---- */
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+.logo { width: 28px; height: 28px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 500 12px var(--mono); display: grid; place-items: center; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
+nav a { display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 8px; color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 14px; }
+nav a.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+.pill { margin-left: auto; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; font: 12px var(--mono); color: var(--muted); }
+.page { max-width: 1264px; margin: 0 auto; padding: 28px 32px 48px; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.head-text { min-width: 0; }
+.file { font: 12px var(--mono); color: var(--muted); }
+h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; letter-spacing: -0.02em; }
+.description { margin: 8px 0 0; font-size: 14px; color: var(--muted); max-width: 72ch; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-bottom: 20px; }
+.controls:empty { display: none; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.actions button { font: inherit; font-size: 14px; font-weight: 500; color: var(--ink); min-height: 44px; padding: 0 14px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); cursor: pointer; }
+
+/* ---- the grid of blocks ----
+   Narrow, cards stack: stats two to a row, everything else full width. ml dev's
+   page fills the window, so it narrows at a 900 px window; embedded, it follows
+   the space the host gives it: the grid is a container, and 836 px of grid is a
+   900 px window less the page's padding. Wide, a card is as wide as the file's or
+   registerBlock's span (--ml-span, on the card), else its type's width here
+   (--ml-type-span), else the full width. */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
+.card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 24px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.b-stat { --ml-type-span: 3; padding: 18px 20px 14px; gap: 10px; }
+.b-table { --ml-type-span: 8; }
+.b-bar { --ml-type-span: 4; }
+.b-footnote { background: none; border: none; box-shadow: none; padding: 4px 0 0; }
+@media (max-width: 900px) {
+  .ml[data-chrome="full"] .card { grid-column: span 12; }
+  .ml[data-chrome="full"] .b-stat { grid-column: span 6; }
+  .top { padding: 10px 16px; }
+  .page { padding: 20px 16px 40px; }
+}
+@container (max-width: 836px) {
+  .ml:not([data-chrome="full"]) .card { grid-column: span 12; }
+  .ml:not([data-chrome="full"]) .b-stat { grid-column: span 6; }
+}
+@container (max-width: 520px) {
+  .card { padding: 16px 16px 12px; }
+  .b-stat { padding: 14px 14px 12px; }
+  .ml .card.b-stat { grid-column: span 12; }
+  .chart { --chart-height: 240px; }
+}
+
+/* ---- a block's card: title, chips, legend, body, notes, status line ---- */
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.card-titles { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
+.subtitle { font-size: 13px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.chips:empty { display: none; }
+.chip { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.card-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; flex: 1 1 auto; }
+.block-notes { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.block-note { display: flex; gap: 6px; align-items: flex-start; }
+.block-note svg { flex: none; margin-top: 2px; }
+.card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.card-foot strong { font-weight: 600; color: var(--ink-2); }
+.status { cursor: default; }
+.empty { display: grid; place-items: center; min-height: 120px; padding: 16px; border-radius: 8px; background: var(--sunken); color: var(--muted); font-size: 13px; text-align: center; }
+.b-stat .empty { min-height: 36px; padding: 8px; }
+
+/* Loading: a quiet shimmer where the block will be. */
+.skeleton { border-radius: 8px; min-height: 120px; background: linear-gradient(90deg, var(--hair) 25%, var(--sunken) 50%, var(--hair) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.b-stat .skeleton { min-height: 64px; }
+.b-line .skeleton, .b-area .skeleton, .b-column .skeleton { min-height: var(--chart-height); }
+.b-footnote .skeleton { min-height: 40px; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+/* A block that couldn't load: its message, its file and line when it has them. */
+.error { display: flex; gap: 10px; align-items: flex-start; padding: 14px 16px; border: 1px solid var(--error-line); border-radius: 10px; background: var(--error-bg); color: var(--ink); font-size: 14px; }
+.error svg { flex: none; margin-top: 2px; color: var(--error); }
+.error-text { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.error-where { font: 12px var(--mono); color: var(--error); }
+.error-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.error-id { font: 12px var(--mono); color: var(--muted); }
+
+/* ---- legend: the page's own buttons; hover highlights, click isolates ---- */
+.legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; margin: -8px -9px -10px; }
+.legend-group { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; }
+.legend-group.right { margin-left: auto; }
+.legend-label { padding: 0 4px 0 9px; font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.legend button { font: inherit; font-size: 13px; color: var(--ink-2); display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 9px; border: none; background: none; border-radius: 8px; cursor: pointer; text-align: left; }
+.legend button:hover { background: var(--sunken); }
+.legend button[aria-pressed="false"] { color: var(--faint); }
+.legend button[aria-pressed="false"] .key { opacity: 0.35; }
+.legend button.reset { color: var(--accent-ink); font-weight: 500; }
+.ml button:focus-visible, .ml a:focus-visible, .ml [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--key, var(--accent)); }
+.key.line { width: 16px; height: 3px; }
+.key.dash { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--key, var(--predicted)); }
+
+/* ---- charts ---- */
+.regions { display: flex; justify-content: space-between; gap: 12px; margin-bottom: -12px; font-size: 12px; font-weight: 500; color: var(--ink-2); }
+.chart { position: relative; width: 100%; height: var(--chart-height); min-width: 0; }
+.chart > canvas, .chart > div:first-child { outline: none; }
+/* A tooltip: built by the page as DOM nodes, never as HTML. */
+.tip { display: flex; flex-direction: column; gap: 3px; min-width: 150px; max-width: 280px; padding: 9px 11px 10px; background: var(--raised); border: 1px solid var(--control-line); border-radius: 8px; box-shadow: var(--shadow-pop); font: 12px/17px var(--font); color: var(--ink); font-variant-numeric: tabular-nums; white-space: normal; }
+.tip-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-weight: 600; }
+.tip-chip { padding: 1px 7px; border-radius: 999px; background: var(--accent-bg); color: var(--accent-ink); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.tip-group { margin-top: 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.tip-row { display: flex; align-items: center; gap: 6px; }
+.tip-name { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.tip-value { font-weight: 600; white-space: nowrap; padding-left: 10px; }
+.tip-extra { font-weight: 400; color: var(--muted); }
+.tip-note { margin-top: 4px; color: var(--muted); }
+.tip.float { position: fixed; z-index: 50; pointer-events: none; }
+
+/* ---- stat ---- */
+.b-stat.predicted { border: 1px dashed var(--predicted-line); box-shadow: none; }
+.stat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.stat-note { font-size: 12px; font-weight: 400; text-align: right; }
+.stat-main { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; min-height: 36px; }
+.stat-value { font-size: 32px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spark { display: block; flex: none; overflow: visible; }
+.spark path { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.spark circle { fill: var(--card); stroke: var(--accent); stroke-width: 1.5; }
+.spark circle.whole { fill: var(--accent); }
+.predicted-key { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.stat-foot { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stat-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.change { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); font-weight: 500; }
+.change svg { flex: none; }
+.change .figure { font-weight: 600; }
+.change.better { color: var(--ok); }
+.change.worse { color: var(--bad); }
+.stat-error { color: var(--ink-2); font-weight: 500; }
+
+/* ---- bar ---- */
+.bars { display: flex; flex-direction: column; gap: 18px; }
+.bar-row { display: flex; flex-direction: column; gap: 7px; border-radius: 4px; }
+.bar-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 14px; }
+.bar-label { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.bar-sub { font-weight: 400; font-size: 12px; color: var(--muted); }
+.bar-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bar-track { height: 10px; border-left: 1px solid var(--chart-axis); }
+.bars.no-axis .bar-track { border-left-color: transparent; }
+.bar-fill { height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--key, var(--accent)); }
+.bar-fill.negative { background: var(--faint); }
+
+/* ---- table ---- */
+.table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { padding: 11px 12px; border-bottom: 1px solid var(--hair); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { padding-left: 0; }
+th.text, td.text { text-align: left; white-space: normal; }
+thead th { padding-top: 0; padding-bottom: 0; font-size: 12px; font-weight: 500; color: var(--muted); border-bottom: 1px solid var(--control-line); }
+thead th button { font: inherit; color: inherit; display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0; border: none; background: none; cursor: pointer; }
+thead th button:hover { color: var(--ink); }
+thead th[aria-sort] button { color: var(--ink); font-weight: 600; }
+.sort-mark { width: 8px; font-size: 10px; }
+tbody th { font-weight: 500; }
+tbody tr:last-child > * { border-bottom: none; }
+tfoot > tr > * { border-bottom: none; border-top: 1px solid var(--control-line); font-weight: 600; }
+td.predicted { background: var(--tint); }
+td.spark-cell { padding-top: 6px; padding-bottom: 6px; text-align: left; }
+th .key { display: inline-block; vertical-align: middle; }
+
+/* ---- footnote ---- */
+.footnote { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 32px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.footnote-text { flex: 1 1 420px; max-width: 760px; }
+.footnote-text p { margin: 0; white-space: pre-line; }
+.footnote-text p + p { margin-top: 6px; }
+.provenance { font: 12px/1.6 var(--mono); }
