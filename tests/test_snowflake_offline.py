@@ -637,7 +637,8 @@ def test_the_portable_template_sql_compiles_for_snowflake(sf_project):
             for duckdb_only in ("generate_series(", "interval ", "::", "strftime(", "list_"):
                 assert duckdb_only not in text, (model, duckdb_only)
         fx = (compiled / "fct_exchange_rates.sql").read_text(encoding="utf-8")
-        assert "ANALYTICS.ML_DEV_raw_exchange_rates.rates" in fx and "dateadd(" in fx.lower()
+        # P3 names the raw schema from target.schema, PP-ingest in full (D22.7): either way this environment's
+        assert "analytics.ml_dev_raw_exchange_rates.rates" in fx.lower() and "dateadd(" in fx.lower()
 
 
 def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
@@ -645,7 +646,10 @@ def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
     for the target dbt runs: on Snowflake, each source's raw schema in this
     environment (2.2), which dbt resolves per target."""
     sources = (sf_project.project.pipeline / "models" / "ingestion" / "_sources.yml").read_text(encoding="utf-8")
-    assert "{{ target.database }}" in sources and "{{ target.schema }}_raw_exchange_rates" in sources
+    # P3 names the raw schema from target.schema; PP-ingest names it in full, which an
+    # all-or-nothing build's parse (under the copy's schema) leaves alone (D22.7, D23).
+    assert ("{{ target.schema }}_raw_exchange_rates" in sources and "{{ target.database }}" in sources) or (
+        "ML_DEV_RAW_EXCHANGE_RATES" in sources.upper())
     graph = json.loads(sf_project.dbt_manifest.read_text(encoding="utf-8"))
     rates = next(v for v in graph["sources"].values() if v["source_name"] == "exchange_rates")
     assert (rates["database"], rates["schema"].upper()) == ("ANALYTICS", "ML_DEV_RAW_EXCHANGE_RATES")
