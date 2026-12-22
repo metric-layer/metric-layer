@@ -639,18 +639,22 @@ class Workspace:
         found = self._query(f"select v from ({self._values_sql(name)}) d where v in ({marks})", list(picks))
         return {str(v) for v in found["v"]}
 
-    def where(self, metric: str, filters: Mapping[str, list[str]] | None, where: Mapping | None = None) -> list[str]:
+    def where(self, metric: str, filters: Mapping[str, list[str]] | None, where: Mapping | None = None,
+              dates: tuple | None = None) -> list[str]:
         """Filter clauses for one metric, written by filters.where_clauses: each
         name is a category dimension or an entity that names a thing (brand:
         `{{ Entity('brand') }}`, its values its keys; 2.4.4), never one that
         identifies single rows (fact); each value must be one the warehouse holds.
         Every name is written by the engine's template() and every text value by
         its literal(), so no text from outside reaches MetricFlow's templates.
+        A metric condition in `where` is read over `dates` ((start, end); D13.5),
+        and the clauses' `notes` say what it left out, for the caller to show.
         Tools and servers call this; they never write filter text themselves."""
         from . import filters as filtering
 
         engine = self.engine()
-        return filtering.where_clauses(self, metric, filters, where, template=engine.template, literal=engine.literal)
+        return filtering.where_clauses(self, metric, filters, where, template=engine.template, literal=engine.literal,
+                                       dates=dates)
 
     # ---- dashboards ---------------------------------------------------------------------
 

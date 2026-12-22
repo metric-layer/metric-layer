@@ -540,7 +540,7 @@ def test_where_goes_through_the_filters_module(project, monkeypatch):
         assert ws.where("gross_adds", {"brand__name": ["Aurora"]}) == ["{{ Dimension('brand__name') }} = 'Aurora'"]
         (args, kwargs), = seen
         assert args[:4] == (ws, "gross_adds", {"brand__name": ["Aurora"]}, None)
-        assert set(kwargs) == {"template", "literal"}
+        assert set(kwargs) == {"template", "literal", "dates"} and kwargs["dates"] is None  # D13.5's dates
         if getattr(filters, "STUB", None):
             with pytest.raises(ProjectError, match="Filter trees \\(where\\) aren't built yet"):
                 ws.where("gross_adds", {}, {"any": []} or {"all": [1]})
