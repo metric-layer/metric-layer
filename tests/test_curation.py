@@ -1,0 +1,331 @@
+"""Featured metrics and categories: catalog.yml (contract Part 12, NEW-5 and NEW-14's
+categories; track PD5+).
+
+NEW-5.6's list: curation.resolve for each precedence step (override, meta true and
+false, exclude, include, glob, tag:, group:, kind:); a hidden metric is never
+featured; every message of NEW-5.3 with its line; GET /metrics?featured=true and its
+facets; list_metrics' and search_metrics' fields; catalog.yml edits show without a
+build; a bundle carries catalog.yml and serves it. NEW-14.7's category precedence and
+headings are here too. The page's own tests are tests/test_page_curation.py.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import textwrap
+import time
+
+import pytest
+
+from metric_layer import catalog, curation, extensions, tools
+from metric_layer.files import FileError, ProjectError
+from metric_layer.workspace import MetricOverrides, Workspace
+
+extensions.load()
+
+
+def entry(name: str, **fields) -> dict:
+    return {"name": name, "label": name, "kind": "simple", "tags": [], "group": None, "hidden": False,
+            "metaFeatured": None, "metaCategory": None, **fields}
+
+
+def resolved(entries: list[dict], text: str = "", overrides: dict | None = None) -> curation.Curation:
+    settings = curation.parse(textwrap.dedent(text)) if text else curation.NONE
+    return curation._resolve_all(catalog.Catalog(metrics=tuple(entries)), settings, overrides or {})
+
+
+def placed(found: curation.Curation, name: str) -> tuple:
+    place = found.metrics[name]
+    return place.featured, place.featured_from, place.category, place.category_from
+
+
+# ---- which value wins (NEW-5.2, NEW-14.2) ----------------------------------------------------------------
+
+
+def test_featured_precedence():
+    entries = [entry("gross_adds"), entry("spend", metaFeatured=False), entry("spend_eur", tags=["money"]),
+               entry("cpa", kind="ratio"), entry("churn", group="growth_team"), entry("signups", metaFeatured=True),
+               entry("old", hidden=True, metaFeatured=True)]
+    found = resolved(entries, """\
+        version: 1
+        featured:
+          include: [gross_adds, spend, spend*, kind:ratio, group:growth_team, signups]
+          exclude: [spend_eur, tag:money]
+    """)
+    assert placed(found, "gross_adds")[:2] == (True, "catalog")  # an exact name in include
+    assert placed(found, "spend")[:2] == (False, "meta")  # the metric's own meta wins over the file
+    assert placed(found, "spend_eur")[:2] == (False, "catalog")  # exclude wins over include (spend*)
+    assert placed(found, "cpa")[:2] == (True, "catalog") and placed(found, "churn")[:2] == (True, "catalog")
+    assert placed(found, "signups")[:2] == (True, "meta")
+    assert placed(found, "old")[:2] == (False, None)  # a hidden metric is never featured
+    overridden = resolved(entries, "version: 1\nfeatured: all\n",
+                          {"gross_adds": {"featured": False}, "spend": {"featured": True}, "old": {"featured": True}})
+    assert placed(overridden, "gross_adds")[:2] == (False, "override") and placed(overridden, "spend")[:2] == (True, "override")
+    assert placed(overridden, "cpa")[:2] == (True, "catalog")  # featured: all
+    assert placed(overridden, "old")[:2] == (False, None)
+    # An exact name in exclude beats an exact include; an exact include beats a pattern exclude.
+    exact = resolved([entry("a_1"), entry("a_2")], "version: 1\nfeatured: {include: [a_1, a_2], exclude: [a_1, a_*]}\n")
+    assert placed(exact, "a_1")[:2] == (False, "catalog") and placed(exact, "a_2")[:2] == (True, "catalog")
+    assert placed(resolved([entry("x")], "version: 1\nfeatured: []\n"), "x")[:2] == (False, None)
+    everything = resolved([entry("x"), entry("y")], "version: 1\nfeatured: {include: all, exclude: [y]}\n")
+    assert placed(everything, "x")[:2] == (True, "catalog") and placed(everything, "y")[:2] == (False, "catalog")
+    assert placed(resolved([entry("x")]), "x") == (False, None, "Other", None)  # no catalog.yml: nothing featured
+
+
+def test_category_precedence_and_order():
+    entries = [entry("gross_adds", metaCategory="Growth"), entry("spend", tags=["money"]), entry("spend_eur", tags=["money"]),
+               entry("cpa", kind="ratio"), entry("churn", group="growth_team"), entry("misc"),
+               entry("gone", hidden=True)]
+    text = """\
+        version: 1
+        categories:
+          Money: [tag:money]
+          Ratios: [kind:ratio, spend_eur]
+          Zeta: [spend*]
+    """
+    found = resolved(entries, text, {"misc": {"category": "Later"}})
+    assert placed(found, "gross_adds")[2:] == ("Growth", "meta")
+    assert placed(found, "spend")[2:] == ("Money", "catalog")  # the first category in file order among patterns
+    assert placed(found, "spend_eur")[2:] == ("Ratios", "catalog")  # an exact name wins over patterns
+    assert placed(found, "cpa")[2:] == ("Ratios", "catalog")
+    assert placed(found, "churn")[2:] == ("Growth team", "group")  # a dbt group, made readable
+    assert placed(found, "misc")[2:] == ("Later", "override")
+    # catalog.yml's order, then the others A to Z, then Other; a category nobody is in isn't shown.
+    assert found.categories == ("Money", "Ratios", "Growth", "Growth team", "Later")
+    assert placed(resolved([entry("x")]), "x")[2:] == ("Other", None)
+    assert resolved([entry("x")]).categories == ("Other",)
+    # The list's order: categories in that order; inside one, catalog.yml's listing, then the project's.
+    listed = resolved([entry("a"), entry("b"), entry("c"), entry("d")],
+                      "version: 1\ncategories:\n  Second: [d]\n  First: [c, a]\n")
+    assert sorted(listed.order, key=listed.order.get) == ["d", "c", "a", "b"]
+    assert listed.categories == ("Second", "First", "Other")
+
+
+def test_category_names_from_groups():
+    assert curation.readable("growth_team") == "Growth team"
+    assert curation.readable("finance-ops") == "Finance ops"
+    assert curation.readable("x" * 60) == "X" + "x" * 39
+
+
+# ---- catalog.yml's mistakes (NEW-5.3) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, message", [
+    ("version: 1\nfeatured: some\n", "catalog.yml, line 2\nfeatured is all, a list of metrics, or include and exclude lists."),
+    ("version: 1\nfeatured: true\n", "catalog.yml, line 2\nfeatured is all, a list of metrics, or include and exclude lists."),
+    ("version: 1\nfeatured: {include: [a], only: [b]}\n", "catalog.yml, line 2\nfeatured is all, a list of metrics, or include"),
+    ("version: 1\ncategories:\n  Growth!!: [gross_adds]\n",
+     'catalog.yml, line 3\n"Growth!!" isn\'t a category name. Use letters, digits, spaces and & - / , (at most 40).'),
+    ("version: 1\ncategories:\n  " + "A" * 41 + ": [x]\n", 'catalog.yml, line 3\n"' + "A" * 41 + '" isn\'t a category name.'),
+    ("version: 1\ncategories: [Growth]\n", "catalog.yml, line 2\ncategories maps each category to its metrics"),
+    ("version: 1\ncategories:\n  Growth: gross_adds\n", "catalog.yml, line 3\nGrowth is a list of metrics and patterns"),
+    ("version: 1\nfeatured: [gross_adds, 3]\n", "catalog.yml, line 2\nfeatured lists metric names and patterns as text"),
+    ("version: 1\nfeatured:\n  - gross_adds\n  - colour:red\n",
+     "catalog.yml, line 4\ncolour:red isn't a pattern ml knows: use a name, a glob like spend*, tag:<tag>, group:<group> or kind:<kind>."),
+    ('version: 1\nfeatured: ["tag:"]\n', "catalog.yml, line 2\ntag: needs a value after the colon, like tag:growth."),
+    ("version: 1\nfeatured: [tag:]\n", "catalog.yml, line 2\nfeatured lists metric names and patterns as text"),  # YAML: a mapping
+    ("featured: all\n", "catalog.yml, line 1\nSet version: 1 at the top of catalog.yml."),
+    ("version: 2\n", "catalog.yml, line 1\nThis ml reads catalog.yml version 1, not 2."),
+    ("version: 1\nfeaturd: all\n", "catalog.yml, line 2\nUnknown setting featurd. Did you mean featured?"),
+    ("version: 1\ncategories:\n  Growth: [a]\n  Growth: [b]\n", "catalog.yml, line 4\nGrowth is set twice, on lines 3 and 4. Keep one."),
+    ("version: 1\nfeatured: &x [a]\n", "catalog.yml, line 2\n"),  # files.load_yaml's rule: no anchors
+    ("- a\n", "catalog.yml, line 1\ncatalog.yml is a mapping"),
+])
+def test_catalog_yml_mistakes_name_their_line(text, message):
+    with pytest.raises(FileError) as found:
+        curation.parse(text)
+    assert str(found.value).startswith(message)
+
+
+def problems_for(project, tmp_path, text: str) -> list[str]:
+    from metric_layer.engine import Engine
+
+    file = tmp_path / "catalog.yml"
+    file.write_text(textwrap.dedent(text), encoding="utf-8")
+    moved = dataclasses.replace(project, catalog_file=file)
+    return curation.problems(moved, Engine(project.manifest, project.warehouse))
+
+
+def test_checks_against_the_build(big_catalog, tmp_path):
+    """The mistakes that need the metrics: a name that matches none fails the
+    build, as a dashboard naming a missing metric does; a pattern that matches
+    none is printed and the build goes on; a hidden metric can't be featured by
+    name; one name in two categories."""
+    with pytest.raises(FileError) as missing:
+        problems_for(big_catalog, tmp_path, """\
+            version: 1
+            featured:
+              - spend
+              - gros_adds
+        """)
+    assert str(missing.value) == "catalog.yml, line 4\nNo metric named gros_adds. Did you mean gross_adds?"
+    printed = problems_for(big_catalog, tmp_path, "version: 1\nfeatured: [spend, tag:no_such_tag]\ncategories:\n  X: [nothing_*]\n")
+    assert printed == ["  ! catalog.yml, line 2: tag:no_such_tag matches no metric.",
+                       "  ! catalog.yml, line 4: nothing_* matches no metric."]
+    with pytest.raises(FileError) as hidden:
+        problems_for(big_catalog, tmp_path, "version: 1\n\nfeatured: [visit_metric_003]\n")
+    assert str(hidden.value) == ("catalog.yml, line 3\nvisit_metric_003 is hidden (pipeline/models/catalog_metrics.yml), so "
+                                 "it can't be featured. Remove it here, or unhide it.")
+    assert problems_for(big_catalog, tmp_path, "version: 1\nfeatured: {exclude: [visit_metric_003]}\n") == []
+    with pytest.raises(FileError) as twice:
+        problems_for(big_catalog, tmp_path, """\
+            version: 1
+            categories:
+              Growth:
+                - spend
+                - gross_adds
+              Marketing:
+                - cpa
+                - gross_adds
+        """)
+    assert str(twice.value) == "catalog.yml, line 8\ngross_adds is in Growth (line 5) and Marketing (line 8). Keep one."
+    assert problems_for(big_catalog, tmp_path, "version: 1\ncategories:\n  A: [spend, spend]\n") == []  # one list may repeat
+
+
+def test_meta_settings_are_checked():
+    def dbt(meta: dict) -> dict:
+        return {"metrics": {"metric.p.gross_adds": {"name": "gross_adds", "original_file_path": "models/metrics.yml",
+                                                     "config": {"meta": meta}}}}
+
+    entries = {"gross_adds": {"file": "pipeline/models/metrics.yml"}}
+    curation._check_meta(dbt({"featured": True, "category": "Growth & retention"}), entries)
+    with pytest.raises(ProjectError, match=r"^pipeline/models/metrics.yml: featured on gross_adds must be true or false.$"):
+        curation._check_meta(dbt({"featured": "yes"}), entries)  # quoted: YAML 1.1 reads a bare yes as true
+    with pytest.raises(ProjectError, match=r"category on gross_adds must be a category name. Use letters"):
+        curation._check_meta(dbt({"category": "Growth!!"}), entries)
+
+
+def test_ml_build_checks_catalog_yml(project_copy):
+    from metric_layer.build import build
+
+    (project_copy.root / "catalog.yml").write_text("version: 1\nfeatured: [gros_adds]\n", encoding="utf-8")
+    lines: list[str] = []
+    with pytest.raises(FileError, match="No metric named gros_adds. Did you mean gross_adds?"):
+        build(project_copy, say=lines.append)
+    assert any("✗" in line and "check" in line for line in lines)
+
+
+def test_a_pattern_that_matches_nothing_is_printed_and_the_build_goes_on(project_copy, capsys):
+    from metric_layer.build import build
+
+    (project_copy.root / "catalog.yml").write_text("version: 1\nfeatured: [gross_adds, tag:finance]\n", encoding="utf-8")
+    build(project_copy, say=print)
+    assert "  ! catalog.yml, line 2: tag:finance matches no metric." in capsys.readouterr().out
+
+
+# ---- payloads (NEW-5.4) ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ws(project):
+    workspace = Workspace.for_project(project, locked=True)
+    yield workspace
+    workspace.close()
+
+
+def test_the_template_features_four_metrics_in_three_categories(ws):
+    found = catalog.metrics_route(ws)
+    assert (found["all"], found["featured"], found["categories"]) == (8, 4, ["Growth", "Marketing", "Currencies"])
+    assert [(m["name"], m["category"], m["featured"]) for m in found["metrics"]] == [
+        ("gross_adds", "Growth", True), ("predicted_gross_adds", "Growth", True), ("gross_billings", "Growth", False),
+        ("spend", "Marketing", True), ("cpa", "Marketing", True), ("channel_count", "Marketing", False),
+        ("spend_converted", "Currencies", False), ("exchange_rate", "Currencies", False)]
+    assert {m["featuredFrom"] for m in found["metrics"] if m["featured"]} == {"catalog"}
+    assert found["facets"]["featured"] == [["true", 4], ["false", 4]]
+    assert found["facets"]["categories"] == [["Growth", 3], ["Marketing", 3], ["Currencies", 2]]
+    featured = catalog.metrics_route(ws, featured="true")
+    assert [m["name"] for m in featured["metrics"]] == ["gross_adds", "predicted_gross_adds", "spend", "cpa"]
+    assert featured["facets"]["featured"] == [["true", 4], ["false", 4]]  # counts ignore their own filter
+    assert featured["facets"]["kinds"] == [["simple", 3], ["ratio", 1]]  # tiles follow the switch
+    assert featured["facets"]["categories"] == [["Growth", 2], ["Marketing", 2]]
+    growth = catalog.metrics_route(ws, category="growth")
+    assert growth["total"] == 3 and {m["category"] for m in growth["metrics"]} == {"Growth"}
+
+
+def test_the_tools_carry_featured_and_category(ws):
+    listed = {m["name"]: m for m in tools.list_metrics(ws)["metrics"]}
+    assert (listed["gross_adds"]["featured"], listed["gross_adds"]["category"]) == (True, "Growth")
+    assert (listed["exchange_rate"]["featured"], listed["exchange_rate"]["category"]) == (False, "Currencies")
+    search = tools.TOOLS["search_metrics"]
+    assert [m["name"] for m in search(ws, "", featured=True)["metrics"]] == ["gross_adds", "predicted_gross_adds", "spend", "cpa"]
+    assert [m["name"] for m in search(ws, "", featured=False, category="Growth")["metrics"]] == ["gross_billings"]
+    described = tools.TOOLS["describe_metric"](ws, "spend")
+    assert (described["featured"], described["featuredFrom"], described["category"], described["categoryFrom"]) == (
+        True, "catalog", "Marketing", "catalog")
+    assert "When a request doesn't name metrics, start with the featured ones (featured: true)." in tools.GUIDE
+
+
+def test_an_override_wins_while_it_exists(ws):
+    overrides = MetricOverrides({"spend": {"featured": False, "category": "Money"}})
+    shown = {m["name"]: m for m in catalog.metrics_route(ws.with_overrides(overrides))["metrics"]}
+    assert (shown["spend"]["featured"], shown["spend"]["featuredFrom"], shown["spend"]["category"]) == (False, "override", "Money")
+    assert {m["name"]: m["featured"] for m in catalog.metrics_route(ws)["metrics"]}["spend"] is True  # the build's own
+
+
+def test_catalog_yml_edits_show_without_a_build(project_copy):
+    workspace = Workspace.for_project(project_copy, locked=True)
+    try:
+        assert catalog.metrics_route(workspace)["featured"] == 4
+        file = project_copy.root / "catalog.yml"
+        file.write_text("version: 1\nfeatured: [exchange_rate]\ncategories:\n  FX: [exchange_rate, spend_converted]\n",
+                        encoding="utf-8")
+        later = time.time() + 2
+        os.utime(file, (later, later))  # a new stamp, even on a coarse clock
+        found = catalog.metrics_route(workspace)
+        assert found["featured"] == 1 and found["categories"] == ["FX", "Other"]
+        assert [m["name"] for m in found["metrics"]][:2] == ["exchange_rate", "spend_converted"]
+        file.write_text("version: 1\nfeatured: some\n", encoding="utf-8")  # a broken file features nothing
+        os.utime(file, (later + 2, later + 2))
+        assert catalog.metrics_route(workspace)["featured"] == 0
+        file.unlink()
+        assert catalog.metrics_route(workspace)["categories"] == ["Other"]
+    finally:
+        workspace.close()
+
+
+def test_ml_yml_can_move_catalog_yml(project_copy):
+    (project_copy.root / "meta").mkdir()
+    (project_copy.root / "catalog.yml").rename(project_copy.root / "meta" / "list.yml")
+    with open(project_copy.root / "ml.yml", "a", encoding="utf-8") as config:
+        config.write("catalog: meta/list.yml\n")
+    workspace = Workspace.for_project(project_copy, locked=True)
+    try:
+        assert curation.file_for(workspace) == (project_copy.root / "meta" / "list.yml", "meta/list.yml")
+        assert catalog.metrics_route(workspace)["featured"] == 4
+    finally:
+        workspace.close()
+
+
+def test_a_bundle_carries_catalog_yml_as_the_build_saw_it(project_copy, tmp_path):
+    from metric_layer.bundle import write_bundle
+
+    folder = tmp_path / "bundle"
+    write_bundle(project_copy, folder)
+    assert (folder / "catalog.yml").read_text(encoding="utf-8") == (project_copy.root / "catalog.yml").read_text(encoding="utf-8")
+    (project_copy.root / "catalog.yml").write_text("version: 1\nfeatured: []\n", encoding="utf-8")  # after the bundle
+    workspace = Workspace.for_bundle(folder)
+    try:
+        assert curation.file_for(workspace)[0] == folder / "catalog.yml"
+        assert catalog.metrics_route(workspace)["featured"] == 4
+    finally:
+        workspace.close()
+
+
+def test_the_template_ships_catalog_yml():
+    from metric_layer.scaffold import TEMPLATE
+
+    settings = curation.parse((TEMPLATE / "catalog.yml").read_text(encoding="utf-8"))
+    assert [p.text for p in settings.include] == ["gross_adds", "spend", "cpa", "predicted_gross_adds"]
+    assert [name for name, _, _ in settings.categories] == ["Growth", "Marketing", "Currencies"]
+
+
+def test_resolve_reads_the_catalog_once_per_change(ws, monkeypatch):
+    first = curation.resolve(ws)
+    assert curation.resolve(ws) is first  # cached for the catalog, the file and the overrides
+    calls = []
+    monkeypatch.setattr(curation, "_resolve_all", lambda *a: calls.append(a) or first)
+    curation.resolve(ws.with_overrides(MetricOverrides({"cpa": {"featured": False}})))
+    assert len(calls) == 1
+    assert json.dumps(sorted(first.order.items()))  # plain values, for anything that serializes it
