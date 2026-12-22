@@ -1,0 +1,7 @@
+# Made by ml dbt-cloud sync
+data/
+
+# Secrets and local tools
+.env
+.venv/
+__pycache__/

@@ -357,9 +357,10 @@ def _build_command(project: Project | None, target: object | None) -> str | None
         return None
     chosen = os.environ.get("ML_TARGET")
     name = target.name if target is not None else (chosen or project.default_target)
+    command = "ml dbt-cloud sync" if getattr(target, "type", None) == "dbt_cloud" else "ml build"
     if name == project.default_target and not chosen:
-        return "ml build"
-    return f"ml build --target {name}"
+        return command
+    return f"{command} --target {name}"
 
 
 def _check_names(contexts: list[Context]) -> None:

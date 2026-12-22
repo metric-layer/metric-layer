@@ -51,6 +51,10 @@ SNOWFLAKE_SWITCH_DEFAULTS = {"atomic": True, "keep_previous": True}
 SNOWFLAKE_YML_ONLY = ("schema_suffix", "raw_from")
 DBT_CLOUD_VARIABLES = {"host": "DBT_CLOUD_HOST", "environment_id": "DBT_CLOUD_ENVIRONMENT_ID",
                        "discovery_host": "DBT_CLOUD_DISCOVERY_HOST"}
+# This computer, where the fake dbt Cloud server runs (dbtcloud/fake.py): over http, only from
+# DBT_CLOUD_HOST or DBT_CLOUD_DISCOVERY_HOST, and only with DBT_CLOUD_ALLOW_LOCAL=true, which the
+# cloud's runner never sets (NEW-1.8). ml.yml can never name it.
+DBT_CLOUD_LOCAL_HOST = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\Z", re.IGNORECASE)
 REQUIRED = ("account", "user", "role", "warehouse", "database", "schema")
 DEFAULTS = {"authenticator": "key_pair", "threads": 8, "statement_timeout": 300, "pool": 4}
 NUMBERS = ("threads", "statement_timeout", "pool")
@@ -411,13 +415,34 @@ def _dbt_cloud_settings(config: Mapping, env: Mapping[str, str]) -> tuple[dict, 
             settings[key], origins[key] = env[variable], variable
         elif config.get(key) not in (None, ""):
             settings[key], origins[key] = config[key], "ml.yml"
-    _check_dbt_cloud_values(settings, origins)
+    _check_dbt_cloud_values(settings, origins, env)
     return settings, origins
 
 
-def _check_dbt_cloud_values(settings: dict, origins: Mapping[str, str]) -> None:
+def _allow_local(env: Mapping[str, str] | None) -> bool:
+    return env is not None and str(env.get("DBT_CLOUD_ALLOW_LOCAL", "")).strip().lower() == "true"
+
+
+def _local_dbt_cloud(value: object, origin: str | None, env: Mapping[str, str] | None, key: str) -> bool:
+    """Whether a host is this computer's fake dbt Cloud server, allowed here: from
+    a variable, with DBT_CLOUD_ALLOW_LOCAL=true. Refused with a sentence when it is
+    this computer otherwise; False for any other host."""
+    if not isinstance(value, str) or DBT_CLOUD_LOCAL_HOST.match(value) is None:
+        return False
+    if origin not in DBT_CLOUD_VARIABLES.values():
+        raise ProjectError(f"{origin or 'ml.yml'}: {key} {value} is this computer. Only DBT_CLOUD_HOST can point "
+                           "at the fake dbt Cloud server, with DBT_CLOUD_ALLOW_LOCAL=true.")
+    if not _allow_local(env):
+        raise ProjectError(f"{origin}: {value} is this computer. Set DBT_CLOUD_ALLOW_LOCAL=true to use the fake "
+                           "dbt Cloud server (for development; the cloud never does).")
+    return True
+
+
+def _check_dbt_cloud_values(settings: dict, origins: Mapping[str, str], env: Mapping[str, str] | None = None) -> None:
     for key in ("host", "discovery_host"):
         value = settings.get(key)
+        if _local_dbt_cloud(value, origins.get(key), env, key):
+            continue
         if value is not None and (not isinstance(value, str) or not HOST_NAME.match(value)):
             message = HOST_MESSAGE.replace("host must", f"{key} must")
             if key == "discovery_host":  # its own kind of host in the example
@@ -609,11 +634,12 @@ class DbtCloudSettings:
             listed = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
             raise ProjectError(f"dbt Cloud needs {listed}. Set them in your environment "
                                "(host and environment_id may also go in ml.yml; the token never does).")
-        _check_dbt_cloud_values(settings, origins)
+        _check_dbt_cloud_values(settings, origins, env)
         host = str(settings["host"])
-        discovery = settings.get("discovery_host") or discovery_host_for(host)
+        local = DBT_CLOUD_LOCAL_HOST.match(host) is not None  # allowed only as the check above says
+        discovery = settings.get("discovery_host") or discovery_host_for(host) or (host if local else None)
         return cls(host=host, environment_id=int(settings["environment_id"]), token=token,
-                   discovery_host=str(discovery) if discovery else None)
+                   discovery_host=str(discovery) if discovery else None, scheme="http" if local else "https")
 
     def redacted(self) -> dict:
         """Every setting, with the token shown only as "set" or "missing"."""

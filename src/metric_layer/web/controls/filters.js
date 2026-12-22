@@ -51,6 +51,7 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
   let hasBlank = Boolean(filter.hasBlank) || pick.blank;
   let unusable = new Set();
   let truncated = Boolean(filter.truncated);
+  let more = null; // the engine fetches at most so many values (dbt Cloud): a typed value can be picked
   let search = "";
   let asked = 0;
   let timer = null;
@@ -116,6 +117,7 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
       if (call !== asked || !pop.isOpen()) return;
       shown = Array.isArray(found.values) ? found.values.map(String) : [];
       truncated = Boolean(found.truncated);
+      more = typeof found.more === "string" && found.more ? found.more : null;
       if (found.blank) hasBlank = true;
       const marks = found.usable && typeof found.usable === "object" ? found.usable : {};
       unusable = new Set(Object.keys(marks).filter((value) => marks[value] === false));
@@ -197,9 +199,13 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
     // Ticked values the list doesn't hold (a link's value past the first 200) stay in view.
     const extra = needle ? [] : [...draft.values].filter((value) => !shown.includes(value));
     for (const value of [...extra, ...shown]) rows.push(item(value, value === "" ? BLANK : value, { disabled: unusable.has(value) }));
+    // Past the values fetched, the exact value typed can be picked; the server checks it exists.
+    const typed = more && search && !shown.includes(search) && !extra.includes(search);
+    if (typed) rows.push(item(search, search));
     if (failed) rows.push(el("div", { class: "pick-note error-note", role: "alert" }, failed));
     else if (!rows.length) rows.push(el("div", { class: "pick-note" }, needle ? `No values match “${search}”.` : "No values."));
-    if (truncated) rows.push(el("div", { class: "pick-note" }, `Showing the first ${MAX_PICKS}. Search to find more.`));
+    if (more) rows.push(el("div", { class: "pick-note more-note" }, more));
+    else if (truncated) rows.push(el("div", { class: "pick-note" }, `Showing the first ${MAX_PICKS}. Search to find more.`));
     list.replaceChildren(...rows);
     tally();
   }

@@ -108,6 +108,10 @@ def _as_of(text: str | None) -> date | None:
     return day
 
 
+NO_PLAN = ("The query plan isn't available for dbt Cloud environments: dbt Cloud plans queries on its side. "
+           "Show SQL has the SQL.")  # NEW-1.13, on an engine without plans
+
+
 def run(args) -> None:
     """`ml query METRIC ... [--by DIM ...] [--grain G] [--dates PHRASE | --last N]
     [--as-of DATE] [--filter DIM=VALUE ...] [--where JSON] [--order COLUMN ...]
@@ -160,6 +164,8 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
     from . import filters, ranges, summary
 
     engine = workspace.engine()
+    if getattr(args, "plan", False) and not getattr(getattr(engine, "capabilities", None), "plan", True):
+        raise ProjectError(NO_PLAN)  # before anything is asked of the engine (NEW-1.13)
     metrics = list(dict.fromkeys(args.metrics))
     for name in metrics:
         engine.check_metric(name)

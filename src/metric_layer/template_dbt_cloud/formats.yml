@@ -1,0 +1,23 @@
+# Number formats for many metrics at once (docs/old-app.md). A metric's own
+# config.meta wins; the first rule that matches fills in what it leaves out; then
+# ml's defaults. match is a metric name, a glob ("*_rate") or a dbt tag ("tag:finance").
+version: 1
+rules:
+  - match: "*revenue*"         # metric-layer-ai's guesses from the name
+    format: currency
+  - match: "*billings*"
+    format: currency
+  - match: "*price*"
+    format: currency
+  - match: "*cost*"
+    format: currency
+  - match: "*spend*"
+    format: currency
+  - match: "*percent*"         # also matches percentage
+    format: percent
+  - match: "*_rate"
+    format: percent
+  - match: "*_ratio"
+    format: percent
+  - match: "*margin*"
+    format: percent

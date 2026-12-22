@@ -434,7 +434,7 @@ class Workspace:
         workspace = cls(metrics, warehouse, FileStore(project.dashboards, label), project.name,
                         locked=locked, timezone=zone, kind=target.type, credentials=credentials,
                         calendar=project.calendar)
-        workspace._build_info_file = target.build_info
+        workspace._build_info_file = target.folder / "sync.json" if target.type == "dbt_cloud" else target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."
         return workspace

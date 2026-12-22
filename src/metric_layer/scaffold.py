@@ -14,13 +14,14 @@ from pathlib import Path
 from .files import ProjectError
 
 TEMPLATE = Path(__file__).parent / "template"
+TEMPLATE_DBT_CLOUD = Path(__file__).parent / "template_dbt_cloud"  # CS1's (Part 12, NEW-1.3)
 
 # Stored under other names so packaging tools don't treat them as their own.
 RENAMES = {"gitignore": ".gitignore"}
 NAMED_FILES = ("ml.yml", "README.md")
 
 
-def create_project(target: Path, zone: str | None = None) -> Path:
+def create_project(target: Path, zone: str | None = None, template: Path = TEMPLATE) -> Path:
     from .project import computer_zone
 
     target = Path(target).resolve()
@@ -28,7 +29,7 @@ def create_project(target: Path, zone: str | None = None) -> Path:
         raise ProjectError(f"{target} already exists and isn't empty.")
 
     shutil.copytree(
-        TEMPLATE,
+        template,
         target,
         dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "target", "data", "logs"),
@@ -52,7 +53,13 @@ def run(args) -> None:
     if getattr(args, "git", False):
         raise ProjectError("ml setup --git isn't built yet in this branch.")
     if getattr(args, "dbt_cloud", False):  # CS1's template_dbt_cloud/ (Part 12, NEW-1.3)
-        raise ProjectError("ml setup --dbt-cloud isn't built yet in this branch.")
+        root = create_project(Path(args.name), template=TEMPLATE_DBT_CLOUD)
+        print(f"\n  New ml project in {root.name}/, reading its metrics from dbt Cloud")
+        print("    ml.yml        the dbt Cloud target: set its host and environment ID")
+        print("    dashboards/   overview.yml, which the first sync fills in")
+        print("    jobs.yml      sync_dbt_cloud, every 6 hours")
+        print(f"\n  Next: cd {args.name}, set DBT_CLOUD_TOKEN, then ml dbt-cloud sync\n")
+        return
     root = create_project(Path(args.name))
     print(f"\n  New ml project in {root.name}/")
     print("    ml.yml        the warehouse, and where each part lives")
