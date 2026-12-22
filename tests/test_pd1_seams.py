@@ -4,6 +4,8 @@ tests hold before PD1's ranges, planner and engine land, and after."""
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -114,3 +116,44 @@ def test_blocks_by_day_key_their_periods_by_first_day(ws):
         assert "labels" not in found
     assert any(isinstance(dashboard_api.block(ws, "growth", i, {"grain": "week"}).get("partial"), dict)
                for i in range(len(dashboard.blocks)))
+
+
+def test_a_build_that_cant_be_read_is_not_built(project, tmp_path, monkeypatch):
+    """A metrics file cut short (dbt writing it), not UTF-8, not JSON, not dbt's
+    metrics, or metrics MetricFlow refuses (one named twice): the engine refuses it
+    with a ProjectError whose first line says why, so the grain switch offers every
+    grain, GET /project answers and a dashboard is a 409 that quotes why, never a
+    500 (the MCP page's status: test_mcp)."""
+    from metric_layer.engine import Engine
+    from metric_layer.files import ProjectError
+    from metric_layer.workspace import FileStore
+
+    monkeypatch.setenv("ML_TODAY", "2026-12-18")
+    text = project.manifest.read_text(encoding="utf-8")
+    twice = json.loads(text)
+    twice["metrics"].append(dict(twice["metrics"][0]))
+    cut, duplicate = text[:500].encode("utf-8"), json.dumps(twice).encode("utf-8")
+    manifest = tmp_path / "semantic_manifest.json"
+    for body, why in ((cut, "is cut short or isn't JSON (Unterminated string starting at: "),
+                      (b"\xff\xfe{}", "isn't UTF-8 text ('utf-8' codec can't decode byte 0xff in position 0"),
+                      (b"[1, 2]", "isn't dbt's metrics ("), (b'{"metrics": "x"}', "isn't dbt's metrics ("),
+                      (duplicate, "can't be served by MetricFlow (A duplicate metric was found in the manifest)")):
+        manifest.write_bytes(body)
+        with pytest.raises(ProjectError) as refused:
+            Engine(manifest, project.warehouse)
+        first, then = str(refused.value).split("\n")
+        assert first.startswith(f"semantic_manifest.json {why}") and first.endswith(")"), first
+        assert then == "Run ml build again."
+    for body, why in ((cut, r"is cut short or isn't JSON \(Unterminated string starting at: line \d+ column \d+ \(char \d+\)\)"),
+                      (duplicate, r"can't be served by MetricFlow \(A duplicate metric was found in the manifest\)")):
+        manifest.write_bytes(body)
+        ws = Workspace(manifest, project.warehouse, FileStore(project.dashboards, "dashboards"), project.name)
+        try:
+            assert ranges.available_grains(ws) == [g for g in ranges.GRAINS if g not in ranges.FISCAL]  # as before a build
+            assert dashboard_api.project_info(ws)["today"] == "2026-12-18"
+            with pytest.raises(dashboard_api.NotBuilt) as refused:
+                dashboard_api.describe(ws, "growth")
+            assert re.fullmatch(rf"The last build can't be read \(semantic_manifest\.json {why}\)\. Run ml build\.",
+                                str(refused.value)), str(refused.value)
+        finally:
+            ws.close()

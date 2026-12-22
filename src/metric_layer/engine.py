@@ -297,8 +297,14 @@ class Engine:
         # engine (Workspace.engine): D11.6 rule 5 needs it; None leaves the rule out.
         self.calendar = None
         self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
-        self._lookup = SemanticManifestLookup(parsed)
-        self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect, getattr(self.warehouse, "timezone", None)))
+        try:
+            self._lookup = SemanticManifestLookup(parsed)
+            self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect, getattr(self.warehouse, "timezone", None)))
+        except Exception as error:  # a manifest pydantic reads and MetricFlow refuses: a metric named twice, say
+            if not (type(error).__module__ or "").startswith(("metricflow", "dbt_semantic_interfaces")):
+                raise
+            raise ProjectError(f"{manifest.name} can't be served by MetricFlow ({_first_line(error)})"
+                               "\nRun ml build again.") from None
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
         # serves requests on many threads: compiling takes turns, running doesn't.
         self._compiling = threading.Lock()
@@ -923,8 +929,10 @@ def _parse_manifest(manifest: Path):
     integration applies: dbt's file leaves count and median metrics, and the older
     measures format, for the reader to convert. A bundle's manifest is someone
     else's file, so its size is checked before the transforms run. A file that
-    can't be read (gone, not UTF-8, not JSON, not a manifest) raises what reading
-    it raised, which the dashboard API answers as a build to redo (409)."""
+    can't be read (gone, not UTF-8, not JSON or cut short while dbt writes it, not
+    a manifest) is a ProjectError, so whoever loads the metrics treats the build as
+    not built: the dashboard API's 409, the MCP page's status. Its first line says
+    why, which the 409 quotes; the second, what to do."""
     import json
 
     from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
@@ -934,6 +942,15 @@ def _parse_manifest(manifest: Path):
         raw = json.loads(manifest.read_bytes().decode("utf-8"))
     except RecursionError:
         raise ProjectError(f"{manifest.name} nests too deeply to be dbt's metrics. Run ml build again.") from None
+    except OSError as error:  # gone between the check and the read, a folder, no permission
+        raise ProjectError(f"{manifest.name} can't be opened ({error.strerror or type(error).__name__})"
+                           "\nRun ml build again.") from None
+    except UnicodeDecodeError as error:
+        raise ProjectError(f"{manifest.name} isn't UTF-8 text ({_first_line(error)})\nRun ml build again.") from None
+    except ValueError as error:  # json's JSONDecodeError: a file cut short while dbt writes it, say
+        raise ProjectError(f"{manifest.name} is cut short or isn't JSON ({_first_line(error)})"
+                           "\nRun ml build again.") from None
+
     def count(items: object) -> int:
         return len(items) if isinstance(items, list) else 0  # the wrong type is pydantic's to refuse
 
@@ -943,12 +960,20 @@ def _parse_manifest(manifest: Path):
     for count_of, what in ((count(metrics), "metrics"), (measures, "measures")):
         if count_of > MAX_MANIFEST_ITEMS:
             raise ProjectError(f"{manifest.name} has {count_of:,} {what}; ml serves at most {MAX_MANIFEST_ITEMS:,}.")
-    parsed = PydanticSemanticManifest.parse_obj(raw)  # not a manifest: pydantic's ValidationError
+    try:
+        parsed = PydanticSemanticManifest.parse_obj(raw)
+    except ValueError as error:  # not a manifest: pydantic's ValidationError
+        raise ProjectError(f"{manifest.name} isn't dbt's metrics ({_first_line(error)})\nRun ml build again.") from None
     try:
         return transform_dbt_generated_manifest(parsed)
     except Exception as error:  # a manifest from another dbt
-        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
-        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
+        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({_first_line(error)}). Run ml build again.") \
+            from None
+
+
+def _first_line(error: BaseException) -> str:
+    """The first line of what an error says, at most 300 characters."""
+    return (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
 
 
 def _ordered(sql: str, order_by: Sequence[str], limit: int | None) -> str:
