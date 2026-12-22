@@ -86,6 +86,35 @@ jobs:
           if ($status -eq 5) { Write-Output "::error title=windows-snowflake-offline::tests/test_snowflake_offline.py exists, but no test marked snowflake ran." }
           exit $status
 
+  windows-schedule:
+    # D24.2 with D19: docs/windows.md's Task Scheduler block runs ml schedule --once and its due job,
+    # with no window, on Windows Server (x64: Windows Terminal is the console) and Windows 11 (Arm:
+    # conhost). A task that runs only while the user is signed in shows a console for every run.
+    name: windows-schedule (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.12" }
+          - { os: windows-11-arm, python: "cpython-3.12-windows-x86_64" }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - name: docs/windows.md's task runs ml schedule --once, with no window
+        run: uv run python tests/fixtures/windows/schedule_check.py "$env:RUNNER_TEMP\schedule"
+
   windows-smoke:
     # install.ps1 the way a person runs it, from a fresh profile with no uv, in both PowerShells, then
     # the four lines and the rest; on Arm (D19.5's windows-arm-smoke) with the installer's default

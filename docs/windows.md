@@ -120,11 +120,26 @@ Claude Desktop reads `%APPDATA%\Claude\claude_desktop_config.json` on Windows. T
 
 ### Scheduling without `ml dev`
 
-Task Scheduler can run due jobs every 15 minutes:
+Task Scheduler can run due jobs every 15 minutes. In PowerShell opened as administrator, register
+the task so it runs whether you're signed in or not. Then it runs without a window, and Windows
+stores no password for it:
 
 ```powershell
-schtasks /Create /SC MINUTE /MO 15 /TN "ml schedule" /TR "ml schedule --once --project C:\dev\my-project"
+$ml = (Get-Command ml).Source
+$action = New-ScheduledTaskAction -Execute $ml -Argument 'schedule --once --project "C:\dev\my-project"'
+$every15 = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15)
+$you = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
+Register-ScheduledTask -TaskName 'ml schedule' -Action $action -Trigger $every15 -Principal $you
 ```
+
+The task runs as you, so it reads the project and reaches the internet (Snowflake, APIs) as you
+do, but not network drives: Windows gives a task without a stored password local access only. Its
+**Last Run Result** in Task Scheduler is ml's exit code: 0 when every run passed or nothing was
+due, 1 when one didn't.
+
+A task that runs only while you're signed in, which is what `schtasks /Create` makes without
+`/RU`, runs your jobs too, but it opens a console window, in Windows Terminal on most computers,
+for the whole of every run.
 
 ### Time zones
 
