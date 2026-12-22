@@ -175,11 +175,6 @@ def pins_one_value(template: str, dimension: str) -> bool:
     return False
 
 
-def picks_several(clause: str) -> bool:
-    """Whether a filter ml wrote keeps more than one value (filter_clause's `in`)."""
-    return re.search(r"\}\}\s+in\s+\(", clause) is not None
-
-
 @dataclass(frozen=True)
 class Part:
     """One MetricFlow request of a plan."""
@@ -277,7 +272,7 @@ def plan(
             # one value of the dimension, or split by it (2.2): else the default, with a note
             dimension, default = info.one_of["dimension"], info.one_of["default"]
             picked = [c for c in own if picks(c, dimension)]
-            if any(picks_several(c) for c in picked):
+            if any(not pins_one_value(c, dimension) for c in picked):  # in, not_in, blank, ranges, trees
                 label = engine.dimension_label(dimension).lower()
                 raise ProjectError(f"{info.label} can be shown for one {label} at a time. Pick one, or split by {dimension}.")
             if not picked:
