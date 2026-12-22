@@ -157,7 +157,9 @@ def test_the_new_template_dashboards_read():
          '"nope" isn\'t a date range'),
         ("version: 2\ngrain: {default: year, options: [day, week]}\nblocks:\n  - stat: spend\n", 2,
          "The default grain year isn't one of the options: day, week."),
-        ("version: 2\ngrain: hourly\nblocks:\n  - stat: spend\n", 2, "grain must be one of: day, week, month, quarter, year."),
+        ("version: 2\ngrain: hourly\nblocks:\n  - stat: spend\n", 2,  # ranges.GRAINS, with Part 11's (D11, NEW-18)
+         "grain must be one of: second, minute, hour, day, week, month, quarter, year, fiscal_month, fiscal_quarter, "
+         "fiscal_year. Did you mean hour?"),
         ("version: 2\ncompare: yes\nblocks:\n  - stat: spend\n", 2, "compare is one of: none, previous_period, previous_year."),
         ("version: 2\nfilters:\n  - brand__name\n  - brand__name\nblocks:\n  - stat: spend\n", 2,
          "brand__name is listed twice under filters."),
@@ -198,15 +200,14 @@ def test_keys_a_later_ml_adds_say_which_ml(monkeypatch):
     """One release (U57, round 5): v0.2.0 ships every key, so the list is empty and
     the mechanism waits; with two releases each key would name the ml it needs."""
     assert LATER_KEYS == ()
-    refused("version: 2\nblocks:\n  - line: spend\n    compare: previous_period\n", 4,
-            "compare works on stat blocks, not on a line.")
+    found = parse("version: 2\nblocks:\n  - line: spend\n    compare: previous_period\n")
+    assert found.blocks[0].extra == {"compare": "previous_period"}  # compare on a line is PD1's (D12.2)
     monkeypatch.setattr(dashboards, "LATER_KEYS", ("compare", "band", "forecast_style: band", "target", "running",
                                                    "where", "op", "exclude", "metric", "segment", "react", "metrics"))
     # as an ml without PD2's filter settings and block where, which register these keys (D13.2)
     monkeypatch.setattr(dashboards, "FILTERS", {})
     monkeypatch.setattr(dashboards, "OPTIONS", {k: v for k, v in dashboards.OPTIONS.items() if not k.endswith(":where")})
-    for text, line, key in [
-        ("version: 2\nblocks:\n  - line: spend\n    compare: previous_period\n", 4, "compare"),
+    for text, line, key in [  # compare isn't here: this ml knows it (PD1, D12), so it is no later key
         ("version: 2\nblocks:\n  - line: spend\n    band: true\n", 4, "band"),
         ("version: 2\nblocks:\n  - line: spend\n    forecast_style: band\n", 4, "forecast_style: band"),
         ("version: 2\nblocks:\n  - table: [spend]\n    by: brand__name\n    target: x\n", 5, "target"),
@@ -215,7 +216,6 @@ def test_keys_a_later_ml_adds_say_which_ml(monkeypatch):
         ("version: 2\nfilters:\n  - {dimension: brand__name, op: not_in}\nblocks:\n  - stat: spend\n", 3, "op"),
         ("version: 2\nfilters:\n  - {dimension: brand__name, exclude: true}\nblocks:\n  - stat: spend\n", 3, "exclude"),
         ("version: 2\nreact: Growth.jsx\nblocks:\n  - stat: spend\n", 2, "react"),
-        ("version: 2\nblocks:\n  - table: [spend, {compare: spend}]\n    by: brand__name\n", 3, "compare"),
     ]:
         refused(text, line, f"{key} needs ml 0.3 or newer. Upgrade ml, or remove the key.")
 
