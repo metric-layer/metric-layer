@@ -124,6 +124,37 @@ EXTRA_METRICS = """\
 
 # ---- the guard and the fixtures -------------------------------------------------------------
 
+# What the raw schemas hold, as `ml ingest --list` would say for the template's source once
+# it has been ingested: listing them is dlt's job, and dlt would connect.
+RAW_LISTING = {"exchange_rates": {"tables": {"rates": 1500}, "loaded_at": 1766016000}}
+
+
+class _Prepared(Exception):
+    """ml build reached its first dbt command: everything before it has run."""
+
+
+def prepare_like_ml_build(project, target, settings, env) -> None:
+    """Runs ml build itself up to its first dbt command, so dbt sees what a Snowflake
+    build gives it: ingestion's sources (ingest.prepare_for_build), the prediction and
+    plan models, and dbtsteps' preparation. Only the raw schemas' listing is answered
+    here (RAW_LISTING); dbt isn't run."""
+    from metric_layer import build as build_module
+    from metric_layer import ingest
+
+    def first_dbt_command(context, args):
+        raise _Prepared
+
+    def snowflake_build(project, target, **kwargs):
+        return SnowflakeBuild(project, target, settings=settings, connect=refuse_connect, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingest, "_child_list", lambda project, target, names: {
+            name: RAW_LISTING[name] for name in names if name in RAW_LISTING})
+        patch.setattr(build_module, "run_dbt", first_dbt_command)
+        patch.setattr(build_module, "begin_build", snowflake_build)
+        with pytest.raises(_Prepared):
+            build_module.build(project, say=lambda line: None, target=target, env=env)
+
 
 @pytest.fixture(autouse=True)
 def blocked(monkeypatch):
@@ -187,7 +218,6 @@ def sf_project(tmp_path_factory, key):
     """The template with two date-arithmetic metrics and its prediction's dbt files,
     parsed by dbt against a Snowflake target through ml's own profile, environment
     and arguments, in a guarded process: what a Snowflake build's first step reads."""
-    from metric_layer.predictions import load_predictions, write_dbt_files
     from metric_layer.scaffold import create_project
 
     root = create_project(tmp_path_factory.mktemp("sf") / "demo", zone="America/Los_Angeles")
@@ -201,7 +231,7 @@ def sf_project(tmp_path_factory, key):
     env = {**BASE, **method_env("key_pair", key)}
     target = project.target("snowflake", env=env)
     settings = SnowflakeSettings.from_env(env, base=target.settings)
-    write_dbt_files(project, load_predictions(project), [], target)
+    prepare_like_ml_build(project, target, settings, env)
     context = SnowflakeBuild(project, target, today=TODAY, timezone="America/Los_Angeles", settings=settings)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
@@ -545,7 +575,8 @@ def test_every_template_metric_compiles_for_snowflake(engines, sf_project):
     """Every metric of the template, its prediction included, by each grain and each
     dimension it has, with a filter: Snowflake SQL that reads the manifest's tables."""
     engine = engines["snowflake"]
-    assert {"gross_adds", "spend", "cpa", "predicted_gross_adds"} <= set(engine.metrics)
+    # the template's own, its prediction, and P3's exchange rates (2.2's portable SQL)
+    assert {"gross_adds", "spend", "cpa", "predicted_gross_adds", "exchange_rate", "spend_converted"} <= set(engine.metrics)
     compiled = 0
     for name in engine.metrics:
         dimensions = [d for d in engine.dimensions(name) if d not in engine.time_dimensions]
@@ -586,7 +617,8 @@ def test_the_portable_template_sql_compiles_for_snowflake(sf_project):
             args[args.index("--vars") + 1] = today
         done = subprocess.run(
             [sys.executable, "-I", str(guard), "compile", "--no-populate-cache", "--no-introspect",
-             "--select", "fct_marketing", "metricflow_time_spine", *args],
+             "--select", "fct_marketing", "metricflow_time_spine", "dim_currencies", "fct_exchange_rates",
+             "fct_spend_fx", *args],
             env=sf_project.child_env, capture_output=True, text=True, encoding="utf-8", cwd=sf_project.project.pipeline)
         assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
         compiled = sf_project.project.dbt_target / "compiled" / "pipeline" / "models"
@@ -598,6 +630,24 @@ def test_the_portable_template_sql_compiles_for_snowflake(sf_project):
         assert "dateadd(" in spine
         days = (date(2026, 12, 18) - date(2020, 1, 1)).days + 366
         assert f"<= {days}" in spine
+        # P3's exchange-rate models (2.2): portable too, reading this environment's raw schema
+        for model in ("fct_exchange_rates", "fct_spend_fx", "dim_currencies"):
+            text = (compiled / f"{model}.sql").read_text(encoding="utf-8").lower()
+            for duckdb_only in ("generate_series(", "interval ", "::", "strftime(", "list_"):
+                assert duckdb_only not in text, (model, duckdb_only)
+        fx = (compiled / "fct_exchange_rates.sql").read_text(encoding="utf-8")
+        assert "ANALYTICS.ML_DEV_raw_exchange_rates.rates" in fx and "dateadd(" in fx.lower()
+
+
+def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
+    """ingest.prepare_for_build, ml build's first step, writes ingestion's dbt sources
+    for the target dbt runs: on Snowflake, each source's raw schema in this
+    environment (2.2), which dbt resolves per target."""
+    sources = (sf_project.project.pipeline / "models" / "ingestion" / "_sources.yml").read_text(encoding="utf-8")
+    assert "{{ target.database }}" in sources and "{{ target.schema }}_raw_exchange_rates" in sources
+    graph = json.loads(sf_project.dbt_manifest.read_text(encoding="utf-8"))
+    rates = next(v for v in graph["sources"].values() if v["source_name"] == "exchange_rates")
+    assert (rates["database"], rates["schema"].upper()) == ("ANALYTICS", "ML_DEV_RAW_EXCHANGE_RATES")
 
 
 # ---- 7.2's P4 row: the portable SQL on DuckDB --------------------------------------------------------
@@ -1411,7 +1461,6 @@ def test_no_dbt_run_sees_the_dbt_cloud_token(tmp_path):
 def quoted_project(tmp_path_factory, key):
     """The template with dbt's `quoting: {identifier: true}`, parsed against a Snowflake
     target the way ml does it, every connection blocked."""
-    from metric_layer.predictions import load_predictions, write_dbt_files
     from metric_layer.scaffold import create_project
 
     root = create_project(tmp_path_factory.mktemp("quoted") / "demo", zone="UTC")
@@ -1422,7 +1471,7 @@ def quoted_project(tmp_path_factory, key):
     env = {**BASE, **method_env("key_pair", key)}
     target = project.target("snowflake", env=env)
     settings = SnowflakeSettings.from_env(env, base=target.settings)
-    write_dbt_files(project, load_predictions(project), [], target)
+    prepare_like_ml_build(project, target, settings, env)
     context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings)
     guard = tmp_path_factory.mktemp("quoted_guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
