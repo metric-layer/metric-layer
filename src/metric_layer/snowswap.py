@@ -326,7 +326,7 @@ def manifest_problems(names: SchemaNames, dbt_manifest: dict, schemas: Sequence[
     project = str((dbt_manifest.get("metadata") or {}).get("project_name") or "<project>")
 
     def file_of(node: Mapping) -> str:
-        return folder + str(node.get("original_file_path") or node.get("path") or node.get("name"))
+        return folder + str(node.get("original_file_path") or node.get("path") or node.get("name")).replace("\\", "/")  # rule 17
 
     def table_fix(node: Mapping) -> str:
         path = Path(str(node.get("original_file_path") or ""))
@@ -452,7 +452,7 @@ def views_naming_copies(dbt_manifest: dict, plan: SwapPlan, folder: str = "pipel
         if (kind in VIEWS or kind in STORED_QUERIES) and marker in str(node.get("compiled_code") or "").upper():
             label = "a view" if kind in VIEWS else f"a {STORED_QUERIES[kind]}"
             problems.append(
-                f"{folder}{node.get('original_file_path') or node.get('name')} is {label} whose SQL names {marker}, "
+                f"{folder}{str(node.get('original_file_path') or node.get('name')).replace(chr(92), '/')} is {label} whose SQL names {marker}, "
                 f"this build's copy, so it would break after the swap. Name tables with ref() and source() rather "
                 "than {{ target.schema }}, or make it a table: {{ config(materialized='table') }}.")
     return problems
@@ -1057,7 +1057,7 @@ _REF_MACRO = """\
   {{%- set label = 'a view' if kind == 'view' else ('a materialized view' if kind == 'materialized_view' else 'a dynamic table') -%}}
   {{%- set other = 'another schema' if kind == 'view' else 'a schema' -%}}
   {{%- set fix = '{{{{' ~ " config(materialized='table') " ~ '}}}}' -%}}
-  {{{{ exceptions.raise_compiler_error('{folder}' ~ model.original_file_path ~ ' is ' ~ label ~ ' that reads ' ~ final ~ ', ' ~ other ~ ' of this build. After the swap it would read the old data. Make it a table: ' ~ fix ~ '.') }}}}
+  {{{{ exceptions.raise_compiler_error('{folder}' ~ model.original_file_path.replace('\\\\', '/') ~ ' is ' ~ label ~ ' that reads ' ~ final ~ ', ' ~ other ~ ' of this build. After the swap it would read the old data. Make it a table: ' ~ fix ~ '.') }}}}
 {{%- endmacro %}}
 """
 

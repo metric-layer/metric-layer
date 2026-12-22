@@ -873,6 +873,11 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+# Ctrl+C reaches one process only on POSIX: Windows sends Ctrl+C to every process in the console and
+# has no SIGINT to send to one. Windows' stop, Ctrl+Break, is tested in tests/test_windows.py.
+posix_signals = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals; Windows' Ctrl+Break is in test_windows.py")
+
+
 def start_ml_dev(root: Path, port: int) -> subprocess.Popen:
     """`ml dev` as the command runs it: devserver.run(args), in its own process."""
     code = textwrap.dedent(f"""
@@ -899,6 +904,7 @@ def wait_for(port: int, process: subprocess.Popen) -> dict:
     raise AssertionError("ml dev didn't start")
 
 
+@posix_signals
 def test_ml_dev_starts_before_the_first_build_and_stops_on_ctrl_c(fresh, project):
     port = free_port()
     process = start_ml_dev(fresh.root, port)
@@ -989,6 +995,7 @@ def ask_in_background(url: str) -> list:
     return answers
 
 
+@posix_signals
 def test_ctrl_c_doesnt_wait_for_a_running_query(project):
     """2 seconds for the query, then the request gets a JSON answer and the
     process ends once uvicorn has stopped, without waiting for the query."""
@@ -1015,6 +1022,7 @@ def test_ctrl_c_doesnt_wait_for_a_running_query(project):
             process.kill()
 
 
+@posix_signals
 @pytest.mark.parametrize("after", [0.3, 1.9, 2.05, 2.15])  # while uvicorn waits for the query, and as it stops
 def test_a_second_ctrl_c_stops_at_once(project, after):
     port = free_port()
@@ -1036,6 +1044,7 @@ def test_a_second_ctrl_c_stops_at_once(project, after):
             process.kill()
 
 
+@posix_signals
 def test_the_ml_dev_command_stops_on_ctrl_c(project):
     """Through the command itself (cli.main), not only devserver.run."""
     port = free_port()
@@ -1070,6 +1079,7 @@ def test_the_ml_dev_command_stops_on_ctrl_c(project):
             process.kill()
 
 
+@posix_signals
 def test_serve_as_a_library_leaves_the_process_alone(project):
     """Only ml dev itself (run) ends the process after Ctrl+C; a program that
     calls serve() and carries on isn't stopped 4 seconds later."""
@@ -1097,6 +1107,7 @@ def test_serve_as_a_library_leaves_the_process_alone(project):
             process.kill()
 
 
+@posix_signals
 def test_a_bug_prints_one_traceback(project):
     """Starlette raises a route's error again after the 500, for uvicorn to log:
     ml dev printed it already, with the request."""

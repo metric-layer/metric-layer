@@ -1591,9 +1591,9 @@ class _Events:
         self.lock = threading.Lock()  # a step's own threads may report progress
         if path is not None:
             try:
-                self.file = open(path, "w", encoding="utf-8")
-            except OSError as error:
-                raise UsageError(f"--events {path} can't be written ({error.strerror or error}).") from None
+                self.file = open(path, "w", encoding="utf-8", newline="\n")  # rule 16
+            except OSError as error:  # the path as typed, with / (rule 17)
+                raise UsageError(f"--events {Path(path).as_posix()} can't be written ({error.strerror or error}).") from None
 
     def write(self, event: str, **fields) -> None:
         if self.file is None:

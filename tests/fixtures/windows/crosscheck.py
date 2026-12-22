@@ -60,13 +60,22 @@ def first_block(folder: Path) -> dict:
         log.close()
 
 
+def meaning(block):
+    """The block without its timings ("ms", anywhere in it): what a bundle means, not how fast it ran."""
+    if isinstance(block, dict):
+        return {key: meaning(value) for key, value in block.items() if key != "ms"}
+    if isinstance(block, list):
+        return [meaning(value) for value in block]
+    return block
+
+
 def main(reference: str, *bundles: str) -> int:
-    expected = first_block(Path(reference))
-    assert expected["rows"], expected
-    print(f"{reference}: {len(expected['rows'])} rows, {json.dumps(expected)[:200]}")
+    expected = meaning(first_block(Path(reference)))
+    assert expected and expected.get("rows"), expected
+    print(f"{reference}: {json.dumps(expected)[:240]}")
     for bundle in bundles:
-        got = first_block(Path(bundle))
-        print(f"{bundle}: {len(got['rows'])} rows")
+        got = meaning(first_block(Path(bundle)))
+        print(f"{bundle}: {json.dumps(got)[:120]}")
         assert got == expected, f"{bundle} differs from {reference}:\n{json.dumps(got)[:2000]}"
     print(f"{len(bundles)} bundle(s) mean the same as {reference}.")
     return 0
