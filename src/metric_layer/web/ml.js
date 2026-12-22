@@ -7,6 +7,7 @@
 //   const handle = mount(element, {apiBase: "/api", basePath: "", chrome: "full"});
 //   handle.navigate("/dashboards/growth"); handle.refresh(); handle.unmount();
 
+import "./plugins.js"; // every Part 11 module registers itself before the page draws (W-2)
 import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el } from "./dom.js";

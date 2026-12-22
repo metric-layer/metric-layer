@@ -8,7 +8,8 @@ and the page at /. With several, each project's API is under /api/p/<name>, its
 page under /p/<name> and its MCP endpoint at /p/<name>/mcp.
 
 Other modules plug in without editing this file. Each of devserver/dashboards.py,
-events.py and mcp.py defines two hooks, called once per project with its Context:
+events.py, mcp.py, scheduler.py and react.py defines two hooks, called once per
+project with its Context:
 `routes(ctx)` returns Starlette routes (with full paths, from ctx.api and
 ctx.base), and `lifespan(ctx)` returns an async context manager that runs while
 the app does. A ProjectError from a lifespan's start (alone, or the only kind
@@ -48,9 +49,9 @@ from .. import dashboard_api, web
 from ..dashboard_api import ROUTES, clip, error_body
 from ..project import Project, ProjectError
 from ..workspace import Workspace
-from . import dashboards, events, mcp
+from . import dashboards, events, mcp, react, scheduler
 
-MODULES = (dashboards, events, mcp)
+MODULES = (dashboards, events, mcp, scheduler, react)  # W-2, W-5: each serves its own routes and lifespan
 # A module behind a switch is left out when the switch is off (ml dev --no-mcp).
 SWITCHES = {events: "watch", mcp: "mcp"}
 
@@ -92,6 +93,7 @@ def create_app(workspace: Workspace | Sequence[Workspace], *, project: Project |
     fresh state, so every start and every test gets its own (the MCP session
     manager runs once per app). `local` off serves only what the cloud serves.
     `target` is the Target (or its name) each workspace serves."""
+    dashboard_api.routes()  # every module that registers rows has run first (12.5.1 item 2)
     workspaces = [workspace] if isinstance(workspace, Workspace) else list(workspace)
     projects = list(project) if isinstance(project, (list, tuple)) else [project] * len(workspaces)
     targets = list(target) if isinstance(target, (list, tuple)) else [target] * len(workspaces)

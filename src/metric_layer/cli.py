@@ -14,10 +14,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import os
-import importlib.util
 import sys
-from pathlib import Path
 
 from . import __version__
 from .files import ProjectError
@@ -59,29 +56,12 @@ def _step(text: str) -> int:
 
 
 def _dev(args: argparse.Namespace) -> None:
-    """`ml dev`: the Starlette server (devserver/), or today's server until that lands."""
-    if importlib.util.find_spec(f"{__package__}.devserver") is not None:
-        importlib.import_module(f"{__package__}.devserver").run(args)
-        return
-    for flag, value in (("--bundle", args.bundle), ("--no-mcp", args.no_mcp), ("--schedule", args.schedule),
-                        ("--environment", args.environment), ("--on-commit", args.on_commit),
-                        ("--catch-up", args.catch_up)):
-        if value:
-            raise ProjectError(f"ml dev {flag} isn't built yet in this branch.")
-    if len(args.projects) > 1:
-        raise ProjectError("Serving several projects isn't built yet in this branch.")
-    from .project import find_project
-    from .server import serve
+    """`ml dev`: the Starlette server (devserver/). The job flags are the
+    scheduler's (W-2), which refuses them until P5-jobs-11 fills it."""
+    from .devserver import run, scheduler
 
-    project = find_project(Path(args.projects[0]) if args.projects else None)
-    if args.target:
-        project.target(args.target)  # an unknown name fails here, naming --target
-        os.environ["ML_TARGET"] = args.target  # today's server takes its target from the environment
-    if args.open:
-        import webbrowser
-
-        webbrowser.open(f"http://localhost:{args.port}")
-    serve(project, port=args.port)
+    scheduler.check_args(args)
+    run(args)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -287,11 +267,33 @@ def _target_after_dbt_args(args: argparse.Namespace) -> None:
     args.dbt_args = rest
 
 
+def _order_values(argv: list[str]) -> list[str]:
+    """`ml query ... --order -spend`: argparse reads a value starting with - as a
+    flag, so each item after --order, up to the next --flag, is passed as
+    --order=ITEM (12.2.6). Only --order, and only for ml query."""
+    if not argv or argv[0] != "query" or "--order" not in argv:
+        return argv
+    out: list[str] = []
+    index = 0
+    while index < len(argv):
+        if argv[index] != "--order":
+            out.append(argv[index])
+            index += 1
+            continue
+        items = []
+        index += 1
+        while index < len(argv) and not argv[index].startswith("--"):
+            items.append(argv[index])
+            index += 1
+        out += [f"--order={item}" for item in items] if items else ["--order"]
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     from . import oscompat
 
     oscompat.configure_console()  # first: ✓ and · must never fail in a pipe (D19.3)
-    argv = list(sys.argv[1:] if argv is None else argv)
+    argv = _order_values(list(sys.argv[1:] if argv is None else argv))
     args = parser().parse_args(argv)
     if args.command == "dbt":
         _target_after_dbt_args(args)

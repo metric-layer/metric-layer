@@ -1488,3 +1488,156 @@ def test_quote_alias_names_a_column_as_the_warehouse_spells_it(project, monkeypa
         assert "Aurora" in workspace.values("brand__name")
     finally:
         workspace.close()
+
+
+# ---- step 2: the W rows (11.6.3 W-1 to W-5; 12.5.1 items 11 and 12), V51, and the CLI ------
+
+
+def test_page_files_get_mls_own_content_types(monkeypatch):
+    """W-1: never mimetypes or the OS registry (some Windows registries say text/plain for .js)."""
+    import mimetypes
+
+    import starlette.responses
+    from starlette.testclient import TestClient
+
+    from metric_layer import web
+
+    wrong = lambda *args, **kwargs: ("text/plain", None)  # noqa: E731
+    monkeypatch.setattr(mimetypes, "guess_type", wrong)
+    monkeypatch.setattr(starlette.responses, "guess_type", wrong, raising=False)
+    assert set(web.CONTENT_TYPES) == web.SERVED
+    client = TestClient(web.static_app())  # a plain ASGI app: no lifespan to run
+    for path, expected in (("ml.js", "text/javascript"), ("plugins.js", "text/javascript"), ("ml.css", "text/css"),
+                           ("index.html", "text/html"), ("overlays/compare.js", "text/javascript")):
+        answer = client.get(f"/{path}")
+        assert answer.status_code == 200 and answer.headers["content-type"].split(";")[0] == expected, path
+
+
+PART_11_WEB_MODULES = ["jobs.js", "exports.js", "overlays/compare.js", "overlays/band.js", "overlays/target.js",
+                       "cells/change.js", "cells/band.js", "cells/attainment.js", "cells/gap.js", "cells/target.js",
+                       "filters/index.js", "explore-advanced.js", "metrics/index.js", "pages/relationships.js",
+                       "react/index.js"]
+
+
+def test_the_page_imports_every_part_11_module_once():
+    """W-2: plugins.js imports each Part 11 web module (each a stub that registers
+    nothing yet), and ml.js imports plugins.js once."""
+    from metric_layer import web
+
+    plugins = (web.FOLDER / "plugins.js").read_text(encoding="utf-8")
+    assert re.findall(r'^import "\./([^"]+)";$', plugins, re.M) == PART_11_WEB_MODULES
+    for name in PART_11_WEB_MODULES:
+        text = (web.FOLDER / name).read_text(encoding="utf-8")
+        assert text.rstrip().endswith("export {};") and "F0-seams-11" in text, name
+    ml = (web.FOLDER / "ml.js").read_text(encoding="utf-8")
+    assert len(re.findall(r'^import "\./plugins\.js";', ml, re.M)) == 1
+
+
+def test_the_dev_server_collects_the_scheduler_and_react(project):
+    """W-2 and W-5: app.py collects their routes and lifespans like mcp.py's;
+    the scheduler stub refuses ml dev's job flags until P5-jobs-11."""
+    import argparse
+
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver import app, react, scheduler
+    from metric_layer.workspace import Workspace
+
+    assert scheduler in app.MODULES and react in app.MODULES
+    workspace = Workspace.for_project(project)
+    try:
+        with TestClient(app.create_app(workspace, project=project, port=4100), base_url="http://localhost:4100") as client:
+            assert client.get("/api/health").status_code == 200  # both lifespans ran
+    finally:
+        workspace.close()
+    for flag, attribute in (("--schedule", "schedule"), ("--catch-up", "catch_up")):
+        with pytest.raises(ProjectError, match=f"ml dev {flag} isn't built yet in this branch"):
+            scheduler.check_args(argparse.Namespace(**{attribute: True}))
+    scheduler.check_args(argparse.Namespace())
+
+
+def test_registered_routes_reach_the_dev_server(project, monkeypatch):
+    """W-3: Route.action (view, explore, save_dashboard) and audit; register_route
+    adds a row another module serves, and dashboard_api.routes() loads the modules
+    that register rows before a server reads the table."""
+    from starlette.testclient import TestClient
+
+    from metric_layer import dashboard_api, extensions
+    from metric_layer.devserver import app
+    from metric_layer.workspace import Workspace
+
+    row = dashboard_api.Route("GET", "/plans", lambda ws: {"plans": []}, "local and cloud", "explore", audit=True)
+    assert (dashboard_api.Route("GET", "/x", None, "local").action, row.audit) == ("view", True)
+    monkeypatch.setattr(dashboard_api, "ROUTES", list(dashboard_api.ROUTES))
+    monkeypatch.setattr(app, "ROUTES", dashboard_api.ROUTES)
+    loaded = []
+    monkeypatch.setattr(extensions, "load", lambda: loaded.append(True) or list(extensions.MODULES))
+    dashboard_api.register_route(row)
+    assert dashboard_api.routes()[-1] is row and loaded
+    workspace = Workspace.for_project(project)
+    try:
+        with TestClient(app.create_app(workspace, project=project, port=4100), base_url="http://localhost:4100") as client:
+            answer = client.get("/api/plans")
+        assert answer.status_code == 501  # served as a row no module serves yet, never a 404
+    finally:
+        workspace.close()
+
+
+def test_events_publish_reaches_the_streams_listeners():
+    """W-4: publish(event, data) for other modules' server-sent events (D24)."""
+    from metric_layer.devserver import events
+
+    got: list = []
+    events._listeners.append(lambda event, data: got.append((event, data)))
+    try:
+        events.publish("job.progress", {"job": "nightly", "done": 3})
+        assert got == [("job.progress", {"job": "nightly", "done": 3})]
+        for bad in ("Job", "", "a b", "x" * 65, "-x"):
+            with pytest.raises(ValueError, match="can't be an event name"):
+                events.publish(bad, {})
+        with pytest.raises(TypeError):
+            events.publish("job.progress", [1])
+        with pytest.raises(TypeError):
+            events.publish("job.progress", {"when": object()})  # the stream couldn't send it
+    finally:
+        events._listeners.pop()
+    events.publish("job.progress", {})  # nobody listens: dropped
+
+
+def test_every_serving_query_of_the_template_dashboards_goes_through_the_warehouse(project, recording_warehouse):
+    """V51 (N21, rule 21): describing each template dashboard (with its filters'
+    values), every block and every filter's searched values (what GET /values
+    calls) reach DuckDB only through Warehouse.query, and every_option.yml's blocks
+    too once it is in the template."""
+    from metric_layer import dashboard_api
+    from metric_layer.workspace import FileStore, Workspace
+
+    workspace = Workspace(project.manifest, recording_warehouse, FileStore(project.dashboards, "dashboards"),
+                          project.name, locked=True, timezone=project.zone())
+    names = [name for name in ("growth", "every_option") if (project.dashboards / f"{name}.yml").exists()]
+    blocks = 0
+    with recording_warehouse.guard():
+        for name in names:
+            described = dashboard_api.describe(workspace, name)
+            for block in described["blocks"]:
+                for dates in (None, "last_30_days"):
+                    dashboard_api.block(workspace, name, block["index"], {"dates": dates} if dates else {})
+                    blocks += 1
+            for item in described["filters"]:
+                workspace.values(item["name"], search="a")
+    assert names[0] == "growth" and blocks >= 2 * 4
+    kinds = {call[0] for call in recording_warehouse.calls}
+    assert kinds == {"query"} and len(recording_warehouse.calls) >= blocks
+
+
+def test_ml_query_takes_descending_order_columns():
+    """12.2.6's example: argparse reads -spend as a flag unless --order's items
+    are passed as --order=ITEM; only --order, and only for ml query."""
+    from metric_layer.cli import _order_values, parser
+
+    argv = "query spend gross_adds --by brand__name --order -spend --limit 3".split()
+    args = parser().parse_args(_order_values(argv))
+    assert (args.metrics, args.by, args.order, args.limit) == (["spend", "gross_adds"], ["brand__name"], ["-spend"], 3)
+    assert parser().parse_args(_order_values("query spend --order -spend,cpa".split())).order == ["-spend,cpa"]
+    assert parser().parse_args(_order_values("query spend --order -spend cpa --limit 2".split())).order == ["-spend", "cpa"]
+    assert _order_values(["dbt", "run", "--order", "-x"]) == ["dbt", "run", "--order", "-x"]  # not ml query's

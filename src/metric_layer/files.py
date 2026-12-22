@@ -117,6 +117,12 @@ class LineLoader(yaml.SafeLoader):
         finally:
             self._depth -= 1
 
+    def construct_object(self, node, deep=False):
+        # The line of the value being built: PyYAML's errors for a value it can't
+        # build (the date 2026-02-30, !!int "") don't say where it is.
+        self.value_line = node.start_mark.line + 1
+        return super().construct_object(node, deep)
+
 
 def _mapping_with_lines(loader: LineLoader, node: yaml.MappingNode) -> dict:
     for key, _ in node.value:
@@ -148,11 +154,11 @@ def load_yaml(text: str, file: str) -> object:
             long = re.search(r"\d{4000,}", text)
             raise FileError(file, text[: long.start()].count("\n") + 1 if long else 1, "This number is too long.") from None
         # a value PyYAML can't build (the date 2026-02-30, !!int "", !!timestamp hello,
-        # !!bool maybe) raises without its line; in the words the dashboard API uses
+        # !!bool maybe), at the line of that value, in the words the dashboard API uses
         lines = str(error).strip().splitlines()
         why = lines[0] if lines else type(error).__name__
         why = why if len(why) <= 120 else why[:119] + "…"
-        raise FileError(file, 1, f"A value in this file can't be read ({why}).") from None
+        raise FileError(file, getattr(loader, "value_line", 1), f"A value in this file can't be read ({why}).") from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
         line = getattr(mark, "line", 0) + 1
