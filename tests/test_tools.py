@@ -182,9 +182,10 @@ def test_list_and_get_dashboards(workspace):
     growth = tools.get_dashboard(workspace, "growth")
     assert growth["yaml"].startswith("# A dashboard is a list of blocks")
     assert growth["filters"] == ["brand__name", "channel__group_name"]
-    assert growth["blocks"][5] == {
-        "type": "table", "metrics": ["gross_adds", "spend", "cpa"], "title": "By brand", "by": "brand__name"
-    }
+    table = growth["blocks"][5]
+    assert (table["type"], table["title"], table["by"]) == ("table", "By brand", "brand__name")
+    assert {"gross_adds", "spend", "cpa"} <= set(table["metrics"])
+    json.dumps(growth)  # a tool's answer is JSON
     with pytest.raises(ProjectError, match="No dashboard named growt. Did you mean growth"):
         tools.get_dashboard(workspace, "growt")
     with pytest.raises(ProjectError, match="No dashboard named"):

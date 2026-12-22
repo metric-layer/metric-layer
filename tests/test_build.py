@@ -165,7 +165,7 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
     text = metrics.read_text(encoding="utf-8").replace(
         "        config: {meta: {format: currency}}\n\n  - name: dim_brands",
         "        config: {meta: {format: currency}}\n"
-        "      - {name: gross_billings, label: Gross billings, type: simple, agg: sum, expr: gross_billings}\n"
+        "      - {name: billings_again, label: Billings again, type: simple, agg: sum, expr: gross_billings}\n"
         "\n  - name: dim_brands",
     )
     metrics.write_text(text, encoding="utf-8")

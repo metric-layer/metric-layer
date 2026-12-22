@@ -103,11 +103,6 @@ WEEKLY_METRICS = """\
           - name: gross_adds
             alias: prev
             offset_window: 7 days
-      - name: channel_count
-        label: Channels
-        type: simple
-        agg: count_distinct
-        expr: channel_name
       - name: gross_adds_total
         label: Gross adds, all time
         type: cumulative

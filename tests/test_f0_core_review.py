@@ -362,7 +362,7 @@ def test_query_4_joined_plans_sort_by_the_named_column(weekly_project):
     try:
         frame = engine.query(["gross_adds_7d"], ["metric_time"], order_by=["-metric_time"], limit=3)
         assert [str(d)[:10] for d in frame["metric_time__day"]] == ["2026-12-18", "2026-12-17", "2026-12-16"]
-        with pytest.raises(ProjectError, match="-nope isn't a column of this query, so it can't sort by it."):
+        with pytest.raises(ProjectError, match="Can't order by nope: it isn't in this query."):  # 12.2.6
             engine.query(["gross_adds_7d"], ["metric_time"], order_by=["-nope"])
     finally:
         engine.close()
@@ -734,9 +734,9 @@ def test_fixes_review_2_a_time_name_without_its_grain_sorts_by_the_grain_shown(w
             assert list(frame["metric_time__week"]) == weeks[::-1][:2], metric
         names = engine.query(["gross_adds"], ["brand__name"], order_by=["-Brand__Name"])["brand__name"]
         assert list(names) == sorted(names, reverse=True)
-        with pytest.raises(ProjectError, match="'nope' does not match"):  # one request: MetricFlow refuses it
+        with pytest.raises(ProjectError, match="Can't order by nope: it isn't in this query"):  # before MetricFlow (12.2.6)
             engine.query(["gross_adds"], ["metric_time__week"], order_by=["nope"])
-        with pytest.raises(ProjectError, match="nope isn't a column of this query"):  # ml sorts: ml refuses it
+        with pytest.raises(ProjectError, match="Can't order by nope: it isn't in this query"):  # ml sorts: ml refuses it
             engine.query(["gross_adds_7d"], ["metric_time__week"], order_by=["nope"])
     finally:
         engine.close()
