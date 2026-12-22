@@ -98,14 +98,14 @@ def test_the_wheel_carries_nothing_it_shouldnt(wheel):
 def test_the_wheel_carries_the_licenses(wheel):
     licenses = sorted(name.split(".dist-info/licenses/", 1)[1] for name in names_in(wheel) if ".dist-info/licenses/" in name)
     assert licenses == ["LICENSE", "src/metric_layer/web/vendor/LICENSE", "src/metric_layer/web/vendor/LICENSE-d3",
-                        "src/metric_layer/web/vendor/NOTICE"]
+                        "src/metric_layer/web/vendor/LICENSE-zrender", "src/metric_layer/web/vendor/NOTICE"]
 
 
 def test_the_metadata_pypi_shows(wheel):
     meta = metadata(wheel)
     assert meta["Name"] == "metric-layer" and meta["Version"] == __version__
     assert tuple(int(part) for part in meta["Metadata-Version"].split(".")) >= (2, 4)  # License-Expression needs 2.4
-    assert meta["License-Expression"] == "Apache-2.0"
+    assert meta["License-Expression"] == "Apache-2.0 AND BSD-3-Clause"  # ECharts bundles zrender and parts of d3
     assert sorted(meta["Requires-Python"].split(",")) == ["<3.15", ">=3.11"]
     assert {"snowflake", "lake"} <= set(meta.get_all("Provides-Extra"))
     assert meta["Description-Content-Type"] == "text/markdown" and meta.get_payload().strip()  # the README

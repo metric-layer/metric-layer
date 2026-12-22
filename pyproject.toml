@@ -3,8 +3,8 @@ name = "metric-layer"
 dynamic = ["version"]  # from src/metric_layer/__init__.py: one place for the release bump
 description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
 readme = "README.md"
-license = "Apache-2.0"
-# The wheel's licenses: ml's own, and the vendored ECharts' notice and licenses (it embeds parts of d3 and zrender).
+license = "Apache-2.0 AND BSD-3-Clause"  # ml and ECharts are Apache-2.0; ECharts bundles zrender and parts of d3 (BSD-3-Clause)
+# The wheel's licenses: ml's own, and the vendored ECharts' notice and licenses, with zrender's and d3's BSD texts.
 license-files = ["LICENSE", "src/metric_layer/web/vendor/NOTICE*", "src/metric_layer/web/vendor/LICENSE*"]
 requires-python = ">=3.11,<3.15"
 keywords = ["dbt", "metricflow", "semantic layer", "metrics", "dashboards", "mcp", "duckdb", "snowflake"]
