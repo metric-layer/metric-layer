@@ -1541,7 +1541,8 @@ def _series_chart(run: BlockRun) -> dict:
     for grain in sorted(grains_used, key=_ranges.RANK.__getitem__):
         actual_last = actual_end or (data[1] if data else None)
         if start is not None and actual_last is not None and start <= actual_last:
-            span = _ranges.DateRange("span", "", start, actual_last, None, True, s.today)
+            span = s.range if _ranges.instants(s.range, start, actual_last) else \
+                _ranges.DateRange("span", "", start, actual_last, None, True, s.today)  # a range of hours: its own
             partial.update(_partial(span, grain, s.today, now=s.now, calendar=s.calendar))
         if predicted and query_end is not None and (actual_last is None or query_end > actual_last):
             ahead_start = actual_last + timedelta(days=1) if actual_last is not None else start
@@ -2080,7 +2081,8 @@ def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> 
         start = found.start or (data[0] if data else None)
         last = _actual_end(found, today) or (data[1] if data else None)
         if start is not None and last is not None and start <= last:
-            span = _ranges.DateRange("span", "", start, last, None, True, today)
+            span = found if _ranges.instants(found, start, last) else \
+                _ranges.DateRange("span", "", start, last, None, True, today)  # a range of hours: its own
             result["partial"] = _partial(span, grain, today, now=ws.now(), calendar=ws.calendar)
         column = f"{METRIC_TIME}__{grain}"
         columns = list(result.get("columns") or [])

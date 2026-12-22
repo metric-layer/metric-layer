@@ -509,3 +509,39 @@ def test_ml_query_by_hour_names_hours_and_its_csv_keeps_their_instants(hourly_pr
     rows = capsys.readouterr().out.splitlines()
     assert len(rows) == 25 and rows[0] == "metric_time__hour,visits"
     assert rows[1].startswith("2026-12-17T15:00:00-08:00,") and rows[-1].startswith("2026-12-18T14:00:00-08:00,")
+
+
+SECONDS_BOARD = """\
+version: 2
+title: Events
+dates: {default: last_15_minutes, presets: [last_15_minutes]}
+grain: {default: second, options: [second, minute, hour]}
+blocks:
+  - line: events
+"""
+
+
+def test_a_line_by_second_over_minutes_takes_its_partial_flags_from_the_range(subday_project, raw, monkeypatch):
+    """A range of minutes shown by second: the partial flags come from the range's own
+    instants, not its days (the page said "Second needs a range of 16 minutes or less."
+    for last_15_minutes, because 00:00 to now is longer)."""
+    from metric_layer import dashboard_api
+    from metric_layer.dashboards import parse_dashboard
+    from metric_layer.workspace import Workspace
+
+    monkeypatch.setenv("ML_NOW", "2026-12-18T10:20:30")
+    monkeypatch.delenv("ML_TODAY", raising=False)
+    workspace = Workspace.for_project(subday_project)
+    try:
+        board = parse_dashboard(SECONDS_BOARD, "events", "dashboards/events.yml")
+        found = dashboard_api.run_block(workspace, board, board.blocks[0], {})
+    finally:
+        workspace.close()
+    assert found["grain"] == "second" and found["rows"], found.get("notes")
+    keys = [row["period"] for row in found["rows"]]
+    assert keys[0] >= "2026-12-18T10:06:00-08:00" and keys[-1] == "2026-12-18T10:20:30-08:00"
+    assert found["partial"] == {"2026-12-18T10:20:30-08:00": {"toDate": True}}
+    start, end = "2026-12-18T10:06:00-08:00", "2026-12-18T10:20:31-08:00"
+    [(total,)] = raw(subday_project.warehouse, "select count(*) from main.fct_events where event_at >= "
+                     "cast(? as timestamptz) and event_at < cast(? as timestamptz)", [start, end])
+    assert sum(row["events"] for row in found["rows"]) == total  # agreement with the range's own instants
