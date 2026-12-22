@@ -308,7 +308,7 @@ $ ml jobs
 
   ...
 
-  Schedules and pushes run in the cloud. Run a job here with ml run JOB.
+  Schedules run here with ml schedule; pushes run in the cloud. Run a job here with ml run JOB.
 ```
 
 Triggers are `push`, `pull request`, `schedule …` and `after …`; next runs are shown in the job's own time zone. `ml jobs --json` prints the parsed file

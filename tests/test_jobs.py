@@ -1014,7 +1014,7 @@ LISTING = """
     steps        ml build --select tag:slow
     triggers     after daily
 
-  Schedules and pushes run in the cloud. Run a job here with ml run JOB.
+  Schedules run here with ml schedule; pushes run in the cloud. Run a job here with ml run JOB.
 
 """
 

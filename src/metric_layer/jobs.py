@@ -1997,7 +1997,7 @@ def describe(jobs: JobsFile, moment: datetime) -> list[str]:
     if jobs.implicit:
         lines += ["  Add a jobs.yml to schedule refreshes (docs/jobs.md). Run a job here with ml run JOB.", ""]
     else:
-        lines += ["  Schedules and pushes run in the cloud. Run a job here with ml run JOB.", ""]
+        lines += ["  Schedules run here with ml schedule; pushes run in the cloud. Run a job here with ml run JOB.", ""]
     return lines
 
 
