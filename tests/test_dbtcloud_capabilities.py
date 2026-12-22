@@ -192,3 +192,15 @@ def test_the_regression_values_never_reach_dbt_cloud(ws, server):
         with pytest.raises(ProjectError, match=r"^Values with \{\{ or \{% can't be used as filters\.$"):
             ws.where("gross_adds", None, {"any": [{"dimension": "brand__name", "op": "in", "values": [value]}]})
     assert [e for e in server.fake.log[start:] if e["operation"] == "createQuery"] == []
+
+
+@pytest.mark.parametrize("given", [{"op": ">=", "values": [100]}, {"op": "between", "values": [1, 9]},
+                                   {"op": "=", "values": [5]}])
+def test_number_filters_need_a_type_dbt_cloud_doesnt_report(ws, server, given):
+    start = len(server.fake.log)
+    with pytest.raises(ProjectError, match=r"^Number filters need the dimension's type, which dbt Cloud doesn't "
+                                           r"report\.$"):
+        ws.where("gross_adds", {"brand__name": given})
+    with pytest.raises(ProjectError, match=r"^Number filters need the dimension's type"):
+        ws.where("gross_adds", None, {"all": [{"dimension": "brand__name", **given}]})
+    assert [e for e in server.fake.log[start:] if e["operation"] == "createQuery"] == []

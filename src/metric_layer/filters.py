@@ -510,6 +510,8 @@ class _Writer:
         name = found.dimension
         kind = dimension_type(self.ws, name)
         if found.op in NUMBER_OPS and not (kind == "boolean" and found.op in ("=", "!=")) and kind != "number":
+            if not getattr(getattr(self.ws.engine(), "capabilities", None), "bound_sql", True):  # NEW-1.13
+                raise ProjectError("Number filters need the dimension's type, which dbt Cloud doesn't report.")
             raise ProjectError(f"{name} holds {'true or false' if kind == 'boolean' else 'text'}, so it takes "
                                f"in, not_in, is_null or is_not_null.")
         x = self.template(name)
