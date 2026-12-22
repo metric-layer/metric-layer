@@ -1912,7 +1912,7 @@ def prepare_for_build(project: Project, target: Target, say: Callable[[str], Non
     held = inventory(project, target, sources)
     empty = [s for s in sources if not held[s.name].has_data]
     for source in empty:
-        if not _mentions_dlt(source):  # most likely shared code named without its leading _
+        if source.kind == PYTHON and not _mentions_dlt(source):  # most likely shared code named without its leading _
             raise ProjectError(f"{_relative(project, source.path)} has no dlt source. Name helper files with a "
                                "leading _ (like _helpers.py) so ml skips them.")
         if target.type != "duckdb" or not source.has_sample:
