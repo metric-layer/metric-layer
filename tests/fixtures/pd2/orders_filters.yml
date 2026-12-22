@@ -1,0 +1,33 @@
+# PD2's browser tests (tests/test_filters_page.py): the template plus PD2's orders
+# (fct_orders.sql, orders.yml), with a number filter and a yes-or-no filter. The tests
+# add the kinds whose server side comes later (metric conditions, segments, + Filter
+# and a number default) to this dashboard's describe payload themselves.
+version: 2
+title: Orders
+description: Orders by brand and channel, narrowed by amount.
+
+filters:
+  - brand__name
+  - dimension: order__amount
+    label: Order amount
+    op: between
+  - dimension: order__is_paid
+    label: Paid
+
+dates:
+  default: last_30_days
+grain:
+  default: week
+  options: [day, week]
+
+blocks:
+  - stat: orders
+  - stat: order_value
+  - line: orders
+    title: Orders by week
+  - bar: orders
+    by: channel__group_name
+    title: Orders by channel group
+  - table: [orders, order_value]
+    by: brand__name
+    title: By brand
