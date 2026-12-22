@@ -407,20 +407,6 @@ def test_a_failing_child_resource_names_its_own_error(project_copy, http):
     assert "list indices must be integers" in results[0].error and "StopIteration" not in results[0].error
 
 
-def test_snowflake_says_when_a_failed_load_kept_its_rows(project_copy, monkeypatch):
-    def result(**report):
-        return ingest.SourceResult("exchange_rates", False, {}, False, 1.0, "x", report=report)
-
-    target = snowflake(project_copy, monkeypatch, {})
-    schema = ingest.raw_schema(target, "exchange_rates")
-    assert ingest._nothing_changed(project_copy, target, [result(kind="check", landed=True)]) == (
-        f"The new rows are already in {schema} because all-or-nothing Snowflake ingests aren't built yet in this "
-        "branch; fix the source and ingest again.")
-    assert ingest._nothing_changed(project_copy, target, [result(kind="source")]) == ingest.NOTHING_CHANGED
-    target = snowflake(project_copy, monkeypatch, {"atomic": False})
-    assert "because atomic is off;" in ingest._nothing_changed(project_copy, target, [result(kind="settings", landed=True)])
-
-
 def test_snowflake_keeps_the_last_loads_facts_in_its_raw_schema(project_copy, monkeypatch, tmp_path):
     import dlt
 

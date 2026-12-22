@@ -149,7 +149,8 @@ How a run stays safe:
     Nothing was changed: data/raw.duckdb still has the data from 17 Dec, 16:31.
   ```
 
-  On Snowflake dlt loads in place: sources that passed before the failing one keep their rows.
+  On Snowflake each source is all or nothing on its own (see [below](#dev-schemas-on-snowflake)):
+  a failing source changes nothing, and sources that passed before it keep their new rows.
 - **The raw store is the only state.** dlt's working folder, `data/dlt/pipelines/<source>`, is
   deleted before each run (a kept folder can make dlt skip days for good), so a laptop run and a
   fresh cloud run behave the same.
@@ -308,9 +309,28 @@ Two settings of a Snowflake target in `ml.yml`, which apply only when the schema
 | `schema_suffix: user` | `ML_DEV` becomes `ML_DEV_<USER>` (`ML_USER`, else your login, upper case): raw schemas follow, `ML_DEV_FRANK_RAW_<SOURCE>`. |
 | `raw_from: ML_PROD` | This target reads ingested sources from `ML_PROD_RAW_<SOURCE>` (the generated `_sources.yml` names them), read-only; `ml ingest` refuses except with `--dev`: `This target reads raw data from ML_PROD (raw_from in ml.yml), so ml ingest would change another environment's data. Ingest there, or try the source with --dev.` |
 
-On Snowflake dlt loads in place, so the checks run after the load: a failed check says the new rows
-are already there. All-or-nothing ingests on Snowflake (a clone, checked, then swapped in) come with
-all-or-nothing builds.
+**All or nothing on Snowflake.** With the target's `atomic` on (the default, as for builds; see
+[snowflake.md](snowflake.md#all-or-nothing-builds)), each source loads a clone of its raw schema:
+`ML_DEV_RAW_EXCHANGE_RATES__ML_I<id>`, or an empty schema on the first load, with the raw schema's
+grants. dlt's state travels inside the clone, the checks run there, and the clone is swapped in
+only when they pass, with one line under the source:
+
+```
+  ✓ exchange_rates   rates: 30 new rows, 8,461 in all · checks: 5 passed · 4.2 s
+    · swapped in ML_DEV_RAW_EXCHANGE_RATES · 0.3 s
+```
+
+Any failure drops the clone, so the raw schema never changed; sources that passed before the
+failing one were swapped in already and keep their new rows. The builder role must own the raw
+schemas (Snowflake swaps only schemas the role owns): `ml ingest` says which `grant ownership`
+to run, or set `atomic: false`. A clone left by an ingest that crashed is dropped by a later one
+after a day. If the swap's reply is lost and can't be checked, the source's line says the raw
+schema `may or may not have the new rows`: run `ml ingest` again, and the source loads from
+wherever its data now is.
+
+With `atomic: false` (or `SNOWFLAKE_ATOMIC=false`) dlt loads in place, so the checks run after the
+load, and a failed check says the new rows stayed: `The new rows are already in
+ML_DEV_RAW_EXCHANGE_RATES because atomic is off; fix the source and ingest again.`
 
 ## What builds record
 

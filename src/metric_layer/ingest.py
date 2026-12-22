@@ -10,6 +10,10 @@ How a run stays safe (2.2's safeguards):
 - It holds the project lock, so a build and an ingest never overlap.
 - DuckDB: every source runs into a copy of data/raw.duckdb, and the copy is
   swapped in only when every source passed. A failed run changes nothing.
+- Snowflake, with the target's atomic on (the default): each source loads a
+  clone of its raw schema, swapped in when its own checks pass
+  (snowswap.swap_raw, D22.7). A failed source changes nothing; sources that
+  passed before it keep their new rows.
 - dlt's working folder, data/dlt/pipelines/<source>, is wiped before each run,
   so the raw store is the only state (a kept folder can skip days for good).
 - dlt runs in a child process (`python -m metric_layer.ingest --child ...`): it
@@ -603,17 +607,21 @@ def _wipe_working_folders(project: Project, names: Iterable[str]) -> None:
 def _nothing_changed(project: Project, target: Target, results: list[SourceResult]) -> str:
     if target.type != "duckdb":
         failed = next((r for r in results if not r.ok and r.source != PROCESS), None)
-        if failed is not None and failed.report.get("landed"):
-            # Snowflake loads in place, so the checks run after the load (D22.7's atomic: false path).
-            why = ("atomic is off" if not target.settings.get("atomic", True)
-                   else "all-or-nothing Snowflake ingests aren't built yet in this branch")
-            return (f"The new rows are already in {raw_schema(target, failed.source)} because {why}; "
+        landed = failed.report.get("landed") if failed is not None else None
+        if landed is True:
+            # atomic: false: dlt loaded in place, so the checks ran after the load (D22.7).
+            return (f"The new rows are already in {raw_schema(target, failed.source)} because atomic is off; "
                     "fix the source and ingest again.")
         loaded = [r.source for r in results if r.ok and r.source != PROCESS]
+        kept = f"{', '.join(loaded)} kept {'its' if len(loaded) == 1 else 'their'} new rows"
+        if landed == "maybe":  # the ✗ line says the swap couldn't be confirmed
+            return f"{kept}. Nothing else was changed." if loaded else "Nothing else was changed."
         if not loaded:
             return NOTHING_CHANGED
-        return (f"Snowflake loads in place, so {', '.join(loaded)} kept {'its' if len(loaded) == 1 else 'their'} "
-                "new rows. Fix the failing source and run ml ingest again.")
+        if _swaps(target):  # each source's clone is swapped in when its own checks pass (D22.7)
+            return (f"{kept}: on Snowflake each source is swapped in when its own checks pass. Nothing else was "
+                    "changed; fix the failing source and run ml ingest again.")
+        return (f"Snowflake loads in place, so {kept}. Fix the failing source and run ml ingest again.")
     from . import rawstore
 
     names = [s.name for s in find_sources(project)]
@@ -879,6 +887,8 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
     say(f"  ✓ {result.source:<{width}}{line}")
     for warning in result.warnings:
         say(f"    ! {warning}")
+    for swapped in report.get("swapped") or []:  # an all-or-nothing Snowflake load: its clone went in (D22.7)
+        say(f"    {_redact(str(swapped))}")
     if mode == "backfill":
         last = report.get("continues_from")
         moved = f": the next ml ingest continues from {_short_day(last)}" if last else ""
@@ -1267,13 +1277,15 @@ def _counts(pipeline) -> dict[str, int]:
     return found
 
 
-def _destination(project: Project, target: Target, name: str, into: str | None, dev: bool = False):
-    """dlt's destination and dataset for a source (2.2's naming table, D22.7). ml names
-    Snowflake schemas itself (`…__ML_DEV`), so dlt must not rewrite them: its
-    snake_case naming collapses __ (verified with dlt 1.33)."""
+def _destination(project: Project, target: Target, name: str, into: str | None, dev: bool = False,
+                 dataset: str | None = None):
+    """dlt's destination and dataset for a source (2.2's naming table, D22.7): `dataset`,
+    an all-or-nothing load's clone, else the raw schema. ml names Snowflake schemas
+    itself (`…__ML_DEV`, `…__ML_I<id>`), so dlt must not rewrite them: its snake_case
+    naming collapses __ (verified with dlt 1.33)."""
     import dlt
 
-    schema = raw_schema(target, name, dev=dev)
+    schema = dataset or raw_schema(target, name, dev=dev)
     if target.type == "duckdb":
         if not into:
             raise _Refused("source", "the child needs --into for a DuckDB target")
@@ -1436,86 +1448,22 @@ def _preview(tables: _DltTables, loaded_tables: Iterable[str], totals: dict[str,
 
 
 def _run_source(project: Project, target: Target, name: str, source, into: str | None, plan: _Plan) -> dict:
-    import dlt
-
-    from . import ingest_resources as resources
-    from .ingest_checks import SettingsMistake, check_line, run_checks
+    from .ingest_checks import SettingsMistake
 
     started = time.monotonic()
     report: dict = {"source": name, "ok": False}
-    pipeline = None
+    made: list = []  # the dlt pipeline, once made (--dev on Snowflake drops its schema at the end)
     try:
-        destination, dataset = _destination(project, target, name, into, plan.dev)
-        pipeline = dlt.pipeline(
-            pipeline_name=name,
-            destination=destination,
-            dataset_name=dataset,
-            pipelines_dir=(project.data / "dlt" / "pipelines").as_posix(),
-        )
-        if plan.dev and target.type == "snowflake":
-            _drop_dev_schema(pipeline)  # a trial starts empty, even after a --keep
-        before, previous = {}, {}
-        if not plan.full_refresh:
-            pipeline.sync_destination()  # the state and schema the raw store holds: what "new" is measured against
-            before = _counts(pipeline)
-            if target.type == "snowflake" and not plan.dev:
-                previous = _snowflake_facts(pipeline)
-        # The first load is the one with no cursor state yet: rows from a backfill (which keeps no state) don't count.
-        first = plan.full_refresh or _continues_from(pipeline) is None
-        report["first"] = first
-        items = None
-        if plan.start is not None or plan.lookback is not None or (first and plan.settings.start is not None):
-            items = resources.read_resources(source)
-        if plan.start is not None:
-            for item in items:
-                resources.bounded(item, plan.start, plan.end, plan.zone)
+        if _swaps(target, plan):
+            _load_swapped(project, target, name, source, plan, report, made)
         else:
-            if first and plan.settings.start is not None:
-                report["floor"] = any([resources.with_floor(item, plan.settings.start, plan.zone)
-                                       for item in items if item.incremental is not None])
-            if plan.lookback is not None:
-                for item in items:
-                    if item.incremental is not None:
-                        resources.lagged(item, plan.lookback)
-                report["lookback_days"] = _days(plan.lookback)
-                report["lookback_text"] = _lookback_text(plan.lookback)
-        report["backfill"] = _qualifies(name, source, items)
-        contract = FREEZE if plan.settings.schema == "freeze" and before else None
-        pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
-        report["landed"] = target.type != "duckdb"  # Snowflake loads in place: from here on the rows stay
-        after = _counts(pipeline)
-        # New rows are those the table didn't have: a merge that rewrites rows adds none.
-        tables = {table: {"new": total if plan.full_refresh else max(total - before.get(table, 0), 0), "total": total}
-                  for table, total in after.items()}
-        report.update(tables=tables, loaded=_loaded(pipeline))
-        load_info = pipeline.last_trace.last_load_info if pipeline.last_trace else None
-        load_ids = [str(i) for i in (getattr(load_info, "loads_ids", None) or [])]
-        with pipeline.sql_client() as client:
-            adapter = _DltTables(pipeline, target, client)
-            results = run_checks(plan.settings, adapter, {t: v["new"] for t, v in tables.items()},
-                                 skip_missing_others=plan.dev, totals=after, load_ids=load_ids)
-            freshness, stale = _freshness(adapter, plan, tables)
-            if plan.dev:
-                report["preview"] = _preview(adapter, tables, after)
-        warnings = [r.message for r in results if r.warning] + ([stale] if stale else [])
-        report.update(checks={"passed": sum(r.passed for r in results), "warned": sum(r.warning for r in results),
-                              "warnings": warnings}, warnings=warnings, freshness=freshness)
-        if plan.start is not None:
-            report["continues_from"] = _continues_from(pipeline)
-        failed = [r for r in results if not r.passed and r.check.severity == "error"]
-        if failed:
-            more = f" (and {len(failed) - 1} more)" if len(failed) > 1 else ""
-            report.update(kind="check", error=f"check failed: {check_line(failed[0], plan.settings.file)}{more}")
-        else:
-            report["ok"] = True
-            if target.type == "snowflake" and not plan.dev:
-                report["start_note"] = _start_note(name, plan, first, previous)
-                _record_snowflake(pipeline, _facts(report, plan, first, previous))
+            _load(project, target, name, source, into, plan, report, made)
     except SettingsMistake as mistake:
-        report.update(kind="settings", error=str(mistake))
+        report.update(ok=False, kind="settings", error=str(mistake))
     except _Refused as refused:
-        report.update(kind=refused.kind, error=str(refused))
+        report.update(ok=False, kind=refused.kind, error=str(refused))
     except BaseException as error:  # noqa: BLE001 - SystemExit too: every failure is reported, with the log's tail
+        report["ok"] = False
         frozen = _freeze_refusal(plan, error)
         if frozen:
             report.update(kind="settings", error=frozen)
@@ -1525,10 +1473,150 @@ def _run_source(project: Project, target: Target, name: str, source, into: str |
                 _print_innermost(error)
             report.update(kind=kind, error=message)
     finally:
-        if plan.dev and target.type == "snowflake" and not plan.keep and pipeline is not None:
-            _drop_dev_schema(pipeline)
+        if plan.dev and target.type == "snowflake" and not plan.keep and made:
+            _drop_dev_schema(made[0])
     report["seconds"] = round(time.monotonic() - started, 1)
     return report
+
+
+def _swaps(target: Target, plan: _Plan | None = None) -> bool:
+    """D22.7: on Snowflake with atomic on (the default, D23; SNOWFLAKE_ATOMIC too) a load
+    goes into a clone of the source's raw schema, swapped in only when its checks pass.
+    A --dev trial loads its own schema in place."""
+    if target.type != "snowflake" or (plan is not None and plan.dev):
+        return False
+    from .targets import builder_settings
+
+    return bool(builder_settings(target).atomic)
+
+
+def _raw_warehouse(settings):
+    """The builder's connection snowswap runs its statements on (tests give a fake account's)."""
+    from .warehouse import SnowflakeWarehouse
+
+    return SnowflakeWarehouse(settings, read_only=False)
+
+
+def _load_swapped(project: Project, target: Target, name: str, source, plan: _Plan, report: dict, made: list) -> None:
+    """An all-or-nothing load (D22.7, PP-swap's snowswap.swap_raw): dlt loads a clone of
+    the raw schema (its state travels inside the clone), the checks and the last load's
+    facts go there, and the clone is swapped in only when the checks passed. Any failure
+    drops the clone, so the raw schema never changed; the error the load raised is
+    reported as any source's."""
+    from . import snowswap
+    from .targets import builder_settings
+
+    settings = builder_settings(target)
+    raised: list[BaseException] = []
+    said: list[str] = []
+
+    def load(dataset: str) -> None:
+        try:
+            _load(project, target, name, source, None, plan, report, made, dataset=dataset)
+        except BaseException as error:
+            raised.append(error)
+            raise
+
+    def checks(dataset: str) -> list[str]:
+        return [str(report["error"])] if report.get("kind") == "check" else []
+
+    warehouse = _raw_warehouse(settings)
+    try:
+        snowswap.swap_raw(warehouse.statements(), settings, name, load, checks, said.append)
+    except BaseException as error:  # noqa: BLE001
+        if raised and error is raised[-1]:
+            raise  # the source's own failure: the clone is gone, and the error is reported as usual
+        report["ok"] = False
+        if isinstance(error, snowswap.ChecksFailed):
+            return  # the clone is gone; the check's line says why
+        report.update(kind="swap", error=str(error) if isinstance(error, ProjectError) else
+                      f"{type(error).__name__}: {error}")
+        if isinstance(error.__context__, snowswap.SwapStopped):
+            report["landed"] = "maybe"  # the swap ran and couldn't be confirmed: the message says so
+        return
+    finally:
+        warehouse.close()
+    report["swapped"] = [line.strip() for line in said if line.strip()]
+
+
+def _load(project: Project, target: Target, name: str, source, into: str | None, plan: _Plan, report: dict,
+          made: list, dataset: str | None = None) -> None:
+    """Loads the source and runs its checks, filling `report`. `dataset` is the clone an
+    all-or-nothing Snowflake load goes into (default: the source's raw schema)."""
+    import dlt
+
+    from . import ingest_resources as resources
+    from .ingest_checks import check_line, run_checks
+
+    swapped = dataset is not None
+    destination, dataset = _destination(project, target, name, into, plan.dev, dataset=dataset)
+    pipeline = dlt.pipeline(
+        pipeline_name=name,
+        destination=destination,
+        dataset_name=dataset,
+        pipelines_dir=(project.data / "dlt" / "pipelines").as_posix(),
+    )
+    made.append(pipeline)
+    if plan.dev and target.type == "snowflake":
+        _drop_dev_schema(pipeline)  # a trial starts empty, even after a --keep
+    before, previous = {}, {}
+    if not plan.full_refresh:
+        pipeline.sync_destination()  # the state and schema the raw store holds: what "new" is measured against
+        before = _counts(pipeline)
+        if target.type == "snowflake" and not plan.dev:
+            previous = _snowflake_facts(pipeline)
+    # The first load is the one with no cursor state yet: rows from a backfill (which keeps no state) don't count.
+    first = plan.full_refresh or _continues_from(pipeline) is None
+    report["first"] = first
+    items = None
+    if plan.start is not None or plan.lookback is not None or (first and plan.settings.start is not None):
+        items = resources.read_resources(source)
+    if plan.start is not None:
+        for item in items:
+            resources.bounded(item, plan.start, plan.end, plan.zone)
+    else:
+        if first and plan.settings.start is not None:
+            report["floor"] = any([resources.with_floor(item, plan.settings.start, plan.zone)
+                                   for item in items if item.incremental is not None])
+        if plan.lookback is not None:
+            for item in items:
+                if item.incremental is not None:
+                    resources.lagged(item, plan.lookback)
+            report["lookback_days"] = _days(plan.lookback)
+            report["lookback_text"] = _lookback_text(plan.lookback)
+    report["backfill"] = _qualifies(name, source, items)
+    contract = FREEZE if plan.settings.schema == "freeze" and before else None
+    pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
+    # In place (atomic: false), the rows stay from here on; a clone's land only when it is swapped in.
+    report["landed"] = target.type != "duckdb" and not swapped
+    after = _counts(pipeline)
+    # New rows are those the table didn't have: a merge that rewrites rows adds none.
+    tables = {table: {"new": total if plan.full_refresh else max(total - before.get(table, 0), 0), "total": total}
+              for table, total in after.items()}
+    report.update(tables=tables, loaded=_loaded(pipeline))
+    load_info = pipeline.last_trace.last_load_info if pipeline.last_trace else None
+    load_ids = [str(i) for i in (getattr(load_info, "loads_ids", None) or [])]
+    with pipeline.sql_client() as client:
+        adapter = _DltTables(pipeline, target, client)
+        results = run_checks(plan.settings, adapter, {t: v["new"] for t, v in tables.items()},
+                             skip_missing_others=plan.dev, totals=after, load_ids=load_ids)
+        freshness, stale = _freshness(adapter, plan, tables)
+        if plan.dev:
+            report["preview"] = _preview(adapter, tables, after)
+    warnings = [r.message for r in results if r.warning] + ([stale] if stale else [])
+    report.update(checks={"passed": sum(r.passed for r in results), "warned": sum(r.warning for r in results),
+                          "warnings": warnings}, warnings=warnings, freshness=freshness)
+    if plan.start is not None:
+        report["continues_from"] = _continues_from(pipeline)
+    failed = [r for r in results if not r.passed and r.check.severity == "error"]
+    if failed:
+        more = f" (and {len(failed) - 1} more)" if len(failed) > 1 else ""
+        report.update(kind="check", error=f"check failed: {check_line(failed[0], plan.settings.file)}{more}")
+    else:
+        report["ok"] = True
+        if target.type == "snowflake" and not plan.dev:
+            report["start_note"] = _start_note(name, plan, first, previous)
+            _record_snowflake(pipeline, _facts(report, plan, first, previous))
 
 
 def _qualifies(name: str, source, items) -> bool:
