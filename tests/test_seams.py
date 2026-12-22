@@ -91,6 +91,7 @@ def test_every_text_read_and_write_names_utf8():
 
 
 def test_children_get_utf8_and_no_iana_zone_on_windows(monkeypatch):
+    monkeypatch.setattr(oscompat, "WINDOWS", False)  # POSIX first, on every OS
     env = oscompat.child_env({"TZ": "Europe/London", "PATH": "/bin"})
     assert env["PYTHONUTF8"] == "1" and env["PYTHONIOENCODING"] == "utf-8" and env["TZ"] == "Europe/London"
     monkeypatch.setattr(oscompat, "WINDOWS", True)
@@ -104,6 +105,7 @@ def test_dbt_gets_no_tz_on_windows(project_copy, monkeypatch):
 
     context = begin_build(project_copy, project_copy.target(), today=project_copy.today(), timezone="Europe/London", partial=True)
     try:
+        monkeypatch.setattr(oscompat, "WINDOWS", False)  # POSIX first, on every OS
         env = dbt_env(context, base={})
         assert env["TZ"] == "Europe/London" and env["PYTHONUTF8"] == "1"
         assert env["ML_WAREHOUSE_PATH"] == Path(context.warehouse_path).as_posix()  # rule 17
@@ -120,7 +122,7 @@ def test_the_console_writes_utf8_in_a_pipe(monkeypatch):
     oscompat.configure_console()
     print("✓ 1/3  pipeline")
     stream.flush()
-    assert raw.getvalue().decode("utf-8") == "✓ 1/3  pipeline\n"
+    assert raw.getvalue().decode("utf-8") == "✓ 1/3  pipeline" + os.linesep  # a text stream's own line ending
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")

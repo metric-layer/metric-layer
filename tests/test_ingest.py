@@ -895,11 +895,14 @@ def test_sources_share_code_and_the_project_root_shadows_nothing(project_copy, h
 
 
 def test_sample_paths_are_never_globs(tmp_path):
-    folder = tmp_path / "demo*"
+    # A folder whose name DuckDB would read as a glob, and one that glob matches. Windows allows no * in a
+    # name, so there it is [o], which matches "demoo".
+    glob, decoy = ("demo*", "demo-old") if sys.platform != "win32" else ("demo[o]", "demoo")
+    folder = tmp_path / glob
     folder.mkdir()
-    (tmp_path / "demo-old").mkdir()
+    (tmp_path / decoy).mkdir()
     (folder / "rates.csv").write_text("date,quote,rate\n2026-12-17,EUR,0.9\n", encoding="utf-8")
-    (tmp_path / "demo-old" / "rates.csv").write_text("date,quote,rate\n1999-01-04,EUR,999\n", encoding="utf-8")
+    (tmp_path / decoy / "rates.csv").write_text("date,quote,rate\n1999-01-04,EUR,999\n", encoding="utf-8")
     store = tmp_path / "raw.duckdb"
     rawstore.load_samples(store, {"exchange_rates": {"rates": folder / "rates.csv"}})
     with duckdb.connect(str(store), read_only=True) as connection:
