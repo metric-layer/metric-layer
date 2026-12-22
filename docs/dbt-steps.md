@@ -97,10 +97,12 @@ The template's `pipeline/dbt_project.yml` puts every snapshot there:
 snapshots:
   pipeline:
     +database: "{{ 'raw' if target.type == 'duckdb' else target.database }}"
-    +schema: snapshots
+    +target_schema: "{{ var('ml_schema', target.schema) }}_snapshots"
 ```
 
-so a snapshot leaves out its database and schema:
+`ml_schema` is the schema an all-or-nothing Snowflake build swaps into place, so builds and
+`ml snapshot` name the same schema; as a `target_schema`, dbt takes the name as it is. A
+snapshot leaves out its database and schema:
 
 ```yaml
 snapshots:
@@ -118,7 +120,7 @@ template's two macros in `pipeline/macros/ml_snapshots.sql` give the same place:
 
 ```sql
 {% snapshot channels_snapshot %}
-{{ config(database=ml_snapshot_database(), schema=ml_snapshot_schema(),
+{{ config(database=ml_snapshot_database(), target_schema=ml_snapshot_schema(),
           unique_key='channel_id', strategy='check', check_cols='all') }}
 select * from {{ ref('dim_channels') }}
 {% endsnapshot %}
@@ -147,8 +149,9 @@ brands_snapshot is stored in main.main_snapshots, which the next ml build replac
 ```
 
 In a project whose `dbt_project.yml` doesn't set them, the sentence ends with the values
-instead: `database "{{ 'raw' if target.type == 'duckdb' else target.database }}", schema
-"snapshots" (in a SQL snapshot's config: ml_snapshot_database() and ml_snapshot_schema()).`
+instead: `database "{{ 'raw' if target.type == 'duckdb' else target.database }}", target_schema
+"{{ var('ml_schema', target.schema) }}_snapshots" (in a SQL snapshot's config:
+database=ml_snapshot_database(), target_schema=ml_snapshot_schema()).`
 
 ```
 brands_snapshot hasn't been taken yet. Run ml snapshot first.

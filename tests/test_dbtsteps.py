@@ -143,6 +143,26 @@ def test_on_snowflake_only_commands_that_connect_list_the_raw_schemas(project_co
     assert ran[-1] == "test" and "No tests here." in capsys.readouterr().out
 
 
+def test_on_snowflake_the_commands_run_in_place(project_copy, monkeypatch):
+    """D23: ml test, freshness, snapshot and dbt run dbt in place, never copied and swapped;
+    a snapshot belongs in <SCHEMA>_SNAPSHOTS as D23's names give it. Nothing connects."""
+    from metric_layer import warehouse
+
+    for name, value in DUMMY_SNOWFLAKE.items():
+        monkeypatch.setenv(name, value)
+    asked = []
+    monkeypatch.setattr(warehouse, "begin_build", lambda project, target, **kwargs: asked.append(kwargs) or
+                        SimpleNamespace(vars={}))
+    target = project_copy.target("snowflake")
+    dbtsteps._context(project_copy, target, "test", copy_build=False)
+    assert asked[0]["atomic"] is False and asked[0]["partial"] is True
+    node = {"name": "s", "database": "d", "schema": "S_SNAPSHOTS", "original_file_path": "snapshots/s.yml"}
+    manifest = {"nodes": {"snapshot.pipeline.s": node}}
+    assert dbtsteps.snapshot_problems(project_copy, target, manifest) == []
+    node["schema"] = "S__ML_B1_SNAPSHOTS"  # named from an all-or-nothing build's own schema
+    assert "s is stored in d.S__ML_B1_SNAPSHOTS" in dbtsteps.snapshot_problems(project_copy, target, manifest)[0].message
+
+
 # ---- ml freshness (D29.3, V37) --------------------------------------------------------------------
 
 
@@ -319,7 +339,8 @@ def test_a_snapshot_stored_in_the_warehouse_is_refused(project_copy, monkeypatch
     config.write_text(config.read_text(encoding="utf-8").split("\n# Snapshots live")[0], encoding="utf-8")
     assert run(project_copy, monkeypatch, "snapshot") == 1
     assert ("Store it with the raw data: database \"{{ 'raw' if target.type == 'duckdb' else target.database }}\", "
-            "schema \"snapshots\" (in a SQL snapshot's config: ml_snapshot_database() and ml_snapshot_schema()).") in (
+            "target_schema \"{{ var('ml_schema', target.schema) }}_snapshots\" (in a SQL snapshot's config: "
+            "database=ml_snapshot_database(), target_schema=ml_snapshot_schema()).") in (
         capsys.readouterr().err.replace("\n  ", " "))
 
 

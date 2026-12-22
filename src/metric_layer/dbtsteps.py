@@ -51,8 +51,9 @@ RUN_OPERATION_DUCKDB = ("run-operation changes the warehouse outside a build, an
 SNAPSHOT_MISPLACED = "{name} is stored in {where}, which the next ml build replaces. Store it with the raw data: {fix}"
 # When dbt_project.yml stores every snapshot with the raw data (the template's), and when it doesn't (ml init's).
 SNAPSHOT_FIX_DEFAULTS = "leave out its database and schema; pipeline/dbt_project.yml sets them for every snapshot."
-SNAPSHOT_FIX_VALUES = ("database \"{{ 'raw' if target.type == 'duckdb' else target.database }}\", schema \"snapshots\" "
-                       "(in a SQL snapshot's config: ml_snapshot_database() and ml_snapshot_schema()).")
+SNAPSHOT_FIX_VALUES = ("database \"{{ 'raw' if target.type == 'duckdb' else target.database }}\", target_schema "
+                       "\"{{ var('ml_schema', target.schema) }}_snapshots\" (in a SQL snapshot's config: "
+                       "database=ml_snapshot_database(), target_schema=ml_snapshot_schema()).")
 SNAPSHOT_UNTAKEN = "{name} hasn't been taken yet. Run ml snapshot first."
 SNAPSHOT_NEEDS_BUILD = ("{name} snapshots the model {model}, which needs a current build. Run ml build first; "
                         "snapshots of sources don't need one.")
@@ -122,7 +123,8 @@ def _context(project: Project, target: Target, purpose: str, *, copy_build: bool
     from . import calendar
     from .warehouse import begin_build
 
-    context = begin_build(project, target, today=project.today(), timezone=project.zone(), partial=True)
+    # In place, never copied and swapped (D23): these commands test, read or snapshot, not build.
+    context = begin_build(project, target, today=project.today(), timezone=project.zone(), partial=True, atomic=False)
     context.vars = {**context.vars, **calendar.dbt_vars(project)}
     return context
 
@@ -455,10 +457,11 @@ def snapshot_problems(project: Project, target: Target, manifest: dict) -> list[
         database, schema = str(node.get("database") or ""), str(node.get("schema") or "")
         if target.type == "duckdb":
             ok = database == "raw"
-        elif target.type == "snowflake":
-            settings = target.settings or {}
-            ok = (schema.upper() == f"{settings.get('schema', '')}_SNAPSHOTS".upper()
-                  and database.upper() == str(settings.get("database", database)).upper())
+        elif target.type == "snowflake":  # <SCHEMA>_SNAPSHOTS, D22.7's user suffix included (D23's names)
+            from .targets import schema_names
+
+            names = schema_names(target)
+            ok = schema.upper() == names.snapshots and database.upper() == names.database
         else:
             ok = True
         if not ok:
