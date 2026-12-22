@@ -248,3 +248,56 @@ def test_bad_names_and_collisions_are_refused_at_their_lines(project_copy, tmp_p
     assert [e.message for e in problems(specs(semantic, copies), copies, snowflake)] == [
         "spend_channels would write ML_PROD.FCT_MARKETING, which the model fct_marketing already uses. "
         "Give it another alias."]
+
+
+def test_an_atomic_snowflake_build_copies_only_the_schemas_exports_name(project_copy, monkeypatch):
+    """PP-swap's prepare (warehouse.py) plans a copy for each export's own schema. dbt
+    parses an atomic build under the copy's schema and fills that into an export without
+    `schema`, so only dbt's manifest.json tells which exports named one (D30.2)."""
+    from metric_layer import dbt, snowswap
+    from metric_layer.targets import schema_names
+    from metric_layer.warehouse import SnowflakeBuild
+
+    copy = "ML_PROD__ML_B1A2B3C4D"
+    semantic = json.loads(json.dumps(SEMANTIC))
+    for query in semantic["saved_queries"]:  # as dbt parse fills them in under the copy
+        for export in query["exports"]:
+            if export["config"]["schema_name"] == "main":
+                export["config"]["schema_name"] = copy
+
+    parsed = {"manifest": DBT}
+
+    def parse(context, args):
+        assert list(args) == ["parse"]
+        project_copy.dbt_target.mkdir(parents=True, exist_ok=True)
+        (project_copy.dbt_target / "manifest.json").write_text(json.dumps(parsed["manifest"]), encoding="utf-8")
+        (project_copy.dbt_target / "semantic_manifest.json").write_text(json.dumps(semantic), encoding="utf-8")
+        return {}
+
+    planned = []
+
+    class Planned(Exception):
+        pass
+
+    def plan(settings, build_id, manifest, *, also=()):
+        planned.append(list(also))
+        raise Planned
+
+    monkeypatch.setattr(dbt, "run_dbt", parse)
+    monkeypatch.setattr(snowswap, "plan", plan)
+    context = SimpleNamespace(project=project_copy, names=schema_names({"database": "ANALYTICS", "schema": "ML_PROD"}, {}),
+                              settings=None, build_id="1A2B3C4D", _preparing=False, _where=lambda: "ANALYTICS.ML_PROD")
+    try:
+        SnowflakeBuild._prepare(context)
+    except Planned:
+        pass
+    assert planned == [["ML_PROD_EXPORTS"]]
+    # A schema that isn't a name gets no copy; the exports step refuses it at its line.
+    parsed["manifest"] = json.loads(json.dumps(DBT))
+    parsed["manifest"]["saved_queries"]["saved_query.pipeline.spend_by_channel"]["exports"][0]["unrendered_config"][
+        "schema"] = "my-x"
+    try:
+        SnowflakeBuild._prepare(context)
+    except Planned:
+        pass
+    assert planned[1] == ["ML_PROD_EXPORTS"]

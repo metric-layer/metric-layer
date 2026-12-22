@@ -1970,7 +1970,10 @@ class SnowflakeBuild(BuildContext):
             manifest = _read_json_file(project.dbt_target / "manifest.json")
             semantic = _read_json_file(project.dbt_manifest)
             folder = snowswap.pipeline_folder(project)
-            also = [self.names.custom(spec.schema) for spec in exports.specs(semantic) if getattr(spec, "schema", None)]
+            # dbt's manifest says which exports named a schema: the semantic one fills in the copy's. A
+            # schema that isn't a name is refused at its line by the exports step, before the swap (D30.2).
+            also = [self.names.custom(spec.schema) for spec in exports.specs(semantic, manifest)
+                    if spec.schema and exports.NAME.fullmatch(spec.schema)]
             plan = snowswap.plan(self.settings, self.build_id, manifest, also=also)
             statements = self._statements()
             problems = snowswap.ref_override_problems(manifest, folder)
