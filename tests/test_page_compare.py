@@ -1,6 +1,6 @@
 """Comparisons on the page, in a real browser (contract Part 11, D12; track PD1).
 
-Run with:  uv run --with playwright pytest -m browser tests/test_comparisons_page.py
+Run with:  uv run --with playwright pytest -m browser tests/test_page_compare.py
 
 `ml dev` serves a copy of the built template whose first brand is named
 <img src=x onerror=alert(1)> (built again), with tests/fixtures/pd1/compare/compare_page.yml:
@@ -65,33 +65,7 @@ OPTION = """async (selector) => {
 }"""
 
 
-# ---- the browser and the server (as tests/test_page.py starts them) ----------------------------
-
-
-def _launch(playwright):
-    named = os.environ.get("ML_BROWSER_EXECUTABLE")
-    if named:
-        return playwright.chromium.launch(executable_path=named)
-    try:
-        return playwright.chromium.launch()
-    except Exception:  # the cached Chromium is older than this Playwright asks for
-        cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
-        if not cache.is_dir():
-            cache = Path.home() / ".cache/ms-playwright"
-        found = sorted(cache.glob("chromium_headless_shell-*/*/*headless-shell*")) + sorted(cache.glob("chromium-*/*/chrome"))
-        found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
-        if not found:
-            raise
-        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]))
-
-
-@pytest.fixture(scope="module")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    with sync_api.sync_playwright() as playwright:
-        chromium = _launch(playwright)
-        yield chromium
-        chromium.close()
+# ---- the server (the browser is conftest's: one Chromium for the whole run) -------------------
 
 
 @pytest.fixture(scope="module")
