@@ -260,6 +260,44 @@ class ToolRunner:
 _LOCKS: dict[Path, threading.Lock] = {}
 
 
+# ---- the playground's bodies (D41.3): ml dev's /api/mcp/* and the cloud's Try the tools ---------
+
+
+async def playground_tools(server: MCPServer) -> dict:
+    """The body of GET /api/mcp/tools, without ml dev's `connect` (D41.2): each tool
+    `server` lists, with its description, input schema and readOnly from its MCP
+    annotation (readOnlyHint; a tool that doesn't say counts as writing)."""
+    async with Client(server, client_info=RUNNER) as client:
+        listed = await client.list_tools()
+    return {"tools": [{"name": t.name, "description": t.description or "", "inputSchema": t.input_schema,
+                       "readOnly": bool(t.annotations is not None and t.annotations.read_only_hint)}
+                      for t in listed.tools]}
+
+
+async def playground_call(server: MCPServer, body: object) -> dict:
+    """The body of POST /api/mcp/call (D41.2): runs body's {"tool", "arguments"}
+    through `server`, its hooks included, and answers {"isError", "structured",
+    "text", "ms"}. A body of the wrong shape raises dashboard_api.BadRequest (a
+    ProjectError: answer 400 with its sentence), and then nothing runs. ml dev and the
+    cloud parse the request's JSON themselves and hand the result here."""
+    from .dashboard_api import BadRequest, too_deep
+
+    if too_deep(body):
+        raise BadRequest("The body is nested too deeply.")
+    if not isinstance(body, dict):
+        raise BadRequest('The body is a JSON object, like {"tool": "list_metrics", "arguments": {}}.')
+    tool, arguments = body.get("tool"), body.get("arguments", {})
+    if not isinstance(tool, str) or not tool:
+        raise BadRequest('Name the tool, like {"tool": "list_metrics", "arguments": {}}.')
+    if not isinstance(arguments, dict):
+        raise BadRequest("arguments maps each argument's name to its value.")
+    started = time.perf_counter()
+    result = await ToolRunner(server).call(tool, arguments)
+    ms = round((time.perf_counter() - started) * 1000)
+    # a number strict JSON can't hold (inf) would make the JSON response itself fail
+    return {"isError": result.is_error, "structured": _plain(result.structured), "text": result.text, "ms": ms}
+
+
 def log_file(project: Project) -> Path:
     """data/logs/mcp.jsonl: git-ignored, like everything in data/."""
     return project.data / "logs" / "mcp.jsonl"

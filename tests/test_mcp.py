@@ -553,3 +553,46 @@ def test_the_mcp_page_says_what_a_broken_build_or_a_bundle_can_do(project_copy, 
         connect = client.get("/api/mcp/tools").json()["connect"]
     assert connect["bundle"] is True and connect["projectPath"] is None and connect["desktopConfig"] is None
     assert connect["mcpJson"] is None and connect["httpUrl"] == "http://localhost:4000/mcp"
+
+
+def test_the_playgrounds_bodies_are_public_for_the_cloud(project, tmp_path):
+    """D41.3: the bodies of /api/mcp/tools and /api/mcp/call are functions the cloud
+    calls with its own server, so both validate and answer the same way."""
+    from metric_layer.dashboard_api import BadRequest
+    from metric_layer.mcp_server import playground_call, playground_tools
+    from metric_layer.project import ProjectError
+
+    workspace, folder = copied_workspace(project, tmp_path)
+    records = []
+
+    def viewer(tool, arguments):  # the cloud's policy hook: viewers read, saving needs explorer (D41.1)
+        if tool == "save_dashboard":
+            raise ProjectError("Viewers can't save dashboards. Ask an admin for Explorer.")
+
+    server = make_server(workspace, before_call=viewer, after_call=records.append)
+    listed = anyio.run(playground_tools, server)
+    assert list(listed) == ["tools"] and all(
+        set(t) == {"name", "description", "inputSchema", "readOnly"} for t in listed["tools"])
+    read_only = {t["name"]: t["readOnly"] for t in listed["tools"]}
+    assert {name: read_only[name] for name in ("list_metrics", "query_metrics", "save_dashboard")} == {
+        "list_metrics": True, "query_metrics": True, "save_dashboard": False}
+
+    body = {"tool": "query_metrics", "arguments": {"metrics": ["spend"], "group_by": ["brand__name"]}}
+    answer = anyio.run(playground_call, server, body)
+    assert answer["isError"] is False and answer["structured"]["columns"] == ["brand__name", "spend"]
+    assert json.loads(answer["text"]) == answer["structured"] and answer["ms"] >= 0
+    good = (folder / "growth.yml").read_text(encoding="utf-8")
+    refused = anyio.run(playground_call, server, {"tool": "save_dashboard", "arguments": {"name": "x", "yaml": good}})
+    assert (refused["isError"], refused["structured"], refused["text"]) == (
+        True, None, "Viewers can't save dashboards. Ask an admin for Explorer.")
+    assert [(r.tool, r.ok) for r in records] == [("query_metrics", True), ("save_dashboard", False)]
+
+    deep: object = {}
+    for _ in range(100):
+        deep = {"arguments": deep}
+    for wrong, sentence in [([], "The body is a JSON object"), ({"arguments": {}}, "Name the tool"),
+                            ({"tool": "list_metrics", "arguments": []}, "arguments maps each argument"),
+                            (deep, "nested too deeply")]:
+        with pytest.raises(BadRequest, match=sentence):
+            anyio.run(playground_call, server, wrong)
+    assert len(records) == 2  # a body of the wrong shape runs nothing
