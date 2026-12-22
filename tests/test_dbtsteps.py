@@ -327,6 +327,19 @@ def test_ml_test_waits_for_a_snapshot_to_be_taken(project_copy, monkeypatch, cap
     assert "  ✓ 1 test passed\n" in out and "hasn't been taken" not in out
 
 
+def test_builds_leave_out_the_tests_on_snapshots(project_copy, monkeypatch, capsys):
+    """--exclude-resource-type snapshot keeps a snapshot's tests, which read a table no build
+    makes: on a fresh clone ml build failed, and ml snapshot of a model needs a build."""
+    for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
+        (project_copy.data / name).unlink()
+    add_snapshot(project_copy, "brands_tested.yml")
+    assert run(project_copy, monkeypatch, "build") == 0, capsys.readouterr().err
+    capsys.readouterr()
+    assert run(project_copy, monkeypatch, "build", "--test") == 0
+    assert UNTAKEN_NOTE in capsys.readouterr().out
+    assert run(project_copy, monkeypatch, "snapshot") == 0
+
+
 def test_a_snapshot_of_a_model_needs_a_build(project_copy, monkeypatch, capsys):
     add_snapshot(project_copy)
     for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):

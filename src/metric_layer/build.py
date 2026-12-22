@@ -75,6 +75,9 @@ if TYPE_CHECKING:
 AFTER_PREDICTIONS = [f"source:{SOURCE}+"]
 # Builds never take snapshots: they live outside builds (D29.4).
 NO_SNAPSHOTS = ["--exclude-resource-type", "snapshot"]
+# Nor run the tests on snapshots, which --exclude-resource-type keeps: excluded by this
+# selector, they go with their snapshot (dbt's indirect selection). ml test runs them.
+SNAPSHOTS = "resource_type:snapshot"
 # No leading "-": dbt would read it as a flag (--exclude=--empty built an empty warehouse).
 SELECTOR = re.compile(r"^[A-Za-z0-9_.:+*@/,][A-Za-z0-9_.:+*@/,-]*\Z")
 MAX_SELECTORS = 20
@@ -259,7 +262,7 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     # 3. dbt: the pipeline
     (project.dbt_target / "partial_parse.msgpack").unlink(missing_ok=True)
     selection = ["--select", *select] if select else []
-    counts = run_dbt(context, ["build", *selection, "--exclude", *AFTER_PREDICTIONS, *exclude, *NO_SNAPSHOTS])
+    counts = run_dbt(context, ["build", *selection, "--exclude", *AFTER_PREDICTIONS, *exclude, SNAPSHOTS, *NO_SNAPSHOTS])
     dbt_manifest = _read_json(project.dbt_target / "manifest.json")
     ingest.check_pipeline(project, target, dbt_manifest)
     # The later steps that apply, counted now so every line shows the same total;
@@ -295,7 +298,7 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     _close(context)  # dbt needs the file to itself
     # The models that read predictions belong to this step: one per prediction is
     # generated (it makes the prediction a metric), and any others are the project's own.
-    counts = run_dbt(context, ["build", "--select", *AFTER_PREDICTIONS, *NO_SNAPSHOTS])
+    counts = run_dbt(context, ["build", "--select", *AFTER_PREDICTIONS, "--exclude", SNAPSHOTS, *NO_SNAPSHOTS])
     own = counts.get("model", 0) - len(predictions)
     if own > 0:
         written.append(f"{own} pipeline model{'' if own == 1 else 's'} built on them")

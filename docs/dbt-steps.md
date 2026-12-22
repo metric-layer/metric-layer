@@ -130,8 +130,9 @@ $ ml snapshot
 
 On DuckDB, `ml snapshot` works on a copy of the raw store and swaps it in only if every
 snapshot passed; a snapshot of a model reads a copy of the current build, so it needs one
-(a snapshot of a source doesn't). Models may read snapshots like any source. `ml test` and
-`ml build --test` run the tests on a snapshot once it is taken, and until then say
+(a snapshot of a source doesn't). Models may read snapshots like any source. Builds leave
+out snapshots and the tests on them; `ml test` and `ml build --test` run those tests once the
+snapshot is taken, and until then say
 `brands_snapshot hasn't been taken yet, so its tests didn't run. Run ml snapshot.` `ml check`
 and every build refuse a snapshot stored anywhere else, and a build stops when a snapshot its
 models read hasn't been taken:
