@@ -418,12 +418,26 @@ def find_for_mcp(folder: Path | str | None = None) -> Project:
         return find_project(Path(folder))
 
 
+def start_lines(project: Project, target, env=None) -> list[str]:
+    """What ml mcp says before it serves, for stderr: for a Snowflake target, 2.1's
+    line (where the tools read, as whom, and where each setting came from; it reads
+    variables only, never signs in), and whether the project is built yet."""
+    from . import targets
+
+    lines = []
+    if target.type == targets.SNOWFLAKE:
+        lines.append(f"ml mcp: {targets.describe(target, reader=True, env=env)}")
+    if not target.manifest.exists():
+        lines.append(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.")
+    return lines
+
+
 def serve(project: Project, target=None) -> None:
     """Runs until the client closes stdin. stdout carries the protocol, so
     anything for people goes to stderr."""
     target = target or project.target()
-    if not target.manifest.exists():
-        print(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.", file=sys.stderr)
+    for line in start_lines(project, target):
+        print(line, file=sys.stderr)
     server = make_server(Workspace.for_project(project, target), after_call=activity_log(project, "stdio"))
     server.run("stdio")
 

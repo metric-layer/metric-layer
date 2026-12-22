@@ -607,3 +607,34 @@ def test_the_playgrounds_bodies_are_public_for_the_cloud(project, tmp_path):
     echoed = anyio.run(playground_call, server, {"tool": "get_dashboard", "arguments": {"name": "\ud800"}})
     assert echoed["isError"] is True and "?" in echoed["text"]
     json.dumps(echoed, ensure_ascii=False).encode("utf-8")
+
+
+def test_ml_mcp_says_where_a_snowflake_target_reads_on_stderr_only(tmp_path, project, monkeypatch, capsys):
+    """2.1: ml mcp prints targets.describe(target, reader=True) for a Snowflake
+    target, on stderr; stdout carries the protocol and stays clean."""
+    from types import SimpleNamespace
+
+    from metric_layer import mcp_server
+    from metric_layer.project import load_project
+
+    env = {"SNOWFLAKE_ACCOUNT": "placeholder-0000", "SNOWFLAKE_USER": "ML_BUILD_SVC", "SNOWFLAKE_ROLE": "ML_READER",
+           "SNOWFLAKE_WAREHOUSE": "ML_WH", "SNOWFLAKE_DATABASE": "analytics", "SNOWFLAKE_SCHEMA": "ml_prod",
+           "SNOWFLAKE_READER_USER": "ML_READER_SVC"}
+    (tmp_path / "ml.yml").write_text("name: demo\n", encoding="utf-8")
+    remote = load_project(tmp_path)
+    target = remote.target("snowflake", env=env)
+    lines = mcp_server.start_lines(remote, target, env=env)
+    assert lines[0].startswith("ml mcp: Target snowflake · ANALYTICS.ML_PROD as ML_READER_SVC (")
+    assert lines[1] == "ml mcp: demo isn't built yet. Run `ml build`; until then the tools say so."
+    assert mcp_server.start_lines(project, project.target()) == []  # a built local target: nothing to say
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    served = []
+    monkeypatch.setattr(mcp_server, "make_server", lambda *args, **kwargs: SimpleNamespace(run=served.append))
+    # a Snowflake workspace needs the snowflake extra; the line comes before it either way
+    monkeypatch.setattr(mcp_server, "Workspace", SimpleNamespace(for_project=lambda project, target: None))
+    mcp_server.serve(remote, remote.target("snowflake"))
+    out, err = capsys.readouterr()
+    assert served == ["stdio"] and out == ""
+    assert err.splitlines()[0].startswith("ml mcp: Target snowflake · ANALYTICS.ML_PROD as ML_READER_SVC (")
