@@ -478,6 +478,7 @@ class _Writer:
     template: Callable[[str], str]
     literal: Callable[[str], str]
     dates: tuple | None = None
+    query: Callable | None = None  # runs a metric condition's query (a block's records it)
     # the dimension filters (and segments) a metric condition's own query keeps, for its metric
     base: Callable[[str], Sequence[str]] = lambda metric: ()
     notes: list = field(default_factory=list)
@@ -546,7 +547,7 @@ class _Writer:
     def metric_leaf(self, found: MetricLeaf) -> str:
         """D13.5: the `by` values whose metric passes in these dates, with the
         dimension filters that apply, written as an in on `by`."""
-        values, note = passing(self.ws, found, self.dates, self.base(found.metric), self.literal)
+        values, note = passing(self.ws, found, self.dates, self.base(found.metric), self.literal, self.query)
         if note:
             self.notes.append(note)
         x = self.template(found.by)
@@ -637,7 +638,7 @@ def _check_names(ws: Workspace, node, rows: set[str]) -> None:
 
 
 def passing(ws: Workspace, found: MetricLeaf, dates: tuple | None, base: Sequence[str] = (),
-            literal: Callable[[str], str] | None = None) -> tuple[list[str], str | None]:
+            literal: Callable[[str], str] | None = None, query: Callable | None = None) -> tuple[list[str], str | None]:
     """The `by` values whose metric passes over `dates`, with the clauses `base`
     that apply: one query (purpose "condition"). Values holding template delimiters
     are left out with a note: values typed by the project's own users can land in
@@ -647,7 +648,8 @@ def passing(ws: Workspace, found: MetricLeaf, dates: tuple | None, base: Sequenc
     engine = ws.engine()
     engine.check_metric(found.metric)
     start, end = dates
-    frame = engine.query([found.metric], [found.by], start=start, end=end, where=list(base))
+    run = query or engine.query  # a block's run records it for the status line (purpose "condition")
+    frame = run([found.metric], [found.by], start=start, end=end, where=list(base))
     column = found.by if found.by in frame.columns else frame.columns[0]
     frame = frame[[column, found.metric]].dropna(subset=[column])
     label = _plural(engine.dimension_label(found.by))
@@ -931,6 +933,15 @@ def _parse_op(entry: Mapping, file: str) -> dict:
     found = {"op": op, "kind": "number" if op in NUMBER_OPS else "category"}
     if op in NUMBER_OPS:
         found["ops"] = list(NUMBER_OPS)
+        default = entry.get("default")
+        if default is not None:
+            raw = default if isinstance(default, list) else [default]
+            where = entry.get("__lines__", {}).get("default", line)
+            try:
+                checked = _leaf(str(entry.get("dimension")), op, raw, False)
+            except ProjectError as error:
+                raise DashboardError(file, where, str(error)) from None
+            found["default"] = [_json_value(v) for v in checked.values]
     return found
 
 
@@ -962,6 +973,10 @@ def _parse_segment(entry: Mapping, file: str) -> dict:
 
     lines = entry.get("__lines__", {})
     line = entry.get("__line__", 1)
+    unknown = [key for key in _keys(entry) if key not in ("segment", "default", "any", "all", "label")]
+    if unknown:
+        raise DashboardError(file, lines.get(unknown[0], line), f"Unknown setting {unknown[0]} in a segment. "
+                                                                 f"A segment has segment, default and any or all.")
     name = entry.get("segment")
     if not isinstance(name, str) or not name.strip():
         raise DashboardError(file, lines.get("segment", line), "A segment has a name, like segment: Social or big orders.")
@@ -1013,6 +1028,40 @@ def _check_metric(spec, engine, dashboard, workspace) -> None:
                                                         f"can't keep it.{suggestion(str(by), sorted(usable))}")
 
 
+def _parse_where(value: object, item: Mapping, file: str) -> dict:
+    """A block's fixed condition tree (D13.2), in the request form."""
+    from .dashboards import DashboardError
+
+    line = item.get("__lines__", {}).get("where", item.get("__line__", 1)) if isinstance(item, Mapping) else 1
+    if not isinstance(value, Mapping) or not any(key in value for key in ("any", "all")):
+        raise DashboardError(file, line, "where is a group of conditions, like where: {any: [...]}.")
+    try:
+        return request_form(tree(value))
+    except ProjectError as error:
+        raise DashboardError(file, line, str(error)) from None
+
+
+def _check_where(block, engine, dashboard) -> None:
+    """Every name in a block's where is a dimension or entity of one of its metrics."""
+    from .dashboards import DashboardError
+
+    found = tree((getattr(block, "extra", None) or {}).get("where") or {"all": []}) \
+        if (getattr(block, "extra", None) or {}).get("where") else None
+    if found is None:
+        return
+    usable: set[str] = set()
+    for metric in getattr(block, "metrics", ()):
+        if metric in engine.metrics:
+            rows = engine.row_entities(metric)
+            usable |= {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
+            usable |= {e for e in engine.entities(metric) if e not in rows}
+    for each in leaves(found):
+        name = each.by if isinstance(each, MetricLeaf) else each.dimension
+        if name not in usable:
+            raise DashboardError(dashboard.file, block.line, f"No metric of this block can be filtered by {name}."
+                                                             f"{suggestion(name, sorted(usable))}")
+
+
 def _registered() -> None:
     from . import dashboards
 
@@ -1023,6 +1072,9 @@ def _registered() -> None:
     register("exclude", _parse_exclude)
     register("metric", _parse_metric, _check_metric)
     register("segment", _parse_segment)
+    option = getattr(dashboards, "register_option", None)
+    if option is not None:  # where: on blocks that show metrics (D13.2)
+        option([kind for kind in dashboards.BLOCK_TYPES if kind != "footnote"], "where", _parse_where, _check_where)
 
 
 _registered()
@@ -1033,7 +1085,8 @@ _registered()
 
 def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, dates: tuple | None,
                  changed: frozenset = frozenset(), template: Callable | None = None,
-                 literal: Callable | None = None) -> Clauses:
+                 literal: Callable | None = None, *, only: set | None = None, block_where: Mapping | None = None,
+                 query: Callable | None = None) -> Clauses:
     """All of a block's filter clauses for one metric on a dashboard: the page
     filters (the request's picks, else each filter's file default, with op,
     exclude and blank), the segments switched on, the metric conditions over the
@@ -1053,6 +1106,8 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
     switched = set(request.segments) if request.segments is not None else None
     for at, spec in enumerate(specs):
         extra = _extra(spec)
+        if only is not None and not (extra.get("segment") or extra.get("metric")) and spec.dimension not in only:
+            continue  # the block's own filters: (a scope of the page's)
         if extra.get("segment"):
             on = (at in switched) if switched is not None else extra.get("default") == "on"
             if on:
@@ -1069,6 +1124,9 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
         if found is not None:
             picks[spec.dimension] = _filter_form(found)
             names[spec.dimension] = spec.label or engine.dimension_label(spec.dimension)
+
+    def writer(other: str) -> _Writer:
+        return _Writer(ws, other, template, literal, dates, query=query, base=dimension_clauses)
 
     def dimension_clauses(other: str) -> list[str]:
         """The page filters and the segments that apply to `other`: what a metric
@@ -1091,6 +1149,8 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
     clauses = Clauses(where_clauses(ws, metric, {d: v for d, v in picks.items() if d in usable},
                                     template=template, literal=literal))
     trees = list(segments_on) + list(conditions)
+    if block_where:
+        trees.append(("This block's where", tree(block_where), False))
     if request.where:
         trees.append(("+ Filter", tree(request.where), True))
     for name, node, asked in trees:
@@ -1099,9 +1159,9 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
             if asked:
                 notes.append(f"{name} doesn't apply to {label}.")
             continue
-        writer = _Writer(ws, metric, template, literal, dates, base=dimension_clauses)
-        clause = writer.node(node)
-        notes += writer.notes
+        found = writer(metric)
+        clause = found.node(node)
+        notes += found.notes
         if clause is not None and clause not in clauses:
             clauses.append(clause)
     clauses.notes = notes
