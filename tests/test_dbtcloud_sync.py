@@ -557,3 +557,25 @@ def test_ml_dev_watches_what_a_dbt_cloud_project_has(acme, server, monkeypatch, 
     _print_start(create_app(Workspace.for_project(acme, target), project=acme, port=4000, target=target), 4000, None)
     out = capsys.readouterr().out
     assert "  Watching    dashboards/\n" in out
+
+
+def test_ml_targets_on_a_dbt_cloud_project(tmp_path, server, monkeypatch, capsys):
+    project = fake.new_project(tmp_path / "targets")
+    monkeypatch.chdir(project.root)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    monkeypatch.delenv("ML_TARGET", raising=False)
+    assert main(["targets"]) == 0
+    out = capsys.readouterr().out
+    assert "local · duckdb" not in out  # only implied: it builds nothing here
+    assert f"  ✓ dbtcloud · dbt_cloud  127.0.0.1:{server.port} · environment 123456 · token set (DBT_CLOUD_TOKEN)" \
+        in out
+    assert out.rstrip().endswith("Sync one with ml dbt-cloud sync --target NAME. Secrets show only as set or missing.")
+    assert main(["targets", "--target", "local"]) == 0  # still there when asked for by name
+    assert "local · duckdb" in capsys.readouterr().out
+    (project.root / "ml.yml").write_text((project.root / "ml.yml").read_text(encoding="utf-8")
+                                         + "warehouse:\n  type: duckdb\n", encoding="utf-8")
+    assert main(["targets"]) == 0  # a local warehouse written in ml.yml is listed, and both commands are said
+    out = capsys.readouterr().out
+    assert "local · duckdb" in out and out.rstrip().endswith(
+        "Build one with ml build --target NAME, or sync a dbt Cloud one with ml dbt-cloud sync --target NAME. "
+        "Secrets show only as set or missing.")

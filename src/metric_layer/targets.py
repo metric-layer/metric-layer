@@ -920,11 +920,26 @@ def target_entry(project: Project, name: str, env: Mapping[str, str] | None = No
     return entry
 
 
+def _dbt_cloud_project(project: Project, env: Mapping[str, str]) -> bool:
+    """A project that reads metrics from dbt Cloud (ml setup --dbt-cloud): its
+    default target is a dbt_cloud one, and ml.yml writes no warehouse:, so local is
+    only implied and builds nothing."""
+    written = [key for key in project.target_configs.get("local") or {} if not str(key).startswith("__")]
+    if written:
+        return False
+    default, _ = choose(project, None, env)
+    config = project.target_configs.get(default)
+    return (config or {}).get("type") == DBT_CLOUD if config is not None else default == DBT_CLOUD
+
+
 def target_names(project: Project, env: Mapping[str, str]) -> list[str]:
     """local, then ml.yml's targets in order, then snowflake when only variables
     configure it, and the default target whatever it is: one that can't be used
-    (ML_TARGET naming no target, snowflake without its variables) shows why."""
+    (ML_TARGET naming no target, snowflake without its variables) shows why. A dbt
+    Cloud project leaves out the local target it only implies."""
     names = ["local", *[name for name in project.target_configs if name != "local"]]
+    if _dbt_cloud_project(project, env):
+        names.remove("local")
     if SNOWFLAKE not in names and any(env.get(f"SNOWFLAKE_{key.upper()}") for key in IDENTITY):
         names.append(SNOWFLAKE)
     if DBT_CLOUD not in names and any(env.get(variable) for variable in DBT_CLOUD_VARIABLES.values()):
@@ -985,7 +1000,14 @@ def run(args) -> None:
         for problem in entry["problems"]:
             print("      " + problem.replace("\n", "\n      "))
         print()
-    print("  Build one with ml build --target NAME. Secrets show only as set or missing.\n")
+    kinds = {entry.get("type") for entry in entries}
+    if kinds == {DBT_CLOUD}:
+        how = "Sync one with ml dbt-cloud sync --target NAME."
+    elif DBT_CLOUD in kinds:
+        how = "Build one with ml build --target NAME, or sync a dbt Cloud one with ml dbt-cloud sync --target NAME."
+    else:
+        how = "Build one with ml build --target NAME."
+    print(f"  {how} Secrets show only as set or missing.\n")
 
 
 def _shown(value: object) -> str:
