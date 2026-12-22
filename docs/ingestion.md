@@ -213,7 +213,8 @@ checks:               # run on the new data before it replaces the old
 
 Each check may also have a `name` and a `severity` (`error`, the default, or `warn`). Checks run on
 the new data before it replaces the old: an error fails the source and nothing changes; a warning
-is printed under the source (`! rates: 0 new rows (min_new_rows 1)`) and recorded in `build.json`.
+is printed under the source (`! rates: 0 new rows (min_new_rows 1)`) and recorded in `build.json`; in
+a job, the step's `step_finished` event carries it in `warnings` (see [jobs](jobs.md)).
 The row checks (`not_null`, `accepted_values`, `range`, `relationship`, `expression`) judge the rows
 this load wrote, so an old row a warning let through doesn't fail every later load; `unique` and
 `min_rows` judge the whole table. A table with no rows passes the row checks. In `values`, quote
@@ -294,6 +295,10 @@ untouched. On Snowflake the trial loads into a transient schema `<SCHEMA>_RAW_<S
 dropped at the end unless `--keep`. `--dev` isn't allowed in `jobs.yml`.
 
 ## Dev schemas on Snowflake
+
+On Snowflake, `ml ingest` prints the target's line under its heading, as `ml run` and `ml check` do:
+the database and schema, the identity, and where each setting came from (`Target snowflake ·
+ANALYTICS.ML_DEV as ML_READER (…)`, see [targets](targets.md)).
 
 Two settings of a Snowflake target in `ml.yml`, which apply only when the schema comes from
 `ml.yml` (any `SNOWFLAKE_SCHEMA` turns them off, so they never reach a cloud environment):

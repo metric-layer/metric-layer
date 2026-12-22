@@ -262,6 +262,10 @@ def run(args: argparse.Namespace) -> None:
     try:
         with _stopped_by_signals(), project_lock(project, "ml ingest"):
             print(f"\n  {_heading(project, target, chosen, options)}\n")
+            if target.type == "snowflake":  # where, as whom, and where each setting came from (2.1)
+                from .targets import describe
+
+                print(f"  {describe(target, reader=True)}\n")
             results = ingest(project, target, sources or None, args.full_refresh, start=options.start,
                              end=options.end, lookback=options.lookback, dev=options.dev, keep=options.keep)
     except KeyboardInterrupt:
@@ -278,7 +282,6 @@ def run(args: argparse.Namespace) -> None:
             raise ProjectError("The trial failed. Nothing else was changed.")
         raise ProjectError(_nothing_changed(project, target, results))
     print(f"\n  {_closing(project, target, chosen, options)}\n")
-
 
 
 @contextmanager
@@ -335,16 +338,19 @@ def raw_schema(target: Target, source: str, *, reading: bool = False, dev: bool 
     """The schema of a source's raw tables (2.2's naming, with D22.7). DuckDB: the
     source's name, in data/raw.duckdb. Snowflake: <SCHEMA>_RAW_<SOURCE>, where SCHEMA
     gains _<USER> with schema_suffix: user; a raw_from target *reads* (reading=True)
-    <RAW_FROM>_RAW_<SOURCE>; --dev loads <...>_RAW_<SOURCE>__ML_DEV."""
-    _, schema = target.raw_location(source)  # also names a missing database or schema
+    <RAW_FROM>_RAW_<SOURCE>; --dev loads <...>_RAW_<SOURCE>__ML_DEV. Target.raw_location
+    names its schema with this rule too."""
     if target.type != "snowflake":
-        return schema
+        return source
+    schema = target.settings.get("schema")
+    if not schema:
+        raise ProjectError(f"Target {target.name} has no schema. Set SNOWFLAKE_SCHEMA, or schema: under the "
+                           "target in ml.yml.")
     suffix, raw_from = dev_schemas(target, env)
     if reading and raw_from:
         return f"{raw_from}_RAW_{source}".upper()
-    if suffix:
-        schema = f"{target.settings['schema']}_{suffix}_RAW_{source}".upper()
-    return schema + DEV_SUFFIX if dev else schema
+    name = f"{schema}_{suffix}_RAW_{source}".upper() if suffix else f"{schema}_RAW_{source}".upper()
+    return name + DEV_SUFFIX if dev else name
 
 
 RAW_FROM_REFUSAL = ("This target reads raw data from {raw_from} (raw_from in ml.yml), so ml ingest would change "
@@ -412,6 +418,7 @@ def check_options(project: Project, target: Target, sources: Sequence[str], *, s
             raise UsageError(f"--end {last} is before --start {first}.")
         if (last - first).days + 1 > MAX_BACKFILL_DAYS:
             raise UsageError(f"A backfill loads at most {MAX_BACKFILL_DAYS:,} days; split the range.")
+    lookback = str(lookback) if lookback not in (None, "") else None  # ml run's steps pass text like "7d"
     if lookback:
         try:
             parse_lookback(lookback, "--lookback")

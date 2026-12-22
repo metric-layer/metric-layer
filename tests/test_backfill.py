@@ -143,6 +143,9 @@ def test_backfill_flags(project_copy):
         check(project_copy, target, ["a"], lookback="3w")
     with pytest.raises(UsageError, match=r"^--lookback must be between 1 hour and 90 days"):
         check(project_copy, target, ["a"], lookback="91d")
+    with pytest.raises(UsageError, match=r"^--lookback must be a number of hours or days, like 3d or 12h, not 7\.$"):
+        check(project_copy, target, ["a"], lookback=7)  # ml run's steps pass text; anything else is read as text
+    assert check(project_copy, target, ["a"], lookback="").lookback is None
 
 
 # ---- lookback and the history floor (D22.4) --------------------------------------------
@@ -229,6 +232,8 @@ def test_schema_suffix_and_raw_from(project_copy, monkeypatch):
     assert ingest.raw_schema(target, "exchange_rates") == "ML_DEV_FRANK_L_RAW_EXCHANGE_RATES"
     assert ingest.raw_schema(target, "exchange_rates", reading=True) == "ML_PROD_RAW_EXCHANGE_RATES"
     assert ingest.raw_schema(target, "exchange_rates", dev=True) == "ML_DEV_FRANK_L_RAW_EXCHANGE_RATES__ML_DEV"
+    assert target.raw_location("exchange_rates") == ("ANALYTICS", "ML_DEV_FRANK_L_RAW_EXCHANGE_RATES")  # one rule
+    assert target.raw_location("exchange_rates", reading=True) == ("ANALYTICS", "ML_PROD_RAW_EXCHANGE_RATES")
     data = __import__("metric_layer.rawstore", fromlist=["SourceData"]).SourceData({"rates": 1})
     assert ingest._source_entry(target, "exchange_rates", data)["schema"] == "ML_PROD_RAW_EXCHANGE_RATES"
     with pytest.raises(ProjectError, match=r"^This target reads raw data from ML_PROD \(raw_from in ml\.yml\), so ml "
@@ -439,3 +444,35 @@ def test_snowflake_keeps_the_last_loads_facts_in_its_raw_schema(project_copy, mo
     ingest.inventory(project_copy, target)
     [entry] = ingest.build_info(project_copy, target)
     assert (entry["backfill"], entry["lookback_days"], entry["checks"]) == (True, 3, facts["checks"])
+
+
+def test_ml_ingest_names_its_snowflake_target(project_copy, monkeypatch, capsys):
+    from argparse import Namespace
+
+    from metric_layer.targets import describe
+
+    target = snowflake(project_copy, monkeypatch, {}, SNOWFLAKE_READER_USER="ML_READER")
+    monkeypatch.setattr("metric_layer.project.find_project", lambda *a, **k: project_copy)
+    monkeypatch.setattr(ingest, "ingest", lambda *a, **k: [])
+    ingest.run(Namespace(target="dev", sources=["exchange_rates"], full_refresh=False, start=None, end=None,
+                         lookback=None, dev=False, keep=False))
+    lines = capsys.readouterr().out.splitlines()
+    heading = next(n for n, line in enumerate(lines) if line.startswith("  Ingesting into "))
+    assert lines[heading + 1:heading + 3] == ["", f"  {describe(target, reader=True)}"]
+    assert " as ML_READER (" in lines[heading + 2]  # 2.1: ml ingest prints the reader's line
+
+
+def test_sources_yml_freshness_on_loaded_at(project_copy, monkeypatch):
+    from metric_layer import rawstore
+    from metric_layer.ingest_settings import parse
+
+    rule = parse("freshness: {column: loaded_at, warn_after: 12h}\n", "exchange_rates", "ingestion/exchange_rates.yml",
+                 date(2026, 12, 18)).freshness
+    data = rawstore.SourceData({"rates": 1})
+    entry = ingest._source_entry(project_copy.target(), "exchange_rates", data, rule)
+    assert entry["freshness"] == {"warn_after": {"count": 12, "period": "hour"}} and "loaded_at_field" not in entry
+    assert entry["loaded_at_query"] == "select max(inserted_at) from raw.exchange_rates._dlt_loads where status = 0"
+    target = snowflake(project_copy, monkeypatch, {})
+    entry = ingest._source_entry(target, "exchange_rates", data, rule)
+    assert entry["loaded_at_query"] == ("select max(inserted_at) from ANALYTICS.ML_DEV_RAW_EXCHANGE_RATES._DLT_LOADS "
+                                        "where status = 0")
