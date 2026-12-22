@@ -539,3 +539,14 @@ def test_notes_when_a_filter_doesnt_apply(orders_board):
         assert not [note for note in quiet["notes"] if "doesn't apply" in note]  # the file's defaults: no note
     finally:
         ws.close()
+
+
+def test_category_filters_offer_exclude_and_blank(demo):
+    """P1-page's category control shows Include / Exclude when ops lists not_in
+    (11.6.5 P1-page item 3): with PD2's module, every category filter offers it."""
+    from metric_layer import dashboard_api
+
+    described = dashboard_api.describe(demo, "growth")
+    categories = [f for f in described["filters"] if f["kind"] in ("category", "entity")]
+    assert categories and all(f["ops"] == ["in", "not_in", "is_null", "is_not_null"] for f in categories)
+    assert dashboard_api.operators_built()
