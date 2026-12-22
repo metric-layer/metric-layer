@@ -487,7 +487,7 @@ def _snapshots(manifest: dict) -> list[dict]:
 
 def _where(project: Project, node: dict) -> tuple[str, int]:
     """The node's file, as people see it (pipeline/snapshots/brands.yml), and its line."""
-    relative = str(node.get("original_file_path") or node.get("path") or "")
+    relative = str(node.get("original_file_path") or node.get("path") or "").replace("\\", "/")  # dbt's \ on Windows
     path = project.pipeline / relative
     shown = f"{project.pipeline.name}/{relative}" if relative else project.pipeline.name
     line = 1
