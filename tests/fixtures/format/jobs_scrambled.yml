@@ -1,0 +1,10 @@
+version: 1
+jobs:
+  daily:
+    timezone: UTC
+    schedule: "30 15 * * 1-5"   # after the ECB publishes
+    steps: [ml ingest, ml build]
+    title: Daily refresh
+  build:
+    on_push: true
+    steps: [ml build]

@@ -1,0 +1,7 @@
+version: 1
+rules:
+  - match: "cpa"   # a metric name
+    decimals: 2
+  - match: "spend*"
+    format: currency
+    scale: thousands
