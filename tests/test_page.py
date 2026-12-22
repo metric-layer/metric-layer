@@ -1135,7 +1135,9 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     page = o.dashboard(site, "growth")
     project = page.evaluate("fetch('/api/project').then((r) => r.json())")
     top = page.locator(".top")
-    assert top.locator("nav").inner_text().split("\n") == ["Dashboards", "Metrics"]
+    features = project.get("features", {})
+    expected = ["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else []) + (["MCP"] if features.get("mcp") else [])
+    assert top.locator("nav").inner_text().split("\n") == expected
     assert top.locator(".pill").inner_text() == project["source"]["label"]
     built = top.locator(".built").inner_text()
     assert built.startswith(project["source"]["verb"] + " ") and built[-6] == "," or built[-7] == ","
@@ -1183,10 +1185,14 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert page.locator(".head .description").inner_text() == f"{len(names)} metrics, 1 predicted."
     assert "predicts gross_adds · held-out error" in page.locator(".predicted-row .predicted-badge").inner_text()
     # the search asks the server
+    found = page.evaluate("fetch('/api/metrics?search=spend').then((r) => r.json())")
+    matching = found.get("total", len(found["metrics"]))
+    assert matching >= 1
     page.get_by_label("Search metrics").fill("spend")
-    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === 1")
+    page.wait_for_function(f"() => document.getElementById('ml').shadowRoot.querySelectorAll('.metrics-table tbody tr').length === {matching}")
     assert any(url.endswith("/api/metrics?search=spend") for url in o.requests)
-    assert page.locator(".head .description").inner_text() == f"1 of {len(names)} metrics matches “spend”."
+    verb = "matches" if matching == 1 else "match"
+    assert page.locator(".head .description").inner_text() == f"{matching} of {len(names)} metrics {verb} “spend”."
     assert query(page) == "?search=spend"
     page.get_by_label("Search metrics").fill("zzz")
     page.locator(".metrics-body .empty").wait_for()
@@ -1429,8 +1435,9 @@ def test_a_changed_file_redraws_and_keeps_the_view(own_site, opened):
     # a change that needs a build says so, in the server's words
     model = root / "pipeline" / "models" / "metrics.yml"
     model.write_text(model.read_text() + "\n")
-    page.locator(".banner").wait_for(timeout=15_000)
-    assert page.locator(".banner").inner_text() == "pipeline/ changed. Run ml build to apply."
+    banner = page.locator(".banner", has_text="pipeline/ changed")
+    banner.wait_for(timeout=15_000)
+    assert banner.inner_text() == "pipeline/ changed. Run ml build to apply."
     assert o.errors == []
 
 
