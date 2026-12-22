@@ -6,7 +6,7 @@
 //
 // Other tracks add sections to a model's page (CC3's Preview rows, PD6's joins):
 //
-//   import { registerModelSection } from "./models/page.js";
+//   import { registerModelSection } from "../models/page.js"; // from a module one folder down
 //   registerModelSection("preview", (model, view) => node);
 //
 //   name     the section's own name; registering it again replaces it

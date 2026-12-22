@@ -266,7 +266,8 @@ h1 .star { position: relative; top: -2px; }
   .catalog-table tr.active > * { background: none; }
   .catalog-table tr.active { outline: none; } /* the outline is the keyboard's; a phone taps */
   .metric-row .star { order: 2; margin: 10px 0 0; }
-  .ml .catalog-table .metric-link { display: inline-block; min-height: 0; padding: 10px 0; }
+  /* Every link a finger taps is at least 44 px tall (ml.css's rule for the page's own links). */
+  .ml .catalog-table .metric-link, .catalog-link { display: inline-flex; align-items: center; min-height: 44px; }
   .ml .catalog-table tr[data-name] > th { padding-top: 0; }
   .match-notes { justify-content: flex-end; }
   .pager-buttons { flex: 1 1 100%; }

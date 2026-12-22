@@ -2,7 +2,7 @@
 // "The picker"). Metric conditions (PD2), the plan editor (PD4), Explore and the layout
 // editor's Add block all embed this one; nothing else in the product picks a metric.
 //
-//   import { metricPicker } from "./metrics/picker.js";
+//   import { metricPicker } from "../metrics/picker.js"; // from a module one folder down, like web/explore/
 //
 //   const picker = metricPicker(view, {
 //     label: "Add a metric",          // the button's words and the dialog's name
