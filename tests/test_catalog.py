@@ -280,6 +280,20 @@ def test_describe_a_metric(ws):
         catalog.describe(ws, "gros_adds")
 
 
+def test_a_calendar_year_projects_describe_offers_no_fiscal_grains(ws):
+    """PD1 x PD5+: describe's grains are list_dimensions' (what ranges.grains_from
+    allows that ranges.available_grains offers), so the template, a calendar-year
+    project, gets no fiscal grains, and its hourly visits starts at hour."""
+    from metric_layer import ranges
+
+    assert not ws.calendar.fiscal
+    for name in ("cpa", "gross_adds", "visits"):
+        grains = catalog.describe(ws, name)["grains"]
+        assert not set(grains) & set(ranges.FISCAL), name
+        assert grains == tools.list_dimensions(ws, name)["grains"], name
+    assert catalog.describe(ws, "visits")["grains"] == ["hour", "day", "week", "month", "quarter", "year"]
+
+
 def test_the_metrics_routes_keep_p1_api_entries_and_add_d25s_fields(ws):
     found = catalog.metrics_route(ws, search="adds")
     assert [m["name"] for m in found["metrics"]] == ["predicted_gross_adds", "gross_adds", "cpa"]
