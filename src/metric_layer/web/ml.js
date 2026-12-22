@@ -35,7 +35,8 @@ import { createTheme } from "./theme.js";
 
 export {
   registerBlock, registerCell, registerDashboardBody, registerExplorerControl, registerFilterControl, registerMetricAction,
-  registerMetricSection, registerOverlay, registerPage, registerSqlTab, registerUrlParam,
+  registerMetricBadge, registerMetricSection, registerMetricsList, registerOverlay, registerPage, registerSqlTab,
+  registerUrlParam,
 } from "./registry.js";
 
 const DEFAULTS = {

@@ -12,6 +12,8 @@
 //   registerUrlParam(prefix, read, write, {request})
 //   registerPage({path, title, nav, action, feature, render})
 //   registerMetricSection(name, render)     render(metric, ctx) -> Node | null
+//   registerMetricsList(render)             render(main, ctx): /metrics' list, instead of the page's own
+//   registerMetricBadge(name, render)       render(metric, ctx) -> Node | null, beside a metric's title
 //   registerMetricAction({label, action, onClick})
 //   registerDashboardBody(kind, render)     render(body, page): a dashboard whose kind isn't "blocks"
 //   registerExplorerControl(name, render)   render(ctx, {metric, state, request, setRequest}) -> Node | null
@@ -35,6 +37,8 @@ function all() {
       urlParams: [], // [{prefix, read, write, request}]
       pages: [], // [{path, title, nav, action, feature, render}]
       metricSections: [], // [{name, render}]
+      metricsList: null, // render(main, view) for /metrics, or null for the page's own list
+      metricBadges: [], // [{name, render}]
       metricActions: [], // [{label, action, onClick}]
       dashboardBodies: new Map(), // kind -> render
       explorerControls: [], // [{name, render}]
@@ -183,6 +187,22 @@ export function registerMetricSection(name, render) {
   put(all().metricSections, "name", { name, render });
 }
 export const metricSections = () => all().metricSections;
+
+// render(main, view) draws /metrics' list in place of the page's own (Part 11's D25 search and
+// facets, Part 12's Featured switch, kind tiles and category headings). The last one registered wins.
+export function registerMetricsList(render) {
+  need(render, "function", "registerMetricsList's render");
+  all().metricsList = render;
+}
+export const metricsList = () => all().metricsList;
+
+// render(metric, ctx) -> Node | null: an item beside a metric's title on its page (a Certified badge, a star).
+export function registerMetricBadge(name, render) {
+  need(name, "string", "registerMetricBadge's name");
+  need(render, "function", "registerMetricBadge's render");
+  put(all().metricBadges, "name", { name, render });
+}
+export const metricBadges = () => all().metricBadges;
 
 // An item in a metric row's menu and a button on the metric's page. onClick(metric, ctx).
 export function registerMetricAction(action) {

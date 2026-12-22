@@ -24,7 +24,7 @@ import { openFileButton } from "./dashboard.js";
 import { fmt, periodLabel, plural, share } from "./format.js";
 import { icon } from "./icons.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
-import { allowed, explorerControls, metricActions, metricSections } from "./registry.js";
+import { allowed, explorerControls, metricActions, metricBadges, metricSections, metricsList } from "./registry.js";
 import { href } from "./router.js";
 import { sqlToggle } from "./sql.js";
 import { readStored, storageKey, writeStored } from "./theme.js";
@@ -68,7 +68,8 @@ const EXPLORE_DATES = "last_10_weeks";
 const EXPLORE_PRESETS = ["last_7_days", "last_30_days", "last_90_days", "last_10_weeks", "last_12_months", "this_month", "previous_month", "this_year", "all"];
 
 export async function renderMetricsPage(main, view, name) {
-  if (name == null) await listPage(main, view);
+  const list = metricsList(); // another module's list (registerMetricsList), else the page's own
+  if (name == null) await (list ? list(main, view) : listPage(main, view));
   else await detailPage(main, view, name);
 }
 
@@ -264,7 +265,8 @@ async function detailPage(main, view, name) {
     el("div", { class: "head" },
       el("div", { class: "head-text" },
         model.file ? el("div", { class: "file" }, icon("file", 13), model.file) : null,
-        el("h1", {}, metric.label || metric.name, " ", el("code", { class: "name-chip" }, metric.name)),
+        el("h1", {}, metric.label || metric.name, " ", el("code", { class: "name-chip" }, metric.name),
+          ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean)),
         metric.description ? el("p", { class: "description" }, metric.description) : null,
         predictedBadge(metric)),
       buttons.length ? el("div", { class: "actions" }, buttons) : null),

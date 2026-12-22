@@ -1982,6 +1982,58 @@ def test_a_host_hands_propose_and_overrides_to_registered_pages(site, opened):
     assert o.errors == [] and o.dialogs == []
 
 
+# Part 11's D25 and Part 12's NEW-5 (pd5-seams): another module may draw the Metrics list and add
+# badges beside a metric's title. A broken badge is left out and says so in the console.
+LIST_PLUGIN = """
+import { registerMetricBadge, registerMetricsList } from "./ml.js";
+
+registerMetricsList((main, view) => {
+  const list = document.createElement("p");
+  list.className = "test-list";
+  list.textContent = `A module's list, from ${view.settings.apiBase}`;
+  main.replaceChildren(list);
+});
+registerMetricBadge("certified", (metric) => {
+  const badge = document.createElement("span");
+  badge.className = "test-badge";
+  badge.textContent = `Certified ${metric.name}`;
+  return badge;
+});
+registerMetricBadge("broken", () => { throw new Error("a broken badge"); });
+"""
+
+
+def test_the_metrics_list_and_a_metrics_title_are_the_pages_own_until_a_module_registers(site, opened):
+    script = {"status": 200, "content_type": "text/javascript"}
+    o = opened()
+    page = o.page
+    page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **script))  # nothing registered
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    total = page.evaluate("fetch('/api/metrics').then((r) => r.json()).then((b) => b.metrics.length)")
+    assert page.locator(".metrics-table tbody tr").count() == total and page.locator(".test-list").count() == 0
+    page.goto(f"{site}/metrics/gross_adds")
+    page.locator(".explore-area").wait_for()
+    assert page.locator("h1").first.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["name-chip"]
+    assert o.errors == []
+
+    o = opened()
+    page = o.page
+    page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./test-list.js";\n', **script))
+    page.route("**/assets/test-list.js", lambda route: route.fulfill(body=LIST_PLUGIN, **script))
+    page.goto(f"{site}/metrics")
+    page.locator(".test-list").wait_for()
+    assert page.locator(".test-list").inner_text() == "A module's list, from /api"
+    assert page.locator(".metrics-table").count() == 0  # the page's own list isn't drawn
+    page.goto(f"{site}/metrics/gross_adds")
+    page.locator(".explore-area").wait_for()
+    title = page.locator("h1").first
+    assert title.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["name-chip", "test-badge"]
+    assert title.locator(".test-badge").inner_text() == "Certified gross_adds"
+    assert any("a broken badge" in error for error in o.errors)  # left out, and said in the console
+    assert [error for error in o.errors if "a broken badge" not in error] == []
+
+
 # ---- the block menu, downloads, full screen, About (Part 12, 12.2.9 and 12.2.10) -----------------------
 
 
