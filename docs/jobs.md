@@ -106,7 +106,7 @@ Refused, each with its fix:
 Write flags in full: `--select`, not `--sel`, so a flag a later ml adds can't make your
 file ambiguous. Source names are the file names in `ingestion/`: a lowercase letter, then
 lowercase letters, digits and `_`, at most 40 characters. Export names follow dbt's saved
-queries (`^[a-z_][a-z0-9_]{0,62}$`). A step is at most 4,000 characters and 100 words, on one
+queries (`^[a-z_][a-z0-9_]{0,62}$`). A step is at most 5,000 characters and 100 words, on one
 line. Put a step in quotes when it holds `: ` or a comma in a `[ ]` list, as YAML would read
 those itself: `- "ml dbt run-operation grant --args '{\"role\": \"BI\"}'"`.
 
@@ -141,7 +141,7 @@ Nothing built yet for target local. Run a full ml build first; --select builds p
   (no schedules, no push jobs). `environments:` names the environment the pull request
   targets, so `[production]` covers Production's pull requests. An `after` chain runs there
   when both jobs have `on_pull_request`. When no job has it, the cloud runs
-  `pull_request: {steps: [ml build]}`.
+  `pull_request: {steps: [ml build]}`, so then no job of yours may be called `pull_request`.
 - **By hand**: Run now in the cloud, or `ml run` here. A job with no trigger runs only
   this way.
 
@@ -279,7 +279,7 @@ writes one per page it fetches):
 A step's own code reports both through `metric_layer.jobs.progress(message, done=None,
 total=None)` and `metric_layer.jobs.warn(text)`; outside `ml run --events` they do nothing.
 
-On a `dbt_cloud` target, a job with `ml build` or `ml ingest` steps is refused before it
+On a `dbt_cloud` target, a job with any step but `ml dbt-cloud sync` is refused before it
 starts: `dbt_cloud reads metrics from dbt Cloud, which builds your project. Run ml dbt-cloud
 sync to fetch its metrics.`
 
@@ -312,7 +312,7 @@ $ ml jobs
 
 Triggers are `push`, `pull request`, `schedule …` and `after …`; next runs are shown in the job's own time zone. `ml jobs --json` prints the parsed file
 (`{"file", "implicit", "jobs": [{"name", "title", "steps", "schedules", "timezone",
-"on_push", "after", "environments", "retries", "timeout_minutes", "line"}]}`).
+"on_push", "after", "environments", "retries", "timeout_minutes", "line", "on_pull_request"}]}`).
 
 The cloud doesn't read a `jobs.yml` larger than 100 KB; `ml jobs` and `ml run` still do,
 and say so.
@@ -353,7 +353,8 @@ for job in jobs.jobs_for(parsed, "production"):
     jobs.next_runs(job, after=now, count=2)  # aware datetimes in UTC
     jobs.due(job, since, until)              # fire times after since, up to and including until
 jobs.jobs_for_pull_request(parsed, "production")  # a pull request into production: its jobs, or the implicit one
-jobs.downstream(parsed, "daily")            # jobs whose after is daily (pull_request=True: only pull-request jobs)
+jobs.downstream(parsed, "daily")            # jobs whose after is daily; pull_request=True: the chain in a
+                                            # pull-request environment; environment="production": only its jobs
 jobs.parse_job_file(text)                   # one job as JSON, for ml run --job-file
 jobs.effects(job.steps, "duckdb", from_step=1)    # JobEffects(build_steps, raw_steps, needs_build)
 jobs.next_fire(["0 9 * * 1"], "Europe/London", now, count=2)   # reports: the same arithmetic

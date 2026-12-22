@@ -178,10 +178,9 @@ EXPORT_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
 LOOKBACK = re.compile(r"^([1-9][0-9]{0,3})([dh])\Z")  # D22.2: 1 hour to 90 days
 MAX_BACKFILL_DAYS = 3660  # D22.3
 SYNC_TIMEOUT = (1, 3600)  # seconds; a job runs at most 60 minutes
-DEFAULT_SYNC_TIMEOUT = 900
 SHELL_OPERATORS = frozenset({"&&", "||", "|", "|&", ";", ";;", "&", ">", ">>", "<", "<<", "<<<", "&>", ">&", "2>", "2>>", "2>&1"})
 NOTHING_CHANGED = "Nothing was changed."
-MAX_STEP_CHARACTERS = 4_000  # 40 selectors of 100 characters fit; argparse slows down on far longer lines
+MAX_STEP_CHARACTERS = 5_000  # room for --args' 4 KB and 40 long selectors; argparse slows down on far longer lines
 MAX_STEP_WORDS = 100
 # 2.2's source names (the files in ingestion/); a step never passes anything else to ml ingest.
 SOURCE_NAME = re.compile(r"^[a-z][a-z0-9_]*\Z")
@@ -261,10 +260,17 @@ def jobs_for_pull_request(jobs: JobsFile, base_environment: str) -> list[Job]:
     return [job for job in jobs_for(jobs, base_environment) if job.on_pull_request]
 
 
-def downstream(jobs: JobsFile, name: str, pull_request: bool = False) -> list[Job]:
-    """The jobs whose `after` names this job, in file order. In a pull-request
-    environment an after chain runs only between jobs with on_pull_request."""
-    return [job for job in jobs.jobs.values() if job.after == name and (job.on_pull_request or not pull_request)]
+def downstream(jobs: JobsFile, name: str, pull_request: bool = False, environment: str | None = None) -> list[Job]:
+    """The jobs whose `after` names this job, in file order. With pull_request, the
+    chain inside a pull-request environment: only when both jobs have
+    on_pull_request (D27.2). With environment, only the jobs `environments:` lets
+    run there (for a pull request: the environment it targets)."""
+    upstream = jobs.jobs.get(name)
+    if pull_request and (upstream is None or not upstream.on_pull_request):
+        return []
+    return [job for job in jobs.jobs.values()
+            if job.after == name and (job.on_pull_request or not pull_request)
+            and (environment is None or job.environments is None or environment in job.environments)]
 
 
 @dataclass(frozen=True)
@@ -681,7 +687,7 @@ def _fire_times(schedules: Sequence[str], timezone_name: str, after: datetime) -
     if isinstance(schedules, str):
         raise ValueError("schedules is a list of cron texts, like [\"30 15 * * 1-5\"].")
     texts = {_cron(check_schedule(text)).key: check_schedule(text) for text in schedules}
-    zone = _zone(timezone_name or "UTC")
+    zone = _zone(timezone_name)
     streams = [_schedule_times(text, zone, after) for text in texts.values()]
     last = None
     for moment in heapq.merge(*streams):
@@ -767,6 +773,22 @@ def _step_parsers() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argumen
                     commands[full] = sub
                     pending.append((full, sub))
     return root, commands
+
+
+@lru_cache(maxsize=1)
+def _spaces() -> str:
+    """Every space character: outside quotes, a tab or a non-breaking space parts words."""
+    return "".join(chr(code) for code in range(0x10000) if chr(code).isspace())
+
+
+def _split(text: str) -> list[str]:
+    """shlex.split, with every space character (not only " " and tab) parting words
+    outside quotes; what is inside quotes stays exactly as written."""
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace = _spaces()
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
 
 
 def _long_flags(sub: argparse.ArgumentParser) -> list[str]:
@@ -927,8 +949,11 @@ def _dbt_words(command: str, rest: list[str], shown: str) -> list[str]:
 
 def _dbt_args_json(text: str) -> str:
     """--args for run-operation: a JSON object of at most 4 KB (D29.5)."""
+    def not_json(constant: str):
+        raise ValueError(f"{constant} isn't JSON")
+
     try:
-        value = json.loads(text) if len(text.encode("utf-8")) <= MAX_DBT_ARGS else None
+        value = json.loads(text, parse_constant=not_json) if len(text.encode("utf-8")) <= MAX_DBT_ARGS else None
     except (ValueError, RecursionError):
         value = None
     if not isinstance(value, dict):
@@ -969,10 +994,9 @@ class _Steps:
         bad = _unsafe(text)
         if bad:
             raise ValueError(f'Steps can\'t hold control characters or invisible marks; "{_shown(text.strip())}" has {bad}.')
-        text = "".join(" " if ch.isspace() else ch for ch in text)  # tabs and non-breaking spaces are spaces
         shown = " ".join(text.split())
         try:
-            tokens = shlex.split(text)
+            tokens = _split(text)
         except ValueError as error:
             raise ValueError(f'"{shown}" can\'t be read as a command ({str(error).lower()}).') from None
         if len(tokens) > MAX_STEP_WORDS:
@@ -1014,12 +1038,22 @@ class _Steps:
         return normal, args
 
     @staticmethod
+    @lru_cache(maxsize=1)
+    def sync_default() -> int:
+        """ml dbt-cloud sync's own default --timeout (cli.py), left out of stored steps."""
+        sub = _step_parsers()[1]["dbt-cloud sync"]
+        return next(action.default for action in sub._actions if action.dest == "timeout")
+
+    @staticmethod
     def _command(tokens: list[str], commands: dict, shown: str) -> str:
         command = tokens[1] if len(tokens) > 1 else ""
         if command == "dbt-cloud":
             if tokens[2:3] == ["sync"]:
                 return "dbt-cloud sync"
             raise ValueError("ml dbt-cloud runs only as ml dbt-cloud sync in a step.")
+        if " " in command:  # ml "dbt-cloud sync": the quotes make one word
+            raise ValueError(f'"{_shown(command)}" in quotes is one word. Write the step without them, like '
+                             f"ml {_shown(command)}.")
         if command in STEP_COMMANDS:
             return command
         if command == "bundle":
@@ -1048,11 +1082,12 @@ class _Steps:
             return ["ml", "export", *args.names]
         if command == "dbt":
             return _dbt_words(args.dbt_command, list(args.dbt_args), shown)
-        if not SYNC_TIMEOUT[0] <= args.timeout <= SYNC_TIMEOUT[1]:  # dbt-cloud sync
+        if not isinstance(args.timeout, int) or not SYNC_TIMEOUT[0] <= args.timeout <= SYNC_TIMEOUT[1]:  # dbt-cloud sync
             raise ValueError(f"--timeout is a number of seconds from {SYNC_TIMEOUT[0]} to {SYNC_TIMEOUT[1]:,}; "
                              "a job runs at most 60 minutes.")
         words = ["ml", "dbt-cloud", "sync"]
-        words += ["--timeout", str(args.timeout)] if args.timeout != DEFAULT_SYNC_TIMEOUT else []
+        default = _Steps.sync_default()
+        words += ["--timeout", str(args.timeout)] if args.timeout != default else []
         return words + (["--no-lineage"] if args.no_lineage else [])
 
     @staticmethod
@@ -1212,6 +1247,11 @@ def parse_jobs(text: str | None, file: str = FILE) -> JobsFile:
                                         f"lowercase letters, digits, _ and -, at most 40 characters.{hint}")
         jobs[name] = _job(name, spec, line, file, nodes, steps)
     _check_after(jobs, raw_jobs, file)
+    implicit = implicit_pull_request_job().name
+    if implicit in jobs and not any(job.on_pull_request for job in jobs.values()):
+        raise FileError(file, jobs[implicit].line, f"{implicit} is the job the cloud runs on pull requests when no job "
+                                                   f"has on_pull_request: true. Rename this job, or give it "
+                                                   "on_pull_request: true.")
     return JobsFile(jobs=jobs, implicit=False)
 
 
@@ -1311,6 +1351,10 @@ def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _S
                 fail(key, f"{name} has {len(value)} steps; a job can have at most {MAX_STEPS}. "
                           "Split it into jobs that run after one another.")
             for index, step in enumerate(value):
+                if isinstance(step, dict):  # "- ml dbt run-operation m --args '{"a": 1}'": its ": " made a mapping
+                    raise FileError(file, nodes.line(*path, "steps", index, default=at(key)),
+                                    'YAML read this step as a mapping because it holds ": ". Put the whole step in '
+                                    "quotes, like - \"ml dbt run-operation grant --args '{\\\"role\\\": \\\"BI\\\"}'\".")
                 try:
                     step_texts.append(steps.check(step)[0])
                 except ValueError as error:
@@ -1541,7 +1585,10 @@ class _Events:
     """`--events PATH`: one JSON line per event, flushed as it happens, for a runner."""
 
     def __init__(self, path: Path | None):
+        import threading
+
         self.file = None
+        self.lock = threading.Lock()  # a step's own threads may report progress
         if path is not None:
             try:
                 self.file = open(path, "w", encoding="utf-8")
@@ -1552,8 +1599,11 @@ class _Events:
         if self.file is None:
             return
         at = datetime.now(_UTC).isoformat(timespec="seconds")
-        self.file.write(json.dumps({"event": event, **fields, "at": at}, ensure_ascii=False) + "\n")
-        self.file.flush()
+        line = json.dumps({"event": event, **fields, "at": at}, ensure_ascii=False) + "\n"
+        with self.lock:
+            if self.file is not None:
+                self.file.write(line)
+                self.file.flush()
 
     def close(self) -> None:
         if self.file is not None:
@@ -1588,27 +1638,49 @@ class _StepReport:
 
 
 _running: ContextVar[_StepReport | None] = ContextVar("ml_run_step", default=None)
+# The step running in this process, for threads the step starts (a ContextVar isn't
+# passed to them; dbt runs nodes on its own thread pool). One job runs per project.
+_running_anywhere: list[_StepReport] = []
+
+
+def _report() -> _StepReport | None:
+    report = _running.get()
+    if report is None and _running_anywhere:
+        report = _running_anywhere[-1]
+    return report
+
+
+def _count(value: object) -> int | None:
+    try:
+        number = int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number >= 0 else None
 
 
 def progress(message: str, done: int | None = None, total: int | None = None) -> None:
     """For a step's own code (ml dbt-cloud sync's pages, a long load): under
     `ml run --events`, writes {"event": "step_progress", "step", "message", "done",
-    "total"} for the cloud to show live (Part 12, 12.5.3). Does nothing otherwise."""
-    report = _running.get()
+    "total"} for the cloud to show live (Part 12, 12.5.3). Does nothing otherwise,
+    and never fails the step: a done or total that isn't a count is left out."""
+    report = _report()
     if report is None:
         return
     fields: dict = {"step": report.index, "message": str(message)}
-    if done is not None:
-        fields["done"] = int(done)
-    if total is not None:
-        fields["total"] = int(total)
-    report.events.write("step_progress", **fields)
+    for key, value in (("done", done), ("total", total)):
+        if value is not None and _count(value) is not None:
+            fields[key] = _count(value)
+    try:
+        report.events.write("step_progress", **fields)
+    except OSError:
+        pass  # a full disk loses a progress line, not the step
 
 
 def warn(text: str) -> None:
-    """For a step's own code: a warning, which the step's step_finished event
-    carries in "warnings" (D22.5, D29.8). Print it yourself, as the step's lines."""
-    report = _running.get()
+    """For a step's own code, from any of its threads: a warning, which the step's
+    step_finished event carries in "warnings" (D22.5, D29.8). Print it yourself, as
+    the step's lines."""
+    report = _report()
     if report is not None:
         report.warnings.append(str(text))
 
@@ -1674,8 +1746,7 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
     total = len(job.steps)
     if not 1 <= from_step <= total:
         raise UsageError(f"--from-step {from_step}, but {job.name} has {total} step{'s' * (total != 1)}.")
-    if target.type == "dbt_cloud" and any(step_command(step).split()[0] in ("build", "ingest")
-                                          for step in job.steps[from_step - 1:]):
+    if target.type == "dbt_cloud" and any(step_command(step) != "dbt-cloud sync" for step in job.steps[from_step - 1:]):
         raise ProjectError(DBT_CLOUD_REFUSED.format(target=target.name))
     with project_lock(project, f"ml run {job.name}"):
         started = time.monotonic()
@@ -1698,6 +1769,7 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
                 crash = None
                 report = _StepReport(events, index)
                 token = _running.set(report)
+                _running_anywhere.append(report)
                 try:
                     _run_step(project, target, command, say)
                 except KeyboardInterrupt:
@@ -1727,6 +1799,7 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
                     raise
                 finally:
                     _running.reset(token)
+                    _running_anywhere.remove(report)
                 seconds = _seconds(time.monotonic() - began)
                 if error is None:
                     events.write("step_finished", index=index, command=command, attempt=attempt, ok=True,

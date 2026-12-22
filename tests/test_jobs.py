@@ -316,7 +316,7 @@ REFUSED_STEPS = [
     ("ml build \x1b[2J", "Steps can't hold control characters or invisible marks;"),
     ("ml ingest \u202eetar", "Steps can't hold control characters or invisible marks;"),
     ("ml ingest \ud800", "Steps can't hold control characters or invisible marks;"),
-    ("ml ingest " + "--f " * 25000, "A step can be at most 4,000 characters long; this one has 100,010."),
+    ("ml ingest " + "--f " * 25000, "A step can be at most 5,000 characters long; this one has 100,010."),
     ("ml build --select " + " ".join("m" for _ in range(100)), "A step can have at most 100 words; this one has 103."),
     ("ml build --bundle out", "The cloud bundles each build itself; leave out --bundle."),
     ("ml dev", "ml dev can't be a step. Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync."),
@@ -1650,3 +1650,94 @@ def test_the_new_api_loads_no_engine():
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
+
+
+# ---- what the review of P5-jobs-11 found ------------------------------------------------------------
+
+
+def test_what_is_inside_quotes_stays_as_written():
+    nbsp = "ml dbt run-operation set_label --args '{\"label\": \"Caf\u00e9\u00a0Ol\u00e9\"}'"
+    assert jobs.parse_step(nbsp) == nbsp  # dbt gets the non-breaking space the step holds
+    assert jobs.parse_step("ml\u00a0build\u3000--select a") == "ml build --select a"  # outside quotes, a space
+    with pytest.raises(ValueError, match="--args takes a JSON object"):  # a raw tab isn't JSON
+        jobs.parse_step("ml dbt run-operation m --args '{\"a\": \"x\ty\"}'")
+
+
+def test_args_up_to_4_kb_fit_in_a_step():
+    body = "x" * (4096 - len('{"a": ""}'))
+    step = f"ml dbt run-operation grant --args '{{\"a\": \"{body}\"}}'"
+    assert jobs.parse_step(step) == step
+    with pytest.raises(ValueError, match="--args takes a JSON object of at most 4 KB"):
+        jobs.parse_step(step.replace(body, body + "x"))
+    for constant in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ValueError, match="--args takes a JSON object"):
+            jobs.parse_step(f"ml dbt run-operation m --args '{{\"a\": {constant}}}'")
+
+
+def test_progress_and_warnings_from_a_steps_own_threads(unbuilt, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def step(project, target, text, say):
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda n: (jobs.progress(f"node {n}", done=n, total=2), jobs.warn(f"node {n} warned")), [1, 2]))
+        jobs.progress("odd counts", done=float("nan"), total="many")  # left out, never a failure
+        jobs.progress("negative", done=-1)
+
+    monkeypatch.setattr(jobs, "_run_step", step)
+    write_jobs(unbuilt, "version: 1\njobs:\n  t:\n    steps: [ml test]\n")
+    assert run_ml("t", "--events", "e.jsonl") == 0
+    events = events_of(unbuilt / "e.jsonl")
+    progress = sorted((e["message"], e.get("done"), e.get("total")) for e in events if e["event"] == "step_progress")
+    assert progress == [("negative", None, None), ("node 1", 1, 2), ("node 2", 2, 2), ("odd counts", None, None)]
+    finished = [e for e in events if e["event"] == "step_finished"]
+    assert sorted(finished[0]["warnings"]) == ["node 1 warned", "node 2 warned"] and finished[0]["ok"]
+    assert jobs._running_anywhere == []
+
+
+def test_an_after_chain_in_a_pull_request_needs_both_jobs():
+    parsed = parse_jobs("version: 1\njobs:\n  daily:\n    steps: [ml build]\n"
+                        "  ci:\n    steps: [ml test]\n    after: daily\n    on_pull_request: true\n"
+                        "  pr:\n    steps: [ml build]\n    on_pull_request: true\n"
+                        "  stg:\n    steps: [ml test]\n    after: pr\n    on_pull_request: true\n    environments: [staging]\n"
+                        "  prod:\n    steps: [ml test]\n    after: pr\n    on_pull_request: true\n")
+    assert jobs.downstream(parsed, "daily", pull_request=True) == []  # daily doesn't run on pull requests
+    assert [j.name for j in jobs.downstream(parsed, "daily")] == ["ci"]
+    assert [j.name for j in jobs.downstream(parsed, "pr", pull_request=True)] == ["stg", "prod"]
+    assert [j.name for j in jobs.downstream(parsed, "pr", pull_request=True, environment="production")] == ["prod"]
+    assert jobs.downstream(parsed, "nope", pull_request=True) == []
+
+
+def test_reports_need_a_real_zone():
+    now = at("2026-12-18T12:00:00+00:00")
+    for zone in ("", None):
+        with pytest.raises(ValueError, match="Unknown time zone"):
+            jobs.next_fire(["0 9 * * *"], zone, now)
+        with pytest.raises(ValueError, match="Unknown time zone"):
+            jobs.due_fires(["0 9 * * *"], zone, now, now + timedelta(days=2))
+
+
+def test_a_job_called_pull_request_would_hide_the_implicit_one():
+    text = "version: 1\njobs:\n  build:\n    steps: [ml build]\n  pull_request:\n    steps: [ml ingest]\n"
+    error = error_of(text)
+    assert (error.line, error.message) == (5, "pull_request is the job the cloud runs on pull requests when no job has "
+                                              "on_pull_request: true. Rename this job, or give it on_pull_request: true.")
+    parse_jobs(text + "    on_pull_request: true\n")
+    parse_jobs(text + "  ci:\n    steps: [ml build]\n    on_pull_request: true\n")  # no implicit job then
+
+
+def test_two_more_messages_that_say_what_to_do():
+    with pytest.raises(ValueError, match='"dbt-cloud sync" in quotes is one word. Write the step without them, like '
+                                         'ml dbt-cloud sync.'):
+        jobs.parse_step('ml "dbt-cloud sync"')
+    error = error_of("version: 1\njobs:\n  a:\n    steps:\n      - ml dbt run-operation m --args '{\"a\": 1}'\n")
+    assert error.line == 5 and error.message.startswith('YAML read this step as a mapping because it holds ": ". '
+                                                        "Put the whole step in quotes")
+
+
+def test_a_dbt_cloud_target_runs_only_sync_steps(unbuilt, monkeypatch, capsys):
+    fake = FakeSteps()
+    monkeypatch.setattr(jobs, "_run_step", fake)
+    write_jobs(unbuilt, "version: 1\njobs:\n  t:\n    steps: [ml dbt-cloud sync, ml test]\n")
+    assert run_ml("t", "--target", "dbt_cloud") == 1
+    assert "dbt_cloud reads metrics from dbt Cloud" in capsys.readouterr().err and fake.calls == []
+    assert run_ml("t", "--target", "dbt_cloud", "--from-step", "1") == 1
