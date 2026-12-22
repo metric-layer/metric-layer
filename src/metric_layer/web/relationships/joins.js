@@ -1,0 +1,84 @@
+// What the Relationships track adds to the catalog's pages (contract Part 11, 11.6.5):
+//
+//   joinsMetricSection   on a metric's page: what its semantic model joins, each link with
+//                        its entity and kind, and the way to the map with that table selected
+//   joinsModelSection    on a model's page: its links out and in, column to column
+//
+// Both read GET /relationships. A card with nothing to say is left out; one that can't load
+// goes quietly, since the page it sits on is not about joins.
+
+import { el } from "../dom.js";
+import { plural } from "../format.js";
+import { modelPath, pageLink } from "../metrics/tiles.js";
+import { allowed } from "../registry.js";
+import { columnName, kindText, mono, relationshipStyles, relationshipsPath } from "./words.js";
+
+// One link as a row: `fct_marketing.brand_name → dim_brands.brand_name`, then
+// `brand · many to one`. `other` is the table the row leads to.
+function linkRow(view, link, other) {
+  return el("li", { class: "rel-join" },
+    el("span", { class: "rel-join-columns" }, mono(columnName(link.from)), el("span", { "aria-hidden": "true" }, " → "), el("span", { class: "sr" }, " points to "), mono(columnName(link.to))),
+    el("span", { class: "rel-join-kind" }, `${link.entity} · ${kindText(link.kind)}`),
+    pageLink(view, modelPath(view, other), "Model", { class: "rel-link rel-join-model", "aria-label": `Open the model ${other}` }));
+}
+
+// A card that fills once the map has answered; fill(data) returns its content, or null.
+function joinsCard(view, fill) {
+  const body = el("div", { class: "rel-joins-body" });
+  const node = el("section", { class: "card rel-card rel-joins", "aria-label": "Joins", hidden: "" },
+    el("div", { class: "rel-card-head" }, el("h2", {}, "Joins")), body);
+  Promise.all([view.api.get("/relationships"), relationshipStyles(view.main)]).then(([data]) => {
+    if (view.stale()) return;
+    const content = fill({ models: data.models || [], links: data.links || [], unmodelled: data.unmodelled || [] });
+    if (!content) {
+      node.remove();
+      return;
+    }
+    body.replaceChildren(...[content].flat(2).filter(Boolean));
+    node.hidden = false;
+  }, () => node.remove());
+  return node;
+}
+
+const mapLink = (view, table) => pageLink(view, relationshipsPath(view, table), `See ${table} on the Relationships map`, { class: "rel-link" });
+
+export function joinsMetricSection(metric, view) {
+  const name = metric.modelName || null;
+  if (!name || !allowed(view, "explore")) return null;
+  return joinsCard(view, (data) => {
+    const model = data.models.find((each) => each.name === name);
+    if (!model) return null;
+    const out = data.links.filter((link) => link.from.model === name);
+    return [
+      el("p", { class: "rel-card-note" }, out.length
+        ? [`${metric.label || metric.name} is defined on `, mono(model.semanticModel), `, which joins ${plural(out.length, "table")}. It can be split by their dimensions.`]
+        : [`${metric.label || metric.name} is defined on `, mono(model.semanticModel), ", which joins no other table yet."]),
+      out.length ? el("ul", { class: "rel-join-list" }, out.map((link) => linkRow(view, link, link.to.model))) : null,
+      mapLink(view, name),
+    ];
+  });
+}
+
+export function joinsModelSection(model, view) {
+  if (!model || !model.name || !allowed(view, "explore")) return null;
+  return joinsCard(view, (data) => {
+    const added = data.models.some((each) => each.name === model.name);
+    if (!added) {
+      return data.unmodelled.some((each) => each.name === model.name)
+        ? [el("p", { class: "rel-card-note" }, "This table isn't in the semantic layer yet, so it joins nothing. Add it on the Relationships page."),
+          pageLink(view, relationshipsPath(view), "Open Relationships", { class: "rel-link" })]
+        : null;
+    }
+    const out = data.links.filter((link) => link.from.model === model.name);
+    const back = data.links.filter((link) => link.to.model === model.name);
+    const part = (title, links, other, none) => [
+      el("div", { class: "rel-join-title" }, title),
+      links.length ? el("ul", { class: "rel-join-list" }, links.map((link) => linkRow(view, link, other(link)))) : el("p", { class: "rel-none" }, none),
+    ];
+    return [
+      part("Links out", out, (link) => link.to.model, "This model links to no other."),
+      part("Links in", back, (link) => link.from.model, "No model links here."),
+      mapLink(view, model.name),
+    ];
+  });
+}

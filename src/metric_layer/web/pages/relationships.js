@@ -1,4 +1,24 @@
-// The Relationships page (D15). A stub from F0-seams-11 that registers nothing yet; PD6 owns
-// this file and adds itself through registerPage (contract Part 11, 11.6.5), never by
-// editing shell.js or ml.js. plugins.js imports it.
-export {};
+// The Relationships page (contract Part 11, D15), track PD6. plugins.js imports this module
+// once; it adds itself through the page's registries and edits nothing else:
+//
+//   /relationships       a tab of Metrics: the map of semantic models and their links, with
+//                        Link two tables, Add a table, Expose dimensions and Remove
+//                        (../relationships/page.js)
+//   a metric's page      a Joins card: what the metric's semantic model joins
+//   a model's page       a Joins card: its links out and in, column to column
+//
+// A page registered with nav: {parent: "/relationships"} is a tab beside the map (Part 12's
+// Generate). On such a page the shell's own row reads "Relationships | Generate" (ml.js
+// takes the page's parent as its section), not Metrics' tabs, so the page draws this page's
+// row itself, Map first: relationshipTabs(view, its own path), exported here.
+
+import { registerModelSection } from "../models/page.js";
+import { registerMetricSection, registerPage } from "../registry.js";
+import { joinsMetricSection, joinsModelSection } from "../relationships/joins.js";
+import { relationshipTabs, renderRelationships } from "../relationships/page.js";
+
+export { relationshipTabs };
+
+registerPage({ path: "/relationships", title: "Relationships", nav: { parent: "/metrics", label: "Relationships" }, action: "explore", render: renderRelationships });
+registerMetricSection("joins", joinsMetricSection);
+registerModelSection("joins", joinsModelSection);

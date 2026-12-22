@@ -693,7 +693,8 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     page.goto(f"{site}/metrics")
     listed(page, 4)
     tabs = page.get_by_role("navigation", name="Sections")
-    assert tabs.get_by_role("link").all_inner_texts() == ["Metrics", "Models"]
+    # Metrics' tabs start with its own two; other tracks add theirs after (PD6: Relationships)
+    assert tabs.get_by_role("link").all_inner_texts()[:2] == ["Metrics", "Models"]
     tabs.get_by_role("link", name="Models").click()
     page.locator(".models-table").wait_for()
     assert location(page) == "/models"

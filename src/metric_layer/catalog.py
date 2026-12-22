@@ -469,6 +469,8 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
         relation = node.get("relation_name")
         cols = columns.get(_relation_key(node)) or []
         entity_columns = {str(e["column"]).lower(): e["name"] for e in entities}  # Snowflake: ORDER_ID
+        patch = str(node.get("patch_path") or "").split("://", 1)[-1] or None
+        sm_file = (dbt_sms.get(sm_name) or {}).get("original_file_path") if sm_name else None
         dimension_columns = {str(d["column"]).lower(): d["name"] for d in dimensions}
         found.append({
             "name": node.get("name"),
@@ -476,8 +478,10 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "description": node.get("description") or "",
             "relation": relation,
             "sqlFile": _file(node.get("original_file_path")),
-            "yamlFile": _file(str(node.get("patch_path") or "").split("://", 1)[-1] or None),
-            "style": ("semantic_models" if measures else "models") if sm_name else None,
+            "yamlFile": _file(patch),
+            # where the semantic model is written (an older project's semantic_models: can be anywhere; PD6 edits it)
+            "semanticModelFile": _file(sm_file),
+            "style": _style(sm_name, measures, sm_file, patch),
             "semanticModel": sm_name,
             "primaryEntity": primary,
             "entities": entities,
@@ -494,6 +498,7 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "tags": _strings(node.get("tags") or []),
             "group": node.get("group") or (node.get("config") or {}).get("group") or None,
             "sources": _sources(node_id, nodes),
+            "parents": _parents(node, nodes),
         })
     kinds, resources = {"fact": 0, "dimension": 1, "other": 2}, {"model": 0, "snapshot": 1, "seed": 2}
     found.sort(key=lambda m: (kinds.get(m["tableType"], 3), resources.get(m["resourceType"], 3), str(m["name"])))
@@ -517,6 +522,25 @@ def _table_type(node: dict, meta: dict, held: list, entities: list[dict], foreig
     if name.startswith("dim_"):
         return "dimension", "name"
     return "other", "other"
+
+
+def _style(sm_name: str | None, measures: list, sm_file: str | None, patch: str | None) -> str | None:
+    """How a semantic model is written: "models" (dbt's current style, on the model's
+    own entry) or "semantic_models" (the older list). The current style has no
+    measures and lives in the model's own YAML file; an older one has measures or
+    sits in another file. (One in the same file with no measures reads as current.)"""
+    if not sm_name:
+        return None
+    moved = sm_file is not None and (patch is None or Path(sm_file).as_posix() != Path(patch).as_posix())
+    return "semantic_models" if measures or moved else "models"
+
+
+def _parents(node: dict, nodes: dict) -> list[str]:
+    """The models, seeds and snapshots a node selects from directly, by name (PD6's
+    suggestions skip a table's own upstream)."""
+    names = {str((nodes.get(parent) or {}).get("name")) for parent in (node.get("depends_on") or {}).get("nodes") or []
+             if (nodes.get(parent) or {}).get("resource_type") in ("model", "seed", "snapshot")}
+    return sorted(names)
 
 
 def _sources(node_id: str, nodes: dict) -> list[str]:
