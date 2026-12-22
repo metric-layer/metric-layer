@@ -376,7 +376,8 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
     info = _build_info(ws)
     store = _store_info(ws, name)
     data = _data_range(ws)
-    used = list(dict.fromkeys(m for b in dashboard.blocks for m in getattr(b, "metrics", ()) or ()))
+    used = list(dict.fromkeys(m for b in dashboard.blocks
+                              for m in [*(getattr(b, "metrics", ()) or ()), getattr(b, "sublabel", None)] if m))
     page = _page_range(dashboard, None, today)
     followed = any(_follows_grain(b) for b in dashboard.blocks)
 
@@ -406,7 +407,8 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "today": today.isoformat(),
         "dataRange": {"first": _iso(data[0]), "last": _iso(data[1])} if data else None,
         "dates": {"default": dashboard.dates, "presets": [preset(p) for p in dashboard.presets]},
-        "grain": {"default": dashboard.grain, "options": list(dashboard.grains), "followed": followed},
+        "grain": {"default": dashboard.grain, "options": list(dashboard.grains), "followed": followed,
+                  "labels": {g: grain_label(g) for g in dashboard.grains}},
         "compare": {"default": dashboard.compare, "options": list(_ranges.COMPARE)},
         "time": dashboard.time,
         "colors": dashboard.colors,
@@ -415,7 +417,35 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "blocks": blocks,
         "metrics": {m: _metric_payload(ws, engine, m, info) for m in used if m in engine.metrics},
         "provenance": _provenance(ws, dashboard),
+        "freshness": _freshness(ws, dashboard),
     }
+
+
+GRAIN_LABELS = {"hour": "Hour", "day": "Day", "week": "Week", "month": "Month", "quarter": "Quarter", "year": "Year",
+                "fiscal_month": "Fiscal month", "fiscal_quarter": "Fiscal quarter", "fiscal_year": "Fiscal year"}
+# How long results and filter values are reused when neither the person, the URL
+# nor the file says: metric-layer-ai's freshness defaults (Q-ED5, round 5; 12.4.8).
+# The result cache that applies them, and the refresh: keys, are track P7's.
+DEFAULT_REFRESH = "1d"
+DEFAULT_VALUES_REFRESH = "1mo"
+MAX_WINDOW = 20  # characters of a window a request names ("6h", "1mo", "live")
+
+
+def grain_label(grain: str) -> str:
+    """A grain as the grain switch names it: Day, Week, Fiscal quarter."""
+    return GRAIN_LABELS.get(grain, str(grain).replace("_", " ").capitalize())
+
+
+def _freshness(ws: Workspace, dashboard: Dashboard) -> dict:
+    """The windows for the freshness editor (2.4.10, 12.4.8): what applies when the
+    person and the URL choose nothing, the file's own (refresh:, values_refresh:)
+    and the defaults (the environment's, then 1 day and 1 month)."""
+    extra = dashboard.extra or {}
+    own, values = extra.get("refresh"), extra.get("values_refresh")
+    default = getattr(ws, "default_refresh", None) or DEFAULT_REFRESH
+    return {"refresh": own or default, "valuesRefresh": values or DEFAULT_VALUES_REFRESH,
+            "fileRefresh": own, "fileValuesRefresh": values,
+            "defaults": {"refresh": default, "valuesRefresh": DEFAULT_VALUES_REFRESH}}
 
 
 def _store_info(ws: Workspace, name: str) -> dict:
@@ -438,8 +468,17 @@ def _describe_filter(ws: Workspace, engine, spec: Filter) -> dict:
         "blank": spec.blank,
         "values": values,
         "truncated": len(values) >= _max_values(),
+        "ops": _filter_ops(),
+        "exclude": False,
         **{key: value for key, value in spec.extra.items()},
     }
+
+
+def _filter_ops() -> list[str]:
+    """The operators a category filter's picks can use here: D13's once Part 11's
+    filters module writes them (PD2), else in alone, so the page offers Exclude
+    only where the server applies it."""
+    return ["in", "not_in", "is_null", "is_not_null"] if operators_built() else ["in"]
 
 
 def _max_values() -> int:
@@ -945,8 +984,9 @@ def _request(request: object) -> dict:
             close = difflib.get_close_matches(str(key), REQUEST_KEYS, n=1)
             hint = f" Did you mean {close[0]}?" if close else f" The settings are {', '.join(REQUEST_KEYS)}."
             raise BadRequest(f"Unknown setting {clip(key)} in the request.{hint}", close)
-    if request.get("refresh") not in (None, True, False):
-        raise BadRequest("refresh is true or false.")
+    asked = request.get("refresh")
+    if asked not in (None, True, False) and not (isinstance(asked, str) and 0 < len(asked) <= MAX_WINDOW):
+        raise BadRequest("refresh is true, false, or the person's window, like 6h.")
     return request
 
 
@@ -1017,7 +1057,7 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
     if scope is not None:
         picks = {k: v for k, v in picks.items() if k in scope}
     return Settings(today, as_of, block_range, grain, _stat_compare(block, compare), picks, frozenset(changed),
-                    bool(request.get("refresh")))
+                    request.get("refresh") is True)
 
 
 def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
@@ -1703,10 +1743,14 @@ for _type, _function in (("stat", _stat), ("line", _series_chart), ("area", _ser
 
 
 def values(ws: Workspace, dimension: str, search: str | None = None, limit: int | None = None,
-           stats: str | None = None) -> dict:
+           stats: str | None = None, refresh: str | None = None) -> dict:
     """A dimension's values, searched in the warehouse with bound parameters: only
     names that are dimensions or filterable entities of some metric (2.4.4). Adds
-    `blank` when rows have no value, and marks values that can't be filters."""
+    `blank` when rows have no value, and marks values that can't be filters.
+    `refresh` is the person's window for filter values (12.4.8), which track P7's
+    cache reads."""
+    if refresh is not None and not 0 < len(refresh) <= MAX_WINDOW:
+        raise BadRequest("refresh is the person's window for filter values, like 1h or build.")
     engine = _engine(ws)
     usable: set[str] = set()
     for metric in engine.metrics:
@@ -1945,11 +1989,12 @@ def explore(ws: Workspace, body: dict | None = None) -> dict:
         raise BadRequest("where in an explore isn't built yet in this branch.")
     if asked["order"]:
         if "order_by" not in parameters:
-            options_engine = _explore_frame(ws, asked)
-            return options_engine
+            started = clock.perf_counter()
+            return _explore_facts(ws, _explore_frame(ws, asked), asked, started)
         options["order_by"] = asked["order"]
     if asked["where"] and "where" in parameters:
         options["where"] = asked["where"]
+    started = clock.perf_counter()
     result = _reading(ws, lambda: tools.query_metrics(ws, asked["metrics"], **options))
     result = dict(result)
     result["range"] = _range_payload(found)
@@ -1958,6 +2003,38 @@ def explore(ws: Workspace, body: dict | None = None) -> dict:
     result["summary"] = summary.query_summary(engine, asked["metrics"], asked["by"], grain=asked["grain"],
                                               range=found, filters=asked["filters"], where=asked["where"],
                                               order_by=asked["order"], limit=asked["limit"])
+    return _explore_facts(ws, result, asked, started)
+
+
+def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> dict:
+    """What the explorer shows besides the rows, as blocks have it: the partial
+    periods and their labels when time is a column, and the status line's rows, ms
+    and queries."""
+    ms = round((clock.perf_counter() - started) * 1000)
+    result["rowCount"] = len(result.get("rows") or [])
+    result["ms"] = ms
+    result["queries"] = [{"purpose": "rows", "ms": ms}]
+    grain, found, today = asked["grain"], asked["range"], asked["today"]
+    result["partial"] = {}
+    if grain:
+        data = _data_range(ws)
+        start = found.start or (data[0] if data else None)
+        last = _actual_end(found, today) or (data[1] if data else None)
+        if start is not None and last is not None and start <= last:
+            span = _ranges.DateRange("span", "", start, last, None, True, today)
+            result["partial"] = _partial(span, grain, today)
+        column = f"{METRIC_TIME}__{grain}"
+        columns = list(result.get("columns") or [])
+        if column in columns:
+            at = columns.index(column)
+            labels = {}
+            for row in result.get("rows") or []:
+                period = _parse_day(row[at]) if isinstance(row, (list, tuple)) else None
+                label = _ranges.period_label(period, grain) if period else None
+                if label:
+                    labels[period.isoformat()] = label
+            if labels:
+                result["labels"] = labels
     return result
 
 

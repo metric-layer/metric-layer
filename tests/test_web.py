@@ -222,7 +222,7 @@ def test_400_for_requests_the_page_never_sends(client):
         (b'{"asOf": "0001-01-01"}', "asOf must be a date from 1900-01-01 to 2199-12-31"),
         (b'{"asOf": "9999-12-31", "dates": "next_14_days"}', "asOf must be a date from 1900-01-01"),
         (b'{"asOf": "18 Dec"}', "asOf must be a date like 2026-12-18"),
-        (b'{"refresh": "yes"}', "refresh is true or false."),
+        (b'{"refresh": 5}', "refresh is true, false, or the person's window, like 6h."),
         (b'{"version": "3"}', "version must be a whole number"),
         (b"[" * 100_000 + b"]" * 100_000, "The body is nested too deeply."),
         (b'{"dates": ' + b"[" * 100 + b"]" * 100 + b"}", "The body is nested too deeply."),  # 3.14 reads it all
@@ -857,6 +857,8 @@ def test_every_module_the_page_imports_exists():
 
 def test_the_page_never_builds_html_from_text():
     for path in web.FOLDER.rglob("*.js"):
+        if "vendor" in path.relative_to(web.FOLDER).parts:  # third-party code the page vendors as it ships (ECharts)
+            continue
         text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))  # comments may name what the code avoids
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
             assert unsafe not in text, f"{path.name} uses {unsafe}"
@@ -1253,7 +1255,8 @@ def test_describe_and_blocks_have_the_contracts_shapes(client):
     described = client.get("/api/dashboards/growth").json()
     assert {"name", "title", "description", "file", "origin", "editable", "version", "kind", "today", "dataRange",
             "dates", "grain", "compare", "filters", "blocks", "metrics", "provenance"} <= set(described)
-    assert described["grain"] == {"default": "day", "options": ["day", "week", "month"], "followed": True}
+    assert described["grain"] == {"default": "day", "options": ["day", "week", "month"], "followed": True,
+                                  "labels": {"day": "Day", "week": "Week", "month": "Month"}}
     assert described["compare"] == {"default": "previous_period", "options": ["none", "previous_period", "previous_year"]}
     assert described["dataRange"]["last"] == "2026-12-18"  # the build's data range (build.json)
     predicted = described["metrics"]["predicted_gross_adds"]
@@ -1808,3 +1811,80 @@ def test_f1_an_entity_filter_works_on_every_block(client):
     by_key = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand": ["Aurora"]}}).json()
     by_name = client.post("/api/explore", json={"metrics": ["gross_adds"], "filters": {"brand__name": ["Aurora"]}}).json()
     assert by_key["rows"] == by_name["rows"]
+
+
+# ---- what the page needs (P1-page's requests, 22 Dec) --------------------------------------------------
+
+
+def test_a_reload_of_a_page_path_gets_the_page(client, project):
+    """A browser's reload or deep link to /explore or a page a plugin registers
+    (/jobs, /models/fct_marketing) gets index.html, as the listed paths do; /api,
+    /assets, file names and requests that aren't a browser's keep their 404s."""
+    browser = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+    for path in ("/explore", "/jobs", "/models/fct_marketing", "/dashboards/growth/extra", "/mcp"):
+        page = client.get(path, headers=browser)
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html"), path
+        assert '<script type="module" src="/assets/start.js">' in page.text
+    assert client.head("/explore", headers=browser).status_code == 200
+    for path in ("/api/nope", "/assets/nope.js", "/favicon.ico", "/robots.txt", "/api"):
+        assert client.get(path, headers=browser).status_code == 404, path
+    assert client.get("/api/nope", headers=browser).json()["code"] == "not_found"
+    assert client.get("/explore").status_code == 404  # not a browser's navigation
+    assert client.post("/explore", json={}).status_code == 404
+    wrong = client.get("/api/dashboards/growth/blocks/0", headers=browser)  # a wrong method stays a 405
+    assert wrong.status_code == 405 and wrong.headers["allow"] == "POST"
+    off = create_app(Workspace.for_project(project), project=project, port=4000, mcp=False)
+    with TestClient(off, base_url=BASE) as plain:
+        assert plain.get("/mcp", headers=browser).status_code == 404  # no MCP endpoint, no MCP page
+        assert plain.get("/explore", headers=browser).status_code == 200
+
+
+def test_a_reload_under_one_of_several_projects(project, tmp_path):
+    other = create_project(tmp_path / "other")
+    app = create_app([Workspace.for_project(project), Workspace.for_project(load_project(other))],
+                     project=[project, load_project(other)], port=4000)
+    browser = {"Accept": "text/html"}
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get(f"/p/{project.name}/explore", headers=browser).status_code == 200
+        assert client.get("/p/other/jobs", headers=browser).status_code == 200
+        assert client.get("/explore", headers=browser).status_code == 404  # outside every project's pages
+
+
+def test_describe_has_what_the_page_reads(client):
+    found = client.get("/api/dashboards/growth").json()
+    assert found["grain"]["labels"] == {"day": "Day", "week": "Week", "month": "Month"}
+    assert found["freshness"] == {"refresh": "1d", "valuesRefresh": "1mo", "fileRefresh": None,
+                                  "fileValuesRefresh": None, "defaults": {"refresh": "1d", "valuesRefresh": "1mo"}}
+    brand = found["filters"][0]
+    assert brand["ops"] == (["in", "not_in", "is_null", "is_not_null"] if dashboard_api.operators_built() else ["in"])
+    assert brand["exclude"] is False
+    bar = next(b for b in found["blocks"] if b["type"] == "bar")
+    assert bar["sublabel"] == "channel_count" and found["metrics"]["channel_count"]["label"] == "Channels"
+    assert dashboard_api.grain_label("fiscal_quarter") == "Fiscal quarter" and dashboard_api.grain_label("hour") == "Hour"
+
+
+def test_requests_carry_the_persons_windows(client):
+    """The block request's refresh is true (run it now), false, or the person's
+    window; /values takes the person's window for filter values (12.4.8)."""
+    assert client.post("/api/dashboards/growth/blocks/0", json={"refresh": "6h"}).status_code == 200
+    assert client.post("/api/dashboards/growth/blocks/0", json={"refresh": True}).status_code == 200
+    for bad in (5, "", "x" * 21, ["6h"]):
+        answer = client.post("/api/dashboards/growth/blocks/0", json={"refresh": bad})
+        assert answer.status_code == 400 and "refresh is true, false, or the person's window" in answer.json()["error"]
+    assert client.get("/api/values/brand__name", params={"refresh": "1h"}).status_code == 200
+    assert client.get("/api/values/brand__name", params={"refresh": "x" * 21}).status_code == 400
+
+
+def test_explore_answers_partial_periods_and_timings(client):
+    found = client.post("/api/explore", json={"metrics": ["gross_adds"], "by": ["brand__name"], "grain": "week",
+                                              "dates": "last_30_days"}).json()
+    assert found["columns"][0] == "metric_time__week"
+    assert found["partial"]["2026-11-16"] == {"days": 4, "of": 7, "toDate": False}
+    assert found["partial"]["2026-12-14"]["toDate"] is True
+    assert found["rowCount"] == len(found["rows"]) and isinstance(found["ms"], int)
+    assert found["queries"] == [{"purpose": "rows", "ms": found["ms"]}] and "labels" not in found
+    plain = client.post("/api/explore", json={"metrics": ["gross_adds"], "by": ["brand__name"]}).json()
+    assert plain["partial"] == {} and plain["rowCount"] == 5
+    ordered = client.post("/api/explore", json={"metrics": ["spend"], "by": ["brand__name"], "orderBy": ["-spend"],
+                                                "limit": 2}).json()
+    assert ordered["rowCount"] == 2 and ordered["queries"][0]["purpose"] == "rows"

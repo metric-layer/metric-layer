@@ -404,9 +404,33 @@ def _record(request: Request, status: int, body: dict) -> None:
             return
 
 
+def _page_on_reload(request: Request) -> bool:
+    """A browser's reload or deep link to a path only the page's router knows
+    (/explore, a page a plugin registered like /jobs or /models/fct_orders): the
+    page answers, as it does for its listed paths, and ml.js reads the path. Only
+    for a browser's navigation (Accept: text/html), never under /api or /assets,
+    for a file's name, or for the MCP endpoint (its own middleware decides)."""
+    if request.method not in ("GET", "HEAD") or "text/html" not in request.headers.get("accept", ""):
+        return False
+    path = request.url.path
+    if path in ("/api", "/assets") or path.startswith(("/api/", "/assets/")):
+        return False
+    if "." in path.rstrip("/").rsplit("/", 1)[-1]:  # favicon.ico, robots.txt, a script: not a page
+        return False
+    contexts = getattr(request.app.state, "contexts", None) or []
+    if any(path == ctx.mcp_path or path.startswith(ctx.mcp_path + "/") for ctx in contexts):
+        return False
+    if len(contexts) > 1:  # several projects: only under one of their pages
+        return any(path.startswith(ctx.base + "/") for ctx in contexts)
+    return True
+
+
 async def _http_error(request: Request, error: HTTPException) -> Response:
-    """No route (404) or the wrong method (405): JSON under /api, text elsewhere."""
+    """No route (404) or the wrong method (405): JSON under /api, text elsewhere.
+    A 404 that is a browser's reload of a page path gets the page (_page_on_reload)."""
     headers = dict(error.headers or {})
+    if error.status_code == 404 and _page_on_reload(request):
+        return FileResponse(INDEX, media_type="text/html", headers={"Cache-Control": "no-cache"})
     if not request.url.path.startswith("/api/"):
         text = {404: "Not found", 405: "Method not allowed"}.get(error.status_code, error.detail)
         return PlainTextResponse(text, status_code=error.status_code, headers=headers)
