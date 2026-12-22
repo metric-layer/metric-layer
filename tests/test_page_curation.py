@@ -24,7 +24,6 @@ What is here:
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import signal
@@ -47,30 +46,7 @@ SHAPES = [(1280, "light"), (1280, "dark"), (390, "light"), (390, "dark")]
 # ---- the browser and the servers ----------------------------------------------------------
 
 
-def _launch(playwright):
-    named = os.environ.get("ML_BROWSER_EXECUTABLE")
-    if named:
-        return playwright.chromium.launch(executable_path=named)
-    try:
-        return playwright.chromium.launch()
-    except Exception:  # the cached Chromium is older than this Playwright asks for
-        cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
-        if not cache.is_dir():
-            cache = Path.home() / ".cache/ms-playwright"
-        found = sorted(cache.glob("chromium_headless_shell-*/*/*headless-shell*")) + sorted(cache.glob("chromium-*/*/chrome"))
-        found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
-        if not found:
-            raise
-        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]))
-
-
-@pytest.fixture(scope="module")
-def chromium():
-    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    with sync_api.sync_playwright() as playwright:
-        browser = _launch(playwright)
-        yield browser
-        browser.close()
+# `browser` is tests/conftest.py's: one Playwright for every browser test file in a run.
 
 
 def _serve(source: Path, folder: Path):
@@ -124,9 +100,9 @@ class Opened:
 
 
 @pytest.fixture(params=SHAPES, ids=[f"{width}-{scheme}" for width, scheme in SHAPES])
-def opened(request, chromium):
+def opened(request, browser):
     width, scheme = request.param
-    made = Opened(chromium, width, scheme)
+    made = Opened(browser, width, scheme)
     yield made
     made.context.close()
 

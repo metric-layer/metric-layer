@@ -63,30 +63,7 @@ DRAWN = """() => {
 # ---- the browser and the servers ----------------------------------------------------------
 
 
-def _launch(playwright):
-    named = os.environ.get("ML_BROWSER_EXECUTABLE")
-    if named:
-        return playwright.chromium.launch(executable_path=named)
-    try:
-        return playwright.chromium.launch()
-    except Exception:  # the cached Chromium is older than this Playwright asks for
-        cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
-        if not cache.is_dir():
-            cache = Path.home() / ".cache/ms-playwright"
-        found = sorted(cache.glob("chromium_headless_shell-*/*/*headless-shell*")) + sorted(cache.glob("chromium-*/*/chrome"))
-        found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
-        if not found:
-            raise
-        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]))
-
-
-@pytest.fixture(scope="session")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    with sync_api.sync_playwright() as playwright:
-        chromium = _launch(playwright)
-        yield chromium
-        chromium.close()
+# `browser` is tests/conftest.py's: one Playwright for every browser test file in a run.
 
 
 def _serve(root: Path):
