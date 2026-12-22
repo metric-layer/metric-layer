@@ -1044,3 +1044,29 @@ def test_spend_in_dollars_is_spend_before_the_first_rate(tmp_path, monkeypatch):
         early = connection.execute(
             "select count(distinct currency) from fct_spend_fx where date < date '2025-12-31'").fetchone()[0]
     assert early == 1  # only US dollars before the first rate
+
+
+def test_ml_ingest_may_fetch_parts_in_other_repositories(project_copy, monkeypatch, capsys):
+    """D21.4: ml ingest runs the project's code, so it loads the project with
+    fetch_parts=True, as ml build does."""
+    from metric_layer import parts
+
+    config = project_copy.root / "ml.yml"
+    text = config.read_text(encoding="utf-8")
+    assert "pipeline: ./pipeline\n" in text
+    config.write_text(text.replace("pipeline: ./pipeline\n", "pipeline:\n  git: https://github.com/acme/analytics-dbt.git\n"
+                                   "  tag: v1.0.0\n  path: dbt\n"), encoding="utf-8")
+    fetched = []
+
+    def resolve(root, spec, locked, env, fetch):
+        fetched.append(fetch)
+        return parts.ResolvedPart(part=spec.part, folder=project_copy.pipeline, repo="acme/analytics-dbt",
+                                  sha="0" * 40, local=None)
+
+    monkeypatch.setattr(parts, "resolve", resolve)
+    monkeypatch.setattr(ingest, "ingest", lambda *a, **k: [])
+    monkeypatch.chdir(project_copy.root)
+    ingest.run(argparse.Namespace(target=None, sources=["exchange_rates"], full_refresh=False, start=None, end=None,
+                                  lookback=None, dev=False, keep=False))
+    assert fetched == [True]
+    assert "Ingesting into data/raw.duckdb" in capsys.readouterr().out
