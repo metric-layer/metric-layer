@@ -447,17 +447,18 @@ def test_secrets_and_settings_come_from_dlt_files_and_variables(project_copy, ht
 def test_ml_ingest_fails_fast_while_another_process_holds_the_lock(project_copy, http):
     holder = subprocess.Popen(
         [sys.executable, "-c",
-         "import sys, time\n"
+         "import os, sys, time\n"
          "from metric_layer.project import load_project\n"
          "from metric_layer.lock import project_lock\n"
          "with project_lock(load_project(sys.argv[1]), 'ml build'):\n"
-         "    print('held', flush=True)\n"
+         "    print('held', os.getpid(), flush=True)\n"
          "    time.sleep(60)\n",
          str(project_copy.root)],
         stdout=subprocess.PIPE, text=True, encoding="utf-8",
     )
     try:
-        assert holder.stdout.readline().strip() == "held"
+        held, pid = holder.stdout.readline().split()  # the interpreter's pid: on Windows a venv's python.exe starts it
+        assert held == "held"
         started = time.monotonic()
         done = subprocess.run([sys.executable, "-m", "metric_layer", "ingest"], cwd=project_copy.root,
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -467,7 +468,7 @@ def test_ml_ingest_fails_fast_while_another_process_holds_the_lock(project_copy,
         holder.wait()
     assert done.returncode == 1
     assert f"ml build is running in this project (since " in done.stderr
-    assert f", pid {holder.pid}). Try again when it finishes." in done.stderr
+    assert f", pid {pid}). Try again when it finishes." in done.stderr
     assert http.calls() == []
 
 
@@ -719,13 +720,9 @@ def write(path: Path, text: str) -> None:
 
 
 def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    from metric_layer import oscompat
+
+    return oscompat.running(pid)  # never os.kill(pid, 0): on Windows that is Ctrl+C to the whole console
 
 
 def test_names_dlt_would_rename_are_refused(project_copy):

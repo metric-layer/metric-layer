@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import decimal
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -50,6 +51,12 @@ from metric_layer.warehouse import (  # noqa: E402
 
 PASSPHRASE = "test-passphrase-not-a-secret"
 TODAY = date(2026, 12, 18)
+# What any Windows process needs from its environment, in the children these tests start with an
+# environment of their own: Winsock won't start without SYSTEMROOT (WinError 10106 on import asyncio),
+# and Python wants a temp folder. Nothing elsewhere.
+WINDOWS_BASICS = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+                  if sys.platform == "win32" and name in os.environ}
+
 BASE = {
     "SNOWFLAKE_ACCOUNT": "placeholder-0000",
     "SNOWFLAKE_USER": "ML_BUILD_SVC",
@@ -236,7 +243,7 @@ def sf_project(tmp_path_factory, key):
                              atomic=False)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
-    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+    child = dbt.dbt_env(context, base={**env, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                         "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],
@@ -1311,7 +1318,7 @@ def test_dbt_parses_the_oidc_profile_offline(sf_project, tmp_path):
     """N22's profile, as dbt reads it: parse passes with no user and no connection."""
     from metric_layer.targets import builder_settings
 
-    env = {**OIDC, "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "HTTPS_PROXY": "http://127.0.0.1:9"}
+    env = {**OIDC, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "HTTPS_PROXY": "http://127.0.0.1:9"}
     target = sf_project.project.target("snowflake", env=OIDC)
     settings = builder_settings(target, OIDC)
     context = SnowflakeBuild(sf_project.project, target, today=TODAY, timezone="UTC", settings=settings, atomic=False)
@@ -1481,7 +1488,7 @@ def quoted_project(tmp_path_factory, key):
     context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings, atomic=False)
     guard = tmp_path_factory.mktemp("quoted_guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
-    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+    child = dbt.dbt_env(context, base={**env, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                         "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],
                           env=child, capture_output=True, text=True, encoding="utf-8", cwd=root / "pipeline")

@@ -45,7 +45,7 @@ def test_every_dashboard_file_is_listed(tmp_path):
     folder = tmp_path / "dashboards"
     folder.mkdir()
     for name in ("Sales.yml", "Q4 Report.yml", "growth.yml", ".hidden.yml"):
-        (folder / name).write_text("version: 1\n", encoding="utf-8")
+        (folder / name).write_text("version: 1\n", encoding="utf-8", newline="\n")
     store = FileStore(folder)
     assert store.names() == ["Q4 Report", "Sales", "growth"] and store.read("Q4 Report") == "version: 1\n"
     with pytest.raises(ProjectError, match="can't be a dashboard file name"):
@@ -123,7 +123,7 @@ class Old(DashboardStore):
 def test_the_layered_store(tmp_path):
     repo = FileStore(tmp_path / "dashboards", label="dashboards", read_only=True, origin="repo")
     (tmp_path / "dashboards").mkdir()
-    (tmp_path / "dashboards" / "growth.yml").write_text("version: 1\n", encoding="utf-8")
+    (tmp_path / "dashboards" / "growth.yml").write_text("version: 1\n", encoding="utf-8", newline="\n")
     cloud = Versioned()
     store = LayeredStore(repo, cloud)
     saved = write_text(store, "spend", "version: 1\ntitle: Spend\n", SaveContext(author="ana@acme.com", source="ai", message="first"))

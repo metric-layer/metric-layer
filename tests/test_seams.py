@@ -138,9 +138,7 @@ def test_terminate_tree_stops_a_child_and_what_it_started(tmp_path):
     assert parent.poll() is not None
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        try:
-            os.kill(grandchild, 0)
-        except ProcessLookupError:
+        if not oscompat.running(grandchild):  # never os.kill(pid, 0): Ctrl+C to the whole console on Windows
             break
         time.sleep(0.05)
     else:

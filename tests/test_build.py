@@ -397,7 +397,7 @@ def test_a_dashboard_saved_while_bundling_is_caught(project, tmp_path, monkeypat
     from metric_layer import bundle
 
     growth = project.dashboards / "growth.yml"
-    text = growth.read_text(encoding="utf-8")
+    text, original = growth.read_text(encoding="utf-8"), growth.read_bytes()
     real = shutil.copyfile
 
     def save_meanwhile(source, destination):  # someone saves growth.yml while the bundle copies files
@@ -410,7 +410,7 @@ def test_a_dashboard_saved_while_bundling_is_caught(project, tmp_path, monkeypat
         with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed while it was bundled"):
             write_bundle(project, tmp_path / "bundle")
     finally:
-        growth.write_text(text, encoding="utf-8")
+        growth.write_bytes(original)  # the very bytes: on Windows write_text would put \r\n in the shared project
     assert not (tmp_path / "bundle").exists() and not (tmp_path / ".bundle.partial").exists()
 
 

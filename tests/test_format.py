@@ -6,6 +6,7 @@ for each kind."""
 
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 
@@ -202,8 +203,8 @@ def test_the_boards_runs(project_copy, monkeypatch, capsys):
     from metric_layer.cli import main
 
     root = project_copy.root
-    (root / "pipeline" / "models" / "orders.yml").write_text(ORDERS_BEFORE, encoding="utf-8")
-    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8")
+    (root / "pipeline" / "models" / "orders.yml").write_text(ORDERS_BEFORE, encoding="utf-8", newline="\n")
+    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8", newline="\n")
     monkeypatch.chdir(root)
     total = len([r for r in format_paths(root, None, check=True, diff=False) if not r.skipped])
     assert main(["format", "--check"]) == 1
@@ -230,7 +231,7 @@ def test_check_with_diff_writes_nothing(project_copy, monkeypatch, capsys):
     from metric_layer.cli import main
 
     root = project_copy.root
-    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8")
+    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8", newline="\n")
     monkeypatch.chdir(root)
     assert main(["format", "--check", "--diff", "dashboards/spend.yml"]) == 1
     captured = capsys.readouterr()
@@ -247,8 +248,8 @@ def test_a_file_that_doesnt_parse_is_left_as_it_is(project_copy, monkeypatch, ca
 
     root = project_copy.root
     broken = "version: 2\nmodels:\n  - name: a\n    b: c: d\n"
-    (root / "pipeline" / "models" / "broken.yml").write_text(broken, encoding="utf-8")
-    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8")
+    (root / "pipeline" / "models" / "broken.yml").write_text(broken, encoding="utf-8", newline="\n")
+    (root / "dashboards" / "spend.yml").write_text(SPEND, encoding="utf-8", newline="\n")
     monkeypatch.chdir(root)
     assert main(["format"]) == 1
     captured = capsys.readouterr()
@@ -267,9 +268,9 @@ def test_one_named_files_refusals(project_copy, monkeypatch, capsys):
     root = project_copy.root
     models = root / "pipeline" / "models"
     (models / "twice.yml").write_text("version: 2\nmodels:\n  - name: a\n    name: b\n    semantic_model: {}\n",
-                                      encoding="utf-8")
-    (root / "dashboards" / "alias.yml").write_text("version: 1\ntitle: &t a\ndescription: *t\n", encoding="utf-8")
-    (models / "sources.yml").write_text("version: 2\nsources:\n  - name: raw\n", encoding="utf-8")
+                                      encoding="utf-8", newline="\n")
+    (root / "dashboards" / "alias.yml").write_text("version: 1\ntitle: &t a\ndescription: *t\n", encoding="utf-8", newline="\n")
+    (models / "sources.yml").write_text("version: 2\nsources:\n  - name: raw\n", encoding="utf-8", newline="\n")
     monkeypatch.chdir(root)
     assert main(["format", "pipeline/models/twice.yml"]) == 1
     assert capsys.readouterr().err == "\n  ✗ pipeline/models/twice.yml: Duplicate key name on lines 3 and 4.\n\n"
@@ -288,7 +289,7 @@ def test_which_files(project_copy):
     for skipped in ("pipeline/target/x.yml", "pipeline/dbt_packages/p/x.yml", "pipeline/logs/x.yml",
                     "pipeline/models/predictions/x.yml", "data/parts/pipeline/abc/x.yml"):
         (root / skipped).parent.mkdir(parents=True, exist_ok=True)
-        (root / skipped).write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+        (root / skipped).write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
     shown = {r.path for r in format_paths(root, None, check=True, diff=False)}
     assert {"ml.yml", "jobs.yml", "dashboards/growth.yml", "pipeline/models/metrics.yml",
             "predictions/predictions.yml"} <= shown
@@ -302,7 +303,7 @@ def test_files_outside_a_project(tmp_path, monkeypatch, capsys):
 
     folder = tmp_path / "dbt" / "models"
     folder.mkdir(parents=True)
-    (folder / "orders.yml").write_text(ORDERS_BEFORE, encoding="utf-8")
+    (folder / "orders.yml").write_text(ORDERS_BEFORE, encoding="utf-8", newline="\n")
     monkeypatch.chdir(tmp_path)
     assert main(["format", "dbt"]) == 0
     assert "✓ formatted   dbt/models/orders.yml" in capsys.readouterr().out
@@ -317,7 +318,8 @@ def test_writes_are_atomic_utf8_and_keep_the_mode(tmp_path):
     [result] = format_paths(tmp_path, [path], check=False, diff=False)
     assert isinstance(result, FileResult) and result.changed
     assert b"\r\n" not in path.read_bytes() and "Dépenses" in path.read_text(encoding="utf-8")
-    assert path.stat().st_mode & 0o777 == 0o640
+    if sys.platform != "win32":  # Windows files have no POSIX modes
+        assert path.stat().st_mode & 0o777 == 0o640
     assert not [p for p in path.parent.iterdir() if p.name != "spend.yml"]  # no partial file left
 
 
@@ -326,7 +328,7 @@ def test_500_files_in_under_5_seconds(tmp_path):
     folder.mkdir(parents=True)
     scrambled = fixture("dbt_scrambled")
     for index in range(500):
-        (folder / f"m{index:03}.yml").write_text(scrambled, encoding="utf-8")
+        (folder / f"m{index:03}.yml").write_text(scrambled, encoding="utf-8", newline="\n")
     started = time.monotonic()
     results = format_paths(tmp_path, [tmp_path / "pipeline"], check=False, diff=False, parallel=True)
     assert time.monotonic() - started < 5
@@ -433,7 +435,7 @@ def test_one_bad_file_never_stops_the_run(tmp_path):
              "loop.yml": "metrics: &a\n  - *a\n",
              "good.yml": "metrics:\n  - type: SIMPLE\n    name: m\n"}
     for name, text in files.items():
-        (folder / name).write_text(text, encoding="utf-8")
+        (folder / name).write_text(text, encoding="utf-8", newline="\n")
     results = {r.path.rsplit("/", 1)[-1]: r for r in format_paths(tmp_path, [folder], check=False, diff=False)}
     assert results["good.yml"].changed and not results["good.yml"].error
     assert results["date.yml"].error.startswith("A value in this file can't be read")
@@ -447,7 +449,7 @@ def test_a_folder_that_cant_be_written_is_reported(tmp_path):
 
     folder = tmp_path / "models"
     folder.mkdir()
-    (folder / "a.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    (folder / "a.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
     folder.chmod(0o555)
     try:
         if os.access(folder, os.W_OK):
@@ -464,8 +466,8 @@ def test_which_files_named_folders_and_links(project_copy, monkeypatch, capsys):
     root = project_copy.root
     generated = root / "pipeline" / "models" / "predictions" / "x.yml"
     generated.parent.mkdir(parents=True, exist_ok=True)
-    generated.write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
-    (root / "data" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    generated.write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
+    (root / "data" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
     (root / "pipeline" / "models" / "link.yml").symlink_to(root / "pipeline" / "models" / "metrics.yml")
     monkeypatch.chdir(root)
     shown = {r.path for r in format_paths(root, [root], check=True, diff=False)}
@@ -481,12 +483,12 @@ def test_custom_files_and_dbts_own_folders(project_copy):
         config.write("formats: config/formats.yml\n")
     (root / "config").mkdir()
     (root / "config" / "formats.yml").write_text("version: 1\nrules:\n  - decimals: 2\n    match: cpa\n",
-                                                 encoding="utf-8")
+                                                 encoding="utf-8", newline="\n")
     dbt_project = root / "pipeline" / "dbt_project.yml"
     dbt_project.write_text(dbt_project.read_text(encoding="utf-8") + "metrics:\n  +enabled: true\n"
-                           "target-path: built\n", encoding="utf-8")
+                           "target-path: built\n", encoding="utf-8", newline="\n")
     (root / "pipeline" / "built").mkdir()
-    (root / "pipeline" / "built" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    (root / "pipeline" / "built" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
     results = {r.path: r for r in format_paths(root, None, check=True, diff=False)}
     assert results["config/formats.yml"].changes == ("key order",)
     assert "pipeline/dbt_project.yml" not in results and "pipeline/built/x.yml" not in results
@@ -500,7 +502,7 @@ def test_custom_files_and_dbts_own_folders(project_copy):
 def test_outside_a_project_ml_format_needs_paths(tmp_path, monkeypatch, capsys):
     from metric_layer.cli import main
 
-    (tmp_path / "jobs.yml").write_text("jobs:\n  a:\n    steps: [x]\n    title: A\n", encoding="utf-8")
+    (tmp_path / "jobs.yml").write_text("jobs:\n  a:\n    steps: [x]\n    title: A\n", encoding="utf-8", newline="\n")
     monkeypatch.chdir(tmp_path)
     assert main(["format"]) == 2
     assert "ml format needs an ml project here" in capsys.readouterr().err
@@ -531,7 +533,7 @@ def test_500_realistic_files_in_under_5_seconds(tmp_path):
     folder = tmp_path / "many" / "models"
     folder.mkdir(parents=True)
     for index in range(500):
-        (folder / f"m{index:03}.yml").write_text(metrics, encoding="utf-8")
+        (folder / f"m{index:03}.yml").write_text(metrics, encoding="utf-8", newline="\n")
     started = time.monotonic()
     results = format_paths(tmp_path / "many", [tmp_path / "many"], check=True, diff=False, parallel=True)
     assert time.monotonic() - started < 5
@@ -543,8 +545,8 @@ def test_a_named_folder_gives_its_yaml_as_the_project_walk_finds_it(project_copy
 
     root = project_copy.root
     (root / "other").mkdir()
-    (root / "other" / "metrics.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
-    (root / "other" / "sources.yml").write_text("sources:\n  - name: raw\n", encoding="utf-8")
+    (root / "other" / "metrics.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8", newline="\n")
+    (root / "other" / "sources.yml").write_text("sources:\n  - name: raw\n", encoding="utf-8", newline="\n")
     monkeypatch.chdir(root)
     assert main(["format", "other"]) == 0
     out = capsys.readouterr().out
@@ -557,8 +559,8 @@ def test_the_summary_names_why_a_file_was_left(tmp_path, monkeypatch, capsys):
     from metric_layer.cli import main
 
     (tmp_path / "dashboards").mkdir()
-    (tmp_path / "dashboards" / "a.yml").write_text("version: 1\ntitle: !!str 12\n", encoding="utf-8")
-    (tmp_path / "dashboards" / "b.yml").write_text("version: 1\ntitle: [\n", encoding="utf-8")
+    (tmp_path / "dashboards" / "a.yml").write_text("version: 1\ntitle: !!str 12\n", encoding="utf-8", newline="\n")
+    (tmp_path / "dashboards" / "b.yml").write_text("version: 1\ntitle: [\n", encoding="utf-8", newline="\n")
     monkeypatch.chdir(tmp_path)
     assert main(["format", "dashboards"]) == 1
     err = capsys.readouterr().err
@@ -570,7 +572,7 @@ def test_check_prints_the_files_before_the_summary_in_a_ci_log(tmp_path):
     import sys
 
     (tmp_path / "dashboards").mkdir()
-    (tmp_path / "dashboards" / "a.yml").write_text("title: T\nversion: 1\n", encoding="utf-8")
+    (tmp_path / "dashboards" / "a.yml").write_text("title: T\nversion: 1\n", encoding="utf-8", newline="\n")
     run = subprocess.run([sys.executable, "-m", "metric_layer", "format", "--check", "dashboards"], cwd=tmp_path,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
     assert run.returncode == 1
