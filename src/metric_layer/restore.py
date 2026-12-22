@@ -83,6 +83,7 @@ def restore(project: Project, folder: Path, target: Target | None = None) -> dic
         check_target,
         read_bundle,
     )
+    from . import buildinfo
     from .lock import project_lock
     from .warehouse import swap, wal_message, wal_of
 
@@ -113,6 +114,11 @@ def restore(project: Project, folder: Path, target: Target | None = None) -> dic
         if kind == "duckdb" and wal_of(target.path).exists():  # DuckDB would replay it into the restored file
             raise ProjectError(wal_message(project, target.path, "Restoring would leave that file's changes behind, so "))
         stage = target.building / FOLDER
+        kept = sorted(stage.glob("*.previous")) if stage.is_dir() else []
+        if kept:  # a restore whose swap couldn't undo left the only copy of an old file here
+            raise ProjectError(f"{buildinfo.relative(project, kept[0])} is the only copy of a file an earlier restore "
+                               "couldn't put back. Copy it back by hand (or delete it if the file it replaced is right), "
+                               "then restore again.")
         shutil.rmtree(stage, ignore_errors=True)
         stage.mkdir(parents=True)
         try:
@@ -146,23 +152,47 @@ def restore(project: Project, folder: Path, target: Target | None = None) -> dic
             build_json.write_text(json.dumps(_build_info(project, target, folder, info), indent=2),
                                   encoding="utf-8", newline="\n")
             moves.append((build_json, target.build_info))
-            swap(moves)
-            # What an earlier build left that this one doesn't have
-            stale = [path for name, path in optional.items() if name not in files]
-            stale += [target.folder / REACT] if not any(n.startswith(f"{REACT}/") for n in files) else []
-            stale += [target.dbt_manifest, state] if DBT_MANIFEST not in files else []
-            for path in stale:
-                if path.is_dir():
-                    shutil.rmtree(path, ignore_errors=True)
-                else:
-                    path.unlink(missing_ok=True)
+            swap(moves)  # all or nothing; it raises ProjectError when it can't
         except OSError as error:
             where = f": {error.filename}" if getattr(error, "filename", None) else ""
             raise ProjectError(f"The bundle couldn't be restored ({error.strerror or error}{where}). "
                                "Nothing was changed.") from None
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            _clear(stage)
+        # What an earlier build left that this one doesn't have
+        stale = [path for name, path in optional.items() if name not in files]
+        stale += [target.folder / REACT] if not any(n.startswith(f"{REACT}/") for n in files) else []
+        stale += [target.dbt_manifest, state] if DBT_MANIFEST not in files else []
+        left = []
+        for path in stale:
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                left.append(buildinfo.relative(project, path))
+        if left:
+            raise ProjectError(f"The bundle was restored, but {', '.join(left)} from an earlier build couldn't be "
+                               "removed. Delete it by hand: the restored build doesn't have it.")
     return info
+
+
+def _clear(stage: Path) -> None:
+    """Removes the staged files. A swap that couldn't undo leaves the only copy of an old
+    file there, as NAME.previous, and names it: those stay for whoever puts them back."""
+    if not stage.is_dir():
+        return
+    if not any(stage.glob("*.previous")):
+        shutil.rmtree(stage, ignore_errors=True)
+        return
+    for path in stage.iterdir():
+        if path.name.endswith(".previous"):
+            continue
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def _when(project: Project, text: object) -> str:

@@ -1,0 +1,7 @@
+snapshots:
+  - name: rates_snapshot
+    relation: source('exchange_rates', 'rates')
+    config:
+      unique_key: [date, quote]
+      strategy: check
+      check_cols: [rate]

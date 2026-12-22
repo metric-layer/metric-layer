@@ -4,6 +4,7 @@ becomes the project's current build, or nothing changes."""
 from __future__ import annotations
 
 import json
+import shutil
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,3 +119,47 @@ def test_restore_refuses_another_kind_of_target(project_copy, tmp_path, monkeypa
     with pytest.raises(BundleError, match=re.escape(message)):
         restore.restore(project_copy, folder, SimpleNamespace(name="wh", type=kind))
     assert (project_copy.data / "warehouse.duckdb").stat().st_mtime_ns == before
+
+
+def test_a_restore_that_cant_undo_keeps_the_only_copy(project_copy, tmp_path, monkeypatch):
+    """The swap's undo fails too: the old warehouse's only copy stays where the error says,
+    and the next restore refuses until someone puts it back."""
+    from metric_layer import oscompat
+
+    folder = bundle(project_copy, tmp_path / "b", monkeypatch)
+    (project_copy.data / "warehouse.duckdb").write_bytes(b"the only copy")
+    real, calls = oscompat.replace, []
+
+    def flaky(source, destination):
+        calls.append(destination)
+        if len(calls) in (2, 3):  # the second move fails, then putting the warehouse back fails
+            raise OSError(5, "Input/output error", str(destination))
+        return real(source, destination)
+
+    monkeypatch.setattr(oscompat, "replace", flaky)
+    with pytest.raises(ProjectError, match="couldn't be put back"):
+        restore.restore(project_copy, folder)
+    monkeypatch.setattr(oscompat, "replace", real)
+    kept = project_copy.data / "building" / "restore" / "warehouse.duckdb.previous"
+    assert kept.read_bytes() == b"the only copy"
+    with pytest.raises(ProjectError, match="is the only copy of a file an earlier restore couldn't put back"):
+        restore.restore(project_copy, folder)
+    assert kept.read_bytes() == b"the only copy"
+
+
+def test_a_stale_file_that_stays_is_named(project_copy, tmp_path, monkeypatch):
+    folder = bundle(project_copy, tmp_path / "b", monkeypatch)
+    assert not (folder / "react").exists()
+    (project_copy.data / "react").mkdir()
+    real = shutil.rmtree
+
+    def stuck(path, *args, **kwargs):
+        if Path(path).name == "react":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", stuck)
+    with pytest.raises(ProjectError, match=r"The bundle was restored, but data/react from an earlier build couldn't be removed"):
+        restore.restore(project_copy, folder)
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert (project_copy.data / "warehouse.duckdb").read_bytes() == (folder / "warehouse.duckdb").read_bytes()

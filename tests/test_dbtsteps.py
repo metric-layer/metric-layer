@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -95,13 +96,49 @@ def test_build_test_adds_a_step_and_stops_on_a_failure(project_copy, monkeypatch
     assert fingerprint(project_copy.data / "warehouse.duckdb") == before
 
 
-def test_build_test_records_warnings_for_ml_run(project_copy, monkeypatch):
+def test_steps_record_their_warnings_for_ml_run(project_copy, monkeypatch):
+    """step_finished carries each step's warnings (D29.8): ml freshness, ml test and
+    ml build --test."""
     add_tests(project_copy, "few_brands")
-    (project_copy.root / "jobs.yml").write_text("version: 1\njobs:\n  t:\n    steps: [ml build --test]\n", encoding="utf-8")
+    write_raw(project_copy, datetime.now(timezone.utc))
+    fresh = project_copy.pipeline / "models" / "fresh_sources.yml"
+    fresh.write_text(fresh.read_text(encoding="utf-8").replace("{error_after: {count: 2, period: day}}",
+                                                               "{warn_after: {count: 2, period: day}}"), encoding="utf-8")
+    (project_copy.root / "jobs.yml").write_text(
+        "version: 1\njobs:\n  t:\n    steps: [ml freshness, ml test, ml build --test]\n", encoding="utf-8")
     assert run(project_copy, monkeypatch, "run", "t", "--events", "e.jsonl") == 0
     events = [json.loads(line) for line in (project_copy.root / "e.jsonl").read_text(encoding="utf-8").splitlines()]
     finished = [event for event in events if event["event"] == "step_finished"]
-    assert finished[0]["warnings"] == ["few_brands: 2 rows"]
+    assert len(finished[0]["warnings"]) == 2
+    assert "loads_src.items: loaded 30 hours ago · warn after 24 hours" in finished[0]["warnings"]
+    assert finished[1]["warnings"] == finished[2]["warnings"] == ["few_brands: 2 rows"]
+
+
+# Dummy values: nothing in these tests reaches Snowflake.
+DUMMY_SNOWFLAKE = {"SNOWFLAKE_ACCOUNT": "a", "SNOWFLAKE_USER": "u", "SNOWFLAKE_ROLE": "r", "SNOWFLAKE_WAREHOUSE": "w",
+                   "SNOWFLAKE_DATABASE": "d", "SNOWFLAKE_SCHEMA": "s", "SNOWFLAKE_AUTHENTICATOR": "pat",
+                   "SNOWFLAKE_TOKEN": "t"}
+
+
+def test_on_snowflake_only_commands_that_connect_list_the_raw_schemas(project_copy, monkeypatch, capsys):
+    """The context and dbt are stand-ins, so nothing connects. ml dbt ls and parse need
+    no connection (D29.5), so they leave the raw schemas unlisted; ml test tests what
+    the warehouse holds, with no build on this computer (D29.7: the runner restores none)."""
+    for name, value in DUMMY_SNOWFLAKE.items():
+        monkeypatch.setenv(name, value)
+    listed, ran = [], []
+    monkeypatch.setattr(dbtsteps, "write_sources", lambda project, target: listed.append(target.type))
+    monkeypatch.setattr(dbtsteps, "_context",
+                        lambda project, target, purpose, **kwargs: SimpleNamespace(project=project, target=target))
+    monkeypatch.setattr(dbtsteps, "_dbt", lambda context, args, **kwargs: ran.append(args[0]) or dbtsteps._Run(0, []))
+    for command in ("ls", "parse"):
+        assert run(project_copy, monkeypatch, "dbt", command, "--target", "snowflake") == 0
+    assert listed == [] and ran == ["ls", "parse"]
+    assert run(project_copy, monkeypatch, "dbt", "compile", "--target", "snowflake") == 0
+    assert listed == ["snowflake"]
+    assert not project_copy.target("snowflake").build_info.exists()
+    assert run(project_copy, monkeypatch, "test", "--target", "snowflake") == 0
+    assert ran[-1] == "test" and "No tests here." in capsys.readouterr().out
 
 
 # ---- ml freshness (D29.3, V37) --------------------------------------------------------------------
@@ -204,6 +241,9 @@ def test_a_source_without_data_gets_a_note(tmp_path, monkeypatch, capfd):
 # ---- ml snapshot (D29.4, V36) ----------------------------------------------------------------------
 
 
+UNTAKEN_NOTE = "  · brands_snapshot hasn't been taken yet, so its tests didn't run. Run ml snapshot.\n"
+
+
 def snapshot_rows(project) -> list[tuple]:
     with duckdb.connect(str(project.data / "raw.duckdb"), read_only=True) as connection:
         return connection.execute("select brand_id, brand_name, dbt_valid_to is null "
@@ -274,6 +314,19 @@ def test_a_build_that_reads_an_untaken_snapshot_stops_before_dbt(project_copy, m
     assert run(project_copy, monkeypatch, "build") == 0
 
 
+def test_ml_test_waits_for_a_snapshot_to_be_taken(project_copy, monkeypatch, capsys):
+    """A snapshot's tests read a table only ml snapshot makes: until then ml test leaves
+    them out, and says so."""
+    add_snapshot(project_copy, "brands_tested.yml")
+    assert run(project_copy, monkeypatch, "test") == 0
+    assert UNTAKEN_NOTE in capsys.readouterr().out
+    assert run(project_copy, monkeypatch, "snapshot") == 0
+    capsys.readouterr()
+    assert run(project_copy, monkeypatch, "test") == 0
+    out = capsys.readouterr().out
+    assert "  ✓ 1 test passed\n" in out and "hasn't been taken" not in out
+
+
 def test_a_snapshot_of_a_model_needs_a_build(project_copy, monkeypatch, capsys):
     add_snapshot(project_copy)
     for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
@@ -281,6 +334,37 @@ def test_a_snapshot_of_a_model_needs_a_build(project_copy, monkeypatch, capsys):
     assert run(project_copy, monkeypatch, "snapshot") == 1
     assert ("brands_snapshot snapshots the model dim_brands, which needs a current build. Run ml build first"
             in capsys.readouterr().err)
+
+
+def test_a_selected_snapshot_of_a_source_needs_no_build(project_copy, monkeypatch, capsys):
+    add_snapshot(project_copy)  # brands_snapshot reads the model dim_brands
+    add_snapshot(project_copy, "rates.yml")  # rates_snapshot reads a source
+    for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
+        (project_copy.data / name).unlink()
+    assert run(project_copy, monkeypatch, "snapshot", "--select", "rates_snapshot") == 0
+    assert "  ✓ rates_snapshot " in capsys.readouterr().out
+    assert run(project_copy, monkeypatch, "snapshot") == 1  # all of them: brands_snapshot needs a build
+    assert "brands_snapshot snapshots the model dim_brands, which needs a current build." in capsys.readouterr().err
+
+
+def test_snapshots_in_yaml_outside_the_snapshots_folder_are_checked(project_copy, monkeypatch, capsys):
+    """dbt reads snapshots: from YAML in the model, seed, analysis, macro and test paths too."""
+    assert not dbtsteps._snapshot_files(project_copy)
+    shutil.copy(FIXTURES / "snapshots" / "brands.yml", project_copy.pipeline / "models" / "brands_snapshot.yml")
+    assert dbtsteps._snapshot_files(project_copy)
+    (project_copy.pipeline / "models" / "brand_history.sql").write_text(
+        "select * from {{ ref('brands_snapshot') }}", encoding="utf-8")
+    assert run(project_copy, monkeypatch, "build") == 1
+    assert "brands_snapshot hasn't been taken yet. Run ml snapshot first." in capsys.readouterr().err
+
+
+def test_the_snapshot_output_is_read_from_the_projects_own_profile(project_copy):
+    profiles = project_copy.pipeline / "profiles.yml"
+    profiles.write_text("another:\n  target: dev\n  outputs:\n    dev: {type: duckdb, path: x.duckdb}\n"
+                        + profiles.read_text(encoding="utf-8"), encoding="utf-8")
+    dbtsteps._check_output(project_copy, "snapshot")  # the profile dbt_project.yml names has it
+    with pytest.raises(ProjectError, match="pipeline/profiles.yml has no `snapshot` output"):
+        dbtsteps._check_output(project_copy, "nope")
 
 
 def test_ml_check_lists_a_misplaced_snapshot(project_copy):
@@ -343,6 +427,7 @@ def test_ml_dbt_runs_dbt_with_the_builds_profile(project_copy, monkeypatch, caps
     assert run(project_copy, monkeypatch, "dbt", "compile", "--select", "dim_brands") == 0
     assert (project_copy.dbt_target / "compiled" / "pipeline" / "models" / "dim_brands.sql").is_file()
     assert run(project_copy, monkeypatch, "dbt", "parse") == 0
+    assert run(project_copy, monkeypatch, "dbt", "debug") == 0  # dbt debug takes no --target-path
     assert run(project_copy, monkeypatch, "dbt", "run-operation", "anything") == 1
     assert ("run-operation changes the warehouse outside a build, and the next ml build replaces the file. "
             "Use an on-run-end hook in dbt_project.yml instead.") in capsys.readouterr().err
@@ -386,6 +471,40 @@ def test_dbt_deps_runs_when_the_packages_change(project_copy, monkeypatch, capsy
     assert dbtsteps.deps_needed(project_copy)
     assert run(project_copy, monkeypatch, "build") == 0
     assert "  · dbt deps: 1 package (local_package) · " in capsys.readouterr().out
+
+
+def test_a_failed_dbt_deps_runs_again_next_time(project_copy, monkeypatch):
+    (project_copy.pipeline / "packages.yml").write_text("packages:\n  - local: ../local_package\n", encoding="utf-8")
+    installed = project_copy.pipeline / "dbt_packages"
+
+    def failing(context, args, **kwargs):
+        installed.mkdir(exist_ok=True)  # dbt deps empties and remakes the folder before it installs
+        return dbtsteps._Run(1, ["Couldn't reach the package index"])
+
+    monkeypatch.setattr(dbtsteps, "_dbt", failing)
+    with pytest.raises(ProjectError, match="dbt deps failed"):
+        dbtsteps.ensure_deps(SimpleNamespace(project=project_copy), print)
+    assert not installed.exists() and dbtsteps.deps_needed(project_copy)
+
+
+def test_no_dbt_command_reads_a_partial_parse_file(project_copy, monkeypatch, capsys):
+    """dbt's partial parsing can count a changed metric twice. Builds delete its file
+    before their first dbt command, but hook 2's parse runs before that, and ml test,
+    freshness, snapshot and dbt run outside builds: each deletes it too."""
+    add_snapshot(project_copy)  # so hook 2 parses
+    assert run(project_copy, monkeypatch, "build") == 0
+    metrics = project_copy.pipeline / "models" / "metrics.yml"
+    text = metrics.read_text(encoding="utf-8")
+    anchor = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
+    assert anchor in text
+    metrics.write_text(text.replace(anchor, "        config: {meta: {format: currency}}\n      - {name: gross_billings, "
+                                    "label: Gross billings, type: simple, agg: sum, expr: gross_billings}\n"
+                                    "\n  - name: dim_brands"), encoding="utf-8")
+    assert run(project_copy, monkeypatch, "build") == 0, capsys.readouterr().err
+    model = project_copy.pipeline / "models" / "fct_marketing.sql"
+    assert run(project_copy, monkeypatch, "test") == 0
+    model.write_text(model.read_text(encoding="utf-8") + "-- an edit\n", encoding="utf-8")
+    assert run(project_copy, monkeypatch, "test") == 0, capsys.readouterr().err
 
 
 def test_a_project_without_packages_never_runs_deps(project_copy):

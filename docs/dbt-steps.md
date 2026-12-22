@@ -35,8 +35,9 @@ $ ml test
 `ml test` runs against the current build without building. On DuckDB it works on a copy,
 `data/building/test/warehouse.duckdb`, with the raw store attached read-only, so `ml dev` is
 untouched and tests that store their failures write only into the copy, which is deleted
-afterwards. On Snowflake it runs in place, as the builder. It exits 0 when every test passed
-or only warned, and 1 when one failed or couldn't run. Without a build:
+afterwards. On Snowflake it runs in place, as the builder, against what the warehouse holds,
+so it needs no build on this computer. It exits 0 when every test passed or only warned, and
+1 when one failed or couldn't run. On DuckDB without a build:
 `Nothing built yet for target local. Run ml build first; ml test checks the current build.`
 
 `ml build` runs dbt's tests as part of its pipeline step already (dbt build tests each model
@@ -129,8 +130,10 @@ $ ml snapshot
 
 On DuckDB, `ml snapshot` works on a copy of the raw store and swaps it in only if every
 snapshot passed; a snapshot of a model reads a copy of the current build, so it needs one
-(a snapshot of a source doesn't). Models may read snapshots like any source. `ml check` and
-every build refuse a snapshot stored anywhere else, and a build stops when a snapshot its
+(a snapshot of a source doesn't). Models may read snapshots like any source. `ml test` and
+`ml build --test` run the tests on a snapshot once it is taken, and until then say
+`brands_snapshot hasn't been taken yet, so its tests didn't run. Run ml snapshot.` `ml check`
+and every build refuse a snapshot stored anywhere else, and a build stops when a snapshot its
 models read hasn't been taken:
 
 ```
@@ -190,7 +193,8 @@ packages file or `package-lock.yml` changed since:
   · dbt deps: 2 packages (dbt_utils 1.3.0, dbt_date 0.10.1) · 3.1 s
 ```
 
-It needs the network the first time; a failure stops the build and changes nothing.
+It needs the network the first time; a failure stops the build and changes nothing, and the
+next build runs `dbt deps` again.
 
 ## Restoring a build: `ml bundle --restore DIR`
 
