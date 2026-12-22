@@ -31,6 +31,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lake" / "events"
 FILE = "ingestion/events.yml"
 needs_extra = pytest.mark.skipif(importlib.util.find_spec("pyarrow") is None,
                                  reason="the lake extra isn't installed (uv sync --extra lake)")
+needs_s3 = pytest.mark.skipif(any(importlib.util.find_spec(name) is None for name in ("pyarrow", "s3fs")),
+                              reason="the lake extra isn't installed (uv sync --extra lake): an s3:// store needs s3fs")
 T0 = datetime(2026, 12, 17, 8, 0, tzinfo=timezone.utc)
 
 
@@ -513,7 +515,7 @@ def test_a_folder_with_no_iceberg_metadata_is_refused(tmp_path):
 # ---- a store, standing in: fsspec's memory filesystem ----------------------------------------------
 
 
-@needs_extra
+@needs_s3
 def test_a_store_loads_through_its_filesystem(tmp_path, monkeypatch, http):
     import dlt
     import fsspec

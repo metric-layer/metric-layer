@@ -57,7 +57,7 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
         "    metrics: page 1 of 1",
         "  ✓ 2/4  metrics        8 metrics, 10 dimensions, 7 entities (1 page)",
         "    saved queries: page 1 of 1",
-        "  ✓ 3/4  saved queries  0",
+        "  ✓ 3/4  saved queries  1",  # the template's kpis_weekly (PP-export)
         "    lineage: semantic models page 1",
         "    lineage: models page 1",
         "  ✓ 4/4  lineage        8 semantic models, 8 measures, 10 models (Discovery API)",
@@ -72,7 +72,7 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
     assert info["warehouse"] == {"type": "dbt_cloud", "host": host, "environment_id": 123456, "dialect": "DUCKDB"}
     assert info["target"] == {"name": "dbtcloud", "type": "dbt_cloud", "label": "dbt Cloud · DuckDB"}
     assert info["counts"] == {"metrics": 8, "dimensions": 10, "entities": 7, "measures": 8, "semantic_models": 8,
-                              "saved_queries": 0}
+                              "saved_queries": 1}
     assert info["diff"]["added"] == sorted(info["diff"]["added"]) and len(info["diff"]["added"]) == 8
     assert [s["name"] for s in info["steps"]] == ["connect", "metrics", "saved queries", "lineage"]
     assert set(info["checked"]) == {"formats.yml"} and info["data"] is None and info["predictions"] == []

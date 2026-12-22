@@ -553,7 +553,7 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, mon
     project = load_project(root)
     lines: list[str] = []
     build(project, say=lines.append)
-    assert any("✓ 3/3  check" in line for line in lines), lines
+    assert any("✓ 3/" in line and "  check" in line for line in lines), lines  # 3/3, or 3/4 with exports
     cal = project.calendar
     with duckdb.connect(str(project.warehouse), read_only=True) as connection:
         rows = connection.execute("select * from metricflow_time_spine order by date_day").fetchall()

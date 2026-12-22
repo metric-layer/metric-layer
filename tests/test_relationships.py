@@ -429,7 +429,7 @@ def pd6_project(tmp_path_factory) -> Project:
     loaded = load_project(root)
     lines: list[str] = []
     build(loaded, say=lines.append)
-    assert any("✓ 1/3" in line for line in lines), lines
+    assert any("✓ 1/" in line and "pipeline" in line for line in lines), lines  # 1/3, or 1/4 with exports
     return loaded
 
 
@@ -953,7 +953,7 @@ def test_a_link_saved_in_ml_dev_builds_and_exposes_the_new_dimensions(pd6_copy, 
     assert relationships.apply(pd6_copy, GROUP_LINK) == ["pipeline/models/metrics.yml"]
     lines: list[str] = []
     build(pd6_copy, say=lines.append)
-    assert any("✓ 1/3" in line for line in lines) and not any("✗" in line for line in lines), lines
+    assert any("✓ 1/" in line and "pipeline" in line for line in lines) and not any("✗" in line for line in lines), lines
     workspace = Workspace.for_project(pd6_copy, locked=True)
     try:
         dimensions = {d["name"] for d in catalog.load(workspace).metric("gross_adds")["dimensions"]}
