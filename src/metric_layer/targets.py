@@ -116,13 +116,17 @@ class Target:
             return "{{ target.schema }}_predictions"
         return "predictions"
 
-    def raw_location(self, source: str) -> tuple[str, str]:
-        """(database, schema) of an ingestion source's raw tables (2.2)."""
+    def raw_location(self, source: str, reading: bool = False) -> tuple[str, str]:
+        """(database, schema) of an ingestion source's raw tables (2.2). The schema is
+        ingest.raw_schema's, the one rule for D22.7: schema_suffix: user, and with
+        `reading`, the raw_from environment's schema a raw_from target reads."""
         if self.type == SNOWFLAKE:
             database = self.settings.get("database")
             if not database:
                 raise ProjectError("Set SNOWFLAKE_DATABASE, or database: under the target in ml.yml.")
-            return str(database).upper(), f"{self._schema()}_RAW_{source}".upper()
+            from .ingest import raw_schema  # on use: commands that never touch raw data don't load ingest
+
+            return str(database).upper(), raw_schema(self, source, reading=reading)
         return "raw", source
 
     def _schema(self) -> str:
