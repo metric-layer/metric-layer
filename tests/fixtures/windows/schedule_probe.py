@@ -172,12 +172,12 @@ def runs_of(project: Path) -> dict[str, dict]:
 
 
 PWSH = shutil.which("pwsh") or "powershell.exe"
-S4U = """$ErrorActionPreference = 'Stop'
+S4U = r'''$ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute $env:MLPROBE_EXE -Argument $env:MLPROBE_ARGS
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) -RepetitionInterval (New-TimeSpan -Minutes 15)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U
 Register-ScheduledTask -TaskName $env:MLPROBE_TASK -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
-"""
+'''
 
 
 def powershell(script: str, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -216,7 +216,7 @@ def try_way(name: str, command: str, project: Path, extra: list[str]) -> dict:
     return result
 
 
-STANDARD = """param([string]$Kind, [string]$Secret)
+STANDARD = r'''param([string]$Kind, [string]$Secret)
 $ErrorActionPreference = 'Stop'
 try {
   $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c echo ran as %USERNAME% > ""$PSScriptRoot\$Kind.txt"""
@@ -232,13 +232,13 @@ try {
   "failed: $($_.Exception.Message)" | Set-Content "$PSScriptRoot\$Kind.result"
   exit 1
 }
-"""
-AS_USER = """$ErrorActionPreference = 'Stop'
+'''
+AS_USER = r'''$ErrorActionPreference = 'Stop'
 $cred = [pscredential]::new("$env:COMPUTERNAME\mlprobe", (ConvertTo-SecureString $env:MLPROBE_PASSWORD -AsPlainText -Force))
 $arguments = "-NoProfile -NonInteractive -File ""$env:MLPROBE_FOLDER\standard.ps1"" -Kind $env:MLPROBE_KIND -Secret $env:MLPROBE_PASSWORD"
 $p = Start-Process -FilePath $env:MLPROBE_SHELL -ArgumentList $arguments -Credential $cred -Wait -PassThru -WorkingDirectory $env:MLPROBE_FOLDER -LoadUserProfile -WindowStyle Hidden
 exit $p.ExitCode
-"""
+'''
 
 
 def standard_user_ways(work: Path) -> list[dict]:
