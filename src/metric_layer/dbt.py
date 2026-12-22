@@ -87,13 +87,14 @@ def dbt_executable() -> Path:
 
 def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """dbt's environment: no flag variables, and no Snowflake secret under its plain
-    name, the reader's included, on any target: a model could read one with env_var()
-    and dbt would write it into target/ and its logs. A Snowflake build gives dbt its
+    name, the reader's included, nor dbt Cloud's token, on any target: a model could
+    read one with env_var() and dbt would write it into target/ and its logs. A Snowflake build gives dbt its
     builder's secrets itself, as DBT_ENV_SECRET_* (the context's dbt_env())."""
     from .snowflake import SECRETS
 
     env = {k: v for k, v in (os.environ if base is None else base).items()
-           if not is_flag_variable(k) and k not in SECRETS and not k.startswith("SNOWFLAKE_READER_")}
+           if not is_flag_variable(k) and k not in SECRETS and not k.startswith("SNOWFLAKE_READER_")
+           and k != "DBT_CLOUD_TOKEN"}
     env.update({"TZ": context.timezone, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"})
     if context.warehouse_path is not None:
         env["ML_WAREHOUSE_PATH"] = Path(context.warehouse_path).as_posix()
@@ -118,6 +119,12 @@ def dbt_args(context: BuildContext) -> list[str]:
     # ml_today, plus what the build's hooks add (calendar.dbt_vars, D11), which never replaces it.
     args += ["--vars", json.dumps({**(getattr(context, "vars", None) or {}), "ml_today": context.today.isoformat()})]
     return args
+
+
+def _noted(context: BuildContext, flag: str) -> None:
+    """Tells a build that writes in place (Snowflake) what dbt may have changed."""
+    if hasattr(context, flag):
+        setattr(context, flag, True)
 
 
 STATE_NEEDED = (
@@ -210,19 +217,24 @@ def run_dbt(context: BuildContext, args: list[str]) -> Counter:
     try:
         done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True,
                               text=True, encoding="utf-8", errors="replace")
-    except BaseException:  # stopped while dbt ran: it may have replaced tables
-        if hasattr(context, "wrote"):
-            context.wrote = True
+    except KeyboardInterrupt:  # stopped while dbt ran: it may have replaced tables
+        _noted(context, "maybe_wrote")
         raise
     try:
         results = json.loads(results_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        results = {}
-    if hasattr(context, "wrote") and any(
-        r.get("status") == "success" and str(r.get("unique_id", "")).split(".")[0] in ("model", "seed", "snapshot")
-        for r in results.get("results", []) if isinstance(r, dict)
-    ):
-        context.wrote = True
+        results = None
+    if results is None:
+        if done.returncode < 0:  # killed while it ran (out of memory, a signal): it may have replaced tables
+            _noted(context, "maybe_wrote")
+        results = {}  # otherwise dbt stopped before running anything: a parse or profile error
+    for result in results.get("results", []):
+        kind = str(result.get("unique_id", "")).split(".")[0] if isinstance(result, dict) else ""
+        if kind in ("model", "seed", "snapshot"):
+            if result.get("status") == "success":
+                _noted(context, "wrote")
+            elif result.get("status") != "skipped":  # a table is replaced before its grants and hooks run
+                _noted(context, "maybe_wrote")
     if done.returncode != 0:
         output = (done.stdout + done.stderr).strip().splitlines()
         raise DbtError("dbt failed:\n" + "\n".join(output[-25:]))

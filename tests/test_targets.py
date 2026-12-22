@@ -456,3 +456,46 @@ def test_ml_targets_never_promises_all_or_nothing_builds_before_they_exist(tmp_p
     code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "prod")
     atomic = next(line for line in out.splitlines() if line.split()[:1] == ["atomic"])
     assert atomic.split()[1:] == ["false", "SNOWFLAKE_ATOMIC"]
+
+
+def test_ml_targets_shows_dbt_cloud_targets(tmp_path, clean_env, capsys):
+    """Step 1's dbt Cloud targets list with Part 12's line, never crash."""
+    import os
+
+    for name in list(os.environ):
+        if name.startswith("DBT_CLOUD_"):
+            clean_env.delenv(name)
+    project_with(tmp_path, "name: demo\ntargets:\n  semantic:\n    type: dbt_cloud\n"
+                           "    host: semantic-layer.cloud.getdbt.com\n    environment_id: 123456\n")
+    code, out, _ = run_targets(tmp_path, clean_env, capsys)
+    assert code == 0
+    assert ("  ✗ semantic · dbt_cloud  semantic-layer.cloud.getdbt.com · environment 123456 · token missing "
+            "(DBT_CLOUD_TOKEN)") in out
+    assert "dbt Cloud needs DBT_CLOUD_TOKEN" in out
+    clean_env.setenv("DBT_CLOUD_TOKEN", "dbtc-secret")
+    code, out, _ = run_targets(tmp_path, clean_env, capsys, "--json")
+    semantic = next(t for t in json.loads(out)["targets"] if t["name"] == "semantic")
+    assert semantic["ok"] and semantic["secrets"]["token"] == {"value": "set", "from": "DBT_CLOUD_TOKEN"}
+    assert "dbtc-secret" not in out
+    clean_env.setenv("DBT_CLOUD_HOST", "semantic-layer.cloud.getdbt.com")  # the named target, from variables alone
+    code, out, _ = run_targets(tmp_path, clean_env, capsys)
+    assert "dbt_cloud · dbt_cloud" in out
+
+
+def test_workload_identity_in_the_line_and_the_listing(tmp_path, clean_env, capsys):
+    """A workload identity needs no user and, unless it is OIDC, no token: the line and
+    ml targets don't ask for them; the reader takes the builder's provider."""
+    project = project_with(tmp_path, "name: demo\n")
+    env = {"SNOWFLAKE_ACCOUNT": "acme", "SNOWFLAKE_ROLE": "ML_BUILDER", "SNOWFLAKE_WAREHOUSE": "WH",
+           "SNOWFLAKE_DATABASE": "ANALYTICS", "SNOWFLAKE_SCHEMA": "ML_DEV",
+           "SNOWFLAKE_AUTHENTICATOR": "workload_identity", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "GCP"}
+    target = project.target("snowflake", env=env)
+    assert describe(target, env=env) == ("Target snowflake · ANALYTICS.ML_DEV as the GCP workload identity "
+                                         "(all from SNOWFLAKE_* variables)")
+    reader_env = {**env, "SNOWFLAKE_READER_ROLE": "ML_READER"}
+    reader = reader_settings(project.target("snowflake", env=reader_env), reader_env)
+    assert (reader.workload_identity_provider, reader.role) == ("GCP", "ML_READER")
+    for name, value in env.items():
+        clean_env.setenv(name, value)
+    code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "snowflake")
+    assert "  ✓ snowflake · snowflake" in out and "token" not in out.split("predictions")[0]

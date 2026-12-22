@@ -477,7 +477,7 @@ def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> Sno
     if not has_reader_variables(env):
         return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
     base = dict(target.settings)
-    for name in ("timezone", "query_tag"):
+    for name in ("timezone", "query_tag", "workload_identity_provider"):
         if env.get(f"SNOWFLAKE_{name.upper()}"):
             base[name] = env[f"SNOWFLAKE_{name.upper()}"]
     return SnowflakeSettings.from_env(env, "SNOWFLAKE_READER_", base=base)
@@ -532,16 +532,18 @@ def describe(target: Target, reader: bool = False, env: Mapping[str, str] | None
             or env.get("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
         who = f"the {provider.upper()} workload identity" if settings.get("authenticator") == "workload_identity" and provider \
             else "<user>"
-    return f"Target {target.name} · {database}.{schema} as {who} ({_origins_text(origins)})"
+    wif = settings.get("authenticator") == "workload_identity"
+    return f"Target {target.name} · {database}.{schema} as {who} ({_origins_text(origins, wif)})"
 
 
-def _origins_text(origins: Mapping[str, str]) -> str:
+def _origins_text(origins: Mapping[str, str], workload_identity: bool = False) -> str:
     """Where the identity's settings came from, naming the fewer: "schema from
     SNOWFLAKE_SCHEMA, the rest from ml.yml"."""
     named = [(key, origins[key]) for key in IDENTITY if origins.get(key) and origins[key] != "default"]
     variables = [(key, origin) for key, origin in named if origin != "ml.yml"]
     from_yml = [key for key, origin in named if origin == "ml.yml"]
-    unset = [key for key in IDENTITY if not origins.get(key)]
+    unset = [key for key in IDENTITY if not origins.get(key)
+             and not (key == "user" and workload_identity)]  # a workload identity names its own user (D43.3)
     if not named:
         return "nothing set yet"
     if not variables:
@@ -569,7 +571,12 @@ def _relative(project: Project, path: Path) -> str:
 def _secret_rows(settings_or_none: SnowflakeSettings | None, env: Mapping[str, str], prefix: str,
                  method: str) -> dict[str, dict]:
     rows = {}
-    for name in METHOD_SECRETS.get(method, ()):
+    names = METHOD_SECRETS.get(method, ())
+    if method == "workload_identity":  # only OIDC hands Snowflake a token
+        provider = getattr(settings_or_none, "workload_identity_provider", None) \
+            or env.get(prefix + "WORKLOAD_IDENTITY_PROVIDER") or env.get("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER") or ""
+        names = names if str(provider).strip().upper() == "OIDC" else ()
+    for name in names:
         variables = [prefix + v.removeprefix("SNOWFLAKE_") for v in SECRET_VARIABLES[name]]
         given = next((v for v in variables if env.get(v)), None)
         if settings_or_none is not None:
@@ -649,6 +656,22 @@ def target_entry(project: Project, name: str, env: Mapping[str, str] | None = No
         problems += [p for p in (builder["problem"], reader["problem"]) if p]
         if reader["problem"] and reader["problem"] == builder["problem"]:
             problems = problems[:-1]
+    elif target.type == DBT_CLOUD:
+        entry["settings"] = {key: {"value": value, "from": target.origins.get(key)}
+                             for key, value in target.settings.items()}
+        token = bool(env.get("DBT_CLOUD_TOKEN"))
+        entry["secrets"] = {"token": {"value": "set" if token else "missing", "from": "DBT_CLOUD_TOKEN" if token else None}}
+        try:
+            dbt_cloud_settings(target, env)
+        except ProjectError as error:
+            problems.append(str(error))
+        # Part 12's line: dbtcloud · dbt_cloud  semantic-layer.cloud.getdbt.com · environment 123456 · token set (DBT_CLOUD_TOKEN)
+        entry["summary"] = (f"{target.settings.get('host') or '<host>'} · environment "
+                            f"{target.settings.get('environment_id') or '<id>'} · token "
+                            f"{'set' if token else 'missing'} (DBT_CLOUD_TOKEN)")
+    elif target.type != DUCKDB:
+        entry["settings"] = {key: {"value": value, "from": target.origins.get(key)}
+                             for key, value in target.settings.items()}
     else:
         settings = {"path": {"value": _relative(project, target.path),
                              "from": "ml.yml" if "path" in (project.target_configs.get(target.name) or {}) else "default"}}
@@ -668,6 +691,8 @@ def target_names(project: Project, env: Mapping[str, str]) -> list[str]:
     names = ["local", *[name for name in project.target_configs if name != "local"]]
     if SNOWFLAKE not in names and any(env.get(f"SNOWFLAKE_{key.upper()}") for key in IDENTITY):
         names.append(SNOWFLAKE)
+    if DBT_CLOUD not in names and any(env.get(variable) for variable in DBT_CLOUD_VARIABLES.values()):
+        names.append(DBT_CLOUD)
     default, _ = choose(project, None, env)
     if default not in names:
         names.append(default)
@@ -699,7 +724,8 @@ def run(args) -> None:
     print(f"\n  Targets of {project.name} · default {default} ({source})\n")
     for entry in entries:
         mark = "✓" if entry["ok"] else "✗"
-        print(f"  {mark} {entry['label']}{'  (default)' if entry['default'] else ''}")
+        summary = f"  {entry['summary']}" if entry.get("summary") else ""
+        print(f"  {mark} {entry['label']}{summary}{'  (default)' if entry['default'] else ''}")
         rows: list[tuple[str, str, str]] = [
             (key, _shown(item["value"]) + (f" ({item['note']})" if item.get("note") else ""), item["from"] or "")
             for key, item in entry.get("settings", {}).items()]

@@ -1765,6 +1765,7 @@ class SnowflakeBuild(BuildContext):
 
         self.settings = settings if settings is not None else builder_settings(target)
         self.wrote = False  # dbt or a prediction replaced a table in place (dbt.run_dbt and write_table say so)
+        self.maybe_wrote = False  # dbt or a write started on a table and stopped: it may have replaced it
         self._connect = connect
         self._warehouse: SnowflakeWarehouse | None = None
         self._serving: SnowflakeWarehouse | None = None
@@ -1782,11 +1783,14 @@ class SnowflakeBuild(BuildContext):
     def changes(self) -> str | None:
         """What a failed build already changed (2.9, rule 10), or None before anything
         was written: build.py ends with this instead of "Nothing was changed."."""
-        if not self.wrote:
-            return None
         where = f"{self.settings.database}.{self.settings.schema}".upper()
-        return (f"Some tables in {where} were already rebuilt; ml dev still serves the last build's metrics. "
-                "Fix the problem and build again.")
+        if self.wrote:
+            return (f"Some tables in {where} were already rebuilt; ml dev still serves the last build's metrics. "
+                    "Fix the problem and build again.")
+        if self.maybe_wrote:
+            return (f"Some tables in {where} may already have been rebuilt; ml dev still serves the last build's "
+                    "metrics. Fix the problem and build again.")
+        return None
 
     def dbt_env(self, env: dict[str, str]) -> dict[str, str]:
         """dbt's environment for this build (dbt.dbt_env calls it last): the builder's
@@ -1814,8 +1818,9 @@ class SnowflakeBuild(BuildContext):
         return self._serving
 
     def write_table(self, schema: str, name: str, frame: pd.DataFrame) -> None:
+        self.maybe_wrote = True  # the replace is atomic, but a failure after it (dropping the staging table) is possible
         self.warehouse().write_table(schema, name, frame)
-        self.wrote = True  # replaced all at once: a failed write left the old table
+        self.wrote = True
 
     def close(self) -> None:
         for warehouse in (self._warehouse, self._serving):

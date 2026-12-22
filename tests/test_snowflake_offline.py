@@ -1319,23 +1319,86 @@ def test_a_failed_snowflake_build_says_what_it_already_changed(sf_project, monke
 
 
 def test_dbt_says_whether_it_replaced_a_table(sf_project, monkeypatch):
-    """Even a failed dbt command tells the build whether a model or seed was built."""
-    context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
-                             settings=sf_project.settings)
-    statuses = []
+    """Even a failed dbt command tells the build what it may have changed: a model or
+    seed built is a change; one that ran and failed may be one (dbt-snowflake replaces
+    a table before its grants and hooks run); one skipped, or dbt failing before it ran
+    anything, isn't; dbt killed while it ran may have changed some."""
+    statuses, returncode = [], [1]
 
     def fake_run(command, **kwargs):
-        results = {"results": [{"unique_id": unique_id, "status": status} for unique_id, status in statuses]}
-        (sf_project.project.dbt_target / "run_results.json").write_text(json.dumps(results))
-        return subprocess.CompletedProcess(command, 1, stdout="", stderr="boom")
+        if statuses is not None:
+            results = {"results": [{"unique_id": unique_id, "status": status} for unique_id, status in statuses]}
+            (sf_project.project.dbt_target / "run_results.json").write_text(json.dumps(results))
+        return subprocess.CompletedProcess(command, returncode[0], stdout="", stderr="boom")
 
     monkeypatch.setattr(dbt.subprocess, "run", fake_run)
     monkeypatch.setattr(dbt, "dbt_executable", lambda: Path("/bin/false"))
-    statuses[:] = [("model.pipeline.fct_marketing", "error"), ("test.pipeline.t", "pass")]
-    with pytest.raises(dbt.DbtError):
+
+    def outcome(results, code=1):
+        nonlocal statuses
+        statuses, returncode[0] = results, code
+        context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
+                                 settings=sf_project.settings)
+        with pytest.raises(dbt.DbtError):
+            dbt.run_dbt(context, ["build"])
+        return context.changes() or "nothing"
+
+    assert outcome([("model.pipeline.fct_marketing", "skipped"), ("test.pipeline.t", "fail")]) == "nothing"
+    assert outcome(None) == "nothing"  # dbt stopped before running anything (a parse error)
+    assert "may already have been rebuilt" in outcome([("model.pipeline.fct_marketing", "error")])
+    assert "may already have been rebuilt" in outcome(None, -9)  # killed while it ran
+    assert "were already rebuilt" in outcome([("seed.pipeline.sample_brands", "success"),
+                                              ("model.pipeline.fct_marketing", "error")])
+
+    def cannot_start(command, **kwargs):
+        raise PermissionError(13, "Permission denied", "dbt")
+
+    monkeypatch.setattr(dbt.subprocess, "run", cannot_start)
+    context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
+                             settings=sf_project.settings)
+    with pytest.raises(PermissionError):
         dbt.run_dbt(context, ["build"])
-    assert context.wrote is False and context.changes() is None
-    statuses[:] = [("seed.pipeline.sample_brands", "success"), ("model.pipeline.fct_marketing", "error")]
-    with pytest.raises(dbt.DbtError):
-        dbt.run_dbt(context, ["build"])
-    assert context.wrote is True and "were already rebuilt" in context.changes()
+    assert context.changes() is None  # dbt never started: nothing changed
+
+
+def test_a_failed_finish_still_says_the_tables_changed(sf_project, monkeypatch):
+    """Files go back when finish() fails; tables rebuilt in place don't, so the build
+    says so after the swap's own message, Ctrl+C included."""
+    from metric_layer import build as build_module
+
+    def begin(project, target, **kwargs):
+        context = SnowflakeBuild(project, target, settings=sf_project.settings, connect=lambda **k: FakeConnection(),
+                                 **kwargs)
+        context.finish = failing_finish
+        return context
+
+    def steps(project, target, context, *args, **kwargs):
+        context.wrote = True
+        return {}
+
+    stop_with = ["move"]
+
+    def failing_finish():
+        if stop_with[0] == "ctrl-c":
+            raise KeyboardInterrupt
+        raise ProjectError("The new build couldn't be put in place (No space left on device: build.json). "
+                           "Everything was put back as it was.")
+
+    monkeypatch.setattr(build_module, "begin_build", begin)
+    monkeypatch.setattr(build_module, "_steps", steps)
+    with pytest.raises(ProjectError) as failed:
+        build_module.build(sf_project.project, say=lambda line: None, target=sf_project.target, env=sf_project.env)
+    assert str(failed.value).endswith("were already rebuilt; ml dev still serves the last build's metrics. "
+                                      "Fix the problem and build again.")
+    assert "Everything was put back as it was." in str(failed.value) and failed.value.after_swap
+
+    stop_with[0] = "ctrl-c"
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        build_module.build(sf_project.project, say=lambda line: None, target=sf_project.target, env=sf_project.env)
+    assert "were already rebuilt" in stopped.value.ending
+
+
+def test_no_dbt_run_sees_the_dbt_cloud_token(tmp_path):
+    context = SimpleNamespace(timezone="UTC", warehouse_path=None, raw_path=None)
+    env = dbt.dbt_env(context, base={"PATH": "/usr/bin", "DBT_CLOUD_TOKEN": "dbtc-secret", "DBT_CLOUD_HOST": "h"})
+    assert "DBT_CLOUD_TOKEN" not in env and env["DBT_CLOUD_HOST"] == "h"

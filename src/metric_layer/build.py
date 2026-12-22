@@ -151,9 +151,11 @@ def build(
                 if not swapping and context is not None:
                     _close(context)
     except ProjectError as error:
-        changed = _changes(context) if not swapping else None
+        changed = _changes(context)
         if swapping:
             error.after_swap = True  # the swap says itself what was put back
+            if changed:  # files went back; tables a Snowflake build rebuilt in place didn't
+                error.args = (f"{error}\n{changed}",)
         elif changed:  # a Snowflake build that already wrote in place says so instead (2.9, rule 10)
             error.changed = True
             error.args = (f"{error}\n{changed}",)
@@ -161,7 +163,7 @@ def build(
             error.args = (f"{error}\n{NOTHING_CHANGED}",)
         raise
     except KeyboardInterrupt as stop:
-        if not swapping and _changes(context):
+        if _changes(context):
             stop.ending = _changes(context)  # run() prints it instead of "Nothing was changed."
         raise
 

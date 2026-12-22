@@ -192,7 +192,9 @@ What happens:
 on DuckDB, so a build that fails half-way can leave some new tables next to old ones.
 The metrics `ml dev` serves stay those of the last build that passed, and the build
 says so instead of `Nothing was changed.`:
-`Some tables in ANALYTICS.ML_DEV were already rebuilt; ml dev still serves the last build's metrics. Fix the problem and build again.` All-or-nothing
+`Some tables in ANALYTICS.ML_DEV were already rebuilt; ml dev still serves the last build's metrics. Fix the problem and build again.`
+When dbt started a model that then failed (dbt replaces a table before its grants and
+hooks run), or was stopped while it ran, it says `may already have been rebuilt`. All-or-nothing
 Snowflake builds (building into copies of the schemas, then swapping them) are
 planned as a separate step.
 
