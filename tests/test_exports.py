@@ -4,7 +4,15 @@ the build step, ml export, GET /exports and the CSV download."""
 from __future__ import annotations
 
 import json
+import re
+from datetime import date
 from types import SimpleNamespace
+
+import pytest
+
+from metric_layer.files import FileError, ProjectError
+
+TODAY = date(2026, 12, 18)  # conftest's ML_TODAY
 
 # D30.3's example entry, as build.json records it
 KPIS = {"name": "kpis_weekly", "saved_query": "kpis_by_week", "as": "table", "schema": "exports",
@@ -245,9 +253,9 @@ def test_bad_names_and_collisions_are_refused_at_their_lines(project_copy, tmp_p
     copies["nodes"]["model.pipeline.fct_marketing"]["schema"] = "ML_PROD__ML_B1A2B3C4D"
     semantic = json.loads(json.dumps(SEMANTIC))
     semantic["saved_queries"][1]["exports"][0]["config"]["alias"] = "fct_marketing"
-    assert [e.message for e in problems(specs(semantic, copies), copies, snowflake)] == [
-        "spend_channels would write ML_PROD.FCT_MARKETING, which the model fct_marketing already uses. "
-        "Give it another alias."]
+    assert [str(e) for e in problems(specs(semantic, copies), copies, snowflake)] == [  # no line known: the file
+        "models/exports.yml: spend_channels would write ML_PROD.FCT_MARKETING, which the model fct_marketing already "
+        "uses. Give it another alias."]
 
 
 def test_an_atomic_snowflake_build_copies_only_the_schemas_exports_name(project_copy, monkeypatch):
@@ -301,3 +309,325 @@ def test_an_atomic_snowflake_build_copies_only_the_schemas_exports_name(project_
     except Planned:
         pass
     assert planned[1] == ["ML_PROD_EXPORTS"]
+
+
+# ---- the build's step and ml export, on the template ----------------------------------------------
+
+
+def _served(project) -> dict:
+    return json.loads(project.target().build_info.read_text(encoding="utf-8"))
+
+
+def _table(project, relation: str):
+    import duckdb
+
+    with duckdb.connect(str(project.target().path), read_only=True) as connection:
+        return connection.execute(f"select * from {relation}").df()
+
+
+def test_the_template_builds_its_export(project):
+    """D30.1's example: the fourth step, build.json's entry (D30.3), and a table that
+    equals the engine's answer for the same saved query: CPA per week and brand, not
+    a sum of cells (D30.6)."""
+    from datetime import date
+
+    from metric_layer.workspace import Workspace
+
+    info = _served(project)
+    assert info["steps"][-1] == {"name": "exports", "detail": "1 table: exports.kpis_weekly (65 rows)"}
+    assert info["exports"] == [{**KPIS, "label": "Weekly KPIs by brand",
+                                "description": "Gross adds, spend and CPA by week and brand, for spreadsheets and BI "
+                                               "tools."}]
+    table = _table(project, "exports.kpis_weekly")
+    answer = Workspace.for_project(project).engine().query(
+        ["gross_adds", "spend", "cpa"], ["metric_time__week", "brand__name"], start=date(2026, 9, 21), end=date(2026, 12, 18))
+    key = ["metric_time__week", "brand__name"]
+    assert list(table.columns) == KPIS["columns"] and len(table) == len(answer) == 65
+    assert table[key].astype(str).values.tolist() == answer.sort_values(key)[key].astype(str).values.tolist()  # in order
+    merged = table.merge(answer, on=key, suffixes=("", "_engine"))
+    for metric in ("gross_adds", "spend", "cpa"):
+        assert ((merged[metric] - merged[f"{metric}_engine"]).abs() < 1e-9).all()
+    assert not (merged["cpa"] - merged["spend"] / merged["gross_adds"]).abs().gt(1e-9).any()
+    assert table["metric_time__week"].min().date() == date(2026, 9, 21)
+
+
+def test_ml_export_writes_again_on_the_current_build(project_copy, monkeypatch):
+    """ml export (D30.1) on DuckDB: a copy of the build, written and swapped in; ml_dates
+    moves with today (ML_TODAY); build.json's entry follows; the build's other files
+    stay as they were."""
+    from metric_layer import exports
+
+    target = project_copy.target()
+    catalog = (target.folder / "catalog.json").read_bytes()
+    monkeypatch.setenv("ML_TODAY", "2026-11-30")  # a Monday: last_13_weeks is 7 Sep to 30 Nov
+    lines: list[str] = []
+    written = exports.export(project_copy, target, [], lines.append)
+    assert [line.rsplit(" · ", 1)[0] for line in lines[1:-1]] == [
+        "  ✓ kpis_weekly   table exports.kpis_weekly · 65 rows · last_13_weeks (7 Sep – 30 Nov)"]
+    assert re.fullmatch(r"\n  Exporting from the build of \d+ \w{3}, \d\d:\d\d \(local · duckdb\)\n", lines[0])
+    assert lines[-1] == "\n  Done. 1 export written."
+    dates = {"phrase": "last_13_weeks", "start": "2026-09-07", "end": "2026-11-30"}
+    assert written[0]["dates"] == dates and _served(project_copy)["exports"][0]["dates"] == dates
+    table = _table(project_copy, "exports.kpis_weekly")
+    assert str(table["metric_time__week"].min().date()) == "2026-09-07" and len(table) == 65
+    assert (target.folder / "catalog.json").read_bytes() == catalog
+    assert not target.building_warehouse.exists()
+
+    with pytest.raises(ProjectError, match=r"^No export named kpis_wekly\. Did you mean kpis_weekly\?$"):
+        exports.export(project_copy, target, ["kpis_wekly"], lines.append)
+    target.build_info.unlink()
+    with pytest.raises(ProjectError, match=r"^Nothing built yet for target local\. Run ml build first; ml export "
+                                           r"writes into the current build\.$"):
+        exports.export(project_copy, target, [], lines.append)
+
+
+def test_a_failed_ml_export_changes_nothing(project_copy, monkeypatch):
+    """DuckDB: the copy goes and the served build stays as it was."""
+    from metric_layer import exports
+
+    target = project_copy.target()
+    before = (target.path.stat().st_mtime_ns, target.build_info.read_bytes())
+
+    def fail(*args, **kwargs):
+        raise exports.ProjectError("pipeline/models/exports.yml, line 14\nkpis_weekly couldn't be written.")
+
+    monkeypatch.setattr(exports, "_write", fail)
+    with pytest.raises(ProjectError, match=r"couldn't be written\.\nNothing was changed\.$"):
+        exports.export(project_copy, target, [], lambda line: None)
+    assert (target.path.stat().st_mtime_ns, target.build_info.read_bytes()) == before
+    assert not target.building_warehouse.exists() and not (target.building / "build.json").exists()
+
+
+def test_a_refused_export_fails_the_build_before_the_swap(project_copy):
+    """D30.2 and D30.6: an export that would overwrite a dbt model fails the exports
+    step at its line, and the served build stays as it was."""
+    from metric_layer.build import build
+
+    target = project_copy.target()
+    before = (target.path.stat().st_mtime_ns, target.build_info.read_bytes())
+    file = project_copy.pipeline / "models" / "exports.yml"
+    file.write_text(file.read_text(encoding="utf-8").replace("schema: exports ", "schema: main ")
+                    .replace("alias: kpis_weekly ", "alias: fct_marketing "), encoding="utf-8")
+    lines: list[str] = []
+    with pytest.raises(ProjectError) as raised:
+        build(project_copy, say=lines.append)
+    assert str(raised.value).startswith("pipeline/models/exports.yml, line 18\nkpis_weekly would write "
+                                        "main.fct_marketing, which the model fct_marketing already uses. Give it "
+                                        "another alias.")
+    assert "Nothing was changed." in str(raised.value)
+    assert [line for line in lines if line.startswith("  ✗")] == ["  ✗ 4/4  exports"]
+    assert (target.path.stat().st_mtime_ns, target.build_info.read_bytes()) == before
+
+
+# ---- Snowflake: views name the final schemas -------------------------------------------------------
+
+
+def _fake_snowflake():
+    """A Snowflake build's warehouse that compiles and records, and runs nothing."""
+    from metric_layer.warehouse import Warehouse
+
+    class Fake(Warehouse):
+        dialect = "snowflake"
+
+        def __init__(self):
+            self.statements_run: list[str] = []
+
+        def statements(self):
+            return SimpleNamespace(execute=lambda sql: self.statements_run.append(sql) or [])
+
+        def query(self, sql, params=(), limits=None, *, metrics=()):
+            import pandas as pd
+
+            self.statements_run.append(sql)
+            if sql.startswith("select count(*)"):
+                return pd.DataFrame({"n": [65]})
+            return pd.DataFrame(columns=["metric_time__week", "brand__name", "gross_adds", "spend", "cpa"])
+
+    return Fake()
+
+
+def _relations(manifest: dict, schema: str) -> dict:
+    """The semantic manifest with every model under ANALYTICS.<schema>."""
+    found = json.loads(json.dumps(manifest))
+    for model in found["semantic_models"]:
+        alias = model["node_relation"]["alias"]
+        model["node_relation"].update(database="ANALYTICS", schema_name=schema,
+                                      relation_name=f"ANALYTICS.{schema}.{alias}")
+    return found
+
+
+def test_views_on_snowflake_name_the_final_schemas(project_copy, tmp_path, monkeypatch):
+    """D30.2 (fake connector): in an all-or-nothing build a table is made from the
+    build's copies, in its schema's copy; a view is made in the copy too, but from
+    SQL that names the final schemas, so it stays right after the swap."""
+    from metric_layer import exports
+    from metric_layer.engine import Engine
+    from metric_layer.targets import schema_names
+    from metric_layer.warehouse import Warehouse
+
+    built = json.loads(project_copy.target().manifest.read_text(encoding="utf-8"))
+    copy = "ML_PROD__ML_B1A2B3C4D"
+    semantic = _relations(built, copy)
+    query = next(q for q in semantic["saved_queries"] if q["name"] == "kpis_by_week")
+    query["exports"].append({"name": "kpis_view", "config": {"export_as": "view", "schema_name": copy,
+                                                             "alias": "kpis_view"}})
+    dbt_manifest = json.loads((project_copy.dbt_target / "manifest.json").read_text(encoding="utf-8"))
+    node = next(n for n in dbt_manifest["saved_queries"].values() if n["name"] == "kpis_by_week")
+    node["exports"].append({"name": "kpis_view", "unrendered_config": {"export_as": "view"}})
+    project_copy.dbt_manifest.write_text(json.dumps(semantic), encoding="utf-8")
+    (project_copy.dbt_target / "manifest.json").write_text(json.dumps(dbt_manifest), encoding="utf-8")
+    building = tmp_path / "building"
+    building.mkdir()
+    (building / "semantic_manifest.json").write_text(json.dumps(_relations(built, "ML_PROD")), encoding="utf-8")
+
+    fake = _fake_snowflake()
+    names = schema_names({"database": "ANALYTICS", "schema": "ML_PROD"}, {})
+    ctx = SimpleNamespace(atomic=True, manifest=building / "semantic_manifest.json", warehouse=lambda: fake,
+                          schema_for=lambda final: names.build("1A2B3C4D", final), exports=[],
+                          settings=SimpleNamespace(database="ANALYTICS"), today=TODAY, timezone="UTC")
+
+    class Compiling(Warehouse):  # the engine's queries never run here
+        dialect = "snowflake"
+
+        def query(self, *args, **kwargs):
+            raise AssertionError("compile only")
+
+    engine = Engine(project_copy.dbt_manifest, Compiling())
+    line = exports.run_for_build(project_copy, _snowflake(tmp_path, monkeypatch), ctx, engine, lambda line: None)
+    assert line == "1 table, 1 view: ML_PROD_EXPORTS.KPIS_WEEKLY (65 rows), ML_PROD.KPIS_VIEW"
+    made = [s for s in fake.statements_run if s.startswith("create or replace")]
+    assert made[0].startswith(f"create or replace table ANALYTICS.{copy}_EXPORTS.KPIS_WEEKLY copy grants as\n")
+    assert f"ANALYTICS.{copy}." in made[0]  # this build's data
+    assert made[1].startswith(f"create or replace view ANALYTICS.{copy}.KPIS_VIEW copy grants as\n")
+    assert "ANALYTICS.ML_PROD." in made[1] and "__ML_B" not in made[1].split(" as\n", 1)[1]
+    assert [(e["relation"], e["rows"]) for e in ctx.exports] == [("ML_PROD_EXPORTS.KPIS_WEEKLY", 65),
+                                                                  ("ML_PROD.KPIS_VIEW", None)]
+
+
+# ---- planning: dbt's syntax, splits and caps -------------------------------------------------------
+
+
+def test_saved_query_requests_read_dbts_syntax():
+    """group_by and order_by objects become the planner's names; without an order of
+    its own a table's rows go by its group-by columns; limit and where are kept."""
+    from metric_layer.exports import _name, _request
+
+    assert _name("TimeDimension('metric_time', 'week')") == ("metric_time__week", False)
+    assert _name("Dimension('brand__name')") == ("brand__name", False)
+    assert _name("Dimension('order__placed_at').grain('month')") == ("order__placed_at__month", False)
+    assert _name("Metric('spend').descending(True)") == ("spend", True)
+    assert _name(" Entity('customer') ") == ("customer", False)
+    assert _name("-spend") == ("spend", True) and _name("spend") == ("spend", False)
+    query = SEMANTIC["saved_queries"][0]
+    assert _request(query, None, None) == (["gross_adds", "spend", "cpa"], ["metric_time__week", "brand__name"], {
+        "start": None, "end": None, "where": [], "time": "metric_time", "order_by": ["metric_time__week", "brand__name"]})
+    ordered = {"query_params": {"metrics": ["spend"], "group_by": ["Dimension('channel__group_name')"],
+                                "where": {"where_filters": [{"where_sql_template": "{{ Dimension('brand__name') }} = 'A'"}]},
+                                "order_by": ["Metric('spend').descending(True)"], "limit": 10}}
+    assert _request(ordered, None, None)[2] == {"start": None, "end": None, "time": "metric_time",
+                                                "where": ["{{ Dimension('brand__name') }} = 'A'"],
+                                                "order_by": ["-spend"], "limit": 10}
+
+
+def test_a_view_that_needs_ml_to_join_or_cut_is_refused(project_copy, monkeypatch):
+    """D30.2: "kpis_by_week mixes daily and weekly metrics, so it can't be a view. Use
+    export_as: table." at export_as's line; the same for other splits."""
+    from metric_layer import exports
+
+    def part(grain, **more):
+        return SimpleNamespace(grain=grain, keep_last=None, clip=None, **more)
+
+    spec = exports.ExportSpec("kpis_view", "kpis_by_week", "view", None, "kpis_view", None, "pipeline/models/exports.yml",
+                              14, lines={"name": 14, "export_as": 16})
+    plans = {
+        "mixes daily and weekly metrics": SimpleNamespace(parts=(part("day"), part("week")), merged=True),
+        "runs as two queries that ml joins": SimpleNamespace(parts=(part("day"), part("day")), merged=True),
+        "has a running total that ml cuts to its data": SimpleNamespace(parts=(part("day"),), merged=True),
+    }
+    for words, plan in plans.items():
+        engine = SimpleNamespace(plan=lambda *args, plan=plan, **kwargs: plan)
+        with pytest.raises(FileError) as raised:
+            exports._plan(spec, SEMANTIC["saved_queries"][0], engine, None, TODAY, None, None)
+        assert (raised.value.line, raised.value.message) == (
+            16, f"kpis_by_week {words}, so it can't be a view. Use export_as: table.")
+    table = exports.ExportSpec("kpis_daily", "kpis_by_week", "table", None, "kpis_daily", None,
+                               "pipeline/models/exports.yml", 15, lines={"name": 15})
+    assert exports._too_big(table, 1_482_300, 2) == ("kpis_daily would have 1,482,300 rows. An export that joins two "
+                                                     "queries can hold at most 1,000,000.")
+
+
+# ---- serving: GET /exports and the CSV --------------------------------------------------------------
+
+
+def test_the_routes_ml_dev_serves(project):
+    """GET /exports lists the build's exports with their downloads and the limits; GET
+    /exports/{name}.csv streams one as an attachment; a name the build doesn't list is
+    a 404 (D30.3). Both are explore rows, so the cloud keeps Viewers out (U71)."""
+    from starlette.testclient import TestClient
+
+    from metric_layer import dashboard_api
+    from metric_layer.devserver.app import create_app
+    from metric_layer.workspace import Workspace
+
+    rows = {(r.method, r.path): (r.where, r.action) for r in dashboard_api.routes()}
+    assert rows[("GET", "/exports")] == rows[("GET", "/exports/{name}.csv")] == ("local and cloud", "explore")
+    app = create_app(Workspace.for_project(project), project=project, port=4000)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        listed = client.get("/api/exports").json()
+        assert listed == {"exports": [{**_served(project)["exports"][0], "download": "/exports/kpis_weekly.csv"}],
+                          "limits": {"rows": 1_000_000, "bytes": 104_857_600, "seconds": 300}}
+        got = client.get("/api/exports/kpis_weekly.csv")
+        assert got.status_code == 200 and got.headers["content-type"] == "text/csv; charset=utf-8"
+        assert got.headers["content-disposition"] == 'attachment; filename="kpis_weekly.csv"'
+        lines = got.text.splitlines()
+        assert lines[0] == "metric_time__week,brand__name,gross_adds,spend,cpa" and len(lines) == 66
+        assert re.fullmatch(r"2026-09-21,Aurora,\d+,\d+,\d+\.\d+", lines[1])  # whole numbers without .0
+        missing = client.get("/api/exports/kpis_wekly.csv")
+        assert missing.status_code == 404 and missing.json()["error"] == (
+            "No export named kpis_wekly. Did you mean kpis_weekly? The build has: kpis_weekly.")
+        assert client.get("/api/exports/..%2Fsecrets.csv").status_code == 404
+        assert client.get("/api/project").json()["features"]["exports"] is True
+
+
+def test_downloads_quote_and_stop_at_their_limits(project_copy, caplog):
+    """CSV quoting of commas, quotes and line breaks; the row and byte caps end the
+    file with a line that says so; each download is logged (D30.3)."""
+    import duckdb
+
+    from metric_layer.exports import Limits, stream_csv
+    from metric_layer.workspace import Workspace
+
+    target = project_copy.target()
+    with duckdb.connect(str(target.path)) as connection:
+        connection.execute("create table exports.tricky as select * from (values "
+                           "('a,b', 'say \"hi\"', 1.5), ('line\nbreak', null, 2.0), ('plain', 'x', 3.0)) t(name, note, n)")
+    info = _served(project_copy)
+    info["exports"].append({**KPIS, "name": "tricky", "relation": "exports.tricky", "rows": 3,
+                            "columns": ["name", "note", "n"], "dates": None})
+    target.build_info.write_text(json.dumps(info), encoding="utf-8")
+    ws = Workspace.for_project(project_copy)
+
+    def text(name, limits=None) -> str:
+        return b"".join(stream_csv(ws, name, limits or Limits())).decode("utf-8")
+
+    assert text("tricky") == 'name,note,n\n"a,b","say ""hi""",1.5\n"line\nbreak",,2.0\nplain,x,3.0\n'
+    assert text("tricky", Limits(rows=2)) == ('name,note,n\n"a,b","say ""hi""",1.5\n"line\nbreak",,2.0\n'
+                                              '"Cut here: a download stops at 2 rows. Read exports.tricky in the '
+                                              'warehouse for the whole table."\n')
+    cut = text("tricky", Limits(bytes=40))
+    assert cut.startswith('name,note,n\n"a,b","say ""hi""",1.5\n"Cut here: a download stops at 40 bytes.')
+    assert len(text("kpis_weekly", Limits(rows=10)).splitlines()) == 12  # the header, 10 rows, the cut line
+    with caplog.at_level("INFO", logger="metric_layer.exports"):
+        text("tricky", Limits(rows=2))
+    logged = [r for r in caplog.records if r.name == "metric_layer.exports"]
+    assert [(r.export, r.rows, r.cut) for r in logged] == [("tricky", 2, "rows")]
+
+
+def test_download_limits_come_from_the_cloud_settings():
+    from metric_layer.exports import Limits
+
+    assert Limits.from_env({}) == Limits(1_000_000, 104_857_600, 300)
+    assert Limits.from_env({"EXPORT_DOWNLOAD_MAX_ROWS": "5000", "EXPORT_DOWNLOAD_MAX_BYTES": " 1048576 ",
+                            "EXPORT_DOWNLOAD_SECONDS": "60"}) == Limits(5000, 1_048_576, 60)
+    with pytest.raises(ProjectError, match=r"^EXPORT_DOWNLOAD_SECONDS must be a whole number above 0, not '0'\.$"):
+        Limits.from_env({"EXPORT_DOWNLOAD_SECONDS": "0"})
