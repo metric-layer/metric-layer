@@ -21,6 +21,8 @@ import json
 import shutil
 import sys
 import time
+import weakref
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,19 +34,35 @@ from starlette.routing import BaseRoute, Route
 
 from .. import tools
 from ..dashboard_api import BadRequest, clip, too_deep
-from ..mcp_server import ToolRunner, activity_log, clear_log, make_server, read_log
+from ..mcp_server import ToolRunner, activity_log, clear_log, log_entry, make_server, read_log
 
 if TYPE_CHECKING:
     from .app import Context
 
 LOG_LIMIT = 1000  # calls GET /api/mcp/log returns at most
-_SERVERS: dict[int, object] = {}  # id(ctx) -> its HTTP server, until lifespan(ctx) runs it
+_SERVERS: dict[int, object] = {}  # id(ctx) -> its HTTP server, for lifespan(ctx); dropped with ctx
+
+
+class _MemoryLog:
+    """A bundle's activity log: a bundle has no project folder to write to, so its
+    calls stay in memory while ml dev runs, newest first."""
+
+    def __init__(self):
+        self.calls: deque[dict] = deque(maxlen=LOG_LIMIT)
+
+    def hook(self, transport: str):
+        return lambda record: self.calls.appendleft(log_entry(record, transport))
 
 
 def routes(ctx: Context) -> list[BaseRoute]:
     if not ctx.mcp:
         return []
-    http = make_server(ctx.workspace, after_call=activity_log(ctx.project, "http") if ctx.project else None)
+    memory = _MemoryLog() if ctx.project is None else None
+
+    def log(transport: str):
+        return memory.hook(transport) if memory is not None else activity_log(ctx.project, transport)
+
+    http = make_server(ctx.workspace, after_call=log("http"))
     hosts = [f"127.0.0.1:{ctx.port}", f"localhost:{ctx.port}", f"[::1]:{ctx.port}"]
     endpoint = http.streamable_http_app(
         streamable_http_path=ctx.mcp_path, stateless_http=True, json_response=True,
@@ -53,19 +71,20 @@ def routes(ctx: Context) -> list[BaseRoute]:
             allowed_origins=[f"http://{host}" for host in hosts]),
     )
     _SERVERS[id(ctx)] = http
-    playground = make_server(ctx.workspace, after_call=activity_log(ctx.project, "playground") if ctx.project else None)
+    weakref.finalize(ctx, _SERVERS.pop, id(ctx), None)
+    playground = make_server(ctx.workspace, after_call=log("playground"))
     runner = ToolRunner(playground)
     return [
         *endpoint.routes,  # exactly ctx.mcp_path, with no trailing-slash redirect
         Route(ctx.api + "/mcp/tools", _tools(ctx, runner), methods=["GET"]),
         Route(ctx.api + "/mcp/call", _call(runner), methods=["POST"]),
-        Route(ctx.api + "/mcp/log", _log(ctx), methods=["GET", "DELETE"]),
+        Route(ctx.api + "/mcp/log", _log(ctx, memory), methods=["GET", "DELETE"]),
     ]
 
 
 @asynccontextmanager
 async def lifespan(ctx: Context):
-    server = _SERVERS.pop(id(ctx), None)
+    server = _SERVERS.get(id(ctx))  # a second start of the same app fails loudly: its session manager ran
     if server is None:
         yield
         return
@@ -118,19 +137,21 @@ def _call(runner: ToolRunner):
     return endpoint
 
 
-def _log(ctx: Context):
+def _log(ctx: Context, memory: _MemoryLog | None):
     """GET /api/mcp/log?limit=100: the latest calls from any client, newest first.
     DELETE clears it."""
 
     async def endpoint(request: Request) -> Response:
         if request.method == "DELETE":
-            if ctx.project is not None:
+            if memory is not None:
+                memory.calls.clear()
+            else:
                 clear_log(ctx.project)
             return _json({"cleared": True})
         raw = request.query_params.get("limit", "100")
         if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= LOG_LIMIT:
             raise BadRequest(f"limit is a whole number from 1 to {LOG_LIMIT}, not {clip(raw)!r}.")
-        calls = read_log(ctx.project, int(raw)) if ctx.project is not None else []
+        calls = list(memory.calls)[: int(raw)] if memory is not None else read_log(ctx.project, int(raw))
         return _json({"calls": calls})
 
     return endpoint

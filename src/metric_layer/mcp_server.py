@@ -29,10 +29,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    import fcntl  # keeps two processes' log rotations apart; not on Windows
+except ImportError:  # pragma: no cover
+    fcntl = None
+
 from mcp import Client
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, Implementation, TextContent, ToolAnnotations
 
 from . import __version__, tools
 from .files import ProjectError
@@ -47,6 +53,8 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_
 SERVER_FILLED = ("context",)  # parameters the server fills, never the client
 LOG_LIMIT = 1_000_000  # bytes in data/logs/mcp.jsonl before it rotates to mcp.jsonl.1
 ARGUMENTS_LIMIT = 2048  # characters of a call's arguments kept in the log
+ERROR_LIMIT = 1000  # characters of a call's error kept in the log
+RUNNER = Implementation(name="ml", version=__version__)  # how ToolRunner's in-process calls name their client
 
 
 @dataclass(frozen=True)
@@ -83,17 +91,23 @@ def make_server(
 ) -> MCPServer:
     """An MCP server with every registered tool over `workspace`.
 
-    before_call(tool, arguments) runs first and raises ProjectError to refuse (a
-    viewer saving); after_call(record) gets every call, refused ones included;
-    save_context() says who saves (default: source "mcp", no author). The hooks
-    take no request object: a server reads its own request context inside them.
-    `instructions` defaults to tools.GUIDE. Building one takes a few milliseconds,
-    so build one per workspace (and per start: its HTTP session manager runs once).
+    before_call(tool, arguments) runs first, with the arguments as the client sent
+    them, and raises ProjectError to refuse (a viewer saving); after_call(record)
+    gets every call: refused ones, unknown tools and arguments that fail the
+    tool's schema included. save_context() says who saves (default: source "mcp",
+    no author). The hooks take no request object: a server reads its own request
+    context inside them. `instructions` defaults to tools.GUIDE, and like it ends
+    with tools.DATA. Building one takes a few milliseconds, so build one per
+    workspace (and per start: its HTTP session manager runs once).
     """
-    server = MCPServer(name, instructions=instructions or tools.GUIDE, version=__version__, log_level="WARNING")
+    text = (instructions or tools.GUIDE).rstrip()
+    if not text.endswith(tools.DATA):
+        text = f"{text}\n\n{tools.DATA}"
+    server = _Server(name, instructions=text + "\n", version=__version__, log_level="WARNING")
+    server.before_call, server.after_call = before_call, after_call
     for entry in tools.REGISTRY.values():
         server.add_tool(
-            _tool(entry, workspace, before_call, after_call, save_context),
+            _tool(entry, workspace, save_context),
             name=entry.name,
             description=tools.description(entry.function),
             annotations=READ if entry.read_only else WRITE,
@@ -101,52 +115,88 @@ def make_server(
     return server
 
 
-def _tool(entry: tools.RegisteredTool, workspace: Workspace, before_call, after_call, save_context):
-    """The registered tool as the SDK calls it: the tool's arguments by name, and the
-    request's Context for the client's name."""
+class _Server(MCPServer):
+    """MCPServer that hands every call to the hooks, before the SDK checks the
+    arguments: so a refusal, an unknown tool or a bad argument is logged too, with
+    the arguments as the client sent them."""
+
+    before_call: Callable[[str, dict], None] | None = None
+    after_call: Callable[[CallRecord], None] | None = None
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None):
+        started = time.perf_counter()
+        raw = dict(arguments or {})
+        record: dict = {"ok": False, "error": None, "rows": None}
+        try:
+            if self.before_call is not None:
+                try:
+                    self.before_call(name, dict(raw))
+                except ProjectError as error:
+                    record["error"] = str(error)
+                    return _error(str(error))
+            result = await super().call_tool(name, arguments, context)
+            record.update(_outcome(result))
+            return result
+        except ToolError as error:  # an unknown tool, or arguments the tool's schema refuses
+            record["error"] = str(error)
+            raise
+        except Exception:
+            record["error"] = "Something went wrong in ml."
+            raise
+        finally:
+            if self.after_call is not None:
+                ms = round((time.perf_counter() - started) * 1000)
+                try:
+                    self.after_call(CallRecord(name, raw, record["ok"], record["error"], ms, record["rows"],
+                                               _client(context)))
+                except Exception:  # a log that can't be written never fails the call
+                    pass
+
+
+def _outcome(result: object) -> dict:
+    """ok, error and rows for a call's record, from its answer. A save that saved
+    nothing (saved: false) is not ok."""
+    structured = getattr(result, "structured_content", None)
+    if getattr(result, "is_error", False):
+        text = "".join(getattr(part, "text", "") for part in getattr(result, "content", []) or [])
+        return {"ok": False, "error": text or "The call failed."}
+    if isinstance(structured, dict) and structured.get("saved") is False:
+        return {"ok": False, "error": structured.get("error")}
+    rows = structured.get("rows") if isinstance(structured, dict) else None
+    return {"ok": True, "error": None, "rows": len(rows) if isinstance(rows, list) else None}
+
+
+def _error(message: str) -> CallToolResult:
+    """The sentence itself as a tool error: raising ToolError would prefix "Error executing tool …"."""
+    return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
+
+
+def _tool(entry: tools.RegisteredTool, workspace: Workspace, save_context):
+    """The registered tool as the SDK calls it: the tool's own arguments by name.
+    A parameter called `context` is the server's to fill, never the client's."""
     function = entry.function
     hints = typing.get_type_hints(function, include_extras=True)
     parameters = list(inspect.signature(function).parameters.values())[1:]  # after the workspace
     shown = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in parameters if p.name not in SERVER_FILLED]
     filled = [p.name for p in parameters if p.name in SERVER_FILLED]
 
-    def call(ctx: Context | None = None, **arguments: Any) -> CallToolResult:
-        started = time.perf_counter()
-        record: dict = {"ok": False, "error": None, "rows": None}
+    def call(**arguments: Any) -> CallToolResult:
+        kwargs = dict(arguments)
+        if "context" in filled:
+            kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")
         try:
-            if before_call is not None:
-                before_call(entry.name, dict(arguments))
-            kwargs = dict(arguments)
-            if "context" in filled:
-                kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")
             value = function(workspace, **kwargs)
-            saved_not = isinstance(value, dict) and value.get("saved") is False
-            record.update(ok=not saved_not, error=value.get("error") if saved_not else None,
-                          rows=len(value["rows"]) if isinstance(value, dict) and isinstance(value.get("rows"), list) else None)
-            # Compact JSON for the model to read, and the same value as structured content.
-            return CallToolResult(content=[TextContent(type="text", text=json.dumps(value, default=str))],
-                                  structured_content=value)
         except ProjectError as error:
-            # The sentence itself, as a tool error: raising ToolError would prefix "Error executing tool …".
-            record["error"] = str(error)
-            return CallToolResult(content=[TextContent(type="text", text=str(error))], is_error=True)
-        except Exception:
-            record["error"] = "Something went wrong in ml."
-            raise
-        finally:
-            if after_call is not None:
-                ms = round((time.perf_counter() - started) * 1000)
-                try:
-                    after_call(CallRecord(entry.name, dict(arguments), record["ok"], record["error"], ms,
-                                          record["rows"], _client(ctx)))
-                except Exception:  # a log that can't be written never fails the call
-                    pass
+            return _error(str(error))
+        structured = value if isinstance(value, dict) else {"result": value}  # MCP's structured content is an object
+        # Compact JSON for the model to read, and the same value as structured content.
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(structured, default=str))],
+                              structured_content=structured)
 
     call.__name__ = entry.name
     call.__doc__ = function.__doc__
-    context = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, annotation=Context, default=None)
-    call.__signature__ = inspect.Signature([*shown, context], return_annotation=CallToolResult)
-    call.__annotations__ = {**{p.name: p.annotation for p in shown}, "ctx": Context, "return": CallToolResult}
+    call.__signature__ = inspect.Signature(shown, return_annotation=CallToolResult)
+    call.__annotations__ = {**{p.name: p.annotation for p in shown}, "return": CallToolResult}
     return call
 
 
@@ -179,13 +229,13 @@ class ToolRunner:
 
     async def specs(self) -> list[dict]:
         """[{"name", "description", "input_schema"}]: the Messages API's tool format."""
-        async with Client(self.server) as client:
+        async with Client(self.server, client_info=RUNNER) as client:
             listed = await client.list_tools()
         return [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
                 for t in listed.tools]
 
     async def call(self, name: str, arguments: dict) -> ToolResult:
-        async with Client(self.server) as client:
+        async with Client(self.server, client_info=RUNNER) as client:
             try:
                 result = await client.call_tool(name, arguments or {})
             except Exception as error:  # an unknown tool, or arguments the protocol refuses
@@ -204,51 +254,66 @@ def log_file(project: Project) -> Path:
     return project.data / "logs" / "mcp.jsonl"
 
 
+def log_entry(record: CallRecord, transport: str) -> dict:
+    """One call as the activity log keeps it: arguments cut to 2 KB (as text) and
+    the error to 1,000 characters, so a line stays small whatever was sent."""
+    arguments: object = record.arguments
+    text = json.dumps(arguments, default=str)
+    if len(text) > ARGUMENTS_LIMIT:
+        arguments = text[: ARGUMENTS_LIMIT - 1] + "…"
+    error = record.error
+    if error is not None and len(error) > ERROR_LIMIT:
+        error = error[: ERROR_LIMIT - 1] + "…"
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
+            "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments, "ok": record.ok,
+            "error": error, "ms": record.ms, "rows": record.rows}
+
+
 def activity_log(project: Project, transport: str) -> Callable[[CallRecord], None]:
     """An after_call hook that appends one JSON line per call to log_file(project),
-    rotating to mcp.jsonl.1 at 1 MB. transport is stdio, http or playground."""
+    rotating to mcp.jsonl.1 at 1 MB. transport is stdio, http or playground. ml mcp
+    and ml dev may write at once: a lock file keeps their rotations apart."""
     path = log_file(project)
     lock = _LOCKS.setdefault(path, threading.Lock())
 
     def write(record: CallRecord) -> None:
-        arguments: object = record.arguments
-        text = json.dumps(arguments, default=str)
-        if len(text) > ARGUMENTS_LIMIT:
-            arguments = text[: ARGUMENTS_LIMIT - 1] + "…"
-        line = json.dumps({
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "transport": transport, "client": record.client, "tool": record.tool, "arguments": arguments,
-            "ok": record.ok, "error": record.error, "ms": record.ms, "rows": record.rows,
-        }, default=str)
+        line = json.dumps(log_entry(record, transport), default=str) + "\n"
         with lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                if path.stat().st_size >= LOG_LIMIT:
-                    os.replace(path, path.with_name(path.name + ".1"))
-            except FileNotFoundError:
-                pass
-            with open(path, "a", encoding="utf-8") as file:
-                file.write(line + "\n")
+            with open(path.with_name(path.name + ".lock"), "a") as guard:
+                if fcntl is not None:
+                    fcntl.flock(guard, fcntl.LOCK_EX)  # released when the file closes
+                try:
+                    if path.stat().st_size >= LOG_LIMIT:
+                        os.replace(path, path.with_name(path.name + ".1"))
+                except FileNotFoundError:
+                    pass
+                with open(path, "a", encoding="utf-8") as file:
+                    file.write(line)
 
     return write
 
 
 def read_log(project: Project, limit: int = 100) -> list[dict]:
-    """The last `limit` calls, newest first, from mcp.jsonl and then mcp.jsonl.1."""
+    """The last `limit` calls, newest first, from mcp.jsonl and then mcp.jsonl.1.
+    A line that isn't a call (cut short, not JSON, not an object) is skipped, and
+    a log that can't be read reads as empty."""
     path = log_file(project)
     found: list[dict] = []
     for part in (path, path.with_name(path.name + ".1")):
         try:
-            lines = part.read_text(encoding="utf-8").splitlines()
-        except (FileNotFoundError, UnicodeDecodeError):
+            data = part.read_bytes()
+        except OSError:  # missing, a folder, no permission
             continue
-        for line in reversed(lines):
+        for line in reversed(data.decode("utf-8", errors="replace").splitlines()):
             try:
-                found.append(json.loads(line))
+                entry = json.loads(line)
             except ValueError:
                 continue
-            if len(found) >= limit:
-                return found
+            if isinstance(entry, dict):
+                found.append(entry)
+                if len(found) >= limit:
+                    return found
     return found
 
 
@@ -256,7 +321,10 @@ def clear_log(project: Project) -> None:
     path = log_file(project)
     with _LOCKS.setdefault(path, threading.Lock()):
         for part in (path, path.with_name(path.name + ".1")):
-            part.unlink(missing_ok=True)
+            try:
+                part.unlink(missing_ok=True)
+            except OSError as error:
+                raise ProjectError(f"{part.name} can't be cleared: {error.strerror or error}.") from None
 
 
 # ---- ml mcp -----------------------------------------------------------------------------

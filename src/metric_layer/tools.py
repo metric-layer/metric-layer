@@ -143,7 +143,8 @@ def description(tool: Callable[..., dict]) -> str:
 
 def list_metrics(
     workspace: Workspace,
-    limit: Annotated[int, Field(description="Most metrics to list, up to 1000.", ge=1, le=MAX_METRICS)] = 200,
+    limit: Annotated[int, Field(description="Most metrics to list, up to 1000.", ge=1, le=MAX_METRICS,
+                                strict=True)] = 200,
     cursor: Annotated[str | None, Field(description="Where to go on from, as the last answer's cursor gave.")] = None,
 ) -> dict:
     """Lists the metrics: name, label, description and format (count, number, currency or
@@ -169,7 +170,9 @@ def list_metrics(
     }
     if result["truncated"]:
         result["cursor"] = str(start + limit)
-        result["next"] = f"This project has {len(shown)} metrics; use search_metrics to find the ones you need."
+        how = "use search_metrics to find the ones you need" if "search_metrics" in REGISTRY else \
+            f"pass cursor {result['cursor']} for the next ones"
+        result["next"] = f"This project has {len(shown)} metrics; {how}."
     return result
 
 
@@ -180,7 +183,7 @@ def list_dimensions(
     dimension: Annotated[str | None, Field(description="With values, list only this dimension's values.")] = None,
     search: Annotated[str | None, Field(description="With values, only values containing this text.")] = None,
     limit: Annotated[int, Field(description="With values, most values per dimension, up to 200.", ge=1,
-                                le=MAX_VALUES)] = 50,
+                                le=MAX_VALUES, strict=True)] = 50,
 ) -> dict:
     """Lists what one metric can be split by (group_by, a block's `by`) and filtered by.
     kind is category (split and filter, like brand__name), time (split only) or entity
@@ -206,7 +209,8 @@ def list_dimensions(
             found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
     categories = [d["name"] for d in found if d["kind"] == "category"]
     if dimension is not None and dimension not in categories:
-        raise ProjectError(f"{metric} has no category dimension {dimension}.{suggestion(str(dimension), categories)}")
+        raise ProjectError(f"{metric} has no category dimension {_short(dimension)}."
+                           f"{suggestion(str(dimension)[:200], categories)}")
     if values:
         if search is not None and not isinstance(search, str):
             raise ProjectError("search is text to look for in the values.")
@@ -223,16 +227,16 @@ def list_dimensions(
 def query_metrics(
     workspace: Workspace,
     metrics: Annotated[list[str], Field(description="Metric names from list_metrics.", min_length=1)],
-    group_by: Annotated[list[str] | None, Field(description="Dimension or entity names from list_dimensions.")] = None,
+    group_by: Annotated[list[str], Field(description="Dimension or entity names from list_dimensions.")] = [],  # noqa: B006
     grain: Annotated[Grain | None, Field(description="Adds time as the first column, at this grain.")] = None,
     dates: Annotated[str | None, Field(description="A range phrase, like last_30_days, this_month or "
                                                    "between_2026-01-01_2026-03-31. Not with start or end.")] = None,
     start: Annotated[str | None, Field(description="First date to include, like 2026-01-31.")] = None,
     end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
-    filters: Annotated[dict[str, list[str]] | None,
+    filters: Annotated[dict[str, list[str]],
                        Field(description='Values to keep for each dimension or entity, like '
-                                         '{"brand__name": ["Aurora"]} or {"brand": ["aurora"]}.')] = None,
-    limit: Annotated[int, Field(description="Most rows to return.", ge=1, le=MAX_ROWS)] = 200,
+                                         '{"brand__name": ["Aurora"]} or {"brand": ["aurora"]}.')] = {},  # noqa: B006
+    limit: Annotated[int, Field(description="Most rows to return.", ge=1, le=MAX_ROWS, strict=True)] = 200,
 ) -> dict:
     """Reads metrics by name and returns columns and rows. group_by takes names from
     list_dimensions. grain (day, week, month, quarter or year) adds a time column,
@@ -308,7 +312,7 @@ def get_dashboard(
     workspace: Workspace,
     name: Annotated[str, Field(description="A dashboard name from list_dashboards.")],
     version: Annotated[int | None, Field(description="An older saved version, where dashboards keep versions.",
-                                         ge=1)] = None,
+                                         ge=1, strict=True)] = None,
 ) -> dict:
     """Returns one dashboard's YAML, to read or to change and save again, and what it
     shows: title, dates, filters and blocks. origin, editable and version say where it
@@ -316,14 +320,14 @@ def get_dashboard(
     version reads an older one. If it has a problem, error says which line."""
     store = workspace.store
     if name not in store.names():
-        raise ProjectError(f"No dashboard named {name}.{suggestion(str(name), store.names())}")
+        raise ProjectError(f"No dashboard named {_short(name)}.{suggestion(str(name)[:200], store.names())}")
     saved = store.versions(name)
     if version is not None and version not in {v.version for v in saved}:
         newest = f" Its newest is version {saved[0].version}." if saved else " It keeps no versions."
         raise ProjectError(f"{name} has no version {version}.{newest}")
     text = read_text(store, name, version)
     if text is None:
-        raise ProjectError(f"No dashboard named {name}.{suggestion(str(name), store.names())}")
+        raise ProjectError(f"No dashboard named {_short(name)}.{suggestion(str(name)[:200], store.names())}")
     about = store.info(name)
     current = about.version.version if about.version else None
     found: dict = {"name": name, "yaml": text, "origin": about.origin, "editable": about.editable,
@@ -380,9 +384,9 @@ def save_dashboard(
 
     In Python (the cloud's editor, Restore, an editable copy), `context` says who saves
     and why; every save goes through the same checks."""
-    if not isinstance(name, str) or not NAME.match(name) or len(name) > 64:
+    if not isinstance(name, str) or not NAME.fullmatch(name) or len(name) > 64:
         raise ProjectError(
-            f"{name!r} can't be a dashboard name. Use lowercase letters, digits, - and _, like spend_by_channel."
+            f"{_short(repr(name))} can't be a dashboard name. Use lowercase letters, digits, - and _, like spend_by_channel."
         )
     if not isinstance(yaml, str):
         raise ProjectError("yaml is the whole dashboard file, as text.")
@@ -433,11 +437,10 @@ def _metric(workspace: Workspace, m, prediction: dict | None) -> dict:
         "predicts": m.predicts,
         "needsTime": m.needs_time,
     }
-    if m.predicted:
-        p = prediction or {}
-        entry.update(heldOutError=p.get("held_out_error"), heldOutTotalError=p.get("held_out_total_error"),
-                     forecast={"heldOutFirst": p.get("held_out_first"), "aheadFirst": p.get("ahead_first"),
-                               "last": p.get("last")})
+    p = (prediction or {}) if m.predicted else {}
+    entry.update(heldOutError=p.get("held_out_error"), heldOutTotalError=p.get("held_out_total_error"),
+                 forecast={"heldOutFirst": p.get("held_out_first"), "aheadFirst": p.get("ahead_first"),
+                           "last": p.get("last")} if m.predicted else None)
     for fields in METRIC_FIELDS:
         entry.update(fields(workspace, m) or {})
     return entry
@@ -454,7 +457,7 @@ def _build_info(workspace: Workspace) -> dict:
 def _cursor(cursor: object) -> int:
     if cursor is None or cursor == "":
         return 0
-    if isinstance(cursor, str) and cursor.isdigit():
+    if isinstance(cursor, str) and cursor.isascii() and cursor.isdigit():
         return int(cursor)
     raise ProjectError("cursor is the one the last answer gave, like \"200\".")
 
@@ -476,6 +479,12 @@ def _dates(workspace: Workspace, phrase: object, start: object, end: object) -> 
         raise ProjectError(f"start ({first}) is after end ({last}).")
     label = ranges.span(first, last, workspace.today()) if first and last else None
     return first, last, {"phrase": None, "label": label, "start": _iso(first), "end": _iso(last)}
+
+
+def _short(text: object, limit: int = 80) -> str:
+    """A name from the caller, cut for a message."""
+    text = str(text)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _iso(day: date | None) -> str | None:

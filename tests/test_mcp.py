@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import anyio
+import pytest
 from mcp import Client, StdioServerParameters
 
 from metric_layer.mcp_server import make_server
@@ -261,10 +262,20 @@ def test_the_activity_log_rotates_and_cuts_long_arguments(project_copy, monkeypa
     path = log_file(project_copy)
     assert path.with_name("mcp.jsonl.1").exists() and path.stat().st_size < 600 + 300
     assert [c["arguments"]["i"] for c in read_log(project_copy, 3)] == [11, 10, 9]
-    log(CallRecord("save_dashboard", {"name": "big", "yaml": "x" * 5000}, False, "too long", 1, None, None))
+    log(CallRecord("save_dashboard", {"name": "big", "yaml": "x" * 5000}, False, "y" * 5000, 1, None, None))
     [cut] = read_log(project_copy, 1)
     assert isinstance(cut["arguments"], str) and len(cut["arguments"]) == 2048 and cut["arguments"].endswith("…")
-    assert (cut["ok"], cut["error"], cut["client"]) == (False, "too long", None)
+    assert len(cut["error"]) == 1000 and (cut["ok"], cut["client"]) == (False, None)
+    # A line that isn't a call is skipped, whatever it holds.
+    with open(path, "ab") as file:
+        file.write(b"\xff\xfe broken\n42\nnull\n[1, 2]\n{\"cut short\n")
+    assert read_log(project_copy, 1)[0]["tool"] == "save_dashboard"
+    mcp_server.clear_log(project_copy)
+    path.mkdir()  # a folder where the log goes reads as empty, and clearing it says why
+    assert read_log(project_copy) == []
+    with pytest.raises(mcp_server.ProjectError, match="mcp.jsonl can't be cleared"):
+        mcp_server.clear_log(project_copy)
+    path.rmdir()
 
 
 def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, monkeypatch):
@@ -297,3 +308,65 @@ def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, 
                                "count_dashboards": False}
     counted = anyio.run(ToolRunner(server).call, "count_dashboards", {})
     assert counted.structured == {"count": 1}
+
+    def names(workspace) -> list:
+        """The dashboards' names, as a list."""
+        return workspace.store.names()
+
+    tools.register_tool(names, read_only=True)
+    listed = anyio.run(ToolRunner(make_server(workspace)).call, "names", {})
+    assert listed.structured == {"result": ["growth"]}  # MCP's structured content is an object
+
+
+def test_every_call_reaches_after_call_as_the_client_sent_it(project, tmp_path):
+    """Unknown tools and arguments the schema refuses are logged too (2.6.3: one
+    line per call), with the client's arguments, not the defaults filled in."""
+    from metric_layer.mcp_server import ToolRunner
+    from metric_layer.tools import DATA
+
+    workspace, _ = copied_workspace(project, tmp_path)
+    records, seen = [], []
+    server = make_server(workspace, instructions="Custom words.", after_call=records.append,
+                         before_call=lambda tool, arguments: seen.append((tool, arguments)))
+    runner = ToolRunner(server)
+    calls = [("list_environments", {}), ("query_metrics", {"metrics": []}), ("query_metrics", {"metrics": ["spend"], "limit": True}),
+             ("save_dashboard", {"name": "x"}), ("query_metrics", {"metrics": ["spend"]})]
+    answers = [anyio.run(runner.call, tool, arguments) for tool, arguments in calls]
+    assert [a.is_error for a in answers] == [True, True, True, True, False]
+    assert [(r.tool, r.arguments, r.ok) for r in records] == [(t, a, t == "query_metrics" and a == {"metrics": ["spend"]})
+                                                            for t, a in calls]
+    assert all(r.error for r in records[:4]) and records[4].rows == 1 and records[4].client == "ml"
+    assert seen == calls  # before_call gets what the client sent
+
+    async def instructions():
+        async with Client(server) as client:
+            return client.instructions
+
+    assert anyio.run(instructions).rstrip() == f"Custom words.\n\n{DATA}"
+
+
+def test_schemas_keep_2_7_1s_defaults(project, tmp_path):
+    from metric_layer.mcp_server import ToolRunner
+
+    workspace, _ = copied_workspace(project, tmp_path)
+    specs = {s["name"]: s["input_schema"]["properties"] for s in anyio.run(ToolRunner(make_server(workspace)).specs)}
+    assert specs["query_metrics"]["group_by"]["default"] == [] and specs["query_metrics"]["filters"]["default"] == {}
+    assert specs["query_metrics"]["limit"]["default"] == 200 and specs["list_dimensions"]["limit"]["default"] == 50
+
+
+def test_a_bundle_keeps_its_activity_log_in_memory(project, tmp_path):
+    from starlette.testclient import TestClient
+
+    from metric_layer.bundle import write_bundle
+    from metric_layer.devserver.app import create_app
+
+    folder = tmp_path / "bundle"
+    write_bundle(project, folder)
+    app = create_app(Workspace.for_bundle(folder), port=4000)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        assert client.post("/api/mcp/call", json={"tool": "list_dashboards", "arguments": {}}).json()["isError"] is False
+        calls = client.get("/api/mcp/log").json()["calls"]
+        assert [(c["transport"], c["tool"], c["ok"]) for c in calls] == [("playground", "list_dashboards", True)]
+        assert client.delete("/api/mcp/log").json() == {"cleared": True}
+        assert client.get("/api/mcp/log").json() == {"calls": []}
+    assert not (folder / "data").exists() and not (folder / "logs").exists()  # nothing written into the bundle

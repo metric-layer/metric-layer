@@ -355,7 +355,8 @@ def test_list_metrics_says_today_the_data_and_how_forecasts_did(project, ml_toda
     assert result["truncated"] is False and "cursor" not in result
     metrics = {m["name"]: m for m in result["metrics"]}
     spend = metrics["spend"]
-    assert {"currency", "oneOf", "needsTime"} <= set(spend) and spend["oneOf"] is None and "heldOutError" not in spend
+    assert {"currency", "oneOf", "needsTime"} <= set(spend) and spend["oneOf"] is None
+    assert (spend["heldOutError"], spend["heldOutTotalError"], spend["forecast"]) == (None, None, None)
     forecast, made = metrics["predicted_gross_adds"], built["predictions"][0]
     assert (forecast["heldOutError"], forecast["heldOutTotalError"]) == (made["held_out_error"], made["held_out_total_error"])
     assert forecast["forecast"] == {"heldOutFirst": made["held_out_first"], "aheadFirst": made["ahead_first"],
@@ -366,11 +367,13 @@ def test_list_metrics_pages_hides_and_takes_more_fields(workspace, monkeypatch):
     every = [m["name"] for m in tools.list_metrics(workspace)["metrics"]]
     first = tools.list_metrics(workspace, limit=2)
     assert len(first["metrics"]) == 2 and first["truncated"] and first["cursor"] == "2"
-    assert first["next"] == f"This project has {len(every)} metrics; use search_metrics to find the ones you need."
+    # search_metrics comes later (Part 11's PD5); until then the answer says how to page.
+    assert first["next"] == f"This project has {len(every)} metrics; pass cursor 2 for the next ones."
     rest = tools.list_metrics(workspace, limit=2, cursor=first["cursor"])
     assert [m["name"] for m in first["metrics"] + rest["metrics"]] == every
-    with pytest.raises(ProjectError, match="cursor"):
-        tools.list_metrics(workspace, cursor="later")
+    for odd in ("later", "²"):
+        with pytest.raises(ProjectError, match="cursor"):
+            tools.list_metrics(workspace, cursor=odd)
     engine = workspace.engine()
     monkeypatch.setitem(engine.metrics, "cpa", dataclasses.replace(engine.metrics["cpa"], meta={"hidden": True}))
     assert "cpa" not in {m["name"] for m in tools.list_metrics(workspace)["metrics"]}
@@ -484,6 +487,8 @@ def test_save_dashboard_keeps_versions_with_who_and_why(project):
     assert tools.list_dashboards(ws)["dashboards"] == [
         {"name": "spend", "title": "Spend 5", "origin": "cloud", "editable": True, "version": 5}]
     stale = tools.save_dashboard(ws, "spend", GOOD, context=SaveContext(source="web", base_version=3))
+    with pytest.raises(ProjectError, match="can't be a dashboard name"):
+        tools.save_dashboard(ws, "spend\n", GOOD)  # the whole name, not up to a line break
     assert stale == {"saved": False, "name": "spend", "conflict": 5,
                      "error": "Someone saved version 5 while you were editing. Reload to see it."}
     tools.save_dashboard(ws, "spend", GOOD, message="  only a message  ")
