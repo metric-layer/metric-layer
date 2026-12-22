@@ -1,0 +1,233 @@
+// The Relationships page (contract Part 11, D15.1; board P11-Relationships), a tab of
+// Metrics at /relationships:
+//
+//   the map                      each semantic model a box, each link an arrow (map.js)
+//   Links                        the same joins as a list, each with Remove
+//   the selected table           its columns and what each is used as; Expose dimensions
+//   Suggestions                  likely links found by name and data; Link these
+//   Not in the semantic layer yet   tables with no semantic model; Add
+//
+// and Link two tables and Add a table above them. The table picked on the map is in the
+// link (/relationships?table=fct_marketing). Changes open a dialog (change.js); where the
+// page can neither write files nor propose (view.writes is null) it only reads.
+//
+// The map is the last build's: a saved change shows once `ml build` has run, and until
+// then the page lists what was saved since.
+
+import { skeleton } from "../blocks/frame.js";
+import { el } from "../dom.js";
+import { plural } from "../format.js";
+import { icon } from "../icons.js";
+import { modelPath, pageLink } from "../metrics/tiles.js";
+import { typeChip } from "../models/list.js";
+import { allowed, pages } from "../registry.js";
+import { instantLabel } from "../shell.js";
+import { dimensionsDialog, linkDialog, removeDialog } from "./change.js";
+import { drawMap } from "./map.js";
+import { columnName, kindText, mono, notice, relationshipStyles, typeText } from "./words.js";
+
+const PATH = "/relationships";
+
+// The page's own row of tabs: Map, then every page registered as a tab of /relationships
+// (Part 12's Generate), for this build and this role. Such a page draws the same row with
+// relationshipTabs(view, its own path). Null while there is nothing but the map.
+export function relationshipTabs(view, active = PATH) {
+  const more = pages().filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === PATH
+    && (!page.feature || view.features[page.feature]) && allowed(view, page.action));
+  if (!more.length) return null;
+  const tab = (path, label) => {
+    const link = pageLink(view, `${view.settings.basePath}${path}`, label, { class: `rel-tab${path === active ? " on" : ""}` });
+    if (path === active) link.setAttribute("aria-current", "page");
+    return link;
+  };
+  return el("nav", { class: "rel-tabs", "aria-label": "Relationships" }, tab(PATH, "Map"), more.map((page) => tab(page.path, page.nav.label || page.title)));
+}
+
+// What was saved from this page since the build it shows: [summary], for each project.
+const saved = new Map();
+
+function savedSince(view) {
+  const key = view.settings.apiBase;
+  const built = (view.project && view.project.builtAt) || null;
+  if (!saved.has(key) || saved.get(key).built !== built) saved.set(key, { built, items: [] });
+  return saved.get(key).items;
+}
+
+const card = (title, note, ...children) => el("section", { class: "card rel-card", "aria-label": title },
+  el("div", { class: "rel-card-head" }, el("h2", {}, title), note ? el("p", { class: "rel-card-note" }, note) : null), children.flat(2));
+
+// What a column is used as: "primary: fact", "foreign: brand", "time dimension", "dimension".
+function role(model, column) {
+  const entity = model.entities.find((each) => each.column === column.name);
+  const dimension = model.dimensions.find((each) => each.column === column.name);
+  const parts = [
+    entity ? `${entity.type}: ${entity.name}` : null,
+    dimension ? (dimension.type === "time" ? "time dimension" : "dimension") : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : el("span", { class: "muted" }, "Not exposed");
+}
+
+export async function renderRelationships(main, view) {
+  if (!main.querySelector(".rel-page")) main.replaceChildren(skeleton());
+  const [data, labels] = await Promise.all([
+    view.api.get("/relationships"),
+    // The metrics' labels, for "Gross adds and Spend can be split by …"; names stand in without them.
+    view.api.get("/metrics?set=all&limit=200").then((answer) => new Map((answer.metrics || []).map((metric) => [metric.name, metric.label || metric.name])), () => new Map()),
+    relationshipStyles(main),
+  ]);
+  if (view.stale()) return;
+  for (const key of ["models", "links", "unmodelled", "dangling"]) if (!Array.isArray(data[key])) data[key] = [];
+  data.labels = labels;
+
+  const { basePath } = view.settings;
+  const can = Boolean(view.writes);
+  const query = new URLSearchParams(view.route.query);
+  const named = query.get("table");
+  let selected = data.models.some((model) => model.name === named) ? named : (data.models[0] || {}).name || null;
+
+  const pending = savedSince(view);
+  const pendingSlot = el("div", { class: "rel-slot" });
+  const drawPending = () => pendingSlot.replaceChildren(...(pending.length ? [notice("info",
+    el("div", {}, el("b", {}, `Saved since the last build: ${plural(pending.length, "change")}.`), " Run ml build to see ", pending.length === 1 ? "it" : "them", " on the map."),
+    pending.map((text) => el("div", {}, text)))] : []));
+  const onSaved = ({ summary }) => {
+    pending.push(summary || "A change to the project's YAML.");
+    drawPending();
+  };
+
+  // ---- the map ----
+  const selectedSlot = el("div", { class: "rel-slot" });
+  const map = drawMap(data, {
+    selected,
+    onSelect(name) {
+      selected = name;
+      map.select(name);
+      drawSelected();
+      query.set("table", name);
+      view.setUrl(`${basePath}${PATH}?${query}`, { replace: true });
+      const box = selectedSlot.getBoundingClientRect();
+      if (box.top > window.innerHeight - 80) selectedSlot.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    },
+  });
+  const builtAt = view.project && view.project.builtAt ? instantLabel(view.project.builtAt, view.project.timezone) : "";
+  const mapCard = card(`${plural(data.models.length, "semantic model")}, ${plural(data.links.length, "link")}`,
+    `${builtAt ? `As of the build of ${builtAt}. ` : ""}Select a table to see its columns.`,
+    data.models.length ? map.node : el("div", { class: "empty" }, "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
+  mapCard.classList.add("rel-map-card");
+
+  // ---- Links ----
+  const linksCard = card("Links", "The same joins as a list: a foreign entity and the primary entity it points to.",
+    data.links.length
+      ? el("div", { class: "table-wrap" }, el("table", { class: "rel-links" },
+        el("thead", {}, el("tr", {},
+          ["From", "Points to", "Entity", "Kind"].map((text) => el("th", { scope: "col", class: "text" }, text)),
+          can ? el("th", { scope: "col" }, el("span", { class: "sr" }, "Actions")) : null)),
+        el("tbody", {}, data.links.map((link) => {
+          const remove = can ? el("button", { type: "button", class: "plain rel-remove", "aria-label": `Remove the link from ${columnName(link.from)}` }, "Remove") : null;
+          if (remove) remove.addEventListener("click", () => removeDialog(view, data, link, { onSaved }));
+          const row = el("tr", {},
+            el("th", { scope: "row", class: "text rel-links-from" }, mono(columnName(link.from))),
+            el("td", { class: "text rel-links-to" }, el("span", { class: "rel-links-arrow", "aria-hidden": "true" }, "→ "), mono(columnName(link.to))),
+            el("td", { class: "text rel-links-entity" }, link.entity),
+            el("td", { class: "text rel-links-kind" }, kindText(link.kind)),
+            remove ? el("td", { class: "rel-links-action" }, remove) : null);
+          row.dataset.from = columnName(link.from);
+          return row;
+        }))))
+      : el("p", { class: "rel-none" }, "No links yet. Link two tables to split one table's metrics by another's dimensions."),
+    data.dangling.length
+      ? el("div", { class: "rel-dangling" }, data.dangling.map((each) => el("p", {}, icon("warning", 14),
+        el("span", {}, mono(columnName(each)), " names the entity ", mono(each.entity), ", which no table has as its key yet."))))
+      : null);
+
+  // ---- the selected table ----
+  function drawSelected() {
+    const model = data.models.find((each) => each.name === selected);
+    if (!model) {
+      selectedSlot.replaceChildren();
+      return;
+    }
+    const expose = can ? el("button", { type: "button", class: "plain" }, "Expose dimensions") : null;
+    if (expose) expose.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
+    const node = el("section", { class: "card rel-card rel-selected", "aria-label": `The selected table: ${model.name}` },
+      el("div", { class: "rel-card-head" },
+        el("h2", {}, model.semanticModel || model.name, " ", typeChip(model.tableType)),
+        el("p", { class: "rel-card-note rel-mono" }, [model.name, model.yamlFile].filter(Boolean).join(" · "))),
+      el("table", { class: "rel-columns" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col", class: "text" }, "Column"), el("th", { scope: "col", class: "text" }, "Role"))),
+        el("tbody", {}, model.columns.map((column) => el("tr", {},
+          el("th", { scope: "row", class: "text" }, mono(column.name, { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
+          el("td", { class: "text" }, role(model, column)))))),
+      expose ? el("div", { class: "rel-buttons" }, expose) : null,
+      pageLink(view, modelPath(view, model.name), "Open the model's page", { class: "rel-link" }));
+    node.dataset.model = model.name;
+    selectedSlot.replaceChildren(node);
+  }
+  drawSelected();
+
+  // ---- Suggestions ----
+  const suggestionsBody = el("div", { class: "rel-suggestions", "aria-live": "polite" }, notice("info", "Looking for likely links…"));
+  const suggestionsCard = card("Suggestions", "Likely links, found by name and data.", suggestionsBody);
+  view.api.get("/relationships/suggestions").then((answer) => {
+    if (view.stale()) return;
+    const found = Array.isArray(answer.suggestions) ? answer.suggestions : [];
+    suggestionsBody.replaceChildren(
+      ...(found.length ? found.map((each) => {
+        const why = String(each.why || "");
+        const tail = why.includes("; ") ? why.slice(why.indexOf("; ") + 2)
+          : each.match >= 1 ? "every value matches" : typeof each.match === "number" ? `${Math.floor(each.match * 100)}% of values match` : why;
+        const button = can ? el("button", { type: "button", class: "plain" }, "Link these") : null;
+        if (button) button.addEventListener("click", () => linkDialog(view, data, { from: each.from, to: each.to, onSaved }));
+        const node = el("div", { class: "rel-suggestion" },
+          el("div", { class: "rel-suggestion-text" }, mono(columnName(each.from)), " matches ", mono(columnName(each.to)), tail ? `: ${tail}` : ""),
+          el("div", { class: "rel-suggestion-why" }, why ? `${why} · ` : "", "entity ", mono(each.entity),
+            each.toInSemanticLayer === false ? ` · adds ${each.to.model} to the semantic layer` : ""),
+          button);
+        node.dataset.from = columnName(each.from);
+        return node;
+      }) : [notice("quiet", "No likely links found.")]),
+      ...(answer.stopped ? [el("p", { class: "rel-hint" }, "ml stopped looking early, so there may be more.")] : []));
+  }, (error) => {
+    if (error.code === "aborted" || view.stale()) return;
+    suggestionsBody.replaceChildren(notice("quiet", error.message));
+  });
+
+  // ---- Not in the semantic layer yet ----
+  const waitingCard = data.unmodelled.length
+    ? card("Not in the semantic layer yet", `Tables with no semantic model.${can ? " Add one to give it a key and dimensions." : ""}`,
+      el("div", { class: "rel-waiting" }, data.unmodelled.map((model) => {
+        const add = can ? el("button", { type: "button", class: "plain", "aria-label": `Add ${model.name} to the semantic layer` }, "Add") : null;
+        if (add) add.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
+        const row = el("div", { class: "rel-waiting-row" },
+          el("div", { class: "rel-waiting-text" }, mono(model.name), el("div", { class: "rel-waiting-note" }, `${model.resourceType || "model"} · ${plural((model.columns || []).length, "column")}`)),
+          add);
+        row.dataset.model = model.name;
+        return row;
+      })))
+    : null;
+
+  // ---- the page ----
+  const addTable = el("button", { type: "button", class: "plain" }, "Add a table");
+  addTable.addEventListener("click", () => dimensionsDialog(view, data, { onSaved }));
+  const linkTables = el("button", { type: "button", class: "primary" }, "Link two tables");
+  linkTables.addEventListener("click", () => linkDialog(view, data, { from: { model: selected }, onSaved }));
+  const tabs = relationshipTabs(view, PATH);
+
+  main.replaceChildren(el("div", { class: "rel-page" },
+    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12), el("span", { class: "crumb-now" }, "Relationships")),
+    el("div", { class: "head" },
+      el("div", { class: "head-text" }, el("h1", {}, "Relationships"),
+        el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you." : "How your tables join: each table's entities, and the links between them.")),
+      can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+    tabs,
+    can ? null : el("p", { class: "rel-readonly-note" }, icon("info", 14), "Read only here: this page can't write the project's files or open a pull request, so links can't be changed."),
+    pendingSlot,
+    el("div", { class: "rel-layout" },
+      el("div", { class: "rel-main" }, mapCard, linksCard),
+      el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard))));
+  drawPending();
+  map.measure();
+  const again = () => map.measure();
+  window.addEventListener("resize", again);
+  view.signal.addEventListener("abort", () => window.removeEventListener("resize", again), { once: true });
+}
