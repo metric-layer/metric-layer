@@ -1,0 +1,52 @@
+# The weekly check of the template's live source (contracts.md 2.10.4, AR18): ml ingest calls
+# Frankfurter (the European Central Bank's daily rates), so an API change shows up here without
+# blocking pull requests. Run it by hand from the Actions tab too.
+name: Live API
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PINNED_UV: "0.14.0" # the same uv as ci.yml
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: ml setup live
+        run: uv run ml setup "$RUNNER_TEMP/live"
+      - name: ml ingest (live)
+        id: ingest
+        working-directory: ${{ runner.temp }}/live
+        run: |
+          status=0
+          uv run --project "$GITHUB_WORKSPACE" ml ingest 2>&1 | tee "$RUNNER_TEMP/ingest.log" || status=$?
+          if [ "$status" -ne 0 ] && grep -qF "ml ingest isn't built yet in this branch." "$RUNNER_TEMP/ingest.log"; then
+            # Until P3 merges, ml ingest is the foundation's stub: there is no live call to check.
+            echo "::notice title=live::ml ingest isn't built in this commit, so there was nothing to check."
+            exit 0
+          fi
+          [ "$status" -eq 0 ] || exit "$status"
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+      - name: ml build with the live rates
+        if: steps.ingest.outputs.ran == 'true'
+        working-directory: ${{ runner.temp }}/live
+        run: uv run --project "$GITHUB_WORKSPACE" ml build
