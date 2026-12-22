@@ -864,3 +864,17 @@ def test_no_second_query_when_no_value_passes(demo, project, monkeypatch, capsys
     assert main(["query", "gross_adds", "--dates", "last_30_days", "--where", json.dumps(none), "--format", "json"]) == 0
     printed = capsys.readouterr().out
     assert json.loads(printed)["rows"] == [] and note in printed
+
+
+def test_a_label_never_depends_on_what_was_asked_first(orders_project):
+    """A fresh engine labels order__is_paid "Paid" before anything asked about orders
+    (its labels came with each metric's dimensions, so it said "Order"; pd2-polish)."""
+    ws = workspace(orders_project)
+    try:
+        from metric_layer import engines
+
+        fresh = engines.create(ws)
+        assert fresh.dimension_label("order__is_paid") == "Paid"
+        assert fresh.dimension_label("brand__name") == "Brand"
+    finally:
+        ws.close()

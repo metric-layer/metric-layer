@@ -313,6 +313,7 @@ class Engine:
         self._times: dict[str, dict[str, str]] = {}
         self.time_dimensions: set[str] = set()
         self.dimension_labels: dict[str, str] = {}
+        self._every_label = False  # whether every metric's dimension labels are read (dimension_label)
         self._entities: dict[str, list[str]] = {}
         self._row_entities: dict[str, set[str]] = {}
         self.metrics: dict[str, MetricInfo] = {}
@@ -592,6 +593,14 @@ class Engine:
 
     def dimension_label(self, name: str) -> str:
         label = self.dimension_labels.get(name)
+        if label is None and not self._every_label:  # labels come with each metric's dimensions: read them all,
+            self._every_label = True  # once, so a label never depends on which metric was asked about first
+            for metric in self.metrics:
+                try:
+                    self.dimensions(metric)
+                except Exception:  # noqa: BLE001 - a label is never worth an error about another metric
+                    continue
+            label = self.dimension_labels.get(name)
         return label or name.split("__")[0].replace("_", " ").capitalize()
 
     # ---- writing filters (Part 12, 12.5.1 item 5) ------------------------------------
