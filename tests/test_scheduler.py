@@ -10,6 +10,7 @@ milliseconds. What a fake step does is in its text:
     ml ingest                      passes, and writes data/raw.duckdb
     ml build --select tag:warn     passes with a warning
     ml build --select tag:fail     fails
+    ml build --select tag:nap      passes after 1.2 seconds
     ml build --select tag:slow     sleeps a minute (stopped by a timeout, Cancel or Ctrl+C)
     ml build --select tag:family   starts a grandchild, then sleeps a minute
 
@@ -73,6 +74,8 @@ if os.environ.get("ML_FAKE_STEPS"):
             jobs.warn("3 rows had no date")
         elif step.endswith("tag:fail"):
             raise ProjectError("pipeline/models/fct_x.sql, line 12\\nfct_x broke.")
+        elif step.endswith("tag:nap"):
+            time.sleep(1.2)
         elif step.endswith("tag:slow"):
             time.sleep(60)
         elif step.endswith("tag:family"):
@@ -348,8 +351,9 @@ def test_after_chains_and_what_a_run_says(proj):
     logged = [line for event, data in published if event == "job-log" for line in data["lines"]]
     assert "  Job daily · 2 steps" in logged
     finished = next(data["run"] for event, data in published if event == "job-finished")
-    assert set(finished) == {"id", "job", "trigger", "status", "scheduledFor", "startedAt", "finishedAt", "steps",
-                             "summary"}
+    assert set(finished) == {"id", "job", "trigger", "status", "scheduledFor", "startedAt", "finishedAt", "seconds",
+                             "steps", "summary"}
+    assert finished["summary"] == f"passed in {finished['seconds']:.1f} s"
     assert "Job daily passed in" in scheduler.log_text(daily.id)
     assert json.loads(daily.events.read_text(encoding="utf-8").splitlines()[0])["event"] == "job_started"
     # A failed step names its log, and says which jobs didn't start after it.
@@ -1019,6 +1023,232 @@ def test_two_projects(tmp_path, fake_steps, capsys):
     out = capsys.readouterr().out
     assert re.search(r"\d\d:\d\d:\d\d  finance: job build started \(Run now\)", out)
     assert re.search(r"\d\d:\d\d:\d\d  growth: job slow canceled\n", out)
+
+
+# ---- the review's findings ----------------------------------------------------------------------------------
+
+
+def test_the_clock_and_the_page_never_deadlock(proj):
+    """tick() queues runs while it holds data/schedule.json's lock; meanwhile Run now,
+    Cancel and the page's reads save and read runs. Bounded: it fails, never hangs."""
+    jobs = 'version: 1\njobs:\n  q:\n    steps: [ml build]\n    schedule: "*/15 * * * *"\n' \
+           '  build:\n    steps: [ml build]\n'
+    (proj.root / "jobs.yml").write_text(jobs, encoding="utf-8")
+    moment, guard = [at("2026-12-21T00:00:00+00:00")], threading.Lock()
+
+    def now():
+        with guard:
+            return moment[0]
+
+    scheduler = Scheduler(proj, clock=now, say=Lines())
+    scheduler.tick(now())
+    counts = {"tick": 0, "run now": 0, "cancel": 0, "read": 0}
+    stop, errors = threading.Event(), []
+
+    def tick():
+        with guard:
+            moment[0] += timedelta(minutes=15)
+        scheduler.tick(now())
+
+    def cancel():
+        for run in scheduler.runs(3):
+            if run.status in ("queued", "waiting"):
+                scheduler.cancel(run.id)
+
+    def read():
+        scheduler.jobs()
+        scheduler.runs(50)
+
+    def loop(name, step):
+        def body():
+            try:
+                while not stop.is_set():
+                    step()
+                    counts[name] += 1
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+        return threading.Thread(target=body, name=name, daemon=True)
+
+    threads = [loop("tick", tick), loop("run now", lambda: scheduler.run_now("build")), loop("cancel", cancel),
+               loop("read", read)]
+    for thread in threads:
+        thread.start()
+    time.sleep(6)
+    stop.set()
+    for thread in threads:
+        thread.join(15)
+    assert [thread.name for thread in threads if thread.is_alive()] == [], f"deadlocked; counts {counts}"
+    assert errors == [] and all(counts.values()), counts
+
+
+def test_a_runs_last_record_is_never_taken_for_a_dead_ones(proj):
+    """A reader of data/logs/runs (GET /api/jobs) while runs end: each record says
+    what its run says, never "ml stopped before it finished"."""
+    names = [f"j{n:02d}" for n in range(30)]
+    (proj.root / "jobs.yml").write_text("version: 1\njobs:\n" + "".join(f"  {n}:\n    steps: [ml build]\n"
+                                                                     for n in names), encoding="utf-8")
+    for _ in range(3):
+        scheduler = Scheduler(proj, say=Lines())
+        runs = [scheduler.run_now(name) for name in names]
+        stop = threading.Event()
+
+        def read():
+            while not stop.is_set():
+                scheduler.runs(50)
+
+        readers = [threading.Thread(target=read, daemon=True) for _ in range(2)]
+        for thread in readers:
+            thread.start()
+        for run in runs:
+            scheduler.cancel(run.id)
+        stop.set()
+        for thread in readers:
+            thread.join(10)
+        for run in runs:
+            saved = json.loads((proj.data / "logs" / "runs" / f"{run.id}.json").read_text(encoding="utf-8"))
+            assert (saved["status"], saved["summary"]) == ("canceled", "canceled"), (run.id, saved["summary"])
+
+
+def test_ended_runs_keep_their_records_while_the_page_reads(proj, monkeypatch):
+    """The same with real runs that pass and one that times out."""
+    real_timeout = Scheduler._timeout
+    monkeypatch.setattr(Scheduler, "_timeout", lambda self, job: 1.5 if job.name == "slow" else real_timeout(self, job))
+    scheduler = Scheduler(proj, say=Lines())
+    stop = threading.Event()
+
+    def read():
+        while not stop.is_set():
+            scheduler.runs(50)
+            scheduler.jobs()
+
+    readers = [threading.Thread(target=read, daemon=True) for _ in range(2)]
+    for thread in readers:
+        thread.start()
+    ended = []
+    try:
+        for name in ("build", "build", "slow", "build"):
+            run = scheduler.run_now(name)
+            scheduler.run_queue()
+            ended.append(run)
+    finally:
+        stop.set()
+        for thread in readers:
+            thread.join(10)
+    assert [run.status for run in ended] == ["succeeded", "succeeded", "timed_out", "succeeded"]
+    for run in ended:
+        saved = json.loads((proj.data / "logs" / "runs" / f"{run.id}.json").read_text(encoding="utf-8"))
+        assert (saved["status"], saved["summary"], saved["seconds"]) == (run.status, run.summary, run.seconds)
+
+
+def test_a_cancel_that_comes_as_a_busy_child_ends_cancels_the_run(proj, quick_retries, monkeypatch):
+    """Cancel after the child failed on the lock, before the run would go back to
+    waiting: the run is canceled, not queued again to run later."""
+    monkeypatch.setattr(sched, "BUSY_SECONDS", 30.0)
+    monkeypatch.setattr(Scheduler, "_lock_holder", lambda self: None)  # the child's message decides
+    original, injected, answers = Scheduler._finish, [], []
+
+    def finish(self, run, job, code, reason, tail, control, seconds, before):
+        if not injected:
+            injected.append(True)
+            threading.Thread(target=lambda: answers.append(self.cancel(run.id).status), daemon=True).start()
+            wait_until(lambda: control.stop is not None, what="the cancel")
+        return original(self, run, job, code, reason, tail, control, seconds, before)
+
+    monkeypatch.setattr(Scheduler, "_finish", finish)
+    lines = Lines()
+    scheduler = Scheduler(proj, say=lines)
+    release, thread = hold_lock(proj)
+    try:
+        run = scheduler.run_now("build")
+        assert scheduler.run_queue() == [run]
+    finally:
+        release.set()
+        thread.join()
+    wait_until(lambda: answers, what="the cancel's answer")
+    assert answers == ["canceled"] and (run.status, run.summary) == ("canceled", "canceled")
+    assert [text for text in lines.texts() if "waiting" in text] == []
+
+
+@pytest.mark.git
+def test_on_commit_in_a_reftable_repository(proj):
+    root = proj.root
+    made = subprocess.run(["git", "init", "-q", "--ref-format=reftable", "-b", "main", str(root)], capture_output=True,
+                          text=True, encoding="utf-8")
+    if made.returncode != 0 or not (root / ".git" / "reftable").is_dir():
+        pytest.skip("this git can't make a reftable repository")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "First")
+    head = sched.git_head(root)
+    assert (head.branch, head.sha, head.busy) == ("main", git(root, "rev-parse", "HEAD"), False)
+    lines = Lines()
+    scheduler = Scheduler(proj, on_commit=True, schedules=False, say=lines)
+    assert scheduler.entries() == [("build", "on each new commit on main")]
+    assert scheduler.poll_commit() == []
+    git(root, "commit", "-q", "--allow-empty", "-m", "Second")
+    (run,) = scheduler.poll_commit()
+    assert run.note == f"commit {git(root, 'rev-parse', 'HEAD')[:7]} on main"
+    git(root, "checkout", "-q", "-b", "feature")
+    assert scheduler.poll_commit() == []
+    git(root, "checkout", "-q", "--detach")
+    assert sched.git_head(root).branch is None and scheduler.poll_commit() == []
+    scheduler.stop()
+
+
+def test_a_runs_seconds_are_the_jobs_own(proj):
+    """The summary, the run's seconds, ml run's log and job_finished say one number;
+    finishedAt less startedAt rounds to it, as the page's Took does."""
+    (proj.root / "jobs.yml").write_text("version: 1\njobs:\n  nap:\n    steps: [ml build --select tag:nap]\n",
+                                        encoding="utf-8")
+    scheduler = Scheduler(proj, say=Lines())
+    run = scheduler.run_now("nap")
+    scheduler.run_queue()
+    events = [json.loads(line) for line in run.events.read_text(encoding="utf-8").splitlines()]
+    took = next(event for event in events if event["event"] == "job_finished")["seconds"]
+    assert took >= 1.2 and run.seconds == took and run.summary == f"passed in {took:.1f} s"
+    assert f"Job nap passed in {took:.1f} s." in scheduler.log_text(run.id)
+    body = scheduler.snapshot(run)
+    assert body["seconds"] == took and body["summary"] == run.summary
+    started, finished = (datetime.fromisoformat(body[key]) for key in ("startedAt", "finishedAt"))
+    assert (finished - started).total_seconds() == int(took + 0.5)
+    assert run.steps[0]["seconds"] <= took
+    queued = scheduler.run_now("nap")
+    scheduler.cancel(queued.id)
+    assert queued.seconds is None and scheduler.snapshot(queued)["seconds"] is None  # it never ran
+
+
+def test_the_start_up_lines_are_ready_before_ml_dev_listens(proj, capsys, options, monkeypatch):
+    """ml dev prints them from another thread once it listens, so the lifespan works
+    them out first; printing reads nothing."""
+    dev.check_args(argparse.Namespace(schedule=True))
+    app = create_app(Workspace.for_project(proj), project=proj, port=4000)
+    with TestClient(app, base_url=BASE):
+        for name in ("entries", "mistake", "scheduled_count", "jobs_error"):
+            monkeypatch.setattr(Scheduler, name, lambda *args, **kwargs: pytest.fail("worked out while printing"))
+        _print_start(app, 4000, None)
+    out = capsys.readouterr().out
+    assert re.search(r"\n  Schedules   daily        Mon–Fri 15:30 UTC · next .+\n"
+                     r"              hourly_fx    every hour Mon–Fri · next .+\n  Watching    ", out), out
+
+
+def test_a_running_jobs_row_says_so(proj):
+    """GET /api/jobs: each job's activeRun is its queued, waiting or running run (the
+    running one first); lastRun stays the newest that ended."""
+    app = create_app(Workspace.for_project(proj), project=proj, port=4000)
+    with TestClient(app, base_url=BASE) as client:
+        def row(name):
+            return next(job for job in client.get("/api/jobs").json()["jobs"] if job["name"] == name)
+
+        assert row("slow")["activeRun"] is None
+        slow = client.post("/api/jobs/slow/run").json()["run"]
+        wait_until(lambda: client.get(f"/api/jobs/runs/{slow['id']}").json()["status"] == "running", what="slow")
+        again = client.post("/api/jobs/slow/run").json()["run"]  # queued behind it
+        active = row("slow")["activeRun"]
+        assert (active["id"], active["status"]) == (slow["id"], "running") and active["startedAt"]
+        assert row("slow")["lastRun"] is None and row("daily")["activeRun"] is None
+        client.post(f"/api/jobs/runs/{again['id']}/cancel")
+        client.post(f"/api/jobs/runs/{slow['id']}/cancel")
+        assert row("slow")["activeRun"] is None
+        assert (row("slow")["lastRun"]["id"], row("slow")["lastRun"]["status"]) == (slow["id"], "canceled")
 
 
 def test_the_package_rules_hold_for_the_scheduler():

@@ -57,7 +57,7 @@ import weakref
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 
@@ -132,6 +132,9 @@ class LocalRun:
     summary: str | None = None  # the terminal's outcome text: "failed at step 2 of 2 (ml build) in 6.4 s"
     note: str | None = None  # why it started, for its line: "catch-up: missed Fri 18 Dec 15:30 UTC"
     queued_at: datetime | None = None
+    # How long it ran, the number its summary shows: the job's own time from ml run's
+    # job_finished event, else from its start to its end. None until it ends, or when it never started.
+    seconds: float | None = None
 
     @property
     def events(self) -> Path:
@@ -141,8 +144,8 @@ class LocalRun:
         """The page's shape (D24.4), camelCase."""
         return {"id": self.id, "job": self.job, "trigger": self.trigger, "status": self.status,
                 "scheduledFor": _iso(self.scheduled_for), "startedAt": _iso(self.started_at),
-                "finishedAt": _iso(self.finished_at), "steps": [dict(step) for step in list(self.steps)],
-                "summary": self.summary}
+                "finishedAt": _iso(self.finished_at), "seconds": self.seconds,
+                "steps": [dict(step) for step in list(self.steps)], "summary": self.summary}
 
 
 def _iso(moment: datetime | None) -> str | None:
@@ -170,8 +173,19 @@ def _to_file(run: LocalRun) -> dict:
     return {"version": 1, "id": run.id, "job": run.job, "trigger": run.trigger, "status": run.status,
             "scheduled_for": _iso(run.scheduled_for),
             "queued_at": run.queued_at.astimezone(_UTC).isoformat() if run.queued_at else None,
-            "started_at": _iso(run.started_at), "finished_at": _iso(run.finished_at), "summary": run.summary,
-            "note": run.note, "steps": [dict(step) for step in run.steps], "pid": os.getpid()}
+            "started_at": _iso(run.started_at), "finished_at": _iso(run.finished_at), "seconds": run.seconds,
+            "summary": run.summary, "note": run.note, "steps": [dict(step) for step in run.steps],
+            "pid": os.getpid()}
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _took(seconds: float) -> timedelta:
+    """The whole seconds a run took, as startedAt and finishedAt show it: their difference
+    rounds to the run's seconds, as the page rounds it."""
+    return timedelta(seconds=int(seconds + 0.5))
 
 
 def _from_file(data: object, folder: Path) -> tuple[LocalRun, int | None] | None:
@@ -188,7 +202,7 @@ def _from_file(data: object, folder: Path) -> tuple[LocalRun, int | None] | None
                    log=folder / f"{run_id}.log",
                    summary=data.get("summary") if isinstance(data.get("summary"), str) else None,
                    note=data.get("note") if isinstance(data.get("note"), str) else None,
-                   queued_at=_time(data.get("queued_at")))
+                   queued_at=_time(data.get("queued_at")), seconds=_number(data.get("seconds")))
     pid = data.get("pid")
     return run, pid if isinstance(pid, int) and not isinstance(pid, bool) else None
 
@@ -391,15 +405,18 @@ def _common_dir(folder: Path) -> Path:
     return path if path.is_absolute() else (folder / path).resolve()
 
 
-def _ref_sha(folder: Path, ref: str, root: Path) -> str | None:
-    """A ref's commit: its loose file, else packed-refs, else git itself (reftable)."""
+_SHA = re.compile(r"[0-9a-f]{40,64}\Z")
+
+
+def _ref_sha(folder: Path, ref: str) -> str | None:
+    """A ref's commit: its loose file, else packed-refs."""
     common = _common_dir(folder)
     for base in (folder, common):
         try:
             text = (base / ref).read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             continue
-        if re.fullmatch(r"[0-9a-f]{40,64}", text):
+        if _SHA.match(text):
             return text
     try:
         packed = (common / "packed-refs").read_text(encoding="utf-8", errors="replace")
@@ -407,27 +424,38 @@ def _ref_sha(folder: Path, ref: str, root: Path) -> str | None:
         packed = ""
     for line in packed.splitlines():
         parts = line.split()
-        if len(parts) == 2 and parts[1] == ref and re.fullmatch(r"[0-9a-f]{40,64}", parts[0]):
+        if len(parts) == 2 and parts[1] == ref and _SHA.match(parts[0]):
             return parts[0]
-    if (common / "reftable").is_dir():
-        try:
-            done = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "-q", ref], capture_output=True,
-                                  text=True, encoding="utf-8", errors="replace", timeout=10,
-                                  env=oscompat.child_env({**os.environ, "GIT_OPTIONAL_LOCKS": "0"}))
-        except (OSError, subprocess.SubprocessError):
-            return None
-        sha = done.stdout.strip()
-        return sha if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", sha) else None
     return None
+
+
+def _git(root: Path, *args: str) -> tuple[int, str] | None:
+    """git's exit code and output in the project's repository; None when git can't run."""
+    env = oscompat.child_env({**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"})
+    try:
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode, done.stdout.strip()
 
 
 def git_head(root: Path) -> Head | None:
     """The checked-out branch and its commit, read from .git/HEAD and the branch's
-    ref; None outside a repository."""
+    ref; None outside a repository. A reftable repository keeps its refs where
+    only git reads them (its HEAD file says refs/heads/.invalid), so there git
+    itself answers: symbolic-ref for the branch, rev-parse for the commit."""
     folder = git_dir(root)
     if folder is None:
         return None
     busy = any((folder / name).exists() for name in _IN_PROGRESS)
+    if (_common_dir(folder) / "reftable").is_dir():
+        symbolic, parsed = _git(root, "symbolic-ref", "-q", "HEAD"), _git(root, "rev-parse", "-q", "--verify", "HEAD")
+        if symbolic is None or parsed is None:
+            return Head(None, None, True)  # git can't run now: look again next time
+        ref = symbolic[1] if symbolic[0] == 0 else ""
+        sha = parsed[1] if parsed[0] == 0 and _SHA.match(parsed[1]) else None
+        return Head(ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else None, sha, busy)
     try:
         text = (folder / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
@@ -435,8 +463,8 @@ def git_head(root: Path) -> Head | None:
     if text.startswith("ref:"):
         ref = text[len("ref:"):].strip()
         branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else None
-        return Head(branch, _ref_sha(folder, ref, root), busy)
-    return Head(None, text if re.fullmatch(r"[0-9a-f]{40,64}", text) else None, busy)
+        return Head(branch, _ref_sha(folder, ref), busy)
+    return Head(None, text if _SHA.match(text) else None, busy)
 
 
 # ---- the scheduler ---------------------------------------------------------------------------------
@@ -549,9 +577,15 @@ class Scheduler:
         self.folder = project.data / "logs" / "runs"
         self.state_path = project.data / STATE_FILE
         self.here = ZoneInfo(computer_zone())
+        # Three locks, never one taken while holding a later one: _state_lock (data/schedule.json,
+        # with its file lock), then _lock (the queue and the runs), then _save_lock (writing a
+        # run's record, which holds no other lock).
+        self._state_lock = threading.RLock()
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         self._save_lock = threading.Lock()
+        self._saves = 0  # snapshots taken, so an older one never overwrites a newer record
+        self._written: dict[str, int] = {}  # run id -> the snapshot its record holds
         self._queue: list[LocalRun] = []
         self._active: LocalRun | None = None
         self._controls: dict[str, _Control] = {}
@@ -561,6 +595,9 @@ class Scheduler:
         self._draining = False
         self._commit: tuple[str, str] | None = None
         self._issued: set[str] = set()  # ids this scheduler gave, never given twice
+        # The runs this scheduler queued, as they are now: what it says about them, before
+        # and after their records reach the disk (data/logs/runs has the others).
+        self._mine: dict[str, LocalRun] = {}
         self._jobs_file: JobsFile | None = None
         self._jobs_error: ProjectError | None = None
         self._jobs_stamp: object = ()
@@ -613,7 +650,9 @@ class Scheduler:
         return downstream(jobs, name, environment=self.environment) if jobs is not None else []
 
     def jobs(self) -> list[dict]:
-        """The jobs that run in this environment, for the Jobs view (D24.4)."""
+        """The jobs that run in this environment, for the Jobs view (D24.4), each
+        with its lastRun (the newest that ended) and its activeRun (one queued,
+        waiting or running: the running one first)."""
         from .jobs import next_runs
 
         self._refresh_jobs()
@@ -621,15 +660,22 @@ class Scheduler:
         runs = self.runs(KEEP_RUNS)
         found = []
         for job in self._applying():
-            last = next((r for r in runs if r.job == job.name and r.status in FINISHED
-                         and (r.started_at is not None or r.status == "skipped")), None)
+            with self._lock:  # a live run changes as the queue runs: each pair read at one moment
+                last = next((r for r in runs if r.job == job.name and r.status in FINISHED
+                             and (r.started_at is not None or r.status == "skipped")), None)
+                going = next((r for status in ("running", "waiting", "queued") for r in runs
+                              if r.job == job.name and r.status == status), None)
+                last_run = ({"id": last.id, "status": last.status, "finishedAt": _iso(last.finished_at)}
+                            if last else None)
+                active_run = ({"id": going.id, "status": going.status, "startedAt": _iso(going.started_at)}
+                              if going else None)
             found.append({
                 "name": job.name, "title": job.title, "steps": list(job.steps),
                 "triggers": {"schedules": list(job.schedules), "timezone": job.timezone, "push": job.on_push,
                              "after": job.after},
                 "nextRuns": [_iso(moment) for moment in next_runs(job, now, 2)] if job.schedules else [],
-                "lastRun": ({"id": last.id, "status": last.status, "finishedAt": _iso(last.finished_at)}
-                            if last else None),
+                "lastRun": last_run,
+                "activeRun": active_run,
             })
         return found
 
@@ -679,8 +725,9 @@ class Scheduler:
     @contextmanager
     def _state(self) -> Iterator[dict]:
         """data/schedule.json, read and written back under its lock, so `ml dev`
-        and `ml schedule` on one project never fire one time twice."""
-        with self._lock, oscompat.lock(self.project.data / STATE_LOCK, timeout=10):
+        and `ml schedule` on one project never fire one time twice. Taken before
+        _lock, never inside it: tick() queues runs while it holds this."""
+        with self._state_lock, oscompat.lock(self.project.data / STATE_LOCK, timeout=10):
             state = self._read_state()
             before = json.dumps(state, sort_keys=True)
             yield state
@@ -834,6 +881,11 @@ class Scheduler:
             for old in replaced:
                 self._queue.remove(old)
             self._queue.append(run)
+            self._mine[run.id] = run
+            if len(self._mine) > 2 * KEEP_RUNS:  # the oldest that ended: data/logs/runs keeps them
+                for old_id in [r.id for r in sorted(self._mine.values(), key=_order)
+                               if r.status in FINISHED][: len(self._mine) - 2 * KEEP_RUNS]:
+                    del self._mine[old_id]
             self._controls[run.id] = _Control(job=job)
             with _LIVE_LOCK:
                 _LIVE[(str(self.folder), run.id)] = self
@@ -1053,11 +1105,12 @@ class Scheduler:
                     oscompat.terminate_tree(process, grace=control.grace)
                     break
         except KeyboardInterrupt:  # Ctrl+C in this thread (ml schedule --once): stop the child, then say so
-            self._abandon(run, process, reader, log, tail, min(control.grace, 2.0), "canceled", "canceled. Stopped.")
+            self._abandon(run, process, reader, log, tail, min(control.grace, 2.0), "canceled", "canceled. Stopped.",
+                          began)
             raise
         except Exception:  # a bug in ml: the child doesn't outlive it
             self._abandon(run, process, reader, log, tail, control.grace, "failed",
-                          "failed: ml hit a problem running it (the terminal has the details)")
+                          "failed: ml hit a problem running it (the terminal has the details)", began)
             raise
         process.wait()
         reader.join(timeout=10)
@@ -1069,27 +1122,32 @@ class Scheduler:
         self._finish(run, job, process.returncode, reason, tail, control, seconds, before)
 
     def _abandon(self, run: LocalRun, process: subprocess.Popen, reader: threading.Thread, log, tail: _EventsTail,
-                 grace: float, status: Status, summary: str) -> None:
+                 grace: float, status: Status, summary: str, began: float) -> None:
         """Stops the child and everything it started, and records how the run ended."""
         oscompat.terminate_tree(process, grace=grace)
         reader.join(timeout=5)
         log.close()
         self._follow(run, tail)
-        self._end(run, status, summary)
+        self._end(run, status, summary, seconds=round(time.monotonic() - began, 1))
 
     def _finish(self, run: LocalRun, job: Job, code: int | None, reason: str | None, tail: _EventsTail,
                 control: _Control, seconds: float, before: tuple) -> None:
         started = any(e.get("event") == "job_started" for e in tail.events)
         finished = next((e for e in reversed(tail.events) if e.get("event") == "job_finished"), None)
+        wall = round(seconds, 1)
+        # The job's own time, as ml run's log and its job_finished event say it; else from its start to its end.
+        took = _number(finished.get("seconds")) if finished is not None else None
+        took = round(took, 1) if took is not None else wall
         if reason == "timeout":
-            self._end(run, "timed_out", f"timed_out after {job.timeout_minutes}m, and was stopped")
+            self._end(run, "timed_out", f"timed_out after {job.timeout_minutes}m, and was stopped", seconds=wall)
             return
         if reason in ("stop", "cancel"):
-            self._end(run, "canceled", "canceled. Stopped." if reason == "stop" else "canceled")
+            self._end(run, "canceled", "canceled. Stopped." if reason == "stop" else "canceled", seconds=wall)
             return
         if code == 0:  # ml run exits 0 only when every step passed
             reloaded = self.publish is not None and self._build_stamp() != before
-            self._end(run, "succeeded", f"passed in {seconds:.1f} s", outcome="reloaded" if reloaded else "")
+            self._end(run, "succeeded", f"passed in {took:.1f} s", outcome="reloaded" if reloaded else "",
+                      seconds=took)
             return
         with self._lock:
             said = "\n".join(control.tail)
@@ -1101,12 +1159,17 @@ class Scheduler:
                 match = re.search(r"^\s*(.+?) is running in this project", said, re.M)
                 who = match.group(1) if match else ""
             with self._lock:
-                self._active = None
-                self._ended_at = time.monotonic()
-                run.status, run.started_at = "queued", None
-                run.steps = []
-                self._queue.insert(0, run)
-                self._changed.notify_all()
+                stop = control.stop  # a Cancel or Ctrl+C that came after the child ended: it wins over waiting
+                if stop is None:
+                    self._active = None
+                    self._ended_at = time.monotonic()
+                    run.status, run.started_at = "queued", None
+                    run.steps = []
+                    self._queue.insert(0, run)
+                    self._changed.notify_all()
+            if stop is not None:
+                self._end(run, "canceled", "canceled. Stopped." if stop == "stop" else "canceled", seconds=wall)
+                return
             self._wait(run, str(who))
             return
         where = f"log: {Path(os.path.relpath(run.log, self.project.root)).as_posix()}"
@@ -1115,9 +1178,10 @@ class Scheduler:
             listed = next((e.get("steps") for e in tail.events if e.get("event") == "job_started"), None)
             total = len(listed) if isinstance(listed, list) else len(job.steps)
             command = next((s["command"] for s in run.steps if s["index"] == step), "")
-            self._end(run, "failed", f"failed at step {step} of {total} ({command}) in {seconds:.1f} s", outcome=where)
+            self._end(run, "failed", f"failed at step {step} of {total} ({command}) in {took:.1f} s", outcome=where,
+                      seconds=took)
             return
-        self._end(run, "failed", f"failed in {seconds:.1f} s", outcome=where)
+        self._end(run, "failed", f"failed in {took:.1f} s", outcome=where, seconds=took)
 
     def _follow(self, run: LocalRun, tail: _EventsTail) -> bool:
         changed = False
@@ -1165,11 +1229,17 @@ class Scheduler:
         if lines and self.publish is not None:
             self._publish("job-log", {"id": run.id, "lines": lines[-LOG_LINES:]})
 
-    def _end(self, run: LocalRun, status: Status, summary: str, *, outcome: str = "", say: bool = True) -> None:
+    def _end(self, run: LocalRun, status: Status, summary: str, *, outcome: str = "", say: bool = True,
+             seconds: float | None = None) -> None:
         """A run's last change: saved, said, published; then the jobs that run
-        after it queue when it passed, or are named when it didn't."""
+        after it queue when it passed, or are named when it didn't. With `seconds`
+        (how long it ran), finishedAt is startedAt plus that, in whole seconds."""
         with self._lock:
-            run.status, run.summary, run.finished_at = status, summary, self.clock()
+            run.status, run.summary, run.seconds = status, summary, seconds
+            if seconds is not None and run.started_at is not None:
+                run.finished_at = run.started_at + _took(seconds)
+            else:
+                run.finished_at = self.clock()
             for step in run.steps:
                 if step["status"] == "running":
                     step["status"] = status if status in ("canceled", "timed_out") else \
@@ -1180,10 +1250,10 @@ class Scheduler:
             if run in self._queue:
                 self._queue.remove(run)
             self._controls.pop(run.id, None)
-            with _LIVE_LOCK:
-                _LIVE.pop((str(self.folder), run.id), None)
             self._changed.notify_all()
         self._save(run)
+        with _LIVE_LOCK:  # only now: a reader that finds it no longer live finds its last record too
+            _LIVE.pop((str(self.folder), run.id), None)
         self._prune()
         if say:
             self._line(f"job {run.job} {summary}" + (f"   {outcome}" if outcome else ""))
@@ -1198,13 +1268,22 @@ class Scheduler:
     # ---- runs on disk ---------------------------------------------------------------------------
 
     def _save(self, run: LocalRun) -> None:
+        """Writes the run's record: a snapshot taken under _lock, written under
+        _save_lock alone (it never holds both), unless a newer snapshot of the run
+        was written first."""
+        with self._lock:
+            self._saves += 1
+            number, data = self._saves, _to_file(run)
+        problem = None
         with self._save_lock:
-            with self._lock:
-                data = _to_file(run)
-            try:
-                _write_json(self.folder / f"{run.id}.json", data)
-            except OSError as error:
-                self._problem(f"data/logs/runs can't be written ({error.strerror or error})")
+            if number > self._written.get(run.id, 0):
+                try:
+                    _write_json(self.folder / f"{run.id}.json", data)
+                    self._written[run.id] = number
+                except OSError as error:
+                    problem = f"data/logs/runs can't be written ({error.strerror or error})"
+        if problem:
+            self._problem(problem)
 
     def _disk_runs(self) -> dict[str, LocalRun]:
         found: dict[str, LocalRun] = {}
@@ -1221,7 +1300,7 @@ class Scheduler:
                 continue
             run, pid = loaded
             if run.status in ACTIVE and not self._alive(run, pid):
-                self._recover(run)
+                run = self._recover(run)
             found[run.id] = run
         return found
 
@@ -1233,22 +1312,43 @@ class Scheduler:
                 return True
         return pid is not None and pid != os.getpid() and oscompat.running(pid)
 
-    def _recover(self, run: LocalRun) -> None:
+    def _recover(self, run: LocalRun) -> LocalRun:
         """A run whose scheduler stopped without recording its end (killed): its
-        events say how it ended, or it is recorded as canceled."""
+        events say how it ended, or it is recorded as canceled. Its record is read
+        again first, and one that has ended since is left as it is."""
+        try:
+            again = _from_file(json.loads((self.folder / f"{run.id}.json").read_text(encoding="utf-8")), self.folder)
+        except (OSError, ValueError):
+            return run
+        if again is None or again[0].id != run.id:
+            return run
+        run = again[0]
+        if run.status not in ACTIVE:
+            return run
         tail = _EventsTail(run.events)
         tail.read()
         for event in tail.events:
             _apply(run, event)
         finished = next((e for e in reversed(tail.events) if e.get("event") == "job_finished"), None)
+        took = _number(finished.get("seconds")) if finished is not None else None
+        took = round(took, 1) if took is not None else None
         if finished is not None and finished.get("ok") is True:
             status, summary = "succeeded", "passed"
         elif finished is not None:
             status, summary = "failed", "failed"
+            step = finished.get("failed_step")
+            listed = next((e.get("steps") for e in tail.events if e.get("event") == "job_started"), None)
+            if isinstance(step, int) and isinstance(listed, list) and 1 <= step <= len(listed):
+                summary = f"failed at step {step} of {len(listed)} ({listed[step - 1]})"
         else:
-            status, summary = "canceled", "canceled: ml stopped before it finished"
-        run.status, run.summary = status, summary
-        run.finished_at = run.finished_at or run.started_at or run.queued_at
+            status, summary, took = "canceled", "canceled: ml stopped before it finished", None
+        if took is not None:
+            summary += f" in {took:.1f} s"
+        run.status, run.summary, run.seconds = status, summary, took
+        if took is not None and run.started_at is not None:
+            run.finished_at = run.started_at + _took(took)
+        else:
+            run.finished_at = run.finished_at or run.started_at or run.queued_at
         for step in run.steps:
             if step["status"] == "running":
                 step["status"] = "canceled" if status == "canceled" else "failed"
@@ -1256,6 +1356,7 @@ class Scheduler:
             _write_json(self.folder / f"{run.id}.json", {**_to_file(run), "pid": None})
         except OSError:
             pass
+        return run
 
     def _prune(self) -> None:
         """Keeps the newest KEEP_RUNS runs, never one still queued or running."""
@@ -1273,23 +1374,32 @@ class Scheduler:
                     (self.folder / f"{run_id}{suffix}").unlink(missing_ok=True)
                 except OSError:
                     pass
+            with self._lock:
+                self._mine.pop(run_id, None)
+            with self._save_lock:
+                self._written.pop(run_id, None)
 
     def runs(self, limit: int = 20) -> list[LocalRun]:
-        """The newest runs first: this scheduler's queue and its running run, then
-        what data/logs/runs records (runs ml schedule made in another terminal too)."""
+        """The newest runs first: what data/logs/runs records (runs ml schedule made
+        in another terminal too), with this scheduler's own runs as they are now."""
         found = self._disk_runs()
         with self._lock:
-            for run in [*self._queue, *([self._active] if self._active else [])]:
-                found[run.id] = run
+            found.update(self._mine)
         ordered = sorted(found.values(), key=_order, reverse=True)
         return ordered[: max(0, limit)]
 
-    def run(self, run_id: str) -> LocalRun:
-        """One run by its id (UnknownRun when there's none)."""
+    def snapshot(self, run: LocalRun) -> dict:
+        """The run's JSON for the page, read at one moment (the queue may be changing it)."""
         with self._lock:
-            for run in [*self._queue, *([self._active] if self._active else [])]:
-                if run.id == run_id:
-                    return run
+            return run.as_json()
+
+    def run(self, run_id: str) -> LocalRun:
+        """One run by its id (UnknownRun when there's none): this scheduler's own as
+        it is now, even before its last record reaches the disk."""
+        with self._lock:
+            mine = self._mine.get(run_id) if isinstance(run_id, str) else None
+        if mine is not None:
+            return mine
         found = self._disk_runs().get(run_id) if isinstance(run_id, str) else None
         if found is None:
             raise UnknownRun(f"There's no run {str(run_id)[:80]}. ml keeps the newest {KEEP_RUNS} runs.")

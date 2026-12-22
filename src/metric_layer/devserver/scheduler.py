@@ -11,7 +11,8 @@ routes(ctx) gives each project its own Scheduler (scheduler.py) and serves, unde
 ctx.api (/api, or /api/p/<name> with several projects), the rows this module
 registers in dashboard_api.ROUTES as local only (never the cloud's):
 
-    GET  /jobs                    {"scheduler", "jobsFile": {"error"}, "jobs", "elsewhere"}
+    GET  /jobs                    {"scheduler", "jobsFile": {"error"}, "jobs", "elsewhere"}; each job
+                                  has its lastRun (ended) and activeRun (queued, waiting or running)
     GET  /jobs/runs?limit=20      {"items": [run]}, newest first
     GET  /jobs/runs/{id}          run
     GET  /jobs/runs/{id}/log      text/plain; charset=utf-8
@@ -28,8 +29,11 @@ job-log with {"id", "lines"} at most once a second. features.jobs is on when a
 project is served locally; a bundle and the cloud have no jobs.
 
 start_lines(contexts) and environment_note(contexts) are ml dev's start-up
-lines (devserver/__init__.py), and the watcher keeps a running job's own
-changes to data/raw.duckdb and data/build.json quiet (events.QUIET).
+lines (devserver/__init__.py). They are worked out in lifespan(ctx), before ml
+dev listens, because ml dev prints them from another thread once it does, and a
+Ctrl+C right after the start must not find them half done. The watcher keeps a
+running job's own changes to data/raw.duckdb and data/build.json quiet
+(events.QUIET).
 """
 
 from __future__ import annotations
@@ -84,8 +88,20 @@ class Options:
     catch_up: bool = False
 
 
+@dataclass(frozen=True)
+class _Header:
+    """What one project's scheduler adds to ml dev's start-up lines."""
+
+    environment: str
+    on: bool  # --schedule
+    mistake: str | None  # jobs.yml's, when no good jobs run instead
+    off: int  # jobs with schedules that aren't on
+    entries: tuple[tuple[str, str], ...]  # (job, "Mon–Fri 15:30 UTC · next …")
+
+
 OPTIONS = Options()
 _SCHEDULERS: dict[int, Scheduler] = {}  # id(ctx) -> its project's scheduler; dropped with ctx
+_HEADERS: dict[int, _Header] = {}  # id(ctx) -> its start-up lines' part, worked out as ml dev starts
 
 
 def check_args(args) -> None:
@@ -124,6 +140,7 @@ def routes(ctx: Context) -> list[BaseRoute]:
                           schedules=OPTIONS.schedule, target=target)
     _SCHEDULERS[id(ctx)] = scheduler
     weakref.finalize(ctx, _SCHEDULERS.pop, id(ctx), None)
+    weakref.finalize(ctx, _HEADERS.pop, id(ctx), None)
     base = ctx.api + "/jobs"
     return [
         Route(base, _overview(scheduler), methods=["GET"]),
@@ -143,6 +160,7 @@ async def lifespan(ctx: Context):
         yield
         return
     await run_in_threadpool(scheduler.start)
+    _HEADERS[id(ctx)] = await run_in_threadpool(_header, scheduler)  # before ml dev listens and prints
     try:
         yield
     finally:
@@ -212,7 +230,7 @@ def _runs(scheduler: Scheduler):
         if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= KEEP_RUNS:
             raise BadRequest(f"limit is a whole number from 1 to {KEEP_RUNS}, not {clip(raw)!r}.")
         runs = await run_in_threadpool(scheduler.runs, int(raw))
-        return _json({"items": [run.as_json() for run in runs]})
+        return _json({"items": [scheduler.snapshot(run) for run in runs]})
 
     return endpoint
 
@@ -223,7 +241,7 @@ def _run(scheduler: Scheduler):
             run = await run_in_threadpool(scheduler.run, request.path_params["id"])
         except UnknownRun as error:
             raise _not_found(error) from None
-        return _json(run.as_json())
+        return _json(scheduler.snapshot(run))
 
     return endpoint
 
@@ -245,7 +263,7 @@ def _run_now(scheduler: Scheduler):
             run = await run_in_threadpool(scheduler.run_now, request.path_params["name"])
         except UnknownJob as error:
             raise _not_found(error) from None
-        return _json({"run": run.as_json()}, status=202)
+        return _json({"run": scheduler.snapshot(run)}, status=202)
 
     return endpoint
 
@@ -256,7 +274,7 @@ def _cancel(scheduler: Scheduler):
             run = await run_in_threadpool(scheduler.cancel, request.path_params["id"])
         except UnknownRun as error:
             raise _not_found(error) from None
-        return _json({"run": run.as_json()})
+        return _json({"run": scheduler.snapshot(run)})
 
     return endpoint
 
@@ -277,13 +295,32 @@ def _schedules(scheduler: Scheduler):
 # ---- ml dev's start-up lines -----------------------------------------------------------------
 
 
+def _header(scheduler: Scheduler) -> _Header:
+    """Reads jobs.yml and works out the next runs: lifespan(ctx) does it as ml dev starts."""
+    mistake = scheduler.mistake()
+    if mistake:
+        return _Header(scheduler.environment, scheduler.schedules, mistake, 0, ())
+    off = 0 if scheduler.schedules else scheduler.scheduled_count()
+    return _Header(scheduler.environment, scheduler.schedules, None, off, tuple(scheduler.entries()))
+
+
+def _headers(contexts) -> list[tuple[Context, _Header]]:
+    """Each project's part of the start-up lines: as its lifespan worked it out, or,
+    for an app whose lifespans haven't run, now."""
+    found = []
+    for ctx in contexts:
+        scheduler = _SCHEDULERS.get(id(ctx))
+        if scheduler is not None:
+            found.append((ctx, _HEADERS.get(id(ctx)) or _header(scheduler)))
+    return found
+
+
 def environment_note(contexts) -> str:
     """" · environment production" for ml dev's first line, when the jobs are
     another environment's than local."""
-    for ctx in contexts:
-        scheduler = _SCHEDULERS.get(id(ctx))
-        if scheduler is not None and scheduler.environment != "local":
-            return f" · environment {scheduler.environment}"
+    for _, header in _headers(contexts):
+        if header.environment != "local":
+            return f" · environment {header.environment}"
     return ""
 
 
@@ -291,26 +328,24 @@ def start_lines(contexts) -> list[str]:
     """ml dev's Schedules lines, after MCP and before Watching: each scheduled job
     and its next run with --schedule; without it, how many jobs have schedules and
     how to turn them on; with --on-commit, the jobs each new commit runs."""
-    found = [(ctx, _SCHEDULERS[id(ctx)]) for ctx in contexts if id(ctx) in _SCHEDULERS]
+    found = _headers(contexts)
     if not found:
         return []
     several = len(contexts) > 1
     entries: list[tuple[str, str]] = []
     off = 0
-    for ctx, scheduler in found:
+    for ctx, header in found:
         prefix = f"{ctx.name} · " if several else ""
-        mistake = scheduler.mistake()
-        if mistake:
-            entries.append(("", f"{prefix}{mistake}"))
+        if header.mistake:
+            entries.append(("", f"{prefix}{header.mistake}"))
             continue
-        if not scheduler.schedules:
-            off += scheduler.scheduled_count()
-        entries += [(prefix + label, text) for label, text in scheduler.entries()]
+        off += header.off
+        entries += [(prefix + label, text) for label, text in header.entries]
     first: list[tuple[str, str]] = []
     if off:
         have = "1 job has a schedule. Turn it on" if off == 1 else f"{off} jobs have schedules. Turn them on"
         first.append(("", f"off · {have} with ml dev --schedule."))
-    elif not entries and any(scheduler.schedules for _, scheduler in found):
+    elif not entries and any(header.on for _, header in found):
         environment = found[0][1].environment
         where = "" if environment == "local" else f" in {environment}"
         first.append(("", f"on · no job has a schedule{where}."))
