@@ -626,7 +626,7 @@ def test_a_metric_condition_on_a_dashboard(orders_board):
         nothing = _block(ws, 0, conditions=[{"filter": 3, "values": [10**6]}])
         assert _stat(nothing) == 0
         assert "No brand has Orders ≥ 1,000,000 in this range." in nothing["notes"]
-        assert any(query.get("purpose") == "condition" for query in nothing.get("queries", []))
+        assert {query.get("purpose") for query in nothing["queries"]} == {"condition"}  # the second query is skipped
         every = _block(ws, 0, conditions=[{"filter": 3, "values": [0]}])
         assert _stat(every) == rows(ws, BASE)
         top = _block(ws, 1, conditions=[{"filter": 3, "values": [10]}])
@@ -792,7 +792,8 @@ def test_summaries_say_what_blocks_apply(orders_board):
         assert first == ("Orders, all dates, where channel group isn't Display, and order amount is at least 100, "
                          "and brands with orders of at least 0.")
         found = _block(ws, 0, segments=[4], where={"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]})
-        assert found["summary"].startswith(first[:-1]) and ", and Social or big orders, and paid " in found["summary"]
+        assert found["summary"].startswith(first[:-1]) and found["summary"].endswith(
+            ", and Social or big orders, and paid is yes.")
         table = dashboard_api.describe(ws, "orders")["blocks"][1]["summary"]
         assert "either channel group is Social or Paid Search or order amount is at least 250" in table
     finally:
@@ -813,3 +814,82 @@ def test_tools_read_metric_conditions_over_their_dates(demo, project, monkeypatc
     assert main(["query", "gross_adds", "--by", "brand", "--dates", "last_30_days", "--where",
                  json.dumps(_condition("top", 2)), "--format", "json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["rows"]) == 2
+
+
+# ---- what a metric is listed with (pd2-polish) ------------------------------------------------------
+
+
+def test_a_models_own_dimensions_are_listed(orders):
+    """list_dimensions and GET /metrics/{name} list what the metric's own model holds
+    (order__amount, order__is_paid), never its date (metric_time covers it) or the
+    entity that identifies its rows."""
+    from metric_layer import dashboard_api, tools
+
+    listed = [d["name"] for d in tools.list_dimensions(orders, "orders")["dimensions"]]
+    shown = [d["name"] for d in dashboard_api.metric(orders, "orders")["dimensions"]]
+    assert listed == shown
+    assert {"order__amount", "order__is_paid", "brand__name", "brand"} <= set(listed)
+    assert not {"order__order_date", "order", "metric_time"} & set(listed)
+
+
+def test_list_dimensions_gives_each_category_its_type(orders):
+    """D13.3: list_dimensions says each category dimension's type, so an AI knows
+    which operators work (pd2-polish)."""
+    from metric_layer import tools
+
+    found = {d["name"]: d for d in tools.list_dimensions(orders, "orders")["dimensions"]}
+    assert (found["order__amount"]["type"], found["order__is_paid"]["type"], found["brand__name"]["type"]) == (
+        "number", "boolean", "text")
+    assert "type" not in found["brand"]  # an entity's values are its keys
+
+
+def test_no_second_query_when_no_value_passes(demo, project, monkeypatch, capsys):
+    """D13.5: when no value passes a metric condition, ml skips the second query;
+    query_metrics, the explorer and ml query give no rows, with the note (pd2-polish)."""
+    from metric_layer import dashboard_api, tools
+    from metric_layer.cli import main
+
+    engine = demo.engine()
+    real = engine.query
+    asked = []
+    monkeypatch.setattr(engine, "query", lambda metrics, *args, **kwargs: asked.append(metrics) or real(metrics, *args, **kwargs))
+    none = _condition(">=", 10**9)
+    note = "No brand has Gross adds ≥ 1,000,000,000 in this range."
+    found = tools.query_metrics(demo, ["gross_adds"], dates="last_30_days", where=none)
+    assert found["rows"] == [] and note in found["notes"] and len(asked) == 1  # the condition's own query
+    del asked[:]
+    explored = dashboard_api.explore(demo, {"metrics": ["gross_adds"], "by": ["brand__name"], "dates": "last_30_days",
+                                            "where": none, "orderBy": ["-gross_adds"]})
+    assert explored["rows"] == [] and note in explored["notes"] and len(asked) == 1
+    monkeypatch.chdir(project.root)
+    assert main(["query", "gross_adds", "--dates", "last_30_days", "--where", json.dumps(none), "--format", "json"]) == 0
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["rows"] == [] and note in printed
+
+
+def test_summaries_word_yes_or_no_filters(orders):
+    """A yes-or-no filter reads as its control says it: paid is yes, paid is no,
+    never "paid is True" (pd2-polish)."""
+    from metric_layer import summary
+
+    engine = orders.engine()
+    for given, words in (({"op": "=", "values": [True]}, "paid is yes"), (["false"], "paid is no"),
+                         ({"op": "!=", "values": [True]}, "paid isn't yes"),
+                         ({"op": "in", "values": ["true"], "blank": True}, "paid is yes or blank")):
+        assert summary.conditions_text(engine, {"order__is_paid": given}, None) == words
+    tree = {"all": [{"dimension": "order__is_paid", "op": "=", "values": [False]}]}
+    assert summary.conditions_text(engine, None, tree) == "paid is no"
+
+
+def test_a_label_never_depends_on_what_was_asked_first(orders_project):
+    """A fresh engine labels order__is_paid "Paid" before anything asked about orders
+    (its labels came with each metric's dimensions, so it said "Order"; pd2-polish)."""
+    ws = workspace(orders_project)
+    try:
+        from metric_layer import engines
+
+        fresh = engines.create(ws)
+        assert fresh.dimension_label("order__is_paid") == "Paid"
+        assert fresh.dimension_label("brand__name") == "Brand"
+    finally:
+        ws.close()

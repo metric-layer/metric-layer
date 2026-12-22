@@ -192,7 +192,12 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
     if args.sql:
         print(engine.compile(metrics, group_by, **options))
         return
-    frame = engine.query(metrics, group_by, **options)
+    if filters.nothing_passes(where, metrics):  # no value passed a metric condition: no query (D13.5)
+        import pandas as pd
+
+        frame = pd.DataFrame(columns=[*group_by, *metrics])
+    else:
+        frame = engine.query(metrics, group_by, **options)
     notes = clause_notes + [n for n in frame.attrs.get("notes", []) if n not in clause_notes]
     columns = [c for c in frame.columns]
     at = columns.index(group_by[0]) if grain and group_by[0] in columns else None  # the period column

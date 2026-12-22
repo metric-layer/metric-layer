@@ -93,7 +93,7 @@ def test_list_metrics(workspace):
 def test_list_dimensions_leaves_out_row_keys(workspace):
     found = {d["name"]: d for d in tools.list_dimensions(workspace, "gross_adds")["dimensions"]}
     # type comes from filters.dimension_type once that seam exists (Part 11 item 5); null until then
-    assert found["brand__name"] == {"name": "brand__name", "label": "Brand", "kind": "category", "type": None}
+    assert found["brand__name"] == {"name": "brand__name", "label": "Brand", "kind": "category", "type": "text"}
     assert found["brand"]["kind"] == "entity"
     assert "fact" not in found and "fact__date" not in found and "metric_time__day" not in found
     predicted = {d["name"] for d in tools.list_dimensions(workspace, "predicted_gross_adds")["dimensions"]}

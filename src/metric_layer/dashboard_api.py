@@ -962,6 +962,12 @@ def _query(run: BlockRun, purpose: str, metrics: Sequence[str], group_by: Sequen
     engine = run.ws.engine()
     metrics = list(dict.fromkeys(metrics))
     group_by = list(dict.fromkeys(group_by))
+    from . import filters as filtering
+
+    if purpose != "condition" and filtering.nothing_passes(options.get("where"), metrics):
+        frame = pd.DataFrame(columns=[*group_by, *metrics])  # no value passed a metric condition: no query (D13.5)
+        frame.attrs["notes"] = []
+        return frame
     if run.sql:
         requests = getattr(engine, "requests", None)
         if requests is None:  # an engine without MetricFlow's parts (dbt Cloud): its compiled text
@@ -1191,7 +1197,7 @@ def _where(run: BlockRun, metrics: Sequence[str]) -> dict[str, list[str]]:
                                          run.settings.changed, block=run.block, memo=run.conditions,
                                          query=lambda m, g, **o: _condition(run, m, g, **o))
         run.added_notes.extend(note for note in clauses.notes if note not in run.added_notes)
-        found[metric] = list(clauses)
+        found[metric] = clauses  # its nothing flag lets _query skip a query that keeps no row (D13.5)
     return found
 
 
@@ -1913,16 +1919,9 @@ def _dashboards_using(ws: Workspace) -> dict[str, list[str]]:
 
 def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> dict:
     metric = engine.metrics[name]
-    rows = engine.row_entities(name)
-    dimensions = []
-    for dimension in engine.dimensions(name):
-        if dimension.startswith("metric_time") or dimension.split("__")[0] in rows:
-            continue
-        kind = "time" if dimension in engine.time_dimensions else "category"
-        dimensions.append({"name": dimension, "label": engine.dimension_label(dimension), "kind": kind})
-    for entity in engine.entities(name):
-        if entity not in rows:
-            dimensions.append({"name": entity, "label": f"{engine.dimension_label(entity)} key", "kind": "entity"})
+    from .engine import listed_dimensions
+
+    dimensions = listed_dimensions(engine, name)  # a model's own dimensions too (order__amount)
     forecast = _forecast_info(ws, name, info) if metric.predicted else {}
     base = metric.base_grain
     return _with_good({
@@ -2122,9 +2121,14 @@ def _explore_frame(ws: Workspace, asked: dict) -> dict:
             raise
     limit = min(asked["limit"], ws.limits.max_rows)
     end = _actual_end(found, asked["today"])
-    frame = _reading(ws, lambda: engine.query(asked["metrics"], group_by, start=found.start, end=end, where=where,
-                                              order_by=asked["order"], limit=limit + 1,
-                                              **_ranges.instants(found, found.start, end)))
+    if filtering.nothing_passes(where, asked["metrics"]):  # no value passed a metric condition: no query (D13.5)
+        import pandas as pd
+
+        frame = pd.DataFrame(columns=[*group_by, *asked["metrics"]])
+    else:
+        frame = _reading(ws, lambda: engine.query(asked["metrics"], group_by, start=found.start, end=end, where=where,
+                                                  order_by=asked["order"], limit=limit + 1,
+                                                  **_ranges.instants(found, found.start, end)))
     columns = list(frame.columns)
     time_column = f"{METRIC_TIME}__{asked['grain']}" if asked["grain"] else None
     at = columns.index(time_column) if time_column in columns else None

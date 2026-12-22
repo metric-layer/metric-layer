@@ -214,6 +214,26 @@ class DimensionInfo:
     metrics: tuple[str, ...]  # the requested metrics that have it
 
 
+def listed_dimensions(engine: EngineAPI, metric: str) -> list[dict]:
+    """What one metric can be split and filtered by, as list_dimensions and
+    GET /metrics/{name} list it: its time dimensions, its category dimensions (its
+    own model's too, like order__amount) and the entities that name a thing (brand:
+    split by its key, or filter by keys). Left out: metric_time (a grain stands for
+    it), the dates of the entity that identifies the metric's rows (metric_time
+    covers them) and that entity itself (2.4.4). Any engine: only EngineAPI's calls."""
+    rows = engine.row_entities(metric)
+    found = []
+    for name in engine.dimensions(metric):
+        time = name in engine.time_dimensions
+        if name.startswith("metric_time") or (time and name.split("__")[0] in rows):
+            continue
+        found.append({"name": name, "label": engine.dimension_label(name), "kind": "time" if time else "category"})
+    for name in engine.entities(metric):
+        if name not in rows:
+            found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
+    return found
+
+
 @dataclass(frozen=True)
 class Explained:
     """What one MetricFlow request runs: its SQL and MetricFlow's plan (Part 12,
@@ -312,6 +332,7 @@ class Engine:
         self._times: dict[str, dict[str, str]] = {}
         self.time_dimensions: set[str] = set()
         self.dimension_labels: dict[str, str] = {}
+        self._every_label = False  # whether every metric's dimension labels are read (dimension_label)
         self._entities: dict[str, list[str]] = {}
         self._row_entities: dict[str, set[str]] = {}
         self.metrics: dict[str, MetricInfo] = {}
@@ -591,6 +612,14 @@ class Engine:
 
     def dimension_label(self, name: str) -> str:
         label = self.dimension_labels.get(name)
+        if label is None and not self._every_label:  # labels come with each metric's dimensions: read them all,
+            self._every_label = True  # once, so a label never depends on which metric was asked about first
+            for metric in self.metrics:
+                try:
+                    self.dimensions(metric)
+                except Exception:  # noqa: BLE001 - a label is never worth an error about another metric
+                    continue
+            label = self.dimension_labels.get(name)
         return label or name.split("__")[0].replace("_", " ").capitalize()
 
     # ---- writing filters (Part 12, 12.5.1 item 5) ------------------------------------

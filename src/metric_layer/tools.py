@@ -191,7 +191,9 @@ def list_dimensions(
 ) -> dict:
     """Lists what one metric can be split by (group_by, a block's `by`) and filtered by.
     kind is category (split and filter, like brand__name), time (split only) or entity
-    (split by its key, like brand, or filter by keys). With values: true each category dimension
+    (split by its key, like brand, or filter by keys). A category dimension's type says
+    which filter operators it takes: text (in, not_in, is_null, is_not_null), number
+    (those and between, >=, <=, >, <, =, !=) or boolean (=, !=, is_null, is_not_null). With values: true each category dimension
     (or only `dimension`) lists up to `limit` values that exist in the data, sorted, and
     truncated says whether there are more; search keeps the ones containing that text.
     grains are the time grains the metric can be shown by (query_metrics' grain)."""
@@ -199,19 +201,13 @@ def list_dimensions(
     engine.check_metric(metric)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_VALUES:
         raise ProjectError(f"limit must be a whole number from 1 to {MAX_VALUES}.")
-    rows = engine.row_entities(metric)
-    found = []
-    for name in engine.dimensions(metric):
-        if name.startswith("metric_time") or name.split("__")[0] in rows:
-            continue
-        if name in engine.time_dimensions:
-            found.append({"name": name, "label": engine.dimension_label(name), "kind": "time"})
-        else:
-            # type (text, number, boolean) comes from filters.dimension_type once PD2's seam has it (Part 11 item 5)
-            found.append({"name": name, "label": engine.dimension_label(name), "kind": "category", "type": None})
-    for name in engine.entities(metric):
-        if name not in rows:
-            found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
+    from . import filters
+    from .engine import listed_dimensions  # (MetricFlow loads only when the engine is used)
+
+    found = listed_dimensions(engine, metric)  # a model's own dimensions too (order__amount)
+    for entry in found:
+        if entry["kind"] == "category":  # which operators work (D13.3): one bound query each, cached per build
+            entry["type"] = filters.dimension_type(workspace, entry["name"])
     categories = [d["name"] for d in found if d["kind"] == "category"]
     if dimension is not None and dimension not in categories:
         raise ProjectError(f"{metric} has no category dimension {_short(dimension)}."
@@ -304,6 +300,7 @@ def query_metrics(
     first, last, shown, bounds = _dates(workspace, dates, start, end)
     clauses_all: list[str] = []
     clause_notes: list[str] = []
+    nothing = False  # a metric condition let no value through (D13.5)
     for name in metrics:
         try:
             clauses = workspace.where(name, picked, request.where, dates=(first, last))
@@ -313,6 +310,7 @@ def query_metrics(
             raise
         clauses_all += [c for c in clauses if c not in clauses_all]
         clause_notes += [str(n) for n in getattr(clauses, "notes", ()) if str(n) not in clause_notes]
+        nothing = nothing or getattr(clauses, "nothing", False)
     limit = max(1, min(limit, MAX_ROWS, getattr(getattr(workspace, "limits", None), "max_rows", MAX_ROWS)))
     # Part 11 item 3 (D14.3): intervals (PD3) names the band columns to read with the metrics,
     # <metric>@low and <metric>@high, from the whole request, and adds a sentence to band_notes for a
@@ -322,8 +320,11 @@ def query_metrics(
                                                      filters=picked, start=first, end=last, notes=band_notes)
              ] if band else []
     read = metrics + [c for c in bands if c not in metrics]
-    frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns, limit=limit + 1,
-                         **bounds)
+    if nothing:  # every metric shares these clauses, so no row passes: no query (D13.5)
+        frame = pd.DataFrame(columns=[*columns, *read])
+    else:
+        frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns,
+                             limit=limit + 1, **bounds)
     truncated = len(frame) > limit
     names, rows = _json_rows(frame.head(limit))
     if grain is not None and columns and columns[0] in names:  # hours keep their zone's offset (Part 11, D11.5)
