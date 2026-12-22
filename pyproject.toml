@@ -4,7 +4,24 @@ dynamic = ["version"]  # from src/metric_layer/__init__.py: one place for the re
 description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
 readme = "README.md"
 license = "Apache-2.0"
+# The wheel's licenses: ml's own, and the vendored ECharts' notice and licenses (it embeds parts of d3 and zrender).
+license-files = ["LICENSE", "src/metric_layer/web/vendor/NOTICE*", "src/metric_layer/web/vendor/LICENSE*"]
 requires-python = ">=3.11,<3.15"
+keywords = ["dbt", "metricflow", "semantic layer", "metrics", "dashboards", "mcp", "duckdb", "snowflake"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
 dependencies = [
     "dbt-core>=1.12,<1.13",
     "dbt-duckdb>=1.12,<1.13",
@@ -33,8 +50,16 @@ snowflake = [
 # Data-lake sources (S3, Google Cloud Storage, Azure; Parquet): pip install "metric-layer[lake]".
 lake = ["dlt[s3,gs,az,parquet]>=1.33,<2"]
 
+[project.urls]
+Homepage = "https://metric-layer.github.io"
+Source = "https://github.com/metric-layer/metric-layer"
+Documentation = "https://github.com/metric-layer/metric-layer/tree/main/docs"
+Changelog = "https://github.com/metric-layer/metric-layer/blob/main/CHANGELOG.md"
+Issues = "https://github.com/metric-layer/metric-layer/issues"
+
 [project.scripts]
 ml = "metric_layer.cli:main"
+metric-layer = "metric_layer.cli:main"  # the same command under its long name (U60): in a Visual Studio prompt, ml is MASM
 
 [dependency-groups]
 dev = ["pytest>=8", "responses>=0.25"]
@@ -52,6 +77,12 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "src/metric_layer/__init__.p
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/metric_layer"]
+
+[tool.hatch.build.targets.sdist]
+# What a source release carries: the package, its tests and docs, and what builds it. Not the CI
+# workflows, the installers or the lock (tests/test_dist.py checks the list).
+include = ["/src", "/tests", "/docs", "/README.md", "/LICENSE", "/CHANGELOG.md", "/pyproject.toml"]
+exclude = ["__pycache__", "*.pyc", ".DS_Store", "*.duckdb", "*.duckdb.wal"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

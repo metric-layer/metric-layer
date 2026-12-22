@@ -1,0 +1,354 @@
+# Releases to PyPI through trusted publishing (contract Part 11, D20). Pushing a tag v* starts it, and
+# the pypi job waits for the maintainer's Approve in the pypi environment before anything reaches PyPI.
+# A pre-release tag (v0.2.0rc1), or a run by hand on a tag, is a dry run: it stops after testpypi-verify.
+# No PyPI token exists anywhere: the two publishing jobs alone get a short-lived OIDC token.
+# PP-pypi owns this file; docs/releasing.md says what to click. Actions are pinned by commit SHA.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false # a release is never stopped half-way by another run
+
+env:
+  PINNED_UV: "0.14.0" # the same uv as ci.yml
+  PINNED_HATCHLING: "1.33.0" # the build backend: the same bytes for the same commit (Metadata-Version 2.5, which PyPI takes)
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # to read the pypi environment's rules
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - name: The tag names this version, a release, with a changelog section and a README PyPI can show
+        id: check
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          uv run --no-project --with 'packaging==26.4' python - <<'EOF'
+          import os, re, sys
+          from pathlib import Path
+          from packaging.version import Version
+
+          def fail(sentence):
+              print(f"::error title=release::{sentence}")
+              sys.exit(1)
+
+          if os.environ["REF_TYPE"] != "tag":
+              fail("A release runs on a tag: push v0.2.0, or run this workflow on a tag (Use workflow from: Tags).")
+          tag = os.environ["TAG"]
+          text = Path("src/metric_layer/__init__.py").read_text(encoding="utf-8")
+          version = re.search(r'^__version__ = "([^"]+)"$', text, re.M).group(1)
+          parsed = Version(version)
+          if parsed.is_devrelease:
+              fail(f"{version} isn't a release. Set the version in src/metric_layer/__init__.py.")
+          if tag != f"v{version}":
+              fail(f"The tag is {tag}, but the version is {version}. Tag v{version}, or set the version.")
+
+          # The changelog's section: the GitHub release's text, so it is taken here, before anything is published.
+          changelog = Path("CHANGELOG.md")
+          lines = changelog.read_text(encoding="utf-8").splitlines() if changelog.is_file() else []
+          heading = re.compile(rf"^##\s+\[?v?{re.escape(version)}\]?(\s|$)")
+          start = next((i for i, line in enumerate(lines) if heading.match(line)), None)
+          if start is None:
+              fail(f"CHANGELOG.md has no section for {version}. Add a line ## {version} and what changed under it.")
+          end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s", lines[i])), len(lines))
+          notes = "\n".join(lines[start + 1:end]).strip()
+          if not notes:
+              fail(f"CHANGELOG.md's section for {version} is empty. Say what changed.")
+          Path(os.environ["RUNNER_TEMP"], "release-notes.md").write_text(notes + "\n", encoding="utf-8")
+
+          # PyPI shows the README; a relative link there leads to a page PyPI doesn't have.
+          relative = [link for link in re.findall(r"\]\(([^)\s]+)", Path("README.md").read_text(encoding="utf-8"))
+                      if not re.match(r"(https?://|mailto:|#)", link)]
+          if relative:
+              fail(f"README.md links to {relative[0]}, which PyPI's page can't open. Make every link a full https:// address.")
+
+          publish = os.environ["EVENT"] == "push" and not parsed.is_prerelease
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\npublish={str(publish).lower()}\n")
+          print(f"Release {version}: " + ("goes to PyPI after your Approve." if publish else "a dry run, TestPyPI only."))
+          EOF
+      - name: Before a release reaches PyPI, the pypi environment asks for an Approve, and only on v* tags
+        # GitHub makes a missing environment on first use, with no rules: refuse rather than publish unreviewed.
+        # Any error reading the rules refuses too.
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          fail() { echo "::error title=release::$1"; exit 1; }
+          if ! reviewers=$(gh api "repos/$REPO/environments/pypi" --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length'); then
+            fail "The pypi environment couldn't be read, so nothing shows it waits for your Approve. Set it up (docs/releasing.md) and run this again."
+          fi
+          [[ $reviewers =~ ^[1-9][0-9]*$ ]] || fail "The pypi environment has no required reviewer, so nothing would wait for your Approve. Set one (docs/releasing.md) and run this again."
+          if ! tags=$(gh api "repos/$REPO/environments/pypi/deployment-branch-policies" --jq '[.branch_policies[]? | select(.type == "tag") | .name] | join(",")'); then
+            fail "The pypi environment's deployment rules couldn't be read. Set them up (docs/releasing.md) and run this again."
+          fi
+          [ "$tags" = "v*" ] || fail "The pypi environment should deploy only tags matching v*, and its tag rules are: ${tags:-none}. Set them (docs/releasing.md) and run this again."
+          echo "The pypi environment has a required reviewer and deploys only v* tags."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      wheel-sha256: ${{ steps.hashes.outputs.wheel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - name: uv build, with the pinned build backend
+        run: |
+          echo "hatchling==$PINNED_HATCHLING" > "$RUNNER_TEMP/build-constraints.txt"
+          uv build --out-dir dist --build-constraint "$RUNNER_TEMP/build-constraints.txt"
+      - name: The files are named for the version, and PyPI will render them
+        id: hashes
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          ls -l dist
+          wheel="dist/metric_layer-$VERSION-py3-none-any.whl"
+          test -f "$wheel" && test -f "dist/metric_layer-$VERSION.tar.gz"
+          test "$(find dist -type f \( -name '*.whl' -o -name '*.tar.gz' \) | wc -l)" -eq 2  # uv adds a .gitignore
+          uv tool run --from 'twine==7.0.0' twine check --strict dist/*
+          sha256sum dist/*.whl dist/*.tar.gz
+          echo "wheel=$(sha256sum "$wheel" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  dist-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      - run: uv sync --locked
+      - name: uv run pytest -m dist tests/test_dist.py, on the files the build job made
+        env:
+          ML_DIST: ${{ runner.temp }}/dist
+        run: uv run pytest -q -m dist tests/test_dist.py
+
+  smoke:
+    # The wheel, installed as a person installs ml, on each system.
+    needs: [check, build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      ML_TODAY: "2026-12-18"
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      - name: uv tool install the wheel, then setup, build, query and ml dev
+        run: |
+          export UV_TOOL_DIR="$RUNNER_TEMP/tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/bin"
+          uv tool install --python 3.12 "$RUNNER_TEMP"/dist/metric_layer-"$VERSION"-py3-none-any.whl
+          if [ "$RUNNER_OS" = Windows ]; then  # bash's PATH wants /d/a/_temp/bin, and Windows' Python ends lines with \r\n
+            PATH="$(cygpath -u "$UV_TOOL_BIN_DIR"):$PATH"; python="$UV_TOOL_DIR/metric-layer/Scripts/python.exe"
+          else
+            PATH="$UV_TOOL_BIN_DIR:$PATH"; python="$UV_TOOL_DIR/metric-layer/bin/python"
+          fi
+          export PATH
+          test "$(ml --version | tr -d '\r')" = "ml $VERSION"
+          test "$(metric-layer --version | tr -d '\r')" = "ml $VERSION"
+          cd "$RUNNER_TEMP" || exit 1
+          ml setup demo
+          cd demo || exit 1
+          ml build
+          ml query gross_adds --last 30
+          "$python" "$GITHUB_WORKSPACE/tests/fixtures/windows/dev_smoke.py" "$(command -v ml)" "$RUNNER_TEMP/demo"
+
+  testpypi:
+    needs: [check, dist-test, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/metric-layer
+    permissions:
+      id-token: write # trusted publishing; this job and pypi alone
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      # No skip-existing: the same files again are accepted, and different files for this version are an error.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  testpypi-verify:
+    # A scratch project that takes metric-layer, and only metric-layer, from TestPyPI: this run's very wheel.
+    needs: [check, build, testpypi]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      ML_TODAY: "2026-12-18"
+      VERSION: ${{ needs.check.outputs.version }}
+      WHEEL_SHA256: ${{ needs.build.outputs.wheel-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - name: Install metric-layer from TestPyPI, everything else from PyPI
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir verify && cd verify || exit 1
+          cat > pyproject.toml <<EOF
+          [project]
+          name = "verify-metric-layer"
+          version = "0"
+          requires-python = ">=3.11,<3.15"
+          dependencies = ["metric-layer==$VERSION"]
+
+          [[tool.uv.index]]
+          name = "testpypi"
+          url = "https://test.pypi.org/simple/"
+          explicit = true
+
+          [tool.uv.sources]
+          metric-layer = { index = "testpypi" }
+          EOF
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do  # TestPyPI's index can take a few minutes to list a new upload
+            if uv sync --refresh-package metric-layer; then break; fi
+            [ "$attempt" = 10 ] && exit 1
+            sleep 30
+          done
+          # The wheel installed is the one this run built, nothing older with the same version.
+          grep -q "metric_layer-$VERSION-py3-none-any.whl\", hash = \"sha256:$WHEEL_SHA256\"" uv.lock \
+            || { echo "::error title=release::TestPyPI's wheel for $VERSION isn't this run's. Release a new version."; exit 1; }
+      - name: ml --version, setup, build, query and ml dev, from the TestPyPI install
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin="$RUNNER_TEMP/verify/.venv/Scripts"; python="$bin/python.exe"; PATH="$(cygpath -u "$bin"):$PATH"
+          else
+            bin="$RUNNER_TEMP/verify/.venv/bin"; python="$bin/python"; PATH="$bin:$PATH"
+          fi
+          export PATH
+          test "$(ml --version | tr -d '\r')" = "ml $VERSION"
+          ml setup demo
+          cd demo || exit 1
+          ml build
+          ml query gross_adds --last 30
+          "$python" "$GITHUB_WORKSPACE/tests/fixtures/windows/dev_smoke.py" "$(command -v ml)" "$RUNNER_TEMP/demo"
+
+  pypi:
+    # Only a pushed tag of a final version; waits for the maintainer's Approve in the pypi environment.
+    needs: [check, testpypi-verify]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/metric-layer
+    permissions:
+      contents: read
+      id-token: write # trusted publishing; attestations (PEP 740) stay on, the action's default
+    steps:
+      - name: The tag still names this run's commit
+        # If the tag moved while this run waited for the Approve, these files are another commit's: stop.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          [ "$now" = "$GITHUB_SHA" ] || { echo "::error title=release::$TAG now names $now, not this run's $GITHUB_SHA. Nothing was published."; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    needs: [check, pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release and its two files
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+      - name: The GitHub release, with the changelog's section and the two files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" "$RUNNER_TEMP"/dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes/release-notes.md" --verify-tag
