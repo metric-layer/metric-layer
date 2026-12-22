@@ -78,13 +78,15 @@ def test_build_json_records_the_build(project):
     info = json.loads((project.data / "build.json").read_text(encoding="utf-8"))
     assert info["ml_version"] == __version__ and info["project"] == "demo"
     assert info["today"] == "2026-12-18" and info["timezone"] == project.zone()
-    assert info["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
+    # through today; from the marketing data's first day, or earlier where other data starts earlier
+    assert info["data"]["last"] == "2026-12-18" and info["data"]["first"] <= "2026-08-21"
     assert info["target"] == {"name": "local", "type": "duckdb", "label": "local · duckdb"}
     assert info["warehouse"] == {"type": "duckdb", "file": "warehouse.duckdb"}
     assert info["paths"] == {"dashboards": "dashboards"} and info["environment"] is None
     assert info["git"] == {"repo": None, "sha": None, "branch": None, "dirty": None}
-    assert [m["name"] for m in info["metrics"]] == ["gross_adds", "spend", "cpa", "predicted_gross_adds"]
-    [dashboard] = info["dashboards"]
+    names = [m["name"] for m in info["metrics"]]
+    assert {"gross_adds", "spend", "cpa", "predicted_gross_adds"} <= set(names) and len(names) == len(set(names))
+    dashboard = next(d for d in info["dashboards"] if d["name"] == "growth")
     assert {k: dashboard[k] for k in ("name", "title", "file")} == {"name": "growth", "title": "Growth overview",
                                                                      "file": "dashboards/growth.yml"}
     assert dashboard["sha256"] == sha256(project.dashboards / "growth.yml")  # what the build checked
@@ -94,7 +96,9 @@ def test_build_json_records_the_build(project):
     assert prediction["held_out_trained_through"] == "2026-12-04" and 0 < prediction["held_out_error"] < 1
     assert prediction["held_out_total_error"] is not None
     assert [s["name"] for s in info["steps"]] == ["pipeline", "predictions", "check"] and info["seconds"] > 0
-    assert info["ingestion"] == []
+    # every source of ingestion/, and whether it is still on its offline sample
+    assert [(i["source"], i["sample"]) for i in info["ingestion"]] == [("exchange_rates", True)]
+    assert all(set(i) == {"source", "sample", "loaded_at", "tables"} for i in info["ingestion"])
     # the built metrics are a copy dbt can't touch, swapped in with the warehouse
     assert project.manifest.read_text(encoding="utf-8") == project.dbt_manifest.read_text(encoding="utf-8")
     assert not (project.data / "building" / "warehouse.duckdb").exists()
@@ -140,11 +144,12 @@ def test_editing_a_model_twice_between_builds(project_copy):
     """The Snowflake spike's repro: without the fix, the second build fails with
     "dbt found two metrics with the name cpa"."""
     model = project_copy.pipeline / "models" / "fct_marketing.sql"
+    count = len(json.loads((project_copy.data / "build.json").read_text(encoding="utf-8"))["metrics"])
     for edit in ("-- first edit\n", "-- second edit\n"):
         model.write_text(model.read_text(encoding="utf-8") + edit, encoding="utf-8")
         lines: list[str] = []
         build(project_copy, say=lines.append)
-        assert len(lines) == 3 and "4 metrics run" in lines[2]
+        assert len(lines) == 3 and f"{count} metrics run" in lines[2]  # no metric counted twice
 
 
 def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
@@ -155,7 +160,7 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
                         ("DBT_PARTIAL_PARSE", "true"), ("DBT_USE_COLORS", "true"), ("DBT_EXCLUDE_RESOURCE_TYPES", "model"),
                         ("DBT_ENGINE_PARTIAL_PARSE_FILE_PATH", str(project_copy.root / "old.msgpack"))):
         monkeypatch.setenv(name, value)
-    build(project_copy, **QUIET)
+    before = build(project_copy, **QUIET)
     metrics = project_copy.pipeline / "models" / "metrics.yml"
     text = metrics.read_text(encoding="utf-8").replace(
         "        config: {meta: {format: currency}}\n\n  - name: dim_brands",
@@ -166,7 +171,9 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
     metrics.write_text(text, encoding="utf-8")
     lines: list[str] = []
     build(project_copy, say=lines.append)
-    assert "5 metrics run" in lines[2] and lines[0].startswith("  ✓ 1/3  pipeline     4 models")
+    models = before["steps"][0]["detail"].split(",")[0]  # "7 models"
+    assert f"{len(before['metrics']) + 1} metrics run" in lines[2]
+    assert lines[0].startswith(f"  ✓ 1/3  pipeline     {models}")
 
 
 def test_every_dbt_flag_variable_is_kept_from_dbt():
@@ -197,12 +204,15 @@ def test_every_dbt_flag_variable_is_kept_from_dbt():
 def test_select_builds_part_of_the_pipeline_from_a_copy(project_copy, tmp_path):
     lines: list[str] = []
     info = build(project_copy, say=lines.append, select=["dim_brands"])
-    assert lines[0] == "  ✓ 1/3  pipeline     1 of 4 models (--select dim_brands)"
-    assert "predicted_gross_adds" in lines[1] and "4 metrics run" in lines[2]
-    assert info["data"] == {"first": "2026-08-21", "last": "2026-12-18"}  # fct_marketing came from the copy
+    selected = re.fullmatch(r"  ✓ 1/3  pipeline     1 of (\d+) models \(--select dim_brands\)", lines[0])
+    assert selected, lines[0]
+    total = int(selected.group(1))
+    assert "predicted_gross_adds" in lines[1] and f"{len(info['metrics'])} metrics run" in lines[2]
+    # fct_marketing came from the copy
+    assert info["data"]["last"] == "2026-12-18" and info["data"]["first"] <= "2026-08-21"
     lines.clear()
     build(project_copy, say=lines.append, exclude=["fct_marketing"])
-    assert lines[0] == "  ✓ 1/3  pipeline     3 of 4 models (--exclude fct_marketing)"
+    assert lines[0] == f"  ✓ 1/3  pipeline     {total - 1} of {total} models (--exclude fct_marketing)"
 
     fresh = load_project(create_project(tmp_path / "fresh"))
     with pytest.raises(ProjectError, match=r"Nothing built yet for target local\. Run a full ml build first; --select builds part of an existing build\.\nNothing was changed\."):
@@ -323,8 +333,11 @@ def test_bundle_format_1(project_copy, tmp_path):
     assert list(info) == [key for key in ORDER if key in info]
     assert info["format"] == 1 and info["ml_version"] == __version__ and info["bundled_at"].endswith("+00:00")
     assert info["paths"] == {"dashboards": "dashboards"} and info["environment"] is None
-    assert sorted(info["files"]) == ["dashboards/growth.yml", "dbt/manifest.json", "formats.yml", "lineage.json",
-                                     "queries/top_brands.sql", "semantic_manifest.json", "warehouse.duckdb"]
+    assert sorted(f for f in info["files"] if not f.startswith("dashboards/")) == [
+        "dbt/manifest.json", "formats.yml", "lineage.json", "queries/top_brands.sql", "semantic_manifest.json",
+        "warehouse.duckdb"]
+    assert {f for f in info["files"] if f.startswith("dashboards/")} == {
+        f"dashboards/{p.name}" for p in project_copy.dashboards.glob("*.yml")}
     for name, facts in info["files"].items():
         assert facts == {"bytes": (folder / name).stat().st_size, "sha256": sha256(folder / name)}
     assert "steps" not in info and "seconds" not in info
@@ -373,7 +386,7 @@ def test_a_bundle_packs_the_dashboards_the_build_checked(project_copy, tmp_path)
     built = json.loads(project_copy.build_info_path.read_text(encoding="utf-8")) if hasattr(project_copy, "build_info_path") else None
     info_file = project_copy.data / "build.json"
     info = json.loads(info_file.read_text(encoding="utf-8"))
-    del info["dashboards"][0]["sha256"]  # a build.json from before dashboards had hashes
+    del next(d for d in info["dashboards"] if d["name"] == "growth")["sha256"]  # from before dashboards had hashes
     info_file.write_text(json.dumps(info), encoding="utf-8")
     with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
         write_bundle(project_copy, tmp_path / "c")
@@ -404,8 +417,8 @@ def test_dashboards_with_windows_line_endings_bundle(project_copy, tmp_path):
     growth = project_copy.dashboards / "growth.yml"
     growth.write_bytes(growth.read_bytes().replace(b"\n", b"\r\n"))
     info = build(project_copy, **QUIET)
-    assert info["dashboards"][0]["sha256"] == sha256(growth)
-    assert write_bundle(project_copy, tmp_path / "bundle")["dashboards"][0]["name"] == "growth"
+    assert next(d for d in info["dashboards"] if d["name"] == "growth")["sha256"] == sha256(growth)
+    assert "growth" in [d["name"] for d in write_bundle(project_copy, tmp_path / "bundle")["dashboards"]]
 
 
 def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):

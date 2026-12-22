@@ -718,7 +718,8 @@ def test_bundles_carry_the_new_files(project_copy, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project_copy, folder)
     assert {"catalog.yml", "catalog.json", "dbt/manifest.json"} <= set(info["files"])
-    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "kind": "blocks"}]
+    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "kind": "blocks"} in info["dashboards"]
+    assert all(d["kind"] == "blocks" for d in info["dashboards"])
     read = read_bundle(folder, verify=True)
     assert read["files"].keys() == info["files"].keys()
 
@@ -753,7 +754,8 @@ def test_a_dbt_cloud_target_bundles_its_sync(tmp_path):
                           "dialect": "SNOWFLAKE"},
             "metrics": [], "dashboards": [], "predictions": [], "data": None, "ingestion": []}
     (target.folder / "sync.json").write_text(json.dumps(sync), encoding="utf-8")
-    (root / "dashboards" / "growth.yml").unlink()  # the sync checked no dashboards
+    for path in (root / "dashboards").glob("*.yml"):  # the sync checked no dashboards
+        path.unlink()
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder, target)
     assert set(info["files"]) == {"sl_snapshot.json"} and info["warehouse"]["type"] == "dbt_cloud"
@@ -1358,11 +1360,12 @@ def test_dashboards_from_a_part_are_named_by_their_repository(project_copy, tmp_
     project = changed(project_copy, dashboards=checkout / "boards", parts={"dashboards": part})
     info = build(project, say=lambda line: None)
     assert info["paths"]["dashboards"] is None
-    assert [(d["part"], d["file"]) for d in info["dashboards"]] == [("dashboards", "growth.yml")]
+    entries = [(d["part"], d["file"]) for d in info["dashboards"]]
+    assert ("dashboards", "growth.yml") in entries and all(part == "dashboards" for part, _ in entries)
     bundled = write_bundle(project, tmp_path / "bundle")
     assert bundled["paths"]["dashboards"] is None and bundled["dashboards"][0]["part"] == "dashboards"
     assert (tmp_path / "bundle" / "dashboards" / "growth.yml").read_bytes() == (checkout / "boards" / "growth.yml").read_bytes()
-    assert read_bundle(tmp_path / "bundle", verify=True)["dashboards"][0]["file"] == "growth.yml"
+    assert "growth.yml" in [d["file"] for d in read_bundle(tmp_path / "bundle", verify=True)["dashboards"]]
 
 
 def test_literals_refuse_every_line_break():

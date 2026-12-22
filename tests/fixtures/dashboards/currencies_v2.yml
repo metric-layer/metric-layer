@@ -1,0 +1,34 @@
+version: 2
+title: Spend in other currencies
+description: Ad spend converted at the European Central Bank's daily reference rates.
+filters:
+  - dimension: currency__code
+    label: Currency
+    select: one                 # a required single-select: no "All"
+    default: EUR
+  - brand__name
+dates:
+  default: last_90_days
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+blocks:
+  - stat: spend_converted
+    sparkline: week
+  - stat: exchange_rate
+    label: Rate per US dollar
+    note: Average over the dates shown
+  - line: spend_converted
+    title: Spend in the chosen currency
+  - line: exchange_rate
+    title: Exchange rate per US dollar
+    y_zero: false
+  - table:
+      - {metric: spend, label: Spend in USD}
+      - {metric: spend_converted, label: Spend in the chosen currency}
+    by: brand__name
+    title: By brand
+  - footnote: |
+      Exchange rates: European Central Bank reference rates via Frankfurter (frankfurter.dev),
+      rebased to US dollars by ml. Weekends and holidays use the previous business day.

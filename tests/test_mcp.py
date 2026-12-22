@@ -59,8 +59,7 @@ def test_ml_mcp_command_over_stdio(project):
         async with Client(params) as client:
             assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
             result = await client.call_tool("list_dashboards", {})
-            assert result.structured_content == {"dashboards": [
-                {"name": "growth", "title": "Growth overview", "origin": "file", "editable": True, "version": None}]}
+            assert {"name": "growth", "title": "Growth overview", "origin": "file", "editable": True, "version": None} in result.structured_content["dashboards"]
 
     anyio.run(talk)
 

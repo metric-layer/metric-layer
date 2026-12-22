@@ -382,7 +382,8 @@ def _built(root: Path) -> Project:
     loaded = load_project(root)
     lines: list[str] = []
     build(loaded, say=lines.append)
-    assert lines and all("✓" in line for line in lines), lines
+    steps = [line for line in lines if re.match(r"  [✓✗] \d+/\d+  ", line)]  # other lines may come (2.2's sample note)
+    assert steps and all("✓" in line for line in steps), lines
     return loaded
 
 
