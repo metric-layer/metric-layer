@@ -1,0 +1,4 @@
+customer_id;country;segment;created_at;email
+1;FR;smb;2026-11-02;ana@example.com
+2;DE;enterprise;2026-11-15;ben@example.com
+3;ES;smb;2026-12-01;cora@example.com

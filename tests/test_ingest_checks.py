@@ -106,15 +106,16 @@ def test_mistakes_name_the_line(text, line, message):
 
 def test_registered_keys_and_ml_check(project_copy):
     seen = []
-    ingest_settings.register_keys(("lake",), lambda key, value, file, line: {"parsed": value},
+    registered = list(ingest_settings._registered)  # lake.py's lake: and tables: stay registered
+    ingest_settings.register_keys(("example",), lambda key, value, file, line: {"parsed": value},
                                   lambda parsed: seen.append(parsed.extra))
     try:
-        parsed = settings("lake: {url: s3://bucket/x}\n")
-        assert parsed.extra == {"lake": {"parsed": {"url": "s3://bucket/x"}}} and seen == [parsed.extra]
+        parsed = settings("example: {url: s3://bucket/x}\n")
+        assert parsed.extra == {"example": {"parsed": {"url": "s3://bucket/x"}}} and seen == [parsed.extra]
         with pytest.raises(ValueError, match="already a setting"):
-            ingest_settings.register_keys(("lake",), lambda *a: None)
+            ingest_settings.register_keys(("example",), lambda *a: None)
     finally:
-        ingest_settings._registered.clear()
+        ingest_settings._registered[:] = registered
     (project_copy.ingestion / "orphan.yml").write_text("lookback: 3d\n", encoding="utf-8")
     (project_copy.ingestion / "exchange_rates.yml").write_text("lookback: 3w\n", encoding="utf-8")
     problems = [str(problem) for problem in ingest_settings.check(project_copy)]
