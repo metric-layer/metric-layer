@@ -98,7 +98,8 @@ def test_build_json_records_the_build(project):
     assert [s["name"] for s in info["steps"]] == ["pipeline", "predictions", "check"] and info["seconds"] > 0
     # every source of ingestion/, and whether it is still on its offline sample
     assert [(i["source"], i["sample"]) for i in info["ingestion"]] == [("exchange_rates", True)]
-    assert all(set(i) == {"source", "sample", "loaded_at", "tables"} for i in info["ingestion"])
+    assert all({"source", "sample", "loaded_at", "tables", "backfill", "lookback_days", "checks", "freshness"}
+               <= set(i) for i in info["ingestion"])  # 2.2, and D22.8's fields
     # the built metrics are a copy dbt can't touch, swapped in with the warehouse
     assert project.manifest.read_text(encoding="utf-8") == project.dbt_manifest.read_text(encoding="utf-8")
     assert not (project.data / "building" / "warehouse.duckdb").exists()

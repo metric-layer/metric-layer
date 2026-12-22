@@ -21,9 +21,11 @@ stay offline (2.2's safeguard 7).
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import shutil
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -324,3 +326,149 @@ def snowflake_extra_installed() -> bool:
 def require_snowflake_extra() -> None:
     if not snowflake_extra_installed():
         raise ProjectError(SNOWFLAKE_EXTRA)
+
+
+# ---- what each load recorded (D22.8) ---------------------------------------------------
+
+LOADS = "loads"  # _ml.loads: one row per source, its last load's facts, for build.json
+
+
+def record_loads(path: Path, rows: list[dict]) -> None:
+    """Writes each source's last-load facts into the copy at `path` (replacing the
+    source's earlier row): whether it can be backfilled, its lookback, its checks and
+    freshness, and the start: setting its first load used."""
+    if not rows:
+        return
+    connection = _connect(path, read_only=False)
+    try:
+        connection.execute(f"create schema if not exists {quote(ML_SCHEMA)}")
+        connection.execute(
+            f"create table if not exists {quote(ML_SCHEMA)}.{quote(LOADS)} (source varchar primary key, "
+            "loaded_at timestamptz, facts varchar)"
+        )
+        when = datetime.now(timezone.utc)
+        for row in rows:
+            connection.execute(f"delete from {quote(ML_SCHEMA)}.{quote(LOADS)} where source = ?", [row["source"]])
+            connection.execute(f"insert into {quote(ML_SCHEMA)}.{quote(LOADS)} values (?, ?, ?)",
+                               [row["source"], when, json.dumps(row, default=str)])
+    finally:
+        connection.close()
+
+
+def load_records(path: Path) -> dict[str, dict]:
+    """source -> the facts its last load recorded (empty for a store without any)."""
+    if not path.exists():
+        return {}
+    try:
+        connection = _connect(path, read_only=True)
+    except duckdb.Error:
+        return {}
+    try:
+        exists = connection.execute(
+            "select count(*) from information_schema.tables where table_catalog = current_database() "
+            "and table_schema = ? and table_name = ?", [ML_SCHEMA, LOADS]).fetchone()[0]
+        if not exists:
+            return {}
+        found = {}
+        for source, facts in connection.execute(f"select source, facts from {quote(ML_SCHEMA)}.{quote(LOADS)}").fetchall():
+            try:
+                found[source] = json.loads(facts)
+            except ValueError:
+                continue
+        return found
+    finally:
+        connection.close()
+
+
+# ---- describing the raw tables (Part 12, 12.5.3: Generate's input) --------------------
+
+@dataclass(frozen=True)
+class RawColumn:
+    name: str
+    type: str  # DuckDB's type name: BIGINT, DECIMAL(10,2), VARCHAR
+    distinct: int | None = None  # approximate; None without statistics
+    nulls: int | None = None
+
+
+@dataclass(frozen=True)
+class RawTable:
+    source: str
+    table: str
+    relation: str  # raw.events.orders: what a model reads (through {{ source() }})
+    rows: int
+    primary_key: tuple[str, ...]  # dlt's, when dlt loaded the table
+    stats: str  # "complete", "rows_only" or "skipped"
+    reason: str | None  # why statistics are rows_only or skipped
+    columns: tuple[RawColumn, ...]
+
+
+DESCRIBE_LIMITS = {"max_rows": 10_000_000, "max_columns": 200, "seconds": 30.0}
+SKIPPED_SCHEMAS = ("main", "information_schema", "pg_catalog", "snapshots", ML_SCHEMA)
+
+
+def _primary_keys(connection, schema: str) -> dict[str, tuple[str, ...]]:
+    """table -> its primary key, from the newest schema dlt stored in <schema>._dlt_version."""
+    try:
+        row = connection.execute(
+            f"select schema from {quote(schema)}.{quote(DLT_PREFIX + 'version')} order by inserted_at desc limit 1"
+        ).fetchone()
+        stored = json.loads(row[0]) if row else {}
+    except (duckdb.Error, ValueError, TypeError):
+        return {}
+    keys = {}
+    for table, definition in (stored.get("tables") or {}).items():
+        columns = definition.get("columns") or {}
+        keys[table] = tuple(name for name, column in columns.items() if column.get("primary_key"))
+    return keys
+
+
+def describe_tables(project: Project, target: Target, stats: bool = True,
+                    limits: Mapping[str, float] | None = None) -> list[RawTable]:
+    """Every raw table, read-only, at build: its columns and types, dlt's primary key,
+    its row count and, with `stats`, approximate distinct and null counts per column
+    (one query per table, only for tables of at most `max_rows` rows and `max_columns`
+    columns, within `seconds` for the whole call). Every schema counts, a source whose
+    file is gone included; dlt's own tables, its staging schemas, ml's records and
+    snapshots are left out. Snowflake targets get [] until the package can query
+    Snowflake at build (track P4)."""
+    if target.type != "duckdb" or target.raw_path is None or not target.raw_path.exists():
+        return []
+    limits = {**DESCRIBE_LIMITS, **dict(limits or {})}
+    deadline = time.monotonic() + float(limits["seconds"])
+    connection = _connect(target.raw_path, read_only=True)
+    try:
+        columns_of: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for schema, table, column, kind in connection.execute(
+            "select table_schema, table_name, column_name, data_type from information_schema.columns "
+            "where table_catalog = current_database() order by table_schema, table_name, ordinal_position"
+        ).fetchall():
+            if (schema in SKIPPED_SCHEMAS or schema.endswith(STAGING_SUFFIX) or table.startswith(DLT_PREFIX)
+                    or column.startswith(DLT_PREFIX)):
+                continue
+            columns_of.setdefault((schema, table), []).append((column, kind))
+        found = []
+        keys_of: dict[str, dict] = {}
+        for (schema, table), columns in sorted(columns_of.items()):
+            relation = f"{quote(schema)}.{quote(table)}"
+            rows = connection.execute(f"select count(*) from {relation}").fetchone()[0]
+            keys = keys_of.setdefault(schema, _primary_keys(connection, schema)).get(table, ())
+            state, reason, described = "complete", None, [RawColumn(name, kind) for name, kind in columns]
+            if not stats:
+                state, reason = "rows_only", "statistics weren't asked for"
+            elif rows > limits["max_rows"]:
+                state, reason = "rows_only", f"more than {int(limits['max_rows']):,} rows"
+            elif len(columns) > limits["max_columns"]:
+                state, reason = "rows_only", f"more than {int(limits['max_columns'])} columns"
+            elif time.monotonic() > deadline:
+                state, reason = "skipped", f"the {limits['seconds']:g} s for statistics ran out"
+            else:
+                parts = ", ".join(f"approx_count_distinct({quote(name)}), count(*) - count({quote(name)})"
+                                  for name, _ in columns)
+                values = connection.execute(f"select {parts} from {relation}").fetchone()
+                described = [RawColumn(name, kind, int(values[2 * i] or 0), int(values[2 * i + 1] or 0))
+                             for i, (name, kind) in enumerate(columns)]
+            found.append(RawTable(schema, table, f"raw.{schema}.{table}", int(rows), keys, state, reason,
+                                  tuple(described)))
+        return found
+    finally:
+        connection.close()

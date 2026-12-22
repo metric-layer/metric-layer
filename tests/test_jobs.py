@@ -1592,7 +1592,7 @@ def test_build_test_and_ingest_backfills_reach_their_functions(unbuilt, monkeypa
     if "start" not in __import__("inspect").signature(ingest.ingest).parameters:
         assert run_ml("b") == 1
         assert "ml ingest --start isn't built yet in this branch." in capsys.readouterr().out
-    assert built[-1]["test"] is True
+        assert built[-1]["test"] is True
 
     def backfill(project, target, sources=None, full_refresh=False, say=print, start=None, end=None, lookback=None):
         loaded.append((sources, start, end, lookback))
@@ -1600,6 +1600,7 @@ def test_build_test_and_ingest_backfills_reach_their_functions(unbuilt, monkeypa
 
     monkeypatch.setattr(ingest, "ingest", backfill)
     assert run_ml("b", "--events", "e.jsonl") == 0
+    assert built[-1]["test"] is True
     assert loaded == [(["exchange_rates"], date(2025, 1, 1), date(2025, 1, 31), None)]
     finished = [e for e in events_of(unbuilt / "e.jsonl") if e["event"] == "step_finished"]
     assert [e["warnings"] for e in finished] == [[], ["rates: 0 new rows (min_new_rows 1)"]]
