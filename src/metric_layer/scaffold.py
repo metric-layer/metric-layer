@@ -40,8 +40,8 @@ def create_project(target: Path, zone: str | None = None) -> Path:
         path = target / name
         # In ml.yml the name is quoted, so names YAML reads otherwise (on, null, 2026-12-18) stay names.
         project_name = json.dumps(target.name) if name == "ml.yml" else target.name
-        text = path.read_text().replace("__NAME__", project_name).replace("__TIMEZONE__", zone or computer_zone())
-        path.write_text(text)
+        text = path.read_text(encoding="utf-8").replace("__NAME__", project_name).replace("__TIMEZONE__", zone or computer_zone())
+        path.write_text(text, encoding="utf-8", newline="\n")
     return target
 
 
@@ -51,6 +51,8 @@ def run(args) -> None:
         raise ProjectError("ml setup --empty isn't built yet in this branch.")
     if getattr(args, "git", False):
         raise ProjectError("ml setup --git isn't built yet in this branch.")
+    if getattr(args, "dbt_cloud", False):  # CS1's template_dbt_cloud/ (Part 12, NEW-1.3)
+        raise ProjectError("ml setup --dbt-cloud isn't built yet in this branch.")
     root = create_project(Path(args.name))
     print(f"\n  New ml project in {root.name}/")
     print("    ml.yml        the warehouse, and where each part lives")

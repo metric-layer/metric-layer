@@ -141,7 +141,10 @@ def test_filters_are_values_from_the_warehouse_never_text(workspace):
     for value in ("{{ 7 * 7 }}", "Aurora' or '1'='1", "Nobody", "{% raw %}"):
         with pytest.raises(ProjectError, match="isn't a value of brand__name"):
             tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [value]})
-    with pytest.raises(ProjectError, match="fact"):  # an entity naming single rows is never a filter (2.4.4)
+    # An entity that names a thing filters by its keys (2.4.4; G132); one that names single rows can't.
+    by_entity = tools.query_metrics(workspace, "gross_adds", filters={"brand": ["Aurora"]})
+    assert by_entity["rows"] == tools.query_metrics(workspace, "gross_adds", filters={"brand__name": ["Aurora"]})["rows"]
+    with pytest.raises(ProjectError, match="fact identifies single rows, so it can't be a filter"):
         tools.query_metrics(workspace, "gross_adds", filters={"fact": ["1"]})
     with pytest.raises(ProjectError, match="predicted_gross_adds can't be filtered by channel__group_name.*on its own"):
         tools.query_metrics(
@@ -151,15 +154,6 @@ def test_filters_are_values_from_the_warehouse_never_text(workspace):
         tools.query_metrics(workspace, [["gross_adds"]])
 
 
-# Workspace.where takes entity names from F0-seams-11 (contracts.md 2.7.5; the orchestrator, 19 Dec):
-# the same change gives it its `where` argument (F-14), so the test runs once that lands.
-WAITING_ON_SEAMS = pytest.mark.skipif(
-    "where" not in inspect.signature(Workspace.where).parameters,
-    reason="entity filters come with F0-seams-11's Workspace.where (contracts.md 2.7.5)",
-)
-
-
-@WAITING_ON_SEAMS
 def test_query_metrics_filters_by_an_entitys_keys(workspace):
     """An entity that names a thing (brand) filters by its keys, through Workspace.where."""
     keys = tools.query_metrics(workspace, "gross_adds", ["brand"])["rows"]
@@ -288,11 +282,11 @@ def test_locked_engine_stops_sql_in_metric_definitions(project, tmp_path):
 def test_bundle_holds_what_a_server_needs(project, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder)
-    assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "semantic_manifest.json", "warehouse.duckdb"]
+    assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "dbt", "semantic_manifest.json", "warehouse.duckdb"]
     assert [p.name for p in (folder / "dashboards").iterdir()] == ["growth.yml"]
     assert read_bundle(folder) == info
     assert info["format"] == 1 and info["warehouse"] == {"type": "duckdb", "file": "warehouse.duckdb"}
-    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml"}]
+    assert info["dashboards"] == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "kind": "blocks"}]
     assert "predicted_gross_adds" in [m["name"] for m in info["metrics"]] and info["built_at"].endswith("+00:00")
 
     workspace = Workspace.for_bundle(folder)
@@ -330,9 +324,12 @@ def test_build_bundle_command(tmp_path, monkeypatch, capsys):
 
     (tmp_path / "taken").mkdir()
     (tmp_path / "taken" / "keep.txt").write_text("mine", encoding="utf-8")
+    before = load_project(root).warehouse.stat()
     assert main(["build", "--bundle", str(tmp_path / "taken")]) == 1
-    assert "isn't a bundle" in capsys.readouterr().err
-    assert load_project(root).warehouse.exists()
+    out, err = capsys.readouterr()
+    assert "isn't a bundle" in err and "Building" not in out  # refused before the build, not after it
+    after = load_project(root).warehouse.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
 def test_a_dimension_name_that_is_not_a_name_never_reaches_a_filter():
@@ -513,3 +510,4 @@ def test_repo_dashboards_cant_be_changed_in_the_cloud(project, tmp_path):
     assert (listed["growth_copy"]["origin"], listed["growth_copy"]["editable"], listed["growth_copy"]["version"]) == ("cloud", True, 1)
     bundle = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards", read_only=True), project.name)
     assert tools.save_dashboard(bundle, "growth", GOOD)["error"] == "dashboards/growth.yml is read-only here. Change the file in the repo instead."
+

@@ -29,18 +29,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-try:
-    import fcntl  # keeps two processes' log rotations apart; not on Windows
-except ImportError:  # pragma: no cover
-    fcntl = None
-
 from mcp import Client
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, Implementation, TextContent, ToolAnnotations
 
-from . import __version__, tools
+from . import __version__, oscompat, tools
 from .files import ProjectError
 from .project import Project, find_project
 from .workspace import SaveContext, Workspace
@@ -100,6 +95,9 @@ def make_server(
     with tools.DATA. Building one takes a few milliseconds, so build one per
     workspace (and per start: its HTTP session manager runs once).
     """
+    from . import extensions
+
+    extensions.load()  # the modules that register tools have run first (12.5.1 item 2)
     text = (instructions or tools.GUIDE).rstrip()
     if not text.endswith(tools.DATA):
         text = f"{text}\n\n{tools.DATA}"
@@ -278,18 +276,14 @@ def activity_log(project: Project, transport: str) -> Callable[[CallRecord], Non
 
     def write(record: CallRecord) -> None:
         line = json.dumps(log_entry(record, transport), default=str) + "\n"
-        with lock:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as guard:
-                if fcntl is not None:
-                    fcntl.flock(guard, fcntl.LOCK_EX)  # released when the file closes
-                try:
-                    if path.stat().st_size >= LOG_LIMIT:
-                        os.replace(path, path.with_name(path.name + ".1"))
-                except FileNotFoundError:
-                    pass
-                with open(path, "a", encoding="utf-8") as file:
-                    file.write(line)
+        with lock, oscompat.lock(path.with_name(path.name + ".lock"), timeout=2):
+            try:
+                if path.stat().st_size >= LOG_LIMIT:
+                    oscompat.replace(path, path.with_name(path.name + ".1"))
+            except FileNotFoundError:
+                pass
+            with open(path, "a", encoding="utf-8") as file:
+                file.write(line)
 
     return write
 

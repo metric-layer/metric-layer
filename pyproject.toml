@@ -1,6 +1,6 @@
 [project]
 name = "metric-layer"
-version = "0.2.0.dev0"
+dynamic = ["version"]  # from src/metric_layer/__init__.py: one place for the release bump
 description = "One local data project: a dbt pipeline, metrics, ML on those metrics, and dashboards as files. The command is ml."
 readme = "README.md"
 license = "Apache-2.0"
@@ -18,6 +18,8 @@ dependencies = [
     "dlt[duckdb]>=1.33,<2",
     "croniter>=6",
     "tzdata",
+    "ruamel.yaml>=0.19.1,<0.20",
+    "httpx>=0.27,<1",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +29,8 @@ snowflake = [
     "snowflake-connector-python[pandas]>=5.4,<6",
     "dlt[snowflake]>=1.33,<2",
 ]
+# Data-lake sources (S3, Google Cloud Storage, Azure; Parquet): pip install "metric-layer[lake]".
+lake = ["dlt[s3,gs,az,parquet]>=1.33,<2"]
 
 [project.scripts]
 ml = "metric_layer.cli:main"
@@ -38,14 +42,27 @@ dev = ["pytest>=8", "responses>=0.25"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/metric_layer/__init__.py"
+
+[tool.uv]
+# The version lives in __init__.py: rebuild the installed metadata when it changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/metric_layer/__init__.py" }]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/metric_layer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Browser tests need Playwright and Snowflake tests the extra: run them with -m browser or -m snowflake.
-addopts = "-m 'not browser and not snowflake'"
+# dist builds and installs the package; lake_ext needs DuckDB's lake extensions cached. windows and
+# git tests run by default and skip where Windows or git isn't there (tests/conftest.py).
+addopts = "-m 'not browser and not snowflake and not dist and not lake_ext'"
 markers = [
     "browser: Playwright tests of the page (uv run --with playwright pytest -m browser)",
     "snowflake: offline Snowflake tests, which need the snowflake extra (pytest -m snowflake)",
+    "windows: Windows-only tests (tests/test_windows.py); skipped elsewhere",
+    "git: tests that run git (a bare repository from git_part_repo); skipped without git",
+    "dist: builds and installs the wheel and sdist (uv run pytest -m dist tests/test_dist.py)",
+    "lake_ext: Iceberg and Delta lake tables, which need DuckDB extensions cached (pytest -m lake_ext)",
 ]

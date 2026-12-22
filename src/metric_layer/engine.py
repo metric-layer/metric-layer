@@ -19,6 +19,7 @@ always queries locked.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from contextlib import contextmanager
@@ -29,12 +30,11 @@ from typing import TYPE_CHECKING, Iterator, Mapping, Sequence
 
 import pandas as pd
 from metricflow.engine.metricflow_engine import MetricFlowEngine, MetricFlowQueryRequest
-from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
 from metricflow_semantic_interfaces.references import MetricReference
 from metricflow_semantics.errors.error_classes import MetricFlowException
 from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifestLookup
 
-from . import planner
+from . import literals, planner
 from .dialects import compile_client
 from .files import ProjectError, suggestion
 from .ranges import GRAINS, period_start
@@ -66,6 +66,94 @@ class MetricInfo:
     currency: object = None  # "EUR", or {"dimension", "default"}
     one_of: Mapping | None = None  # {"dimension", "default"}: always filtered to one value of it
     meta: Mapping = field(default_factory=dict, compare=False, repr=False)  # config.meta as written
+
+
+class ReadOnlyMeta(dict):
+    """A metric's config.meta as written, read-only (contract Part 11, F-13): tracks
+    read their keys (hidden, synonyms, plan, target_for, band_of) and nobody changes
+    them. A dict underneath (its lists are lists), so it still turns into JSON and
+    YAML."""
+
+    def __init__(self, *args, **kwargs):
+        if args or kwargs:  # filled once, by _frozen_meta
+            raise TypeError("MetricInfo.meta is read-only.")
+        super().__init__()
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("MetricInfo.meta is read-only.")
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _refuse
+
+    def __reduce__(self):
+        return (_frozen_meta, (_thawed(self),))
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+class ReadOnlyList(list):
+    """A list in a metric's meta, read-only like the meta."""
+
+    def __init__(self, *args, **kwargs):
+        if args or kwargs:  # filled once, by _frozen_meta
+            raise TypeError("MetricInfo.meta is read-only.")
+        super().__init__()
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError("MetricInfo.meta is read-only.")
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = append = extend = insert = remove = pop = clear = sort = reverse = _refuse
+
+    def __reduce__(self):
+        return (_frozen_meta, (_thawed(self),))
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def _frozen_meta(value: object) -> object:
+    if isinstance(value, Mapping):
+        frozen = ReadOnlyMeta()
+        for key, item in value.items():
+            dict.__setitem__(frozen, key, _frozen_meta(item))
+        return frozen
+    if isinstance(value, list):
+        listed = ReadOnlyList()
+        list.extend(listed, (_frozen_meta(item) for item in value))
+        return listed
+    if isinstance(value, tuple):
+        return tuple(_frozen_meta(item) for item in value)
+    return value
+
+
+def _thawed(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {key: _thawed(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thawed(item) for item in value]
+    return value
+
+
+def _represent_read_only() -> None:
+    """YAML writers (PyYAML's, ruamel's) write the read-only meta as plain maps and lists."""
+    import yaml
+    from ruamel.yaml.representer import RoundTripRepresenter, SafeRepresenter
+
+    for dumper in (yaml.SafeDumper, yaml.Dumper):
+        dumper.add_representer(ReadOnlyMeta, yaml.representer.SafeRepresenter.represent_dict)
+        dumper.add_representer(ReadOnlyList, yaml.representer.SafeRepresenter.represent_list)
+    for representer in (SafeRepresenter, RoundTripRepresenter):
+        representer.add_representer(ReadOnlyMeta, representer.represent_dict)
+        representer.add_representer(ReadOnlyList, representer.represent_list)
+
+
+_represent_read_only()
 
 
 def _own_label(metric) -> str | None:
@@ -125,7 +213,8 @@ class Engine:
             raise ValueError("An engine needs a warehouse.")
         self.manifest = manifest
         self.locked = locked or bool(getattr(self.warehouse, "locked", False))
-        parsed = PydanticSemanticManifest.parse_raw(manifest.read_text())
+        parsed = _parse_manifest(manifest)
+        self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
         self._lookup = SemanticManifestLookup(parsed)
         self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
@@ -160,7 +249,7 @@ class Engine:
                 # An amount in a currency named by a dimension can't be added across
                 # currencies, so `currency: {dimension, default}` implies one_of.
                 one_of=_mapping(meta.get("one_of")) or _mapping(meta.get("currency")),
-                meta=meta,
+                meta=_frozen_meta(meta),
             )
         for name in self.metrics:
             needs, note = self._over_time(name, set())
@@ -215,12 +304,13 @@ class Engine:
             cumulative = params.cumulative_type_params
             window = (cumulative.window if cumulative else None) or params.window
             to_date = (cumulative.grain_to_date if cumulative else None) or params.grain_to_date
+            word = self._running_word(params)
             if window:
-                return True, f"a {window.count}-{window.granularity} running total"
+                return True, f"a {window.count}-{window.granularity} {word}"
             if to_date:
                 return True, f"{to_date} to date"
-            # All-time: still a running total, whose one number is its value on a day.
-            return True, "a running total"
+            # All-time: its one number is its value on a day.
+            return True, "a running total" if word == "running total" else f"an all-time {word}"
         elif kind == "derived":
             for item in params.metrics or []:
                 if item.offset_window:
@@ -236,6 +326,23 @@ class Engine:
             if needs:
                 return True, note
         return False, None
+
+    def _running_word(self, params) -> str:
+        """What a cumulative metric adds up over its window: a running total for
+        sums and counts, an average for averages, and so on."""
+        cumulative = getattr(params, "cumulative_type_params", None)
+        source = getattr(cumulative, "metric", None) or getattr(params, "measure", None)
+        name = getattr(source, "name", None) or next((m.name for m in params.metrics or []), None)
+        agg = None
+        if name:
+            try:
+                inner = self._lookup.metric_lookup.get_metric(MetricReference(element_name=name))
+                aggregation = inner.type_params.metric_aggregation_params
+                agg = _value(aggregation.agg) if aggregation else None
+            except Exception:
+                agg = None
+        return {"average": "average", "max": "maximum", "min": "minimum", "median": "median",
+                "percentile": "percentile", "count_distinct": "count of distinct values"}.get(agg or "", "running total")
 
     def _inputs(self, name: str) -> list[str]:
         """The metrics a ratio, derived or cumulative metric is made of."""
@@ -398,6 +505,23 @@ class Engine:
         label = self.dimension_labels.get(name)
         return label or name.split("__")[0].replace("_", " ").capitalize()
 
+    # ---- writing filters (Part 12, 12.5.1 item 5) ------------------------------------
+
+    def template(self, name: str) -> str:
+        """How a where template names a dimension or an entity:
+        {{ Dimension('brand__name') }}, or {{ Entity('brand') }} for an entity.
+        Every filter's names are written here (filters.where_clauses); P1-api adds
+        entity_path for names reached through another entity (12.2.5)."""
+        if not planner.DIMENSION_NAME.match(str(name)):
+            raise ProjectError(f"{name!r} isn't a dimension name.")
+        kind = "Entity" if name in self._entity_names else "Dimension"
+        return "{{ %s('%s') }}" % (kind, name)
+
+    def literal(self, value: str) -> str:
+        """A text value as this warehouse's SQL string, through the one literal
+        writer (literals.py), which refuses template delimiters and backslashes."""
+        return literals.literal(str(value), self.warehouse.dialect)
+
     def check_dimension(self, name: str, metrics: Sequence[str]) -> None:
         """Refuses a group-by item that a metric doesn't have, or a time grain finer
         than the metric is stored by."""
@@ -442,6 +566,10 @@ class Engine:
                 return self._mf.explain(request).sql_statement.sql
         except MetricFlowException as error:
             raise ProjectError(_mf_message(part.metrics, error)) from None
+        except ProjectError:
+            raise
+        except Exception as error:  # MetricFlow's own internal errors still name the metric (5.2 item 6)
+            raise ProjectError(_mf_message(part.metrics, error)) from None
 
     def sql(self, metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options) -> list[str]:
         """The SQL of every MetricFlow request a query runs."""
@@ -484,8 +612,11 @@ class Engine:
         columns = [*plan.group_by, *plan.metrics]
         ordered = [c for c in columns if c in frame.columns]
         frame = frame[ordered + [c for c in frame.columns if c not in ordered]]  # keep what MetricFlow renamed
+        frame = _within(frame, plan, self)
         if plan.merged:
             frame = _sort_and_cut(frame, plan.order_by, plan.limit)
+        elif plan.limit == 0:  # MetricFlow reads limit 0 as no limit; ml as no rows
+            frame = frame.iloc[0:0]
         frame = frame.reset_index(drop=True)
         frame.attrs["notes"] = list(plan.notes)
         frame.attrs["sql"] = statements
@@ -514,6 +645,45 @@ class Engine:
             self.warehouse.close()
 
 
+MAX_MANIFEST_ITEMS = 10_000  # metrics, and measures: MetricFlow's transforms grow with their product
+# The proxy-metric rule's notes ("should not have an expr set...") are for dbt's
+# authors, and would print on every query of a project in the older measures format.
+logging.getLogger("metricflow_semantic_interfaces.transformations.fix_proxy_metrics").setLevel(logging.ERROR)
+
+
+def _parse_manifest(manifest: Path):
+    """The semantic manifest dbt wrote, with the transforms MetricFlow's own dbt
+    integration applies: dbt's file leaves count and median metrics, and the older
+    measures format, for the reader to convert. A bundle's manifest is someone
+    else's file, so its size is checked before the transforms run. A file that
+    can't be read (gone, not UTF-8, not JSON, not a manifest) raises what reading
+    it raised, which the dashboard API answers as a build to redo (409)."""
+    import json
+
+    from metricflow_semantic_interfaces.implementations.semantic_manifest import PydanticSemanticManifest
+    from metricflow_semantics.model.dbt_manifest_parser import transform_dbt_generated_manifest
+
+    try:
+        raw = json.loads(manifest.read_bytes().decode("utf-8"))
+    except RecursionError:
+        raise ProjectError(f"{manifest.name} nests too deeply to be dbt's metrics. Run ml build again.") from None
+    def count(items: object) -> int:
+        return len(items) if isinstance(items, list) else 0  # the wrong type is pydantic's to refuse
+
+    metrics = raw.get("metrics") if isinstance(raw, dict) else None
+    models = raw.get("semantic_models") if isinstance(raw, dict) else None
+    measures = sum(count(m.get("measures")) for m in models if isinstance(m, dict)) if isinstance(models, list) else 0
+    for count_of, what in ((count(metrics), "metrics"), (measures, "measures")):
+        if count_of > MAX_MANIFEST_ITEMS:
+            raise ProjectError(f"{manifest.name} has {count_of:,} {what}; ml serves at most {MAX_MANIFEST_ITEMS:,}.")
+    parsed = PydanticSemanticManifest.parse_obj(raw)  # not a manifest: pydantic's ValidationError
+    try:
+        return transform_dbt_generated_manifest(parsed)
+    except Exception as error:  # a manifest from another dbt
+        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:300]
+        raise ProjectError(f"{manifest.name} can't be read as dbt's metrics ({first}). Run ml build again.") from None
+
+
 def _mf_message(metrics: Sequence[str], error: Exception) -> str:
     """MetricFlow's message without its scaffolding, naming the metrics and the
     input it couldn't place."""
@@ -527,6 +697,20 @@ def _mf_message(metrics: Sequence[str], error: Exception) -> str:
         message += f" It couldn't place {found.group(1).strip()}."
     named = ", ".join(metrics) if metrics else "This query"
     return f"{named}: {message}"
+
+
+def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataFrame:
+    """Drops rows of periods that start after the range's last day: a week stored
+    by week, shown by month, or a running total over a time spine, can put a period
+    there that holds no day of the range."""
+    if plan.end is None or not len(frame):
+        return frame
+    for column in plan.group_by:
+        dimension, _, grain = column.rpartition("__")
+        if dimension == plan.time and grain in GRAINS and column in frame.columns:
+            days = pd.to_datetime(frame[column]).dt.date
+            frame = frame[days.isna() | (days <= plan.end)]
+    return frame
 
 
 def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:

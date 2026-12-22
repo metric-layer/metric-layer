@@ -59,7 +59,7 @@ SOURCE = "predictions"
 SCHEMA = "predictions"  # the DuckDB schema
 GRAINS = ("day", "week", "month")
 KEYS = ("metric", "by", "grain", "horizon", "holdout", "method", "label", "description")
-_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+_NAME = re.compile(r"^[a-z_][a-z0-9_]*\Z")
 
 
 @dataclass(frozen=True)
@@ -116,8 +116,8 @@ def load_predictions(project: Project) -> list[Prediction]:
     path = project.predictions / FILE
     if not path.exists():
         return []
-    file = str(path.relative_to(project.root))
-    raw = load_yaml(path.read_text(), file)
+    file = path.relative_to(project.root).as_posix()  # rule 17
+    raw = load_yaml(path.read_text(encoding="utf-8"), file)
     if raw is None:
         return []
     if not isinstance(raw, dict):
@@ -204,8 +204,8 @@ def write_dbt_files(
     folder = project.pipeline / GENERATED
     if folder.exists():
         for path in folder.rglob("*"):
-            if path.is_file() and not path.read_text(errors="replace").startswith(HEADERS.get(path.suffix, NOTE)):
-                where = path.relative_to(project.root)
+            if path.is_file() and not path.read_text(encoding="utf-8", errors="replace").startswith(HEADERS.get(path.suffix, NOTE)):
+                where = path.relative_to(project.root).as_posix()
                 raise ProjectError(f"{where} wasn't written by ml build. ml build owns {GENERATED}/: move your file elsewhere.")
         shutil.rmtree(folder)
     if not predictions and not outputs:
@@ -214,7 +214,7 @@ def write_dbt_files(
     models = []
     for p in predictions:
         model = f"fct_{p.name}"
-        (folder / f"{model}.sql").write_text(f"{HEADERS['.sql']}select * from {{{{ source('{SOURCE}', '{p.name}') }}}}\n")
+        (folder / f"{model}.sql").write_text(f"{HEADERS['.sql']}select * from {{{{ source('{SOURCE}', '{p.name}') }}}}\n", encoding="utf-8", newline="\n")
         metric = {"name": p.name, "type": "simple", "agg": "sum", "expr": "predicted"}
         if p.label:
             metric["label"] = p.label
@@ -241,7 +241,7 @@ def write_dbt_files(
     }
     if models:
         document["models"] = models
-    (folder / "_predictions.yml").write_text(HEADERS[".yml"] + yaml.safe_dump(document, sort_keys=False))
+    (folder / "_predictions.yml").write_text(HEADERS[".yml"] + yaml.safe_dump(document, sort_keys=False), encoding="utf-8", newline="\n")
 
 
 # ---- 2. checks and the run, after the first dbt step ----------------------------

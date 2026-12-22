@@ -40,12 +40,14 @@ DashboardError = FileError
 class BlockType:
     """A block type another module adds. `parse(item, file)` turns the YAML
     mapping (with `__line__` and `__lines__`) into a block object with `type`,
-    `metrics` and `line`, raising FileError; `check(block, engine, dashboard)`
-    checks its names against the metrics."""
+    `metrics` and `line`, raising FileError; `check(block, engine, dashboard,
+    workspace)` checks its names against the metrics, and with the workspace
+    (None outside ml build's check step and the servers) looks values, files
+    and bound queries up."""
 
     type: str
     parse: Callable[[dict, str], object]
-    check: Callable[[object, Engine, Dashboard], None] | None = None
+    check: Callable[[object, Engine, Dashboard, object], None] | None = None
 
 
 BLOCKS: dict[str, BlockType] = {}
@@ -97,12 +99,25 @@ def load_all(project: Project) -> list[Dashboard]:
 
 
 def load_dashboard(project: Project, path: Path) -> Dashboard:
-    return parse_dashboard(path.read_text(), path.stem, str(path.relative_to(project.root)))
+    file = path.relative_to(project.root).as_posix()  # paths in messages use / (rule 17)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise FileError(file, 1, f"This file isn't UTF-8 text (byte {error.start}). Save it as UTF-8.") from None
+    return parse_dashboard(text, path.stem, file)
+
+
+def _registered() -> None:
+    """Every module that registers blocks or keys has run (extensions.py)."""
+    from . import extensions
+
+    extensions.load()
 
 
 def parse_dashboard(text: str, name: str, file: str) -> Dashboard:
     """Reads one dashboard from its YAML text. `file` is what errors call it, so a
     dashboard kept in a database rather than a file still gets line numbers."""
+    _registered()
     raw = load_yaml(text, file)
     if not isinstance(raw, dict):
         raise DashboardError(file, 1, "A dashboard file must be a mapping with a title and blocks.")
@@ -183,11 +198,12 @@ def check_dashboard(dashboard: Dashboard, engine: Engine, workspace=None) -> Non
     """Checks every name in the file against the metrics dbt defines. `workspace`,
     when given (ml build's check step), lets checks look values up in the
     warehouse, such as a filter's default."""
+    _registered()
     used: set[str] = set()
     for block in dashboard.blocks:
         if block.type in BLOCKS:
             if BLOCKS[block.type].check is not None:
-                BLOCKS[block.type].check(block, engine, dashboard)
+                BLOCKS[block.type].check(block, engine, dashboard, workspace)
             used.update(getattr(block, "metrics", ()))
             continue
         for name in block.metrics:

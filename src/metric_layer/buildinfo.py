@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
-from . import __version__
+from . import __version__, oscompat
 
 if TYPE_CHECKING:
     from .project import Project
@@ -36,7 +36,8 @@ def now() -> str:
 def _git(root: Path, *args: str) -> str | None:
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=10, env=env)
+        done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=10, env=oscompat.child_env(env))
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
@@ -78,6 +79,10 @@ def relative(project: Project, path: Path) -> str:
 def warehouse_info(target: Target) -> dict:
     if target.type == "duckdb":
         return {"type": "duckdb", "file": target.path.name}
+    if target.type == "dbt_cloud":  # Part 12, NEW-1.6; the dialect is the sync's (sl_snapshot.json)
+        settings = target.settings
+        return {"type": "dbt_cloud", "host": settings.get("host"), "environment_id": settings.get("environment_id"),
+                "dialect": None}
     settings = target.settings
     return {"type": target.type, "account": settings.get("account"), "database": settings.get("database"),
             "schema": settings.get("schema"), "predictions_schema": target.predictions_schema}
@@ -97,9 +102,15 @@ def collect(
     steps: list[dict],
     seconds: float,
     env: Mapping[str, str] | None = None,
+    checked: dict[str, str] | None = None,
+    parts: list[dict] | None = None,
+    exports: list[dict] | None = None,
 ) -> dict:
+    """build.json. `checked` holds formats.yml's and queries/*.sql's sha256 as the
+    build saw them; ml bundle packs them only while they match. `parts` (D21.5) and
+    `exports` (D30.3) are optional keys, written only when there are some."""
     env = os.environ if env is None else env
-    return {
+    info = {
         "ml_version": __version__,
         "built_at": now(),
         "project": project.name,
@@ -107,7 +118,7 @@ def collect(
         "today": today.isoformat(),
         "git": git_info(project.root, env),
         "environment": env.get("ML_ENVIRONMENT") or None,
-        "paths": {"dashboards": relative(project, project.dashboards)},
+        "paths": {"dashboards": None if "dashboards" in project.parts else relative(project, project.dashboards)},  # D21.5
         "target": {"name": target.name, "type": target.type, "label": target.label},
         "warehouse": warehouse_info(target),
         "metrics": metrics,
@@ -117,17 +128,23 @@ def collect(
         "ingestion": ingestion,
         "steps": steps,
         "seconds": round(seconds, 1),
+        "checked": dict(checked or {}),
     }
+    if parts:
+        info["parts"] = parts
+    if exports:
+        info["exports"] = exports
+    return info
 
 
 def write(path: Path, info: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(info, indent=2) + "\n")
+    path.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def read(path: Path) -> dict | None:
     try:
-        info = json.loads(path.read_text())
+        info = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return info if isinstance(info, dict) else None

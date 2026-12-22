@@ -7,7 +7,7 @@ package's `query` function, which @model code imports with
 
 from __future__ import annotations
 
-from .files import ProjectError
+from .files import ProjectError, UsageError, suggestion
 
 
 def _format(value: object, kind: str) -> str:
@@ -29,9 +29,13 @@ def run(args) -> None:
     from .project import find_project
     from .workspace import Workspace
 
-    for flag, value in (("--dates", args.dates), ("--as-of", args.as_of), ("--filter", args.filter)):
+    for flag, value in (("--dates", args.dates), ("--as-of", args.as_of), ("--filter", args.filter),
+                        ("--where", getattr(args, "where", None)), ("--output", getattr(args, "output", None)),
+                        ("--order", getattr(args, "order", None)), ("--plan", getattr(args, "plan", False))):
         if value:
             raise ProjectError(f"ml query {flag} isn't built yet in this branch.")
+    if args.grain and args.grain not in ranges.GRAINS:  # ranges' list, never one of our own (P1-api item 9)
+        raise UsageError(f"--grain must be one of: {', '.join(ranges.GRAINS)}.{suggestion(args.grain, list(ranges.GRAINS))}")
     if args.format not in (None, "table"):
         raise ProjectError(f"ml query --format {args.format} isn't built yet in this branch.")
 

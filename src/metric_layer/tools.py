@@ -325,7 +325,10 @@ def get_dashboard(
     if version is not None and version not in {v.version for v in saved}:
         newest = f" Its newest is version {saved[0].version}." if saved else " It keeps no versions."
         raise ProjectError(f"{name} has no version {version}.{newest}")
-    text = read_text(store, name, version)
+    try:
+        text = read_text(store, name, version)
+    except FileError as error:  # a file that can't be read as text: no YAML to show
+        return {"name": name, "yaml": None, "error": str(error), "line": error.line}
     if text is None:
         raise ProjectError(f"No dashboard named {_short(name)}.{suggestion(str(name)[:200], store.names())}")
     about = store.info(name)
@@ -420,6 +423,8 @@ def save_dashboard(
 for _tool, _read_only in ((list_metrics, True), (list_dimensions, True), (query_metrics, True),
                           (list_dashboards, True), (get_dashboard, True), (save_dashboard, False)):
     register_tool(_tool, read_only=_read_only)
+# The modules that register tools and fields run from the entry points that list
+# them (mcp_server.make_server), never when this module is imported (12.5.1 item 2).
 
 
 # ---- helpers ---------------------------------------------------------------------

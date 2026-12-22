@@ -41,19 +41,19 @@ QUIET = dict(say=lambda line: None)
 def hold_in_another_process(project) -> subprocess.CompletedProcess:
     code = ("from metric_layer.lock import project_lock\nfrom metric_layer.project import load_project\n"
             f"with project_lock(load_project({str(project.root)!r}), 'ml ingest'):\n    print('held')\n")
-    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, encoding="utf-8")
 
 
 def test_the_project_lock_is_reentrant_and_a_second_process_fails_fast(project_copy):
     with project_lock(project_copy, "ml build"):
         with project_lock(project_copy, "ml ingest"):  # the same process: ml run calls both
-            holder = json.loads((project_copy.data / ".lock").read_text())
+            holder = json.loads((project_copy.data / ".lock").read_text(encoding="utf-8"))
             assert holder["command"] == "ml build" and holder["pid"] == os.getpid()
         other = hold_in_another_process(project_copy)
         assert other.returncode != 0
         assert f"ml build is running in this project (since " in other.stderr
         assert f", pid {os.getpid()}). Try again when it finishes." in other.stderr
-    assert (project_copy.data / ".lock").read_text() == ""
+    assert (project_copy.data / ".lock").read_text(encoding="utf-8") == ""
     assert hold_in_another_process(project_copy).stdout.strip() == "held"
 
 
@@ -61,7 +61,7 @@ def test_a_build_waits_for_nobody(project_copy):
     code = ("import time\nfrom metric_layer.lock import project_lock\nfrom metric_layer.project import load_project\n"
             f"with project_lock(load_project({str(project_copy.root)!r}), 'ml ingest'):\n"
             "    print('held', flush=True)\n    time.sleep(30)\n")
-    holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         assert holder.stdout.readline().strip() == "held"
         with pytest.raises(ProjectError, match=r"ml ingest is running in this project .*\nNothing was changed\.$"):
@@ -75,7 +75,7 @@ def test_a_build_waits_for_nobody(project_copy):
 
 
 def test_build_json_records_the_build(project):
-    info = json.loads((project.data / "build.json").read_text())
+    info = json.loads((project.data / "build.json").read_text(encoding="utf-8"))
     assert info["ml_version"] == __version__ and info["project"] == "demo"
     assert info["today"] == "2026-12-18" and info["timezone"] == project.zone()
     assert info["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
@@ -96,13 +96,13 @@ def test_build_json_records_the_build(project):
     assert [s["name"] for s in info["steps"]] == ["pipeline", "predictions", "check"] and info["seconds"] > 0
     assert info["ingestion"] == []
     # the built metrics are a copy dbt can't touch, swapped in with the warehouse
-    assert project.manifest.read_text() == project.dbt_manifest.read_text()
+    assert project.manifest.read_text(encoding="utf-8") == project.dbt_manifest.read_text(encoding="utf-8")
     assert not (project.data / "building" / "warehouse.duckdb").exists()
 
 
 def git(root: Path, *args: str) -> str:
     done = subprocess.run(["git", "-C", str(root), "-c", "user.name=ml tests", "-c", "user.email=tests@example.com",
-                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True)
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True, encoding="utf-8")
     return done.stdout.strip()
 
 
@@ -117,12 +117,12 @@ def test_build_json_records_the_commit_built(project_copy, tmp_path, monkeypatch
     info = build(project_copy, **QUIET)
     assert info["git"] == {"repo": "acme/growth", "sha": built, "branch": "main", "dirty": False}
     assert info["environment"] == "production"
-    (root / "README.md").write_text("changed\n")
+    (root / "README.md").write_text("changed\n", encoding="utf-8")
     git(root, "commit", "-q", "-am", "Later")
     bundle = write_bundle(project_copy, tmp_path / "bundle")
     assert bundle["git"]["sha"] == built != git(root, "rev-parse", "HEAD")  # the commit that was built
     assert bundle["environment"] == "production"
-    (root / "README.md").write_text("changed again\n")
+    (root / "README.md").write_text("changed again\n", encoding="utf-8")
     assert buildinfo.git_info(root, {})["dirty"] is True
 
 
@@ -141,7 +141,7 @@ def test_editing_a_model_twice_between_builds(project_copy):
     "dbt found two metrics with the name cpa"."""
     model = project_copy.pipeline / "models" / "fct_marketing.sql"
     for edit in ("-- first edit\n", "-- second edit\n"):
-        model.write_text(model.read_text() + edit)
+        model.write_text(model.read_text(encoding="utf-8") + edit, encoding="utf-8")
         lines: list[str] = []
         build(project_copy, say=lines.append)
         assert len(lines) == 3 and "4 metrics run" in lines[2]
@@ -157,13 +157,13 @@ def test_editing_the_metrics_once_after_a_build(project_copy, monkeypatch):
         monkeypatch.setenv(name, value)
     build(project_copy, **QUIET)
     metrics = project_copy.pipeline / "models" / "metrics.yml"
-    text = metrics.read_text().replace(
+    text = metrics.read_text(encoding="utf-8").replace(
         "        config: {meta: {format: currency}}\n\n  - name: dim_brands",
         "        config: {meta: {format: currency}}\n"
         "      - {name: gross_billings, label: Gross billings, type: simple, agg: sum, expr: gross_billings}\n"
         "\n  - name: dim_brands",
     )
-    metrics.write_text(text)
+    metrics.write_text(text, encoding="utf-8")
     lines: list[str] = []
     build(project_copy, say=lines.append)
     assert "5 metrics run" in lines[2] and lines[0].startswith("  ✓ 1/3  pipeline     4 models")
@@ -215,13 +215,13 @@ def test_select_builds_part_of_the_pipeline_from_a_copy(project_copy, tmp_path):
 
 
 def test_a_failed_build_changes_nothing(project_copy):
-    before = project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text()
+    before = project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text(encoding="utf-8")
     model = project_copy.pipeline / "models" / "dim_brands.sql"
-    model.write_text("select nope from nowhere\n")
+    model.write_text("select nope from nowhere\n", encoding="utf-8")
     with pytest.raises(ProjectError, match=r"dbt failed:(.|\n)*\nNothing was changed\.$") as failed:
         build(project_copy, **QUIET)
     assert "\x1b[" not in str(failed.value)  # no colour codes
-    assert (project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text()) == before
+    assert (project_copy.warehouse.stat().st_ino, project_copy.manifest.read_text(encoding="utf-8")) == before
 
 
 def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
@@ -231,9 +231,9 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
     staged.mkdir()
     live.mkdir()
     for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
-        (staged / name).write_text(f"new {name}")
-        (live / name).write_text(f"old {name}")
-    real = os.replace
+        (staged / name).write_text(f"new {name}", encoding="utf-8")
+        (live / name).write_text(f"old {name}", encoding="utf-8")
+    real = warehouse.oscompat.replace
     calls = []
 
     def flaky(source, destination):
@@ -243,11 +243,11 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
         real(source, destination)
 
     names = ("warehouse.duckdb", "semantic_manifest.json", "build.json")
-    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    monkeypatch.setattr(warehouse.oscompat, "replace", flaky)
     with pytest.raises(ProjectError, match=r"The new build couldn't be put in place .*Everything was put back as it was\."):
         warehouse.swap([(staged / n, live / n) for n in names])
-    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
-    assert {p.name: p.read_text() for p in staged.iterdir()} == {n: f"new {n}" for n in names}  # nothing left over
+    assert {p.name: p.read_text(encoding="utf-8") for p in live.iterdir()} == {n: f"old {n}" for n in names}
+    assert {p.name: p.read_text(encoding="utf-8") for p in staged.iterdir()} == {n: f"new {n}" for n in names}  # nothing left over
 
     calls.clear()
 
@@ -257,10 +257,10 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
             raise KeyboardInterrupt
         real(source, destination)
 
-    monkeypatch.setattr(warehouse.os, "replace", stopped)
+    monkeypatch.setattr(warehouse.oscompat, "replace", stopped)
     with pytest.raises(KeyboardInterrupt):
         warehouse.swap([(staged / n, live / n) for n in names])
-    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
+    assert {p.name: p.read_text(encoding="utf-8") for p in live.iterdir()} == {n: f"old {n}" for n in names}
 
     calls.clear()
 
@@ -270,17 +270,17 @@ def test_a_failed_swap_puts_back_what_it_moved(tmp_path, monkeypatch):
         if len(calls) == 2:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(warehouse.os, "replace", late)
+    monkeypatch.setattr(warehouse.oscompat, "replace", late)
     with pytest.raises(KeyboardInterrupt):
         warehouse.swap([(staged / n, live / n) for n in names])
-    monkeypatch.setattr(warehouse.os, "replace", real)
-    assert {p.name: p.read_text() for p in live.iterdir()} == {n: f"old {n}" for n in names}
-    assert {p.name: p.read_text() for p in staged.iterdir()} == {n: f"new {n}" for n in names}
+    monkeypatch.setattr(warehouse.oscompat, "replace", real)
+    assert {p.name: p.read_text(encoding="utf-8") for p in live.iterdir()} == {n: f"old {n}" for n in names}
+    assert {p.name: p.read_text(encoding="utf-8") for p in staged.iterdir()} == {n: f"new {n}" for n in names}
 
     first = tmp_path / "first"  # a first build: nothing to keep, so the new files go back
     first.mkdir()
     calls.clear()
-    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    monkeypatch.setattr(warehouse.oscompat, "replace", flaky)
     with pytest.raises(ProjectError, match="Everything was put back as it was"):
         warehouse.swap([(staged / n, first / n) for n in names])
     assert list(first.iterdir()) == [] and len(list(staged.iterdir())) == 3
@@ -314,16 +314,17 @@ def sha256(path: Path) -> str:
 
 def test_bundle_format_1(project_copy, tmp_path):
     (project_copy.root / "queries").mkdir()
-    (project_copy.root / "queries" / "top_brands.sql").write_text("select 1\n")
-    (project_copy.root / "formats.yml").write_text("version: 1\nrules: []\n")
-    (project_copy.data / "lineage.json").write_text("{}\n")
+    (project_copy.root / "queries" / "top_brands.sql").write_text("select 1\n", encoding="utf-8")
+    (project_copy.root / "formats.yml").write_text("version: 1\nrules: []\n", encoding="utf-8")
+    build(project_copy, say=lambda line: None)  # a bundle carries queries and formats as the build saw them
+    (project_copy.data / "lineage.json").write_text("{}\n", encoding="utf-8")
     folder = tmp_path / "bundle"
     info = write_bundle(project_copy, folder)
     assert list(info) == [key for key in ORDER if key in info]
     assert info["format"] == 1 and info["ml_version"] == __version__ and info["bundled_at"].endswith("+00:00")
     assert info["paths"] == {"dashboards": "dashboards"} and info["environment"] is None
-    assert sorted(info["files"]) == ["dashboards/growth.yml", "formats.yml", "lineage.json", "queries/top_brands.sql",
-                                     "semantic_manifest.json", "warehouse.duckdb"]
+    assert sorted(info["files"]) == ["dashboards/growth.yml", "dbt/manifest.json", "formats.yml", "lineage.json",
+                                     "queries/top_brands.sql", "semantic_manifest.json", "warehouse.duckdb"]
     for name, facts in info["files"].items():
         assert facts == {"bytes": (folder / name).stat().st_size, "sha256": sha256(folder / name)}
     assert "steps" not in info and "seconds" not in info
@@ -336,7 +337,7 @@ def test_bundle_format_1(project_copy, tmp_path):
     read_bundle(folder)  # sizes match
     with pytest.raises(BundleError, match=r"^bundle\.json: warehouse\.duckdb doesn't match its sha256\. Upload it again\.$"):
         read_bundle(folder, verify=True)
-    (folder / "formats.yml").write_text("longer than before\n")
+    (folder / "formats.yml").write_text("longer than before\n", encoding="utf-8")
     with pytest.raises(BundleError, match="formats.yml doesn't match its size"):
         read_bundle(folder)
 
@@ -344,36 +345,36 @@ def test_bundle_format_1(project_copy, tmp_path):
 def test_a_bundle_replaces_only_a_folder_it_made(project, tmp_path):
     victim = tmp_path / "victim"
     (victim / "src").mkdir(parents=True)
-    (victim / "bundle.json").write_text('{"name": "my-js-app"}')
-    (victim / "src" / "notes.txt").write_text("mine")
+    (victim / "bundle.json").write_text('{"name": "my-js-app"}', encoding="utf-8")
+    (victim / "src" / "notes.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't part of a bundle"):
         write_bundle(project, victim)
-    assert (victim / "src" / "notes.txt").read_text() == "mine"
+    assert (victim / "src" / "notes.txt").read_text(encoding="utf-8") == "mine"
     folder = tmp_path / "bundle"
     write_bundle(project, folder)
     write_bundle(project, folder)  # an earlier bundle is fine
-    (folder / "extra.txt").write_text("mine")
+    (folder / "extra.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(ProjectError, match="holds extra.txt, which isn't part of a bundle"):
         write_bundle(project, folder)
 
 
 def test_a_bundle_packs_the_dashboards_the_build_checked(project_copy, tmp_path):
     new = project_copy.dashboards / "unchecked.yml"
-    new.write_text("version: 1\nblocks:\n  - stat: no_such_metric\n")
+    new.write_text("version: 1\nblocks:\n  - stat: no_such_metric\n", encoding="utf-8")
     with pytest.raises(ProjectError, match=r"dashboards/unchecked\.yml isn't in the last build\. Run ml build, then ml bundle\."):
         write_bundle(project_copy, tmp_path / "a")
     new.unlink()
     growth = project_copy.dashboards / "growth.yml"
-    text = growth.read_text()
-    growth.write_text(text + "\n")
+    text = growth.read_text(encoding="utf-8")
+    growth.write_text(text + "\n", encoding="utf-8")
     with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
         write_bundle(project_copy, tmp_path / "b")
-    growth.write_text(text)
-    built = json.loads(project_copy.build_info_path.read_text()) if hasattr(project_copy, "build_info_path") else None
+    growth.write_text(text, encoding="utf-8")
+    built = json.loads(project_copy.build_info_path.read_text(encoding="utf-8")) if hasattr(project_copy, "build_info_path") else None
     info_file = project_copy.data / "build.json"
-    info = json.loads(info_file.read_text())
+    info = json.loads(info_file.read_text(encoding="utf-8"))
     del info["dashboards"][0]["sha256"]  # a build.json from before dashboards had hashes
-    info_file.write_text(json.dumps(info))
+    info_file.write_text(json.dumps(info), encoding="utf-8")
     with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed since the last build"):
         write_bundle(project_copy, tmp_path / "c")
 
@@ -382,12 +383,12 @@ def test_a_dashboard_saved_while_bundling_is_caught(project, tmp_path, monkeypat
     from metric_layer import bundle
 
     growth = project.dashboards / "growth.yml"
-    text = growth.read_text()
+    text = growth.read_text(encoding="utf-8")
     real = shutil.copyfile
 
     def save_meanwhile(source, destination):  # someone saves growth.yml while the bundle copies files
         if Path(source) == growth:
-            growth.write_text(text + "# edited\n")
+            growth.write_text(text + "# edited\n", encoding="utf-8")
         return real(source, destination)
 
     monkeypatch.setattr(bundle.shutil, "copyfile", save_meanwhile)
@@ -395,7 +396,7 @@ def test_a_dashboard_saved_while_bundling_is_caught(project, tmp_path, monkeypat
         with pytest.raises(ProjectError, match=r"dashboards/growth\.yml changed while it was bundled"):
             write_bundle(project, tmp_path / "bundle")
     finally:
-        growth.write_text(text)
+        growth.write_text(text, encoding="utf-8")
     assert not (tmp_path / "bundle").exists() and not (tmp_path / ".bundle.partial").exists()
 
 
@@ -411,10 +412,10 @@ def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder)
     outside = tmp_path / "outside.yml"
-    outside.write_text("version: 1\n")
+    outside.write_text("version: 1\n", encoding="utf-8")
     cases = [
         ("dashboards/stolen.yml", lambda path: path.symlink_to(outside), "dashboards/stolen.yml is a link"),
-        ("dashboards/unlisted.yml", lambda path: path.write_text("version: 1\n"), "dashboards/unlisted.yml is not listed"),
+        ("dashboards/unlisted.yml", lambda path: path.write_text("version: 1\n", encoding="utf-8"), "dashboards/unlisted.yml is not listed"),
         ("warehouse.duckdb.wal", lambda path: path.write_bytes(b"x"), "warehouse.duckdb.wal is not listed"),
     ]
     for name, make, message in cases:
@@ -434,8 +435,8 @@ def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
     for name in [n for n in info["files"] if n.startswith("dashboards/")]:  # no dashboards at all is fine
         (folder / name).unlink()
         del info["files"][name]
-    (folder / "bundle.json").write_text(json.dumps(info))
-    assert read_bundle(folder, verify=True)["files"].keys() == {"semantic_manifest.json", "warehouse.duckdb"}
+    (folder / "bundle.json").write_text(json.dumps(info), encoding="utf-8")
+    assert read_bundle(folder, verify=True)["files"].keys() == {"semantic_manifest.json", "warehouse.duckdb", "dbt/manifest.json"}
 
 
 def test_bundles_refuse_what_they_should(project, tmp_path):
@@ -445,7 +446,7 @@ def test_bundles_refuse_what_they_should(project, tmp_path):
     def rewrite(change) -> None:
         changed = json.loads(json.dumps(info))
         change(changed)
-        (folder / "bundle.json").write_text(json.dumps(changed))
+        (folder / "bundle.json").write_text(json.dumps(changed), encoding="utf-8")
 
     rewrite(lambda i: i.pop("format"))
     with pytest.raises(BundleError, match=r"^This bundle is format 0; this ml reads format 1\. Build it again with ml 0\.2\.0 or later\.$"):
@@ -516,7 +517,7 @@ def test_ml_bundle_command(project_copy, tmp_path, monkeypatch, capsys):
 
 def test_another_duckdb_target_with_a_generated_profile(tmp_path):
     root = create_project(tmp_path / "gen")
-    with (root / "ml.yml").open("a") as config:
+    with (root / "ml.yml").open("a", encoding="utf-8") as config:
         config.write("profiles: generate\ntargets:\n  ci:\n    type: duckdb\n    threads: 2\n")
     project = load_project(root)
     target = project.target("ci")
@@ -525,7 +526,7 @@ def test_another_duckdb_target_with_a_generated_profile(tmp_path):
     folder = root / "data" / "targets" / "ci"
     assert (folder / "warehouse.duckdb").exists() and (folder / "build.json").exists()
     assert (folder / "semantic_manifest.json").exists() and not project.warehouse.exists()
-    profile = (root / "data" / "dbt" / "profiles.yml").read_text()
+    profile = (root / "data" / "dbt" / "profiles.yml").read_text(encoding="utf-8")
     assert "target: ci" in profile and "threads: 2" in profile and "alias: raw" in profile
     workspace = Workspace.for_project(project, target)
     assert workspace.engine().query(["gross_adds"])["gross_adds"].iloc[0] > 0
