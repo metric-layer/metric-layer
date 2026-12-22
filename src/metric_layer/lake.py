@@ -67,10 +67,11 @@ LAKE_KEYS = ("url", "region", "endpoint", "catalog")
 TABLE_KEYS = ("path", "format", "load", "cursor", "primary_key", "columns", "csv")
 CSV_KEYS = ("delimiter", "header", "quote", "encoding")
 CATALOG_KEYS = ("type", "uri", "warehouse", "namespace")
-ENCODINGS = ("utf-8", "utf-16", "latin-1")  # what DuckDB reads without another extension
+ENCODINGS = ("utf-8", "utf-16", "latin-1")  # the CSV encodings a lake file may name
 MAX_TABLES = 100
 BATCH_ROWS = 100_000  # Iceberg and Delta: Arrow batches of at most this many rows (12.3.7)
 FILE_BATCH_ROWS = 10_000
+CSV_BLOCK_BYTES = 16 << 20  # pyarrow guesses each CSV column's type from its first block
 COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 TABLE_NAME = re.compile(r"^[a-z](?:_?[a-z0-9]){0,62}\Z")  # rawstore.TABLE_NAME: dlt keeps it as it is
 REGION = re.compile(r"^[a-z]{2,}(?:-[a-z0-9]+){1,4}\Z")
@@ -81,6 +82,7 @@ EXTRA_MISSING = "Lake sources need the lake extra. Re-run the installer with ML_
 EXTENSION_MB = {"httpfs": 19, "iceberg": 46, "delta": 80, "azure": 40, "aws": 10}  # measured (12.3.0)
 # A table's cursor before its first load: the shape of its values, older than any row ml loads.
 FIRST_DAY = date(1900, 1, 1)
+EMPTY_CURSOR = datetime(1900, 1, 1, tzinfo=timezone.utc)  # a cursor table with no file yet
 
 
 # ---- what a lake file says --------------------------------------------------------------------
@@ -396,9 +398,18 @@ def _check_settings(settings: SourceSettings) -> None:
         raw["__lines__"] = {key: settings.line(key) for key in ("lake", "tables")}
         raw["__line__"] = 1
     source = parse(raw, file)
-    if settings.lookback is not None and not any(table.load == "cursor" for table in source.tables):
-        _fail(file, settings.line("lookback"), f"lookback: re-reads rows of tables with load: cursor, and "
-                                               f"{source.name} has none.")
+    if settings.lookback is not None:
+        if not any(table.load == "cursor" for table in source.tables):
+            _fail(file, settings.line("lookback"), f"lookback: re-reads rows of tables with load: cursor, and "
+                                                   f"{source.name} has none.")
+        for table in source.tables:
+            if table.load == "cursor" and not table.primary_key:
+                _fail(file, table.line, _keyless(table.name, "lookback: re-reads rows"))
+
+
+def _keyless(table: str, what: str) -> str:
+    return (f"{table}: {what}, so it needs a primary_key, the columns that make a row the same row, for the rows "
+            "read again to replace the old ones.")
 
 
 def _annotated(settings: SourceSettings) -> dict | None:
@@ -437,6 +448,7 @@ def find(project: Project) -> list[SourceFile]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue  # ingest_settings says what is wrong when it reads the file
+        text = text.removeprefix("\ufeff")  # Notepad's byte order mark
         key = LAKE_KEY.search(text)
         if key is None:
             continue
@@ -636,26 +648,55 @@ def _chain(error: BaseException) -> list[BaseException]:
 @dataclass(frozen=True)
 class _File:
     path: str  # in the store, no scheme
+    relative: str  # under the lake's url, with /: what a new_files table's state keeps
     modified: datetime
+    size: int | None = None
 
 
 def _files(source: LakeSource, table: LakeTable, fs, base: str) -> list[_File]:
-    """The table's files now, oldest first: hidden and _-prefixed names left out (Spark's
-    _SUCCESS, .crc files)."""
+    """The table's files now, oldest first. Files under a name that starts with . or _ are left
+    out, folders too (Spark's _SUCCESS and _temporary/, .crc files). A path that names a folder
+    with an extension (Spark's page_views.parquet/) means the files in it."""
+    pattern = table.glob
+    if table.format in FILE_FORMATS and not _has_glob(table.path) and PurePosixPath(table.path).suffix:
+        try:
+            if fs.isdir(f"{base}/{table.path.strip('/')}"):
+                pattern = f"{table.path.strip('/')}/**/{FOLDER_GLOBS[table.format]}"
+        except Exception as error:  # noqa: BLE001 - the store's own errors, said in the contract's words
+            raise (_listed(source, error) or error) from None
     try:
-        found = fs.glob(f"{base}/{table.glob}", detail=True)
-    except Exception as error:  # noqa: BLE001 - the store's own errors, said in the contract's words
+        found = fs.glob(f"{base}/{pattern}", detail=True)
+    except Exception as error:  # noqa: BLE001
         listed = _listed(source, error)
         if listed is not None:
             raise listed from None
         raise
+    folder = _folder(source).resolve() if source.location.scheme == "file" else None
     files = []
     for path, info in (found.items() if isinstance(found, dict) else []):
-        name = PurePosixPath(path).name
-        if info.get("type", "file") != "file" or name.startswith((".", "_")):
+        relative = _under(base, str(path))
+        link = folder is not None and info.get("islink") is True  # fsspec lists a linked file as "other"
+        if (info.get("type", "file") != "file" and not link) or relative is None or \
+                any(part.startswith((".", "_")) for part in PurePosixPath(relative).parts):
             continue
-        files.append(_File(str(path), _modified(info)))
-    return sorted(files, key=lambda f: (f.modified, f.path))
+        if folder is not None:  # a link, of a file or of a folder above it, must stay inside the lake's folder
+            real = Path(str(path)).resolve()
+            if folder not in real.parents:
+                raise ProjectError(f"{source.name}.{table.name}: {relative} leads out of {source.location.url} "
+                                   "through a link.")
+            if not real.is_file():
+                continue
+        size = info.get("size")
+        files.append(_File(str(path), relative, _modified(info), size if isinstance(size, int) else None))
+    return sorted(files, key=lambda f: (f.modified, f.relative))
+
+
+def _under(base: str, path: str) -> str | None:
+    """A listed path under the lake's url, with /; None for one outside it."""
+    base, path = base.replace("\\", "/").rstrip("/"), path.replace("\\", "/")
+    if path.startswith(base + "/"):
+        return path[len(base) + 1:]
+    return None
 
 
 def _modified(info: Mapping) -> datetime:
@@ -698,26 +739,28 @@ def _batches(source: LakeSource, table: LakeTable, fs, path: str) -> Iterator[An
 
 
 def _csv_batches(source: LakeSource, table: LakeTable, handle, shown: str) -> Iterator[Any]:
-    import duckdb
+    """Arrow batches from pyarrow's CSV reader, streaming, in the file's encoding."""
+    import pyarrow as pa
+    import pyarrow.csv as pa_csv
 
     options = table.csv or CsvOptions()
-    if options.encoding != "utf-8":  # DuckDB reads only UTF-8 from a file object: this file, re-encoded in memory
-        try:
-            handle = io.BytesIO(handle.read().decode(options.encoding).encode("utf-8"))
-        except UnicodeDecodeError:
-            raise ProjectError(f"{shown} isn't {options.encoding} text (csv: encoding:).") from None
-    with duckdb.connect() as connection:  # in memory: never the warehouse
-        try:
-            relation = connection.from_csv_auto(handle, header=options.header, delimiter=options.delimiter,
-                                                quotechar=options.quote)
-        except duckdb.Error as error:
-            raise ProjectError(f"{shown} can't be read as CSV ({str(error).splitlines()[0][:160]}).") from None
-        if table.columns:
-            missing = [c for c in table.columns if c not in relation.columns]
-            if missing:
-                raise ProjectError(f"{shown} has no column {missing[0]} (columns: in {source.file}).")
-            relation = relation.project(", ".join(_quoted(c) for c in table.columns))
-        yield from relation.to_arrow_reader(FILE_BATCH_ROWS)
+    read = pa_csv.ReadOptions(encoding=options.encoding, autogenerate_column_names=not options.header,
+                              block_size=CSV_BLOCK_BYTES)
+    parse = pa_csv.ParseOptions(delimiter=options.delimiter, quote_char=options.quote)
+    convert = pa_csv.ConvertOptions(include_columns=list(table.columns) or None)
+    try:
+        reader = pa_csv.open_csv(handle, read_options=read, parse_options=parse, convert_options=convert)
+        while True:
+            try:
+                yield reader.read_next_batch()
+            except StopIteration:
+                return
+    except (pa.ArrowInvalid, pa.ArrowKeyError, UnicodeDecodeError) as error:
+        text = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+        missing = re.search(r"Column '([^']+)' in include_columns does not exist", text)
+        if missing:
+            raise ProjectError(f"{shown} has no column {missing.group(1)} (columns: in {source.file}).") from None
+        raise ProjectError(f"{shown} can't be read as CSV ({text[:160]}).") from None
 
 
 def _jsonl_batches(table: LakeTable, handle, shown: str) -> Iterator[list[dict]]:
@@ -767,8 +810,8 @@ def _first_value(kind: str, example: object) -> object:
     if kind == "timestamp":
         aware = isinstance(example, datetime) and example.tzinfo is not None
         return datetime(1900, 1, 1, tzinfo=timezone.utc) if aware else datetime(1900, 1, 1)
-    if kind == "number":
-        return -(2 ** 62)
+    if kind == "number":  # the type's own least value (_arrow_kind), else a Python int's or float's
+        return example if example is not None else -(2 ** 62)
     if kind == "date_text":
         return "1900-01-01"
     if kind == "timestamp_text":  # the example's own layout and offset: 2026-12-17T08:00:00Z
@@ -787,7 +830,7 @@ def _kind_of(value: object) -> str | None:
     if isinstance(value, date):
         return "date"
     if isinstance(value, (int, float)):
-        return "number"
+        return "number_float" if isinstance(value, float) else "number"
     if isinstance(value, str):
         text = value.strip()
         if re.match(r"^\d{4}-\d{2}-\d{2}\Z", text):
@@ -809,8 +852,15 @@ def _arrow_kind(arrow_type) -> tuple[str | None, object]:
         return "timestamp", datetime(2000, 1, 1, tzinfo=timezone.utc) if arrow_type.tz else datetime(2000, 1, 1)
     if pa.types.is_date(arrow_type):
         return "date", None
-    if pa.types.is_integer(arrow_type) or pa.types.is_floating(arrow_type) or pa.types.is_decimal(arrow_type):
-        return "number", None
+    if pa.types.is_integer(arrow_type):  # the type's least value: dlt compares in the column's own type
+        return "number", 0 if pa.types.is_unsigned_integer(arrow_type) else -(2 ** (arrow_type.bit_width - 1))
+    if pa.types.is_floating(arrow_type):
+        return "number", float("-inf")
+    if pa.types.is_decimal(arrow_type):
+        from decimal import Decimal
+
+        digits = arrow_type.precision - arrow_type.scale
+        return "number", -Decimal(("9" * digits or "0") + ("." + "9" * arrow_type.scale if arrow_type.scale else ""))
     return None, None
 
 
@@ -838,11 +888,17 @@ def _cursor_start(source: LakeSource, table: LakeTable, fs, files: list[_File]) 
                 if not values:
                     continue
                 kind, example = _kind_of(values[0]), values[0]
+                if kind == "number_float":  # JSON's numbers are Python's: an int's least is any int
+                    kind, example = "number", float("-inf")
+                elif kind == "number":
+                    example = None
         if kind is None:
             raise ProjectError(f"{source.name}.{table.name}'s cursor {table.cursor} holds values ml can't order as "
                                "dates, times or numbers.")
         return _first_value(kind, example)
-    return None  # no file yet: the first load reads everything
+    # No file yet: nothing loads, and the cursor stands in as a timestamp, so a lookback or a
+    # backfill of the source isn't refused for want of its type (the next file shows the real one).
+    return EMPTY_CURSOR
 
 
 # ---- the dlt source (ml ingest's child process only) -------------------------------------------
@@ -867,8 +923,11 @@ class _Tally:
             counts = {}
         tables, warnings = {}, []
         for table in self.source.tables:
+            for child in (name for name in counts if name.startswith(f"{table.name}__")):  # JSON's nested lists
+                tables[child] = _plural(int(counts[child]), "row")
             if table in self.empty:
                 warnings.append(f"{self.source.name}.{table.name}: no files match {table.path}.")
+                tables[table.name] = "no files, nothing changed"  # shown when the table is there from before
                 continue
             rows = _plural(int(counts.get(table.name, 0)), "row")
             if table.load == "new_files":
@@ -886,25 +945,101 @@ def _plural(count: int, word: str) -> str:
 
 
 def _when(value: object) -> str:
-    """17 Dec 08:00, 17 Dec, or the value as it is."""
+    """17 Dec 08:00 UTC (a time with a zone, in UTC), 17 Dec 08:00, 17 Dec, or the value as it is."""
     text = value.isoformat() if hasattr(value, "isoformat") else str(value)
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         return text
+    zone = ""
+    if moment.tzinfo is not None:
+        moment, zone = moment.astimezone(timezone.utc), " UTC"
     day = f"{moment.day} {moment:%b}" + ("" if moment.year == datetime.now().year else f" {moment.year}")
     if isinstance(value, date) and not isinstance(value, datetime) or re.match(r"^\d{4}-\d{2}-\d{2}\Z", text):
         return day
-    return f"{day} {moment:%H:%M}"
+    return f"{day} {moment:%H:%M}{zone}"
+
+
+FILE_TIME = "_ml_file_modified"  # a new_files table with a key: the time of the file each row came from
 
 
 def _hints(table: LakeTable) -> dict:
-    """The resource's dlt hints. A cursor table that merges keeps a key's newest row when one load
-    reads it twice (a restated row, or a lookback's window): dedup_sort on the cursor."""
+    """The resource's dlt hints. A table that merges keeps a key's newest row when one load reads
+    it twice: by its cursor (a restated row, a lookback's window), or, for new files, by the
+    time of the file it came from (the first load, a full refresh), in FILE_TIME."""
     hints = {"name": table.name, "write_disposition": _disposition(table), "primary_key": list(table.primary_key) or None}
-    if table.load == "cursor" and table.primary_key:
+    if table.primary_key and table.load == "cursor":
         hints["columns"] = {table.cursor: {"dedup_sort": "desc"}}
+    elif table.primary_key and table.load == "new_files":
+        hints["columns"] = {FILE_TIME: {"data_type": "timestamp", "dedup_sort": "desc"}}
     return hints
+
+
+def _with_file_time(batch, modified: datetime):
+    """The batch with the time of the file it came from, in FILE_TIME."""
+    if isinstance(batch, list):
+        return [{**row, FILE_TIME: modified} for row in batch]
+    import pyarrow as pa
+
+    return batch.append_column(FILE_TIME, pa.array([modified] * batch.num_rows, pa.timestamp("us", tz="UTC")))
+
+
+def _new_files(source: LakeSource, fs, files: list[_File], state: dict) -> list[_File]:
+    """The files this load reads. A folder in the project: each file's size, time and content
+    (a checkout that rewrites every file's time, as the cloud's runner does, rereads only
+    files whose bytes changed). A store: the files newer than the newest read before, and new
+    ones that share its time (dlt's modification_date incremental, the contract's)."""
+    if source.location.scheme == "file":
+        known = state.get("files") if isinstance(state.get("files"), dict) else {}
+        new = []
+        for item in files:
+            seen = known.get(item.relative)
+            if _known(seen) and seen[0] == item.size and seen[1] == item.modified.isoformat():
+                continue  # unchanged: not even read
+            if _known(seen) and seen[0] == item.size and seen[2] and seen[2] == _digest(fs, item.path):
+                continue  # a new time, the same bytes
+            new.append(item)
+        return new
+    last = datetime.fromisoformat(state["last_value"]) if state.get("last_value") else None
+    at_last = set(state.get("files_at_last_value") or [])
+    return [f for f in files if last is None or f.modified > last or (f.modified == last and f.relative not in at_last)]
+
+
+def _known(entry: object) -> bool:
+    return isinstance(entry, list) and len(entry) == 3
+
+
+def _remember(source: LakeSource, fs, files: list[_File], new: list[_File], state: dict) -> None:
+    """What the next load compares with. Paths are under the lake's url, so a moved project, or a
+    run in a folder of its own, still knows its files."""
+    previous = datetime.fromisoformat(state["last_value"]) if state.get("last_value") else None
+    if new:
+        newest = max(f.modified for f in new)
+        state["last_value"] = (max(newest, previous) if previous else newest).isoformat()
+    if source.location.scheme == "file":
+        known = state.get("files") if isinstance(state.get("files"), dict) else {}
+        read = {f.relative for f in new}
+        current = {}
+        for item in files:  # the files there now; one gone from the lake leaves the state
+            seen = known.get(item.relative)
+            digest = seen[2] if _known(seen) and seen[2] and item.relative not in read else _digest(fs, item.path)
+            current[item.relative] = [item.size, item.modified.isoformat(), digest]
+        state["files"] = current
+        return
+    if new:
+        last = datetime.fromisoformat(state["last_value"])
+        kept = set(state.get("files_at_last_value") or []) if previous == last else set()
+        state["files_at_last_value"] = sorted(kept | {f.relative for f in files if f.modified == last})
+
+
+def _digest(fs, path: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with fs.open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _disposition(table: LakeTable) -> str:
@@ -925,6 +1060,10 @@ def make(source: LakeSource, credentials: Mapping[str, str], limits: Mapping | N
     if run.get("lookback") is not None and not any(table.load == "cursor" for table in source.tables):
         raise ProjectError(f"{source.name} has no table with load: cursor, so a lookback doesn't apply: new files "
                            "load once, and replace reads everything.")
+    for table in source.tables:
+        if table.load == "cursor" and not table.primary_key and (run.get("start") or run.get("lookback")):
+            what = "--start loads its range again" if run.get("start") else "a lookback re-reads rows"
+            raise ProjectError(f"{source.name}.{_keyless(table.name, what)} Add it in {source.file}.")
     if _missing_packages(source):
         raise ProjectError(EXTRA_MISSING)
     import dlt
@@ -941,7 +1080,7 @@ def make(source: LakeSource, credentials: Mapping[str, str], limits: Mapping | N
             resources.append(_file_resource(source, table, fs, base, tally))
         else:
             resources.append(_scan_resource(source, table, credentials, fs, base, tally))
-    made = DltSource(dlt.Schema(source.name), source.name, resources)
+    made = DltSource(dlt.Schema(source.name), source.name, [r for r in resources if r is not None])
     made.ml_notes = tally.notes
     return made
 
@@ -952,6 +1091,8 @@ def _file_resource(source: LakeSource, table: LakeTable, fs, base: str, tally: _
     files = _files(source, table, fs, base)  # listed now, so access and credentials fail before any load
     if not files:
         tally.empty.append(table)
+        if table.load != "cursor":  # left out of this load: a replace table keeps its rows
+            return None
     hints = _hints(table)
 
     if table.load == "cursor":
@@ -961,7 +1102,7 @@ def _file_resource(source: LakeSource, table: LakeTable, fs, base: str, tally: _
         @dlt.resource(**hints)
         def rows(position=cursor):
             start = getattr(position, "start_value", None)
-            tally.after[table.name] = None if start is None or start == first else start
+            tally.after[table.name] = None if start is None or start == first or start == EMPTY_CURSOR else start
             for item in files:
                 yield from _batches(source, table, fs, item.path)
 
@@ -970,20 +1111,15 @@ def _file_resource(source: LakeSource, table: LakeTable, fs, base: str, tally: _
     if table.load == "new_files":
         @dlt.resource(**hints)
         def rows():
-            # Kept as dlt keeps an incremental's, so ml sees the source has loaded before (and a
-            # full refresh, which drops the state, rereads every file).
+            # Kept where dlt keeps an incremental's, so ml sees the source has loaded before, and a
+            # full refresh, which drops the state, reads every file again.
             state = dlt.current.resource_state().setdefault("incremental", {}).setdefault("modification_date", {})
-            last = datetime.fromisoformat(state["last_value"]) if state.get("last_value") else None
-            seen = set(state.get("files_at_last_value") or [])
-            new = [f for f in files if last is None or f.modified > last or (f.modified == last and f.path not in seen)]
+            new = _new_files(source, fs, files, state)
             tally.files[table.name] = len(new)
-            for item in new:
-                yield from _batches(source, table, fs, item.path)
-            if new:
-                newest = max([f.modified for f in new] + ([last] if last else []))
-                kept = seen if last == newest else set()
-                state["last_value"] = newest.isoformat()
-                state["files_at_last_value"] = sorted(kept | {f.path for f in new if f.modified == newest})
+            for item in sorted(new, key=lambda f: (f.modified, f.relative), reverse=True):  # newest first
+                for batch in _batches(source, table, fs, item.path):
+                    yield _with_file_time(batch, item.modified) if table.primary_key else batch
+            _remember(source, fs, files, new, state)
 
         return rows
 
@@ -1021,32 +1157,36 @@ def _extensions(source: LakeSource, table: LakeTable, credentials: Mapping[str, 
 
 
 def _duckdb(source: LakeSource, table: LakeTable, credentials: Mapping[str, str]):
-    """A DuckDB connection in memory (never the serving one) with the table's extensions loaded
-    from ML_CACHE_DIR/duckdb/<version>/, downloaded there the first time, and the lake's secret."""
-    import duckdb
-
+    """A DuckDB connection in memory from rawstore (rule 5 keeps the driver there; never the raw
+    store or the warehouse), with the table's extensions loaded from
+    ML_CACHE_DIR/duckdb/<version>/, installed there the first time, and the lake's secret."""
     from .literals import literal
+    from .rawstore import memory_connection
 
-    connection = duckdb.connect(":memory:")
-    folder = cache_dir() / "duckdb" / duckdb.__version__
-    folder.mkdir(parents=True, exist_ok=True)
-    connection.execute(f"SET extension_directory = {literal(folder.as_posix())}")
-    connection.execute("SET autoinstall_known_extensions = false")
-    connection.execute("SET autoload_known_extensions = false")
-    for extension in _extensions(source, table, credentials):
-        try:
-            connection.execute(f"LOAD {extension}")
-        except duckdb.Error:
+    connection = memory_connection()
+    try:
+        version = str(connection.execute("PRAGMA version").fetchone()[0]).lstrip("v")
+        folder = cache_dir() / "duckdb" / version
+        folder.mkdir(parents=True, exist_ok=True)
+        connection.execute(f"SET extension_directory = {literal(folder.as_posix())}")
+        connection.execute("SET autoinstall_known_extensions = false")
+        connection.execute("SET autoload_known_extensions = false")
+        for extension in _extensions(source, table, credentials):
             try:
-                connection.execute(f"INSTALL {extension}")
                 connection.execute(f"LOAD {extension}")
-            except duckdb.Error:
-                connection.close()
-                raise ProjectError(f"{source.name}.{table.name} needs DuckDB's {extension} extension, which ml "
-                                   f"downloads once (about {EXTENSION_MB.get(extension, 20)} MB) from "
-                                   "extensions.duckdb.org. Connect to the internet and run ml ingest again.") from None
-    for statement in _secrets(source, credentials):
-        connection.execute(statement)
+            except Exception:  # noqa: BLE001 - not there yet: install it once
+                try:
+                    connection.execute(f"INSTALL {extension}")
+                    connection.execute(f"LOAD {extension}")
+                except Exception:  # noqa: BLE001 - no network, or no such extension for this DuckDB
+                    raise ProjectError(f"{source.name}.{table.name} needs DuckDB's {extension} extension, which ml "
+                                       f"downloads once (about {EXTENSION_MB.get(extension, 20)} MB) from "
+                                       "extensions.duckdb.org. Connect to the internet and run ml ingest again.") from None
+        for statement in _secrets(source, credentials):
+            connection.execute(statement)
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 
@@ -1054,8 +1194,13 @@ def _secrets(source: LakeSource, credentials: Mapping[str, str]) -> list[str]:
     """CREATE SECRET statements for the lake's store and catalog, values written by literals."""
     from .literals import literal
 
-    def pairs(values: dict) -> str:
-        return ", ".join(f"{key} {literal(str(value))}" for key, value in values.items() if value)
+    def pairs(values: dict, plain: set = frozenset()) -> str:
+        try:
+            return ", ".join(f"{key} {value if key in plain else literal(str(value))}"
+                             for key, value in values.items() if value)
+        except ProjectError:
+            raise ProjectError(f"{source.name}: a credential or a setting holds a backslash, a line break or {{{{, "
+                               "which ml can't hand to DuckDB.") from None
 
     location, statements = source.location, []
     if location.scheme == "s3":
@@ -1067,24 +1212,25 @@ def _secrets(source: LakeSource, credentials: Mapping[str, str]) -> list[str]:
                 values["URL_STYLE"] = "path"
                 values["USE_SSL"] = "true" if location.endpoint.startswith("https://") else "false"
             statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE s3, {pairs(values)})")
-        else:
-            statements.append("CREATE OR REPLACE SECRET ml_lake (TYPE s3, PROVIDER credential_chain"
-                              + (f", REGION {literal(location.region)})" if location.region else ")"))
+        else:  # the machine's AWS profile, through DuckDB's aws extension
+            values = {"PROVIDER": "credential_chain", "REGION": location.region}
+            if location.endpoint:
+                values.update(ENDPOINT=location.endpoint.split("://", 1)[1].rstrip("/"), URL_STYLE="path",
+                              USE_SSL="true" if location.endpoint.startswith("https://") else "false")
+            statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE s3, {pairs(values, plain={'PROVIDER'})})")
     elif location.scheme == "gs":
-        if not credentials.get("AWS_ACCESS_KEY_ID"):
-            raise ProjectError(f"{source.name}: Iceberg and Delta tables on gs:// need HMAC keys (AWS_ACCESS_KEY_ID and "
-                               "AWS_SECRET_ACCESS_KEY) and lake.endpoint https://storage.googleapis.com.")
-        statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE gcs, "
-                          f"{pairs({'KEY_ID': credentials['AWS_ACCESS_KEY_ID'], 'SECRET': credentials.get('AWS_SECRET_ACCESS_KEY')})})")
+        raise ProjectError(f"{source.name}: Iceberg and Delta tables in Google Cloud Storage are read through its S3 "
+                           "endpoint: url: s3://<bucket>/…, endpoint: https://storage.googleapis.com, and HMAC keys as "
+                           "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.")
     elif location.scheme in ("az", "abfss"):
         options = store_options(source, credentials)
         if options.get("account_key"):
             text = (f"DefaultEndpointsProtocol=https;AccountName={options['account_name']};"
                     f"AccountKey={options['account_key']};EndpointSuffix=core.windows.net")
-            statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE azure, {pairs({'CONNECTION_STRING': text})})")
         else:
-            statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE azure, PROVIDER config, "
-                              f"{pairs({'ACCOUNT_NAME': options['account_name']})})")
+            text = (f"BlobEndpoint=https://{options['account_name']}.blob.core.windows.net;"
+                    f"SharedAccessSignature={options['sas_token'].lstrip('?')}")
+        statements.append(f"CREATE OR REPLACE SECRET ml_lake (TYPE azure, {pairs({'CONNECTION_STRING': text})})")
     if location.catalog is not None:
         if credentials.get("CATALOG__TOKEN"):
             values = {"TOKEN": credentials["CATALOG__TOKEN"]}
@@ -1119,6 +1265,8 @@ def _scan_target(source: LakeSource, table: LakeTable, base: str | None) -> tupl
 def _scan_resource(source: LakeSource, table: LakeTable, credentials: Mapping[str, str], fs, base, tally: _Tally):
     import dlt
 
+    if source.location.scheme == "gs":
+        _secrets(source, credentials)  # refuses, saying how: GCS through its S3 endpoint
     if source.location.catalog is None:  # the table's folder must be a table
         marker = "metadata" if table.format == "iceberg" else "_delta_log"
         try:
@@ -1135,11 +1283,17 @@ def _scan_resource(source: LakeSource, table: LakeTable, credentials: Mapping[st
     hints = _hints(table)
 
     def batches(where: str = "", values: tuple = ()) -> Iterator[Any]:
+        """Streamed: a relation's Arrow reader holds one batch at a time (a DB-API result's would
+        copy every row first)."""
         sql = f"SELECT {columns} FROM {target}" + (f" WHERE {where}" if where else "")
-        yield from connection.execute(sql, [*parameters, *values]).to_arrow_reader(BATCH_ROWS)
+        try:
+            yield from connection.sql(sql, params=[*parameters, *values]).to_arrow_reader(BATCH_ROWS)
+        finally:
+            connection.close()
 
     if table.load == "cursor":
-        kind = connection.execute(f"SELECT {_quoted(table.cursor)} FROM {target} LIMIT 0", parameters).to_arrow_table()
+        kind = connection.sql(f"SELECT {_quoted(table.cursor)} FROM {target} LIMIT 0", params=parameters or None) \
+            .to_arrow_table()
         first_kind, example = _arrow_kind(kind.schema.field(table.cursor).type)
         if first_kind is None:
             raise ProjectError(f"{source.name}.{table.name}'s cursor {table.cursor} holds values ml can't order as "

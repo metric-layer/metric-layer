@@ -307,12 +307,15 @@ def test_check_says_what_ml_check_will_say(project_copy, monkeypatch):
                                        encoding="utf-8")
     (folder / "orders.yml").write_text("version: 1\nlake:\n  url: ./lake/orders\ntables:\n  t:\n    path: t.csv\n"
                                        "    load: soon\n", encoding="utf-8")
+    real = importlib.util.find_spec
+    installed = {"pyarrow": True}  # the lake extra as this test says, whatever this environment has
+    monkeypatch.setattr(lake.importlib.util, "find_spec",
+                        lambda name, *a: (object() if installed[name] else None) if name in installed else real(name, *a))
     events, orders = lake.check(project_copy)
     assert events == "ingestion/events.yml: ./lake/events isn't a folder in the project (lake.url)."
     assert orders.startswith("ingestion/orders.yml, line 7\nt: load: must be new_files, cursor or replace, not soon.")
     (project_copy.root / "lake" / "events").mkdir(parents=True)
-    real = importlib.util.find_spec
-    monkeypatch.setattr(lake.importlib.util, "find_spec", lambda name, *a: None if name == "pyarrow" else real(name, *a))
+    installed["pyarrow"] = False
     assert lake.check(project_copy)[0] == ("ingestion/events.yml: Lake sources need the lake extra. Re-run the "
                                            "installer with ML_EXTRAS=lake.")
 
@@ -380,6 +383,9 @@ class RefusingStore:
         self.error = error
 
     def glob(self, pattern, detail=False):
+        raise self.error
+
+    def isdir(self, path):
         raise self.error
 
 
@@ -477,7 +483,7 @@ def test_a_store_loads_through_its_filesystem(tmp_path, monkeypatch, http):
     assert sorted(r["view_id"] for r in pipeline.dataset()["page_views"].df().to_dict("records")) == [1, 2, 3]
     memory.store.clear()
     memory.pseudo_dirs.clear()
-    assert made.ml_notes() == {"tables": {"page_views": "2 new files, 3 rows"},
+    assert made.ml_notes() == {"tables": {"page_views": "2 new files, 3 rows", "refunds": "no files, nothing changed"},
                                "warnings": ["events.refunds: no files match refunds/*.parquet."]}
 
 
@@ -500,8 +506,9 @@ def test_new_files_over_three_loads(lake_project, http):
         [(1, "/"), (2, "/pricing"), (3, "/")]  # the restated row merged on its key
     result, lines = run(lake_project)
     assert "page_views: 0 new files, 0 rows" in table_words(lines)
-    result, lines = run(lake_project, full_refresh=True)
-    assert result.ok and raw_rows(lake_project, "select count(*) from events.page_views") == [(3,)]
+    result, lines = run(lake_project, full_refresh=True)  # both files in one load: the newer file's row 2 wins
+    assert result.ok and raw_rows(lake_project, "select view_id, page from events.page_views order by 1") == \
+        [(1, "/"), (2, "/pricing"), (3, "/")]
 
 
 @needs_extra
@@ -512,11 +519,42 @@ def test_a_cursor_reads_rows_after_its_last_value_with_the_lookback(lake_project
     result, lines = run(lake_project)
     assert result.ok, result.error
     # lookback 2d: from 10:00 on 17 Dec, two days back: every row, and order 2 restated
-    assert re.search(r"orders: 5 rows after 15 Dec( 2026)? 10:00", table_words(lines)), table_words(lines)
+    assert re.search(r"orders: 5 rows after 15 Dec( 2026)? 10:00 UTC", table_words(lines)), table_words(lines)
     assert raw_rows(lake_project, "select order_id, amount from events.orders order by 1") == \
         [(1, 10.0), (2, 99.0), (3, 10.0), (4, 10.0)]
     result, lines = run(lake_project, lookback="1h")  # from 14:00 (order 2's), an hour back: orders 4 and 2
-    assert re.search(r"orders: 2 rows after 17 Dec( 2026)? 13:00", table_words(lines)), table_words(lines)
+    assert re.search(r"orders: 2 rows after 17 Dec( 2026)? 13:00 UTC", table_words(lines)), table_words(lines)
+
+
+ORDERS_ONLY = ("version: 1\nlake:\n  url: ./lake/events\ntables:\n  orders:\n    path: orders/*.parquet\n"
+               "    cursor: updated_at\n    primary_key: [order_id]\n")
+
+
+@needs_extra
+def test_a_cursor_table_backfills_a_range_and_keeps_its_place(lake_project, http):
+    """ml ingest events --start/--end on a cursor table (D22.3): ml's backfill sets the table's
+    incremental like any source's, and the next load still starts where the last one ended."""
+    (lake_project.ingestion / "events.yml").write_text(ORDERS_ONLY, encoding="utf-8")
+    assert run(lake_project)[0].ok  # orders 1 to 3, on 17 Dec
+    write_parquet(lake_project.root / "lake" / "events" / "orders" / "b.parquet",
+                  [order(4, 52), order(5, 76)], T0 + timedelta(seconds=10))  # 19 and 20 Dec, at noon UTC
+    result, lines = run(lake_project, start=date(2026, 12, 19), end=date(2026, 12, 19))
+    assert result.ok, result.error
+    assert raw_rows(lake_project, "select order_id from events.orders order by 1") == [(1,), (2,), (3,), (4,)]
+    assert any("The incremental state didn't move" in line for line in lines), lines
+    result, lines = run(lake_project)  # from the last load's 10:00 on 17 Dec: orders 4 and 5
+    assert re.search(r"orders: 2 rows after 17 Dec( 2026)? 10:00 UTC", table_words(lines)), table_words(lines)
+    assert raw_rows(lake_project, "select count(*) from events.orders") == [(5,)]
+
+
+@needs_extra
+def test_the_history_floor_bounds_a_cursor_tables_first_load(lake_project, http):
+    """start: (D22.2) is the first value of a cursor table's first load."""
+    (lake_project.ingestion / "events.yml").write_text(ORDERS_ONLY + "start: 2026-12-17\n", encoding="utf-8")
+    write_parquet(lake_project.root / "lake" / "events" / "orders" / "old.parquet", [order(9, -24)], T0)  # 16 Dec
+    result, _ = run(lake_project)
+    assert result.ok, result.error
+    assert raw_rows(lake_project, "select order_id from events.orders order by 1") == [(1,), (2,), (3,)]
 
 
 @needs_extra
@@ -563,6 +601,120 @@ def test_dev_and_start_and_files_that_dont_match(lake_project, http):
 
 
 @needs_extra
+def test_files_read_once_even_when_times_change_or_the_project_moves(lake_project, http, tmp_path):
+    """A folder in the project: a file whose time changed but not its bytes (a fresh checkout, the
+    cloud's runner) isn't read again, and state names files under the lake's url, so a moved
+    project still knows them."""
+    assert run(lake_project)[0].ok
+    later = (T0 + timedelta(days=3)).timestamp()
+    for path in (lake_project.root / "lake" / "events").rglob("*.*"):
+        os.utime(path, (later, later))
+    result, lines = run(lake_project)
+    assert "page_views: 0 new files, 0 rows" in table_words(lines) and "clicks: 0 new files, 0 rows" in table_words(lines)
+    moved = tmp_path / "moved"
+    shutil.copytree(lake_project.root, moved, ignore=shutil.ignore_patterns(".lock"))
+    from metric_layer.project import load_project
+
+    result, lines = run(load_project(moved))
+    assert result.ok and "page_views: 0 new files, 0 rows" in table_words(lines)
+
+
+@needs_extra
+def test_hidden_and_underscore_folders_spark_folders_and_links(lake_project, http, tmp_path):
+    folder = lake_project.root / "lake" / "events" / "page_views"
+    write_parquet(folder / "_temporary" / "0" / "part-0.parquet", [view(7)], T0)  # Spark's half-written output
+    write_parquet(folder / ".hive-staging_1" / "part-0.parquet", [view(8)], T0)
+    write_parquet(lake_project.root / "lake" / "events" / "spark.parquet" / "part-0.parquet", [view(9)], T0)
+    events = lake_project.ingestion / "events.yml"
+    events.write_text(EVENTS.replace("tables:\n", "tables:\n  spark:\n    path: spark.parquet\n    primary_key: [view_id]\n"),
+                      encoding="utf-8")
+    events.write_text(events.read_text(encoding="utf-8").replace("path: page_views/*.parquet",
+                                                                 "path: page_views\n    format: parquet"), encoding="utf-8")
+    result, lines = run(lake_project)
+    assert result.ok, result.error
+    assert raw_rows(lake_project, "select view_id from events.page_views order by 1") == [(1,), (2,)]
+    assert raw_rows(lake_project, "select view_id from events.spark") == [(9,)]  # a folder named like a file
+    if sys.platform != "win32":
+        outside = tmp_path / "outside"
+        write_parquet(outside / "secret.parquet", [view(99)], T0)
+        (folder / "latest.parquet").symlink_to(folder / "a.parquet")  # a link inside the lake: followed
+        assert run(lake_project)[0].ok
+        (folder / "elsewhere.parquet").symlink_to(outside / "secret.parquet")  # a file that is a link out
+        with pytest.raises(ProjectError, match=r"events\.page_views: page_views/elsewhere\.parquet leads out of "
+                                               r"\./lake/events through a link\."):
+            run(lake_project)
+        (folder / "elsewhere.parquet").unlink()
+        (lake_project.root / "lake" / "events" / "linked").symlink_to(outside)  # a table's folder that is a link out
+        events.write_text(events.read_text(encoding="utf-8").replace(
+            "tables:\n", "tables:\n  linked:\n    path: linked/*.parquet\n"), encoding="utf-8")
+        with pytest.raises(ProjectError, match=r"events\.linked: linked/secret\.parquet leads out of \./lake/events "
+                                               r"through a link\."):
+            run(lake_project)
+
+
+@needs_extra
+@pytest.mark.parametrize("cursor, values", [
+    ("int32", [1, 2, 3]),
+    ("float64", [1.5, 2.5, 3.5]),
+    ("decimal", ["1.10", "2.20", "3.30"]),
+])
+def test_a_numeric_cursor_of_any_width_loads(lake_project, http, cursor, values):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from decimal import Decimal
+
+    kind = {"int32": pa.int32(), "float64": pa.float64(), "decimal": pa.decimal128(10, 2)}[cursor]
+    numbers = [Decimal(v) for v in values] if cursor == "decimal" else values
+    folder = lake_project.root / "lake" / "events" / "seq"
+    folder.mkdir(parents=True)
+    pq.write_table(pa.table({"id": pa.array([1, 2, 3], pa.int64()), "seq": pa.array(numbers, kind)}), folder / "a.parquet")
+    (lake_project.ingestion / "events.yml").write_text(
+        "version: 1\nlake:\n  url: ./lake/events\ntables:\n  seq:\n    path: seq/*.parquet\n    cursor: seq\n"
+        "    primary_key: [id]\n", encoding="utf-8")
+    result, lines = run(lake_project)
+    assert result.ok, result.error
+    assert "seq: 3 rows · " in table_words(lines)
+
+
+@needs_extra
+def test_tables_with_no_files_dont_stop_the_source_or_lose_rows(lake_project, http):
+    """A cursor table with no file yet doesn't refuse the source's lookback; a replace table whose
+    files are gone keeps its rows (a listing gap mustn't empty it)."""
+    shutil.rmtree(lake_project.root / "lake" / "events" / "orders")
+    result, lines = run(lake_project)  # lookback: 2d, and orders has no file
+    assert result.ok, result.error
+    assert "    ! events.orders: no files match orders/*.parquet." in lines
+    (lake_project.root / "lake" / "events" / "customers" / "customers.csv").unlink()
+    result, lines = run(lake_project)
+    assert result.ok and "customers: no files, nothing changed" in table_words(lines)
+    assert raw_rows(lake_project, "select count(*) from events.customers") == [(3,)]
+
+
+def test_a_reload_needs_a_key_said_in_lakes_words(project_copy, tmp_path):
+    keyless = "version: 1\nlake:\n  url: ./lake\ntables:\n  orders:\n    path: o/*.csv\n    cursor: at\nlookback: 2d\n"
+    (project_copy.ingestion / "events.yml").write_text(keyless, encoding="utf-8")
+    lake.find(project_copy)  # so the table's own line is known
+    with pytest.raises(FileError) as failure:
+        ingest_settings.load(project_copy, "events")
+    assert (failure.value.line, failure.value.message) == (5, (
+        "orders: lookback: re-reads rows, so it needs a primary_key, the columns that make a row the same row, for "
+        "the rows read again to replace the old ones."))
+    source = lake.LakeSource("events", FILE, lake.Location("./lake", "file"),
+                             (lake.LakeTable("orders", "o/*.csv", "csv", "cursor", cursor="at"),), root=tmp_path)
+    with pytest.raises(ProjectError) as failure:
+        lake.make(source, {}, {"run": {"start": date(2026, 12, 1)}})
+    assert str(failure.value) == ("events.orders: --start loads its range again, so it needs a primary_key, the columns "
+                                  "that make a row the same row, for the rows read again to replace the old ones. Add "
+                                  "it in ingestion/events.yml.")
+
+
+def test_find_reads_past_a_byte_order_mark(project_copy):
+    (project_copy.ingestion / "events.yml").write_bytes("\ufefflake:\n  url: ./lake\ntables:\n  t: {path: t.csv}\n"
+                                                        .encode("utf-8"))
+    assert [f.name for f in lake.find(project_copy)] == ["events"]
+
+
+@needs_extra
 def test_ml_ingest_never_opens_the_warehouse(lake_project, http):
     """The child reads the lake and writes the raw store only: the serving warehouse stays locked by
     another program the whole time."""
@@ -572,6 +724,27 @@ def test_ml_ingest_never_opens_the_warehouse(lake_project, http):
         assert result.ok, result.error
     finally:
         holder.close()
+
+
+def test_samples_make_the_first_build_offline(tmp_path):
+    """2.2's samples on a lake source (12.3.7): ml setup, a lake file and its sample, ml build before
+    any ingest: the build uses the sample and names the table among the sources."""
+    from metric_layer.build import build
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+
+    project = load_project(create_project(tmp_path / "fresh"))
+    (project.ingestion / "events.yml").write_text(
+        "version: 1\nlake:\n  url: s3://acme-lake.example/events/\ntables:\n  customers:\n    path: customers.csv\n",
+        encoding="utf-8")
+    (project.ingestion / "samples" / "events").mkdir(parents=True)
+    (project.ingestion / "samples" / "events" / "customers.csv").write_text(
+        "customer_id,country\n1,FR\n2,DE\n", encoding="utf-8")
+    lines: list[str] = []
+    build(project, say=lines.append)
+    assert "  · events has no data yet, so this build uses its offline sample." in lines
+    sources = (project.pipeline / "models" / "ingestion" / "_sources.yml").read_text(encoding="utf-8")
+    assert "- name: events" in sources and "- name: customers" in sources
 
 
 @needs_extra

@@ -38,7 +38,7 @@ $ ml ingest
 
   Ingesting into data/raw.duckdb (local · duckdb)
 
-  ✓ events   page_views: 2 new files, 1,204 rows · orders: 310 rows after 17 Dec 08:00 · customers: 48,210 rows (replaced) · lookback 2 days · checks: 1 passed · 9.1 s
+  ✓ events   page_views: 2 new files, 1,204 rows · orders: 310 rows after 17 Dec 08:00 UTC · customers: 48,210 rows (replaced) · lookback 2 days · checks: 1 passed · 9.1 s
 
   Ready. Run ml build to use the new data.
 ```
@@ -79,7 +79,7 @@ Without it, `ml ingest` says: `Lake sources need the lake extra. Re-run the inst
 | `cursor` | a date, timestamp or number column | none | Only with `load: cursor`. The source's `lookback:` re-reads that window. |
 | `primary_key` | a list of columns | none | Rows merge on it. Without one, `new_files` and `cursor` append, and `replace` replaces. |
 | `columns` | a list of columns | all | Keeps wide or personal columns out of the raw store. Must keep the `primary_key` and the `cursor`. |
-| `csv` | `{delimiter, header, quote, encoding}` | `,`, `true`, `"`, `utf-8` | CSV only. `encoding` is `utf-8`, `utf-16` or `latin-1`. Without a header, columns are `column0`, `column1`, … |
+| `csv` | `{delimiter, header, quote, encoding}` | `,`, `true`, `"`, `utf-8` | CSV only. `encoding` is `utf-8`, `utf-16` or `latin-1`. Without a header, columns are `f0`, `f1`, … |
 
 Every mistake names the file and its line:
 
@@ -90,21 +90,33 @@ page_views: load: must be new_files, cursor or replace, not soon.
 
 ## How each table loads
 
-- **`new_files`**: on each load, the files whose modification time is newer than the newest one
-  read before (and new files that share that time). A changed file is read again: give the table a
-  `primary_key` so its rows replace the old ones. `ml ingest events --full-refresh` reads every
-  file again.
+- **`new_files`**: on each load, the files that are new or changed since the last load. In a store,
+  that is a file whose modification time is newer than the newest one read before. In a folder of
+  the project, a file whose bytes changed: a fresh checkout, which gives every file a new time (as
+  the cloud's runs do), reads nothing again. A changed file is read again, so give the table a
+  `primary_key` for its rows to replace the old ones; the table then also gets a column
+  `_ml_file_modified`, the time of the file each row came from, and when one load reads a key twice
+  (the first load, or a full refresh) the row from the newest file wins.
+  `ml ingest events --full-refresh` reads every file again.
 - **`cursor`**: every file is read, and only rows whose cursor is newer than the last load's
   newest are kept; `lookback:` (or `--lookback 7d`) reaches further back, for rows that arrive
   late. When one load reads a key twice (a restated row, or the lookback's window), the row with
   the newest cursor wins. Rows with no cursor value load each time, so give such a table a
-  `primary_key`. `ml ingest events --start 2026-01-01 --end 2026-01-31` backfills a range.
+  `primary_key`. `ml ingest events --start 2026-01-01 --end 2026-01-31` backfills a range. A lookback
+  or a backfill reads rows again, so the table needs a `primary_key`. A backfill merges its range's
+  rows on the key, newest or not: when the cursor is the time a row last changed (`updated_at`), a
+  backfill of an older range can bring back an older version of a row; `--full-refresh` reads
+  everything instead.
 - **`replace`**: everything, each time.
 
-Files and folders whose names start with `.` or `_` are left out (Spark's `_SUCCESS`, `.crc`
-files). JSON Lines files hold one JSON object per line; nested lists become tables of their own,
-as dlt names them (`raw.events.clicks__items`). A CSV in another encoding than UTF-8 is read into
-memory once to be re-encoded.
+Files and folders whose names start with `.` or `_` are left out (Spark's `_SUCCESS` and
+`_temporary/`, `.crc` files), and a `path` that names a folder with an extension (Spark's
+`page_views.parquet/`) means the files in it. In a folder of the project, a link that stays inside
+the lake's folder is followed, and one that leads out of it stops the load. A table no file matches
+is left alone on that load, with a warning: a `replace` table keeps its rows. Times in the ingest
+line are in UTC when the cursor's values have a zone. JSON Lines files hold one JSON object per line; nested lists become tables of their own,
+as dlt names them (`raw.events.clicks__items`). A CSV column's type is read from the file's first
+16 MB; a later value that doesn't fit it (text in a column of numbers) stops the load, naming the file.
 
 ## Credentials
 
@@ -133,7 +145,9 @@ machine's AWS profile). ml downloads each one once, from extensions.duckdb.org, 
 and JSON Lines need no extension.
 
 A table's `path` is its folder: the one that holds `metadata/` (Iceberg) or `_delta_log/` (Delta).
-With `lake.catalog`, ml attaches the REST catalog and reads `namespace.table` from it.
+With `lake.catalog`, ml attaches the REST catalog and reads `namespace.table` from it. DuckDB reads
+Google Cloud Storage through its S3 endpoint: for Iceberg and Delta tables there, write the url as
+`s3://<bucket>/…` with `endpoint: https://storage.googleapis.com` and HMAC keys as the S3 keys.
 
 ## Errors
 
@@ -146,6 +160,8 @@ With `lake.catalog`, ml attaches the REST catalog and reads `namespace.table` fr
 | Not an Iceberg table | `events.orders: warehouse/orders has no Iceberg metadata/ folder. Point path at the table's folder.` |
 | `--start` on a `new_files` table | `events.page_views loads new files, so --start doesn't apply. Use ml ingest events --full-refresh to reload every file.` |
 | A lookback, and no `cursor` table | `events has no table with load: cursor, so a lookback doesn't apply: new files load once, and replace reads everything.` |
+| A lookback or a backfill, and a cursor table with no key | `ingestion/events.yml, line 12`<br>`orders: lookback: re-reads rows, so it needs a primary_key, the columns that make a row the same row, for the rows read again to replace the old ones.` |
+| A link out of the lake's folder | `events.page_views: page_views/latest.parquet leads out of ./lake/events through a link.` |
 | A DuckDB extension can't download | `events.orders needs DuckDB's iceberg extension, which ml downloads once (about 46 MB) from extensions.duckdb.org. Connect to the internet and run ml ingest again.` |
 | The extra isn't installed | `Lake sources need the lake extra. Re-run the installer with ML_EXTRAS=lake.` |
 | A folder that isn't there | `events: ./lake/events isn't a folder in the project (lake.url in ingestion/events.yml).` |
