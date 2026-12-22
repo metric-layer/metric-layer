@@ -614,7 +614,7 @@ def test_seam_5_a_failed_step_prints_its_cross(project_copy):
     lines: list[str] = []
     with pytest.raises(ProjectError, match="No metric named gross_add"):
         build(project_copy, say=lines.append)
-    assert lines[-1] == "  ✗ 2/3  predictions" and lines[0].startswith("  ✓ 1/3  pipeline")
+    assert lines[-1] == "  ✗ 2/4  predictions" and lines[0].startswith("  ✓ 1/4  pipeline")  # 4/4: the export
 
 
 # ---- msg-1 (contract), ver-1 --------------------------------------------------------------------------------------
@@ -758,7 +758,7 @@ def test_fixes_review_4_a_metric_that_fails_in_the_predictions_step(project_copy
         build(project_copy, say=lines.append)
     assert str(failed.value).startswith("pipeline/models/metrics.yml: gross_adds fails when it runs, so ")
     assert "can't be predicted. Binder Error" in str(failed.value)
-    assert str(failed.value).endswith("Nothing was changed.") and lines[-1] == "  ✗ 2/3  predictions"
+    assert str(failed.value).endswith("Nothing was changed.") and lines[-1] == "  ✗ 2/4  predictions"
 
 
 def test_fixes_review_5_a_huge_manifest_is_refused_before_metricflow_reads_it(tmp_path, project):
@@ -936,7 +936,7 @@ def test_fixes_review_15_the_name_rule_says_why(project_copy):
     lines: list[str] = []
     with pytest.raises(ProjectError, match="can't go in a bundle: a file name can't hold"):
         build(project_copy, say=lines.append)
-    assert lines[-1] == "  ✗ 3/3  check"
+    assert lines[-1] == "  ✗ 3/4  check"
 
 
 def test_fixes_review_16_legacy_measures_print_no_warnings(aggregations_project, caplog):

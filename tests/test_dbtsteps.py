@@ -80,7 +80,7 @@ def test_build_test_adds_a_step_and_stops_on_a_failure(project_copy, monkeypatch
     add_tests(project_copy, "brands_have_names", "few_brands")
     assert run(project_copy, monkeypatch, "build", "--test") == 0
     out = capsys.readouterr().out
-    assert "/4  tests        1 passed, 1 warning\n" in out
+    assert "/5  tests        1 passed, 1 warning\n" in out  # then 5/5 exports, the template's (D30.1)
     # The hook itself: a failing test stops the build before its swap.
     add_tests(project_copy, "no_brand_one")
     target = project_copy.target()
@@ -602,4 +602,4 @@ def test_a_job_checks_freshness_then_builds_tested(project_copy, monkeypatch, ca
     assert run(project_copy, monkeypatch, "run", "daily") == 0
     out = capsys.readouterr().out
     assert "  ── 1/2  ml freshness\n" in out and "  ! loads_src.items      loaded 30 hours ago" in out
-    assert "  ── 2/2  ml build --test\n" in out and "/4  tests        1 passed, 1 warning\n" in out
+    assert "  ── 2/2  ml build --test\n" in out and "/5  tests        1 passed, 1 warning\n" in out

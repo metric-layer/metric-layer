@@ -121,6 +121,11 @@ def renamed(project_copy) -> Path:
     text = metrics.read_text(encoding="utf-8")
     metrics.write_text(text.replace("      - name: gross_adds\n", "      - name: gross_add\n")
                        .replace("denominator: gross_adds", "denominator: gross_add"), encoding="utf-8")
+    # The template's saved query follows the rename, as dbt requires (D30.1); otherwise dbt
+    # refuses it first: "Saved_Query ... depends on a metric named 'gross_adds' which was not found".
+    exports = project_copy.pipeline / "models" / "exports.yml"
+    exports.write_text(exports.read_text(encoding="utf-8").replace("metrics: [gross_adds,", "metrics: [gross_add,"),
+                       encoding="utf-8")
     return metrics
 
 

@@ -142,7 +142,7 @@ def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
     loaded = load_project(root)
     lines: list[str] = []
     build(loaded, say=lines.append)
-    step = next(line for line in lines if " 2/3 " in line)  # sample notices may come first
+    step = next(line for line in lines if " 2/4 " in line)  # sample notices may come first; 4/4 is the export
     assert "brand_totals (5 rows), 1 pipeline model built on them" in step
     with duckdb.connect(str(loaded.warehouse), read_only=True) as connection:
         assert connection.execute("select brands from brand_count").fetchall() == [(5,)]

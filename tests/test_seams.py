@@ -647,6 +647,7 @@ def test_the_build_runs_its_hooks_in_order(project_copy, monkeypatch):
 def test_the_steps_count_only_what_applies(project_copy):
     from metric_layer.build import build
 
+    (project_copy.pipeline / "models" / "exports.yml").unlink()  # the template's export is a fourth step (D30.1)
     lines: list[str] = []
     info = build(project_copy, say=lines.append)
     assert [line.split()[1] for line in lines] == ["1/3", "2/3", "3/3"]
@@ -1215,7 +1216,8 @@ def test_a_counted_step_always_prints_its_line(project_copy, monkeypatch):
     from metric_layer.build import build
 
     monkeypatch.setattr(react, "dashboards", lambda project: ["funnel"])
-    monkeypatch.setattr(exports, "specs", lambda manifest: ["kpis"])
+    monkeypatch.setattr(exports, "specs", lambda manifest, *more, **named: ["kpis"])
+    monkeypatch.setattr(exports, "run_for_build", lambda *args: None)  # counted, with nothing to say (PP-export's is real)
     lines: list[str] = []
     build(project_copy, say=lines.append)
     assert [line.split()[1] for line in lines] == ["1/5", "2/5", "3/5", "4/5", "5/5"]
@@ -1323,7 +1325,7 @@ def test_the_build_fixture_counts_step_lines_only(project_copy, monkeypatch):
     lines: list[str] = []
     build(project_copy, say=lines.append)
     steps = [line for line in lines if re.match(r"  [✓✗] \d+/\d+  ", line)]
-    assert len(lines) == 4 and len(steps) == 3 and all("✓" in line for line in steps)
+    assert len(lines) == 5 and len(steps) == 4 and all("✓" in line for line in steps)  # 4/4: the template's export
 
 
 def test_registered_block_checks_get_the_workspace(project):
