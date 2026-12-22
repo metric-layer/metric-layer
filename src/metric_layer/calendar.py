@@ -522,10 +522,13 @@ def from_payload(data: object) -> Calendar:
 
 
 def dbt_vars(project: Project) -> dict:
-    """Variables for dbt's --vars next to ml_today: {"ml_fiscal": {...}} for a fiscal
-    calendar (Calendar.dbt_vars), nothing for the calendar year."""
+    """Variables for dbt's --vars next to ml_today: the project's zone, ml_timezone
+    (the template's hourly sample starts at its midnight), and for a fiscal calendar
+    {"ml_fiscal": {...}} (Calendar.dbt_vars)."""
     calendar = getattr(project, "calendar", None)
-    return calendar.dbt_vars() if isinstance(calendar, Calendar) else {}
+    found = calendar.dbt_vars() if isinstance(calendar, Calendar) else {}
+    zone = project.zone() if callable(getattr(project, "zone", None)) else None
+    return {**found, "ml_timezone": zone} if zone else found
 
 
 def spine_problems(project: Project, manifest: Mapping) -> list[FileError]:

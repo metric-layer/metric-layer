@@ -84,7 +84,8 @@ def write_config(tmp_path: Path, text: str) -> Path:
 def test_without_calendar_settings_the_year_is_the_calendar_year(tmp_path):
     project = load_project(write_config(tmp_path, ""))
     assert project.calendar == CALENDAR and project.calendar.kind == "calendar"
-    assert (project.calendar.fiscal, project.calendar.grains, calendar.dbt_vars(project)) == (False, (), {})
+    vars_ = calendar.dbt_vars(project)  # only the zone, for the template's hourly sample
+    assert (project.calendar.fiscal, project.calendar.grains, vars_) == (False, (), {"ml_timezone": project.zone()})
     for empty in ("calendar:\n", "calendar: {}\n"):
         assert load_project(write_config(tmp_path, empty)).calendar == CALENDAR
 
@@ -101,8 +102,9 @@ def test_the_fiscal_project_fixture_loads(fiscal_project):
         text = (getattr(fiscal_project, kind) / "ml.yml").read_text(encoding="utf-8").splitlines()
         assert cal.line == 1 + next(i for i, line in enumerate(text) if line.startswith("  fiscal_"))
     assert calendar.dbt_vars(load_project(fiscal_project.months)) == {
-        "ml_fiscal": {"kind": "months", "start_month": 2, "named_by": "end"}}
-    assert calendar.dbt_vars(load_project(fiscal_project.weeks)) == weeks.dbt_vars()
+        "ml_fiscal": {"kind": "months", "start_month": 2, "named_by": "end"}, "ml_timezone": "America/Los_Angeles"}
+    assert calendar.dbt_vars(load_project(fiscal_project.weeks)) == {**weeks.dbt_vars(),
+                                                                    "ml_timezone": "America/Los_Angeles"}
 
 
 def test_the_ways_to_write_each_setting():
@@ -666,3 +668,99 @@ def test_the_macro_compiles_for_snowflake(tmp_path, name):
         assert "dateadd(" in columns and "mod(extract(month from date_day) + 10, 12)" in columns
     if name == "weeks_445_january":
         assert "when date_day >= cast('2026-11-29' as date) then cast('2026-11-29' as date)" in columns
+
+
+# ---- fiscal ranges, comparisons and grains in ranges.py (D11.5, D11.6 rule 5, D11.7) ----
+
+
+def range_days(phrase: str, cal: Calendar | None = None, today: date = TODAY) -> tuple[date, date]:
+    from metric_layer import ranges
+
+    found = ranges.resolve(phrase, today, calendar=cal or settings(MONTHS_FEB))
+    return found.start, found.end
+
+
+def test_fiscal_ranges_of_d11_5():
+    """On Fri 18 Dec 2026 with fiscal years from 1 Feb, and with 4-4-5 weeks."""
+    from metric_layer import ranges
+
+    weeks = settings(WEEKS_445)
+    assert range_days("this_fiscal_quarter") == (date(2026, 11, 1), TODAY)
+    for same in ("fiscal_quarter_to_date", "fqtd", "this FQ"):
+        assert range_days(same) == range_days("this_fiscal_quarter")
+    assert range_days("previous_fiscal_quarter") == (date(2026, 8, 1), date(2026, 10, 31))
+    assert range_days("next_fiscal_quarter") == (date(2027, 2, 1), date(2027, 4, 30))
+    assert range_days("last_4_fiscal_quarters") == (date(2026, 2, 1), TODAY)
+    assert range_days("previous_2_fiscal_years") == (date(2024, 2, 1), date(2026, 1, 31))
+    for same in ("this_fiscal_year", "fiscal_year_to_date", "fytd", "FYTD", "fiscal ytd"):
+        assert range_days(same) == (date(2026, 2, 1), TODAY)
+    assert range_days("previous FY") == (date(2025, 2, 1), date(2026, 1, 31))
+    assert range_days("this_fiscal_month", weeks) == (date(2026, 11, 29), TODAY)
+    assert range_days("this_fiscal_quarter", weeks) == (date(2026, 11, 1), TODAY)
+    assert range_days("this_fiscal_year", weeks) == (date(2026, 2, 1), TODAY)
+    found = ranges.resolve("this_fiscal_quarter", TODAY, calendar=settings(MONTHS_FEB))
+    assert (found.label, ranges.extras(found)) == ("This fiscal quarter", {"fiscal": {"label": "Q4 FY27"}})
+    with pytest.raises(ranges.RangeError, match=r"^this_fiscal_quarter needs a fiscal calendar\. Add calendar: "
+                                                r"fiscal_year_starts: <month> to ml\.yml\.$"):
+        ranges.resolve("this_fiscal_quarter", TODAY)
+
+
+def test_fiscal_ranges_at_quarter_and_year_edges():
+    weeks = settings(WEEKS_445)
+    first = date(2026, 11, 1)  # Q4 FY27's first day
+    assert range_days("this_fiscal_quarter", today=first) == (first, first)
+    assert range_days("previous_fiscal_quarter", today=first) == (date(2026, 8, 1), date(2026, 10, 31))
+    last = date(2027, 1, 31)  # FY27's last day
+    assert range_days("this_fiscal_year", today=last) == (date(2026, 2, 1), last)
+    assert range_days("this_fiscal_quarter", today=last) == (first, last)
+    assert range_days("next_fiscal_year", today=last) == (date(2027, 2, 1), date(2028, 1, 31))
+    # FY26 of weeks had 53: its 53rd week is in P12 and Q4, and the next day starts FY27
+    assert range_days("this_fiscal_month", weeks, date(2026, 1, 31)) == (date(2025, 12, 21), date(2026, 1, 31))
+    assert range_days("this_fiscal_quarter", weeks, date(2026, 1, 31)) == (date(2025, 10, 26), date(2026, 1, 31))
+    assert range_days("this_fiscal_year", weeks, date(2026, 2, 1)) == (date(2026, 2, 1), date(2026, 2, 1))
+
+
+def test_fiscal_comparisons_of_d11_7():
+    from metric_layer import ranges
+
+    feb, weeks = settings(MONTHS_FEB), settings(WEEKS_445)
+
+    def compared(phrase: str, how: str, cal: Calendar) -> tuple[date, date] | None:
+        found = ranges.compare(ranges.resolve(phrase, TODAY, calendar=cal), how, TODAY, calendar=cal)
+        return (found.start, found.end) if found is not None else None
+
+    # this_fiscal_quarter is on its day 48: the previous quarter's days 1 to 48, and a year before
+    assert compared("this_fiscal_quarter", "previous_period", feb) == (date(2026, 8, 1), date(2026, 9, 17))
+    assert compared("this_fiscal_quarter", "previous_year", feb) == (date(2025, 11, 1), date(2025, 12, 18))
+    assert compared("previous_fiscal_year", "previous_period", feb) == (date(2024, 2, 1), date(2025, 1, 31))
+    assert compared("previous_fiscal_year", "previous_year", feb) == (date(2024, 2, 1), date(2025, 1, 31))
+    # a year of weeks: whole periods with whole periods (P10's 4 weeks with P9's 5); 364 days for a year
+    assert compared("previous_fiscal_month", "previous_period", weeks) == (date(2026, 9, 27), date(2026, 10, 31))
+    assert compared("previous_fiscal_month", "previous_year", weeks) == (date(2025, 11, 2), date(2025, 11, 29))
+
+
+def test_fiscal_grains_and_what_they_can_show():
+    """D11.1 and D11.6 rule 5: the grains a calendar offers, which stored grains fit
+    them, their labels and their buckets."""
+    from metric_layer import ranges
+
+    feb, weeks, mondays = settings(MONTHS_FEB), settings(WEEKS_445), settings(CALENDARS["weeks_544_new_year"])
+    plain = ["day", "week", "month", "quarter", "year"]
+    assert (weeks.week_start, mondays.week_start) == (6, 0)  # after a Saturday, after a Sunday
+    assert ranges.grains_from("day", CALENDAR) == plain
+    assert ranges.grains_from("day", weeks) == [*plain, "fiscal_month", "fiscal_quarter", "fiscal_year"]
+    assert ranges.grains_from("month", feb) == ["month", "quarter", "year", "fiscal_quarter", "fiscal_year"]
+    assert ranges.grains_from("week", feb) == plain[1:]  # weeks cross a year of months' quarters
+    assert ranges.grains_from("week", weeks) == plain[1:]  # Monday weeks cross Sunday-to-Saturday weeks
+    assert ranges.grains_from("week", mondays) == [*plain[1:], "fiscal_month", "fiscal_quarter", "fiscal_year"]
+    assert ranges.grains_from("month", weeks) == plain[2:]
+    assert ranges.labels(["2026-11-01", "2026-08-01", None], "fiscal_quarter", feb) == {
+        "2026-11-01": "Q4 FY27", "2026-08-01": "Q3 FY27"}
+    quarter = ranges.resolve("this_fiscal_quarter", TODAY, calendar=weeks)
+    found = ranges.buckets(quarter, "fiscal_month", TODAY, calendar=weeks)
+    assert [(b.key, b.payload()) for b in found] == [
+        ("2026-11-01", {"days": 28, "of": 28, "toDate": False}),
+        ("2026-11-29", {"days": 20, "of": 28, "toDate": True})]
+    with pytest.raises(ProjectError, match="fiscal_month"):
+        ranges.buckets(ranges.resolve("this_fiscal_quarter", TODAY, calendar=feb), "fiscal_month", TODAY,
+                       calendar=feb)

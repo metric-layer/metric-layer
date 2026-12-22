@@ -96,7 +96,8 @@ def test_describe_keeps_each_dashboards_grains_of_days_to_years(ws):
         expected = [g for g in dashboard.grains if g in DAY_TO_YEAR]
         assert [g for g in found["grain"]["options"] if g in DAY_TO_YEAR] == expected, name
         for preset in found["dates"]["presets"]:
-            allowed = [g for g in expected if ranges.grain_allowed(ranges.resolve(preset["phrase"], TODAY), g)]
+            found = ranges.resolve(preset["phrase"], TODAY, now=ws.now(), calendar=ws.calendar)
+            allowed = [g for g in expected if ranges.grain_allowed(found, g)]
             assert [g for g in preset["grains"] if g in DAY_TO_YEAR] == allowed, (name, preset["phrase"])
 
 

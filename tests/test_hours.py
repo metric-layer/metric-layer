@@ -7,6 +7,7 @@ test passes its own)."""
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -381,6 +382,7 @@ def clocks(request, tmp_path_factory):
     }
     for name, text in files.items():
         (models / name).write_text(text, encoding="utf-8")
+    (root / "dashboards" / "today.yml").unlink()  # the template's Today splits visits by brand
     project = load_project(root)
     build(project, say=lambda line: None)
     workspace = Workspace.for_project(project)
@@ -426,3 +428,67 @@ def test_clock_times_by_hour_merge_the_repeated_hour_and_say_so(clocks, raw):
                                         "01:00 hours of 1 Nov show as one."]
     else:
         assert not frame.attrs["notes"]
+
+
+# ---- running totals finer than the project's time spines (12.2.11 rule 11, V-EC6) ----------
+
+TICKS_SQL = """\
+-- A tick every 20 seconds on 18 Dec 2026, Los Angeles.
+select i + 1 as tick_id, to_timestamp(1797616800 + 20 * i) as tick_at, 1 as ticks
+from range(0, 4320) t(i)
+"""
+TICKS_YML = """\
+version: 2
+models:
+  - name: fct_ticks
+    semantic_model: {enabled: true, name: ticks}
+    agg_time_dimension: tick_at
+    columns:
+      - name: tick_id
+        entity: {type: primary, name: tick}
+      - name: tick_at
+        granularity: second
+        dimension: {type: time}
+    metrics:
+      - name: ticks
+        label: Ticks
+        type: simple
+        agg: sum
+        expr: ticks
+      - name: ticks_to_date
+        label: Ticks to date
+        type: cumulative
+        input_metric: ticks
+"""
+
+
+def test_a_running_total_finer_than_the_time_spines_is_refused_with_the_spine_it_needs(tmp_path):
+    """V-EC6: MetricFlow runs a running total only with a time spine as fine as its metric
+    is stored by, at any grain ("This query requires a time spine with granularity SECOND
+    or smaller…"); ml's check step says which spine in its own words. The template's
+    finest is by hour."""
+    from metric_layer.build import build
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+
+    root = create_project(tmp_path / "running", zone="America/Los_Angeles")
+    (root / "pipeline" / "models" / "fct_ticks.sql").write_text(TICKS_SQL, encoding="utf-8")
+    (root / "pipeline" / "models" / "ticks.yml").write_text(TICKS_YML, encoding="utf-8")
+    sentence = ("Ticks to date is a running total stored by second, so it needs a time spine by second. "
+                "This project's finest time spine is by hour; docs/calendars.md shows how to add one.")
+    with pytest.raises(ProjectError, match=re.escape(sentence)):
+        build(load_project(root), say=lambda line: None)
+
+
+def test_a_pinned_grain_against_a_longer_default_range():
+    """12.2.11 rule 3: the sentence a file's line gets when it pins hours, minutes or
+    seconds with a default range longer than the grain allows."""
+    assert ranges.pinned_grain_problem("last_7_days", "minute") == \
+        "grain: minute needs a range of 16 hours or less; dates: last_7_days is longer."
+    assert ranges.pinned_grain_problem("last_90_days", "hour") == \
+        "grain: hour needs a range of 31 days or less; dates: last_90_days is longer."
+    assert ranges.pinned_grain_problem("last_30_minutes", "second") == \
+        "grain: second needs a range of 16 minutes or less; dates: last_30_minutes is longer."
+    for phrase, grain in (("today", "hour"), ("this_month", "hour"), ("last_30_minutes", "minute"),
+                          ("last_90_seconds", "second"), ("last_7_days", "day"), ("this_fiscal_quarter", "hour")):
+        assert ranges.pinned_grain_problem(phrase, grain) is None, (phrase, grain)

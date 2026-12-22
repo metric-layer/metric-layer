@@ -153,10 +153,29 @@ two 01:00 hours of 1 Nov show as one.` In a zone whose offset has half an hour
 
 ### Time spines finer than a day
 
-Charts by hour work with a daily spine. Cumulative and offset metrics by hour (or
-minute, second) need a spine at that grain, which dbt declares with its own
-`time_spine` entry; the template's hourly sample brings
-`pipeline/models/metricflow_time_spine_hour.sql`.
+Charts by hour work with a daily spine. A running total or an offset of a metric
+stored by the hour (or minute, second) needs a spine at that grain, whatever grain it is
+shown by: MetricFlow can't run it otherwise, and ml's check step says so:
+`Ticks to date is a running total stored by second, so it needs a time spine by second. This project's finest time spine is by hour; docs/calendars.md shows how to add one.`
+dbt declares a spine with its own `time_spine` entry; the template's hourly sample
+brings `pipeline/models/metricflow_time_spine_hour.sql` and its entry in `visits.yml`:
+
+```sql
+-- pipeline/models/metricflow_time_spine_hour.sql: one row per hour
+select cast(... as timestamp) as ts_hour from ...
+```
+
+```yaml
+  - name: metricflow_time_spine_hour
+    time_spine:
+      standard_granularity_column: ts_hour
+    columns:
+      - name: ts_hour
+        granularity: hour
+```
+
+A spine by second for years would be very large: keep it to the days such a metric
+covers.
 
 ## Snowflake
 

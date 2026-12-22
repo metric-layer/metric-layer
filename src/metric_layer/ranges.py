@@ -924,6 +924,26 @@ def grain_allowed(range: DateRange, grain: str) -> bool:  # noqa: A002
     return grain in GRAINS and grain_refusal(range, grain) is None
 
 
+def pinned_grain_problem(phrase: str | Spec, grain: str) -> str | None:
+    """A file's pinned hour, minute or second grain against its default range (12.2.11
+    rule 3), checked where the range is longest (a day's end, with no fiscal calendar):
+    "grain: minute needs a range of 16 hours or less; dates: last_7_days is longer.";
+    None when it fits, or for other grains."""
+    if grain not in SUBDAY:
+        return None
+    spec = phrase if isinstance(phrase, Spec) else parse(phrase)
+    late = datetime(2026, 12, 18, 23, 59, 59, tzinfo=timezone.utc)
+    try:
+        found = resolve(spec, late.date(), now=late)
+    except RangeError:
+        return None  # a fiscal range: the page refuses it with the calendar's own sentence
+    limit, words = GRAIN_LIMITS[grain]
+    length = found.length()
+    if length is not None and length <= limit:
+        return None
+    return f"grain: {grain} needs a range of {words} or less; dates: {spec.phrase} is longer."
+
+
 def grain_refusal(range: DateRange, grain: str) -> str | None:  # noqa: A002
     """Why a range can't be shown by `grain`, as the page says it; None when it can."""
     if grain not in GRAINS:

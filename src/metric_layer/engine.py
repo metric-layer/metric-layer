@@ -287,6 +287,12 @@ class Engine:
         self.custom_grains = frozenset(
             g.name for spine in (getattr(parsed.project_configuration, "time_spines", None) or [])
             for g in (getattr(spine, "custom_granularities", None) or []))
+        # The finest grain of the build's time spines: running totals and offsets can't be
+        # shown finer than it (12.2.11 rule 11, V-EC6).
+        config = parsed.project_configuration
+        spine_grains = {_value(s.primary_column.time_granularity) for s in getattr(config, "time_spines", None) or []}
+        spine_grains |= {_value(t.grain) for t in getattr(config, "time_spine_table_configurations", None) or []}
+        self.finest_spine = min((g for g in spine_grains if g in RANK), key=RANK.__getitem__, default=None)
         # The project's fiscal calendar (calendar.Calendar), set by whoever serves the
         # engine (Workspace.engine): D11.6 rule 5 needs it; None leaves the rule out.
         self.calendar = None
@@ -633,7 +639,23 @@ class Engine:
         limit and time."""
         if isinstance(metrics, str):
             metrics = [metrics]
+        for name in metrics:
+            self._check_spine(name)
         return planner.plan(self, metrics, group_by, **options)
+
+    def _check_spine(self, name: str) -> None:
+        """12.2.11 rule 11, V-EC6: MetricFlow runs a running total or an offset only with
+        a time spine as fine as its metric is stored by, whatever grain is asked for
+        ("This query requires a time spine with granularity SECOND or smaller…"). ml
+        says which spine, in its own words."""
+        info = self.metrics.get(name)
+        if info is None or not info.needs_time or self.finest_spine is None:
+            return
+        stored = self.time_dimensions_of(name).get("metric_time") or info.base_grain
+        if stored in RANK and RANK[stored] < RANK[self.finest_spine]:
+            raise ProjectError(f"{info.label} is {info.time_note or 'a running total'} stored by {stored}, so it needs "
+                               f"a time spine by {stored}. This project's finest time spine is by {self.finest_spine}; "
+                               "docs/calendars.md shows how to add one.")
 
     def _compile(self, part: planner.Part) -> str:
         return self._explain(part).sql
