@@ -597,6 +597,26 @@ export function openBuilder(ctx, anchor, { tree, metrics, labels, onDone }) {
     onOutside: () => finish({ outside: true }),
     onEscape: () => close(),
   });
+  // A press in the builder that leaves a number (whose problem line then shows) redraws once
+  // it is released: a line appearing under a press can scroll the page (the browser's scroll
+  // anchoring), and the release would land beside the button pressed, which then does nothing.
+  const pressed = new AbortController();
+  ctx.signal?.addEventListener("abort", () => pressed.abort(), { once: true });
+  let pressing = false;
+  let held = null;
+  const release = () => {
+    if (!pressing) return;
+    pressing = false;
+    const run = held;
+    held = null;
+    if (run) setTimeout(run, 0); // after the click this release makes
+  };
+  pop.node.addEventListener("pointerdown", () => { pressing = true; }, { capture: true, signal: pressed.signal });
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, release, { capture: true, signal: pressed.signal });
+  const whenFree = (run) => {
+    if (pressing) held = run;
+    else run();
+  };
   const body = el("div", { class: "builder-body" });
   const reads = el("p", { class: "builder-reads" });
   const long = el("p", { class: "builder-problem builder-long" }, icon("warning", 14), el("span", {}, LONG_LINK));
@@ -610,6 +630,7 @@ export function openBuilder(ctx, anchor, { tree, metrics, labels, onDone }) {
 
   function close(options) {
     for (const hide of tips.splice(0)) hide();
+    pressed.abort();
     pop.close(options);
   }
   function state() {
@@ -803,7 +824,7 @@ export function openBuilder(ctx, anchor, { tree, metrics, labels, onDone }) {
           item.texts = inputs.texts();
           refresh();
         },
-        onBlur: () => refresh(),
+        onBlur: () => whenFree(refresh),
         onEnter: () => finish(),
       });
       parts.push(opMenu({
