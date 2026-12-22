@@ -13,7 +13,7 @@
 import { el } from "../dom.js";
 import { BLANK, fmt, rangeLabel } from "../format.js";
 import { cells } from "../registry.js";
-import { sparkline } from "../sparkline.js";
+import { sparkPoints, sparkline } from "../sparkline.js";
 import { key } from "../tooltip.js";
 import { emptyState } from "./frame.js";
 
@@ -58,7 +58,7 @@ export function table(card, block, data, page, slots = {}) {
       return index === firstDimension ? el("th", { scope: "row", class: "text" }, shown) : el("td", { class: "text" }, shown);
     }
     if (column.kind === "sparkline") {
-      const points = Array.isArray(value) ? value : [];
+      const points = sparkPoints(Array.isArray(value) ? value : [], column.partial || {});
       const last = points.length ? points[points.length - 1][1] : null;
       const label = `${column.label}: ${points.length} ${column.grain || "period"}s, latest ${fmt(last, infoOf(column))}`;
       return el("td", { class: "spark-cell" }, sparkline(points, column.partial || {}, { width: 96, height: 28, label }));

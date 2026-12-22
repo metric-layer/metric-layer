@@ -186,7 +186,7 @@ def test_all_time_running_totals(weekly, weekly_project, raw):
     start, end = TODAY - timedelta(days=29), TODAY
     assert weekly.query(["gross_adds_total"], start=start, end=end)["gross_adds_total"].iloc[0] == pytest.approx(everything)
     early = weekly.query(["gross_adds_total"], start=date(2026, 9, 1), end=date(2026, 9, 30))["gross_adds_total"].iloc[0]
-    assert early == pytest.approx(total(raw, weekly_project, "gross_adds", date(2026, 8, 1), date(2026, 9, 30)))
+    assert early == pytest.approx(total(raw, weekly_project, "gross_adds", date(2024, 10, 1), date(2026, 9, 30)))
     line = weekly.query(["gross_adds_total"], ["metric_time__day"], start=start)
     assert pd.to_datetime(line["metric_time__day"]).dt.date.max() == TODAY and len(line) == 30
     built = json.loads((weekly_project.data / "build.json").read_text(encoding="utf-8"))

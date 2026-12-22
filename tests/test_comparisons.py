@@ -71,7 +71,7 @@ def _long(root: Path, calendar: str | None = None):
     """The template with 900 days of sample data up to 31 Mar 2027 and spend_share (a
     percent), with the comparison dashboard; `calendar` is ml.yml's calendar section."""
     create_project(root)
-    _replace_once(root / "pipeline" / "models" / "fct_marketing.sql", "generate_series(120)", "generate_series(900)")
+    _replace_once(root / "pipeline" / "models" / "fct_marketing.sql", "generate_series(800)", "generate_series(900)")
     _replace_once(root / "pipeline" / "models" / "metrics.yml",
                   "        expr: gross_billings\n        config: {meta: {format: currency}}\n",
                   "        expr: gross_billings\n        config: {meta: {format: currency}}\n" + SPEND_SHARE)

@@ -160,10 +160,10 @@ def test_blank_groups_project(blank_groups_project, raw):
     engine = _engine(blank_groups_project)
     try:
         frame = engine.query(["gross_adds"], ["channel__group_name"])
-        # The portable template SQL's numbers (P4; the hash-based ones were 967_992, 132_330 and 356_713).
-        assert int(frame["gross_adds"].sum()) == 967_178
-        assert int(frame[frame["channel__group_name"].isna()]["gross_adds"].sum()) == 129_499
-        assert int(frame[frame["channel__group_name"] == "Social"]["gross_adds"].sum()) == 360_816
+        # The template's numbers for its 800 days.
+        assert int(frame["gross_adds"].sum()) == 6_432_889
+        assert int(frame[frame["channel__group_name"].isna()]["gross_adds"].sum()) == 862_058
+        assert int(frame[frame["channel__group_name"] == "Social"]["gross_adds"].sum()) == 2_387_977
     finally:
         engine.close()
     assert raw(blank_groups_project.warehouse, "select count(*) from fct_marketing where brand_name = ''")[0][0] > 0

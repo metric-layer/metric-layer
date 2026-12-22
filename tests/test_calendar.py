@@ -582,7 +582,7 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, mon
         engine.close()
     found = sorted(d.date() if isinstance(d, datetime) else d for d in quarters["metric_time__fiscal_quarter"])
     assert all(cal.start(d, "fiscal_quarter") == d for d in found)  # each period's first day
-    assert [cal.label("fiscal_quarter", d) for d in found] == ["Q3 FY27", "Q4 FY27"]  # the sample's 120 days
+    assert [cal.label("fiscal_quarter", d) for d in found][-2:] == ["Q3 FY27", "Q4 FY27"]  # the sample's last two
     found = sorted(d.date() if isinstance(d, datetime) else d for d in months["metric_time__fiscal_month"])
     assert all(cal.start(d, "fiscal_month") == d for d in found) and found[-1] == date(2026, 11, 29)
     assert sum(months["gross_adds"]) == sum(quarters["gross_adds"])
@@ -611,8 +611,8 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, mon
     assert "Q3 FY27" in table and "Q4 FY27" in table and "2026-08-02" not in table
     assert main([*asked, "--format", "csv"]) == 0
     rows = capsys.readouterr().out.splitlines()
-    assert rows[0] == "metric_time__fiscal_quarter,gross_adds" and [r[:10] for r in rows[1:]] == ["2026-08-02",
-                                                                                                "2026-11-01"]
+    assert rows[0] == "metric_time__fiscal_quarter,gross_adds"
+    assert len(rows) == 5 and [r[:10] for r in rows[-2:]] == ["2026-08-02", "2026-11-01"]
 
 
 # ---- Snowflake: the macro compiles, offline ----------------------------------------------------------------

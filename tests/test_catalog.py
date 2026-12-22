@@ -59,19 +59,19 @@ def test_the_build_writes_catalog_json(project):
     adds = metrics["gross_adds"]
     assert (adds["kind"], adds["agg"], adds["format"], adds["semanticModel"], adds["model"], adds["file"]) == (
         "simple", "sum", "count", "marketing", "fct_marketing", "pipeline/models/metrics.yml")
-    assert adds["dataRange"] == {"first": "2026-08-21", "last": "2026-12-18"}  # one query per semantic model
+    assert adds["dataRange"] == {"first": "2024-10-10", "last": "2026-12-18"}  # one query per semantic model
     assert {"name": "brand__name", "label": "Brand"} in adds["dimensions"]
     assert (adds["tags"], adds["group"], adds["owner"], adds["certified"], adds["synonyms"], adds["hidden"]) == (
         [], None, None, False, [], False)
     assert metrics["cpa"]["inputs"] == ["spend", "gross_adds"] and metrics["cpa"]["semanticModel"] == "marketing"
     assert metrics["predicted_gross_adds"]["predicts"] == "gross_adds"
-    assert metrics["exchange_rate"]["dataRange"]["first"] < "2026-08-21"  # its own model's range
+    assert metrics["exchange_rate"]["dataRange"]["first"] > "2024-10-10"  # its own model's range
     models = {m["name"]: m for m in data["models"]}
     assert len(models) == 13  # 10 dbt models and 3 seeds
     marketing = models["fct_marketing"]
     assert (marketing["relation"], marketing["sqlFile"], marketing["yamlFile"], marketing["style"]) == (
         '"warehouse"."main"."fct_marketing"', "pipeline/models/fct_marketing.sql", "pipeline/models/metrics.yml", "models")
-    assert marketing["rowsAbout"] == 4800 and marketing["materialized"] == "table"
+    assert marketing["rowsAbout"] == 32000 and marketing["materialized"] == "table"
     assert {"name": "fact_id", "type": "BIGINT", "entity": "fact"} in marketing["columns"]
     assert {"name": "date", "type": "DATE", "dimension": "date"} in marketing["columns"]
     assert sorted(marketing["metrics"]) == ["channel_count", "cpa", "gross_adds", "gross_billings", "spend"]
@@ -368,7 +368,7 @@ def test_a_bundle_carries_catalog_json(project_copy, tmp_path):
     workspace = Workspace.for_bundle(folder)
     try:
         assert catalog.load(workspace).source == "file"
-        assert catalog.load(workspace).model("fct_marketing")["rowsAbout"] == 4800
+        assert catalog.load(workspace).model("fct_marketing")["rowsAbout"] == 32000
     finally:
         workspace.close()
 

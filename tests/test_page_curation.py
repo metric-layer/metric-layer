@@ -713,7 +713,7 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     assert labels["metricflow_time_spine"] == "Other"
     row = page.locator(".models-table tr[data-name=fct_marketing]")
     cells = [squash(text) for text in row.locator("th, td").all_inner_texts()]
-    assert cells == ["fct_marketing pipeline/models/fct_marketing.sql", "marketing", "FACT", "table", "about 4,800 rows", "5", "1"]
+    assert cells == ["fct_marketing pipeline/models/fct_marketing.sql", "marketing", "FACT", "table", "about 32,000 rows", "5", "1"]
     assert all(box["height"] >= 44 for box in page.locator(".tiles .tile").evaluate_all("(all) => all.map((each) => each.getBoundingClientRect().toJSON())"))
     assert fits(o)
 
@@ -753,7 +753,7 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     about = {squash(row.split("\n")[0]): squash(" ".join(row.split("\n")[1:])) for row in page.locator(".model-card").first.locator(".describe-row").all_inner_texts()}
     assert about["Table"] == '"warehouse"."main"."fct_marketing"' and about["File"] == "pipeline/models/fct_marketing.sql"
     assert about["Semantic model"] == "marketing pipeline/models/metrics.yml" and about["Primary entity"] == "fact"
-    assert about["Materialized"] == "table · about 4,800 rows"
+    assert about["Materialized"] == "table · about 32,000 rows"
     assert about["Type"] == "FACT because its semantic model holds metrics"
     relations = page.locator(".model-card").filter(has=page.get_by_role("heading", name="Relationships"))
     assert [squash(text) for text in relations.locator(".relation").all_inner_texts()] == [

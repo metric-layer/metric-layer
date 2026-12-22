@@ -495,7 +495,7 @@ def test_a_check_counts_with_two_queries(ws):
              "to": {"model": "dim_channel_groups", "column": "group_name"}}
     found = relationships.check(ws, asked)
     assert (found["toUnique"], found["unmatched"], found["nulls"], found["typeMatch"]) == (True, 0, 0, True)
-    assert found["fromRows"] == 4800 and found["toValues"] == found["toRows"] > 1
+    assert found["fromRows"] == 32000 and found["toValues"] == found["toRows"] > 1
     assert (found["entity"], found["types"], found["warnings"], found["queries"]) == ("group", ["foreign", "primary"], [], 2)
     assert found["summary"] == (f"dim_channel_groups.group_name is unique ({found['toValues']} values). Every "
                                 "fct_marketing row with a group_name has a match.")
@@ -521,7 +521,7 @@ def test_checks_quote_odd_but_valid_names(ws, monkeypatch):
     monkeypatch.setattr(ws.warehouse, "query", recording)
     found = relationships.check(ws, {"from": {"model": "odd_orders", "column": "Brand Name"},
                                      "to": {"model": "dim_brands", "column": "brand_name"}})
-    assert (found["toUnique"], found["unmatched"], found["fromRows"]) == (True, 0, 4800)
+    assert (found["toUnique"], found["unmatched"], found["fromRows"]) == (True, 0, 32000)
     assert len(seen) == 2 and all(params == [] for _, params, _ in seen)
     assert 'f."Brand Name"' in seen[1][0] and 't."brand_name"' in seen[0][0]
     assert all(limits.timeout_seconds <= 30 for _, _, limits in seen)
@@ -561,7 +561,7 @@ def test_a_key_is_checked_alone_for_add_a_table(ws, pd6_copy):
     before = (pd6_copy.root / "pipeline" / "models" / "metrics.yml").read_bytes()
     table = {"kind": "dimensions", "model": "odd_orders", "add": [{"column": "amount"}],
              "addSemanticModel": {"name": "odd_orders", "entity": "odd_brand", "key": "Brand Name"}}
-    with pytest.raises(ProjectError, match=r"odd_orders.Brand Name has 4,795 repeated values, so it can't be the table's key."):
+    with pytest.raises(ProjectError, match=r"odd_orders.Brand Name has 31,995 repeated values, so it can't be the table's key."):
         relationships.apply(pd6_copy, table)
     assert (pd6_copy.root / "pipeline" / "models" / "metrics.yml").read_bytes() == before
 

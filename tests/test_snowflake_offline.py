@@ -666,7 +666,7 @@ def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
 
 
 def test_the_portable_sql_builds_on_duckdb(project):
-    """The template as `ml setup` makes it (built once per session): 120 days to
+    """The template as `ml setup` makes it (built once per session): 800 days to
     ML_TODAY for every brand and channel, a spine to a year after it, and the
     values the arithmetic gives (the demo's numbers for 2026-12-18)."""
     import duckdb
@@ -678,16 +678,20 @@ def test_the_portable_sql_builds_on_duckdb(project):
             "min(gross_adds), max(gross_adds), sum(gross_adds) from fct_marketing").fetchone()
         spine = connection.execute("select count(*), min(date_day), max(date_day) from metricflow_time_spine").fetchone()
         ids = connection.execute("select count(distinct fact_id), min(fact_id), max(fact_id) from fct_marketing").fetchone()
+        weekdays = connection.execute(
+            "select max(adds) / min(adds) from (select dayofweek(date) as weekday, avg(gross_adds) as adds from fct_marketing "
+            "group by year(date), 1) group by weekday").fetchall()
         last_30 = connection.execute(
             "select sum(gross_adds), sum(ad_spend) from fct_marketing where date between date '2026-11-19' and date '2026-12-18'"
         ).fetchone()
     finally:
         connection.close()
-    assert (rows, first, last, brands, channels) == (4800, date(2026, 8, 21), date(2026, 12, 18), 5, 8)
+    assert (rows, first, last, brands, channels) == (32000, date(2024, 10, 10), date(2026, 12, 18), 5, 8)
     assert spine == (2909, date(2020, 1, 1), date(2027, 12, 18))
-    assert ids == (4800, 1, 4800)
-    assert 1 <= low and high < 1000 and adds == 967178
+    assert ids == (32000, 1, 32000)
+    assert 1 <= low and high < 1000 and adds == 6432889
     assert last_30 == (246179, 6506830)
+    assert all(ratio < 1.1 for ratio, in weekdays)  # a weekday keeps its height past New Year, so a weekday forecast holds
 
 
 # ---- 7.2's P4 row: the warehouse ---------------------------------------------------------------------

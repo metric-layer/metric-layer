@@ -126,7 +126,7 @@ def test_query_metrics_time_dates_and_limits(workspace, ml_today):
 
     daily = tools.query_metrics(workspace, ["gross_adds"], ["brand__name"], grain="day", limit=3)
     assert len(daily["rows"]) == 3 and daily["truncated"]
-    every = ["brand__name", "channel__name"]  # 5 brands x 8 channels x 120 days
+    every = ["brand__name", "channel__name"]  # 5 brands x 8 channels x 800 days
     most = tools.query_metrics(workspace, ["gross_adds"], every, grain="day", limit=50_000)
     assert len(most["rows"]) == tools.MAX_ROWS and most["truncated"]
 

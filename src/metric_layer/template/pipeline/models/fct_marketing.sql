@@ -1,5 +1,6 @@
 -- Synthetic daily marketing fact: one row per (day, brand, channel) for the
--- 120 days up to ml_today(), the project's today. Values are deterministic
+-- 800 days up to ml_today(), the project's today: a little over two years, so
+-- that every range has a whole period before it to compare with. Values are deterministic
 -- (arithmetic on the ids and the date) so the demo looks the same on every clone
 -- and every warehouse, with a gentle weekly seasonality and a per-brand scale so
 -- the charts have shape. No external data required. dbt's cross-database macros
@@ -7,7 +8,7 @@
 -- Snowflake.
 with dates as (
     select cast({{ dbt.dateadd("day", "1 - generated_number", ml_today()) }} as date) as date
-    from ({{ dbt.generate_series(120) }}) as series
+    from ({{ dbt.generate_series(800) }}) as series
 ),
 
 grid as (
@@ -19,8 +20,9 @@ grid as (
         -- a deterministic number from 0 to 1,000,002 for each day, brand and channel
         mod(b.brand_id * 7919 + c.channel_id * 104729
             + {{ dbt.datediff("cast('2020-01-01' as date)", "d.date", "day") }} * 31337, 1000003) as h,
-        -- 1.0 +/- weekly wave, higher on weekdays
-        (1.0 + 0.35 * sin(2 * pi() * dayofyear(d.date) / 7.0)) as wave,
+        -- 1.0 +/- weekly wave, higher on weekdays; counted from one fixed day, so each
+        -- weekday keeps its height from one year to the next
+        (1.0 + 0.35 * sin(2 * pi() * {{ dbt.datediff("cast('2020-01-01' as date)", "d.date", "day") }} / 7.0)) as wave,
         -- brands have different baseline scale
         (0.6 + (b.brand_id * 0.28)) as brand_scale
     from dates d

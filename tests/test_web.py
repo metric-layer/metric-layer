@@ -1828,6 +1828,8 @@ def test_f13_dates_in_a_file_that_cant_resolve_name_the_line(project_copy):
 def test_f14_the_sql_view_shows_every_query(client):
     table = client.post("/api/dashboards/growth/blocks/5/sql", json={}).json()["queries"]
     assert "sparkline" in [q["purpose"] for q in table]
+    [weekly] = [c for c in client.post("/api/dashboards/growth/blocks/5", json={}).json()["columns"] if c["kind"] == "sparkline"]
+    assert weekly["partial"] == {"2026-12-14": {"days": 5, "of": 7, "toDate": True}}  # as a stat's, so the page can leave it out
     purposes = {q["purpose"] for q in client.post("/api/dashboards/growth/blocks/6/sql", json={}).json()["queries"]}
     assert purposes <= {"rows", "compare", "totals", "sparkline", "forecast"}
 

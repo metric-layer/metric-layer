@@ -1,7 +1,7 @@
-# The old lab demo's views, on the sample data. Reference: docs/dashboards.md
+# Channels and brands side by side. Reference: docs/dashboards.md
 version: 2
 title: Channels and brands
-description: The old lab demo's views, on the sample data. Click a row or a column to filter the page.
+description: Gross adds, cost and spend by channel and brand. Click a row or a column to filter the page.
 filters:
   - dimension: brand                  # an entity filter: its values are brand keys
     label: Brand
@@ -19,7 +19,7 @@ blocks:
     limit: 8
   - line: cpa
     by: brand__name
-    y_zero: false                     # the old demo's CPA line
+    y_zero: false
   - column: gross_adds
     by: channel__group_name
     stack: percent

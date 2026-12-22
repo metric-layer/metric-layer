@@ -1440,8 +1440,8 @@ def _grain_for(engine, metrics: Sequence[str], grain: str, time: str) -> str:
 def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.DateRange, where: dict, time: str,
                by: Sequence[str] = ()) -> Any:
     """`periods` periods of `grain`, ending in the period holding the range's end:
-    {"grain", "points": [[period, value]], "partial": {...}}, or, with `by`, a
-    mapping from each row's values to its points."""
+    {"grain", "points": [[period, value]], "partial": {...}}. With `by`, "points" is
+    a mapping from each row's values to its points."""
     import pandas as pd
 
     engine = run.ws.engine()
@@ -1467,7 +1467,7 @@ def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.Date
             key = tuple(_text(r[d]) for d in by)
             rows.setdefault(key, []).append([_period(r[column], grain, run.ws), _number(r[metric])])
     del pd
-    return rows
+    return {"grain": grain, "points": rows, "partial": partial}
 
 
 def _partial(span: _ranges.DateRange, grain: str, today: date, *, now: datetime | None = None,
@@ -1701,12 +1701,14 @@ def _table(run: BlockRun) -> dict:
         found = present + missing
     truncated = len(found) > min(limit, max_rows)
     found = found[: min(limit, max_rows)]
+    partials: dict[str, dict] = {}
     for column in columns:
         if column["kind"] == "sparkline" and (found or run.sql):
             metric = column["metric"]
             options = {"grain": column["grain"], "periods": column["periods"]}
-            points = _sparkline(run, metric, options, s.range, _where(run, [metric]), time, by=by) if by else \
-                {(): _sparkline(run, metric, options, s.range, _where(run, [metric]), time)["points"]}
+            spark = _sparkline(run, metric, options, s.range, _where(run, [metric]), time, by=by)
+            points = spark["points"] if by else {(): spark["points"]}
+            partials[column["key"]] = spark["partial"]
             for row in found:
                 row[column["key"]] = points.get(tuple(row.get(d) for d in by), [])
     totals = None
@@ -1728,6 +1730,8 @@ def _table(run: BlockRun) -> dict:
         if column["metric"] in windows:
             start, last = windows[column["metric"]]
             entry["range"] = {"start": _iso(start), "end": _iso(last)} if start else None
+        if column["key"] in partials:
+            entry["partial"] = partials[column["key"]]
         payload_columns.append(entry)
     return {"type": "table", "range": _range_payload(s.range), "by": by, "columns": payload_columns, "rows": found,
             "totals": totals, "sort": {"key": key, "descending": descending} if key else None,

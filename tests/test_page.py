@@ -310,7 +310,7 @@ def test_growth_draws_what_the_boards_show(site, opened):
     total = _grouped(_served_value(page))
     assert first.locator(".stat-value").inner_text() == total
     assert first.locator("svg.spark path").count() == 1
-    assert first.locator("svg.spark circle:not(.whole)").count() == 1  # the week to date: an open marker
+    assert first.locator("svg.spark circle.whole").count() == 1  # it ends on the last whole week, not the week to date
     assert "vs previous 90 days" in first.locator(".change").inner_text()
     assert "22 Jun – 19 Sep" in first.inner_text()
     spend = _served_value(page, "growth", 1)
@@ -337,7 +337,8 @@ def test_growth_draws_what_the_boards_show(site, opened):
     assert table.locator("tbody tr").count() == 5
     adds = [float(t.replace(",", "")) for t in table.locator("tbody tr td:nth-of-type(2)").all_inner_texts()]
     assert adds == sorted(adds, reverse=True)  # sort: -gross_adds
-    assert table.locator("tbody svg.spark").count() == 5
+    assert table.locator("tbody svg.spark").count() == table.locator("tbody svg.spark circle.whole").count() == 5
+    assert "Weekly gross adds: 11 weeks, latest " in table.locator("tbody svg.spark").first.get_attribute("aria-label")
     assert table.locator("tbody td.predicted").count() == 5 and table.locator("thead .key.dash").count() == 1
     assert table.locator("tfoot th").inner_text() == "Total"
     assert table.locator("tfoot td").nth(1).inner_text() == total  # the stat and the total agree
@@ -2166,7 +2167,7 @@ def test_download_csv_saves_the_rows_the_block_shows(site, opened):
     rows = _rows(data)
     assert name == "growth-gross-adds-2026-09-20_2026-12-18.csv"
     assert rows[0] == ["Metric", "Value", "From", "To", "Compared value", "Change"]
-    assert rows[1][:4] == ["Gross adds", str(round(_served_value(page))), "2026-09-20", "2026-12-18"] and float(rows[1][5]) > 0
+    assert rows[1][:4] == ["Gross adds", str(round(_served_value(page))), "2026-09-20", "2026-12-18"] and 0 < abs(float(rows[1][5])) < 0.05
     # a bar: the by label, the metric, the sublabel's metric. Headers are labels: the description's
     # `metrics` doesn't list the sublabel's metric yet, so the page asks the metric's own page for it
     label = page.evaluate("fetch('/api/metrics/channel_count').then((r) => r.json()).then((m) => m.label)")

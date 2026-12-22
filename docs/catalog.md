@@ -114,7 +114,7 @@ MCP arguments. Certified metrics have a badge beside their name.
 ## The Models page
 
 A tab of Metrics (`/models`): every dbt model and seed of the build, labelled **FACT**, **DIM** or
-**Other**, with its semantic model, materialization, `about 4,800 rows` (the warehouse's own
+**Other**, with its semantic model, materialization, `about 32,000 rows` (the warehouse's own
 estimate, no scan; views have none) and how many metrics and dimensions it holds. How a model is
 labelled, first rule first:
 

@@ -118,7 +118,7 @@ that identify single rows (`fact`) and dates can't be filters; `dates:` covers t
 
 | Type | Value | Options |
 |---|---|---|
-| `stat` | one metric | `sparkline` (`true`, a grain, or `{grain, periods}`), `compare` (`page`, `none`, `previous_period`, `previous_year`), `note`, `label` |
+| `stat` | one metric | `sparkline` (`true`, a grain, or `{grain, periods}`; it leaves out the period still under way), `compare` (`page`, `none`, `previous_period`, `previous_year`), `note`, `label` |
 | `line` | a metric or a list | `by`, `y_zero`, `forecast_style` (`dashed`, `area`), `limit` |
 | `area`, `column` | a metric or a list | `by`, `stack` (`true`, `false`, `percent`), `limit` |
 | `table` | columns: metric names, `{metric, label}`, `{sparkline, label, grain, periods}` | `by` (one or a list), `totals`, `sort`, `limit` |
