@@ -9,13 +9,12 @@ row, the list of recent runs, the run's steps and its log, and the line in the t
 
 from __future__ import annotations
 
-import gc
 import re
 import shutil
 
 import pytest
 
-from test_page import Opened, _launch, _serve, _stop
+from test_page import Opened, _serve, _stop
 
 pytestmark = pytest.mark.browser
 
@@ -39,23 +38,6 @@ def jobs_site(project, tmp_path_factory):
     process, base = _serve(root)
     yield base
     _stop(process)
-
-
-@pytest.fixture(scope="module")
-def browser():
-    """Chromium. Playwright's sync API runs once in a process, and test_page.py's own `browser`
-    fixture lasts the session, so when that one is already running this module uses it; else it
-    starts one and closes it before another module needs its own. (One shared fixture in
-    conftest.py would be simpler; conftest.py isn't this track's file.)"""
-    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    running = [each for each in gc.get_objects() if isinstance(each, sync_api.Browser) and each.is_connected()]
-    if running:
-        yield running[0]
-        return
-    with sync_api.sync_playwright() as playwright:
-        chromium = _launch(playwright)
-        yield chromium
-        chromium.close()
 
 
 @pytest.fixture
