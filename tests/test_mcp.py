@@ -370,3 +370,15 @@ def test_a_bundle_keeps_its_activity_log_in_memory(project, tmp_path):
         assert client.delete("/api/mcp/log").json() == {"cleared": True}
         assert client.get("/api/mcp/log").json() == {"calls": []}
     assert not (folder / "data").exists() and not (folder / "logs").exists()  # nothing written into the bundle
+
+
+def test_the_grain_enum_is_ranges_grains(project, tmp_path):
+    from metric_layer import ranges
+    from metric_layer.mcp_server import ToolRunner
+
+    workspace, _ = copied_workspace(project, tmp_path)
+    specs = {s["name"]: s["input_schema"] for s in anyio.run(ToolRunner(make_server(workspace)).specs)}
+    grain = specs["query_metrics"]["properties"]["grain"]
+    choices = next(option["enum"] for option in grain["anyOf"] if "enum" in option)
+    assert choices == list(ranges.GRAINS)
+    assert specs["query_metrics"]["properties"]["band"]["default"] is False

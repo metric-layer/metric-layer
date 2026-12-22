@@ -92,7 +92,8 @@ def test_list_metrics(workspace):
 
 def test_list_dimensions_leaves_out_row_keys(workspace):
     found = {d["name"]: d for d in tools.list_dimensions(workspace, "gross_adds")["dimensions"]}
-    assert found["brand__name"] == {"name": "brand__name", "label": "Brand", "kind": "category"}
+    # type comes from filters.dimension_type once that seam exists (Part 11 item 5); null until then
+    assert found["brand__name"] == {"name": "brand__name", "label": "Brand", "kind": "category", "type": None}
     assert found["brand"]["kind"] == "entity"
     assert "fact" not in found and "fact__date" not in found and "metric_time__day" not in found
     predicted = {d["name"] for d in tools.list_dimensions(workspace, "predicted_gross_adds")["dimensions"]}
@@ -511,3 +512,54 @@ def test_repo_dashboards_cant_be_changed_in_the_cloud(project, tmp_path):
     bundle = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards", read_only=True), project.name)
     assert tools.save_dashboard(bundle, "growth", GOOD)["error"] == "dashboards/growth.yml is read-only here. Change the file in the repo instead."
 
+
+# ---- Part 11's seams in the tools (11.6.5, P2-py's first merge, items 3 to 7) -------------------
+
+
+def test_the_tools_go_through_part_11s_seams(workspace, monkeypatch):
+    from metric_layer import calendar, ranges
+
+    # 3: where goes to filters' request parser (refused until PD2), band to intervals (a note until PD3)
+    with pytest.raises(ProjectError, match="where in a request isn't built yet in this branch."):
+        tools.query_metrics(workspace, "gross_adds", where={"any": [{"brand__name": ["Aurora"]}]})
+    with pytest.raises(ProjectError, match="Filters with an operator, like brand__name's, aren't built yet"):
+        tools.query_metrics(workspace, "gross_adds", filters={"brand__name": {"op": "not_in", "values": ["Aurora"]}})
+    banded = tools.query_metrics(workspace, ["predicted_gross_adds", "gross_adds"], band=True)
+    assert banded["notes"] == ["Predicted gross adds has no forecast band.", "Gross adds has no forecast band."]
+    assert tools.query_metrics(workspace, "predicted_gross_adds")["notes"] == []
+    # once PD3 names a metric's band columns, they're read with it and its note goes
+    engine, read = workspace.engine(), []
+    real = engine.query
+
+    def query(names, *args, **kwargs):  # stands in for PD3's engine, which reads <metric>@low and @high
+        read.append(list(names))
+        frame = real([n for n in names if "@" not in n], *args, **kwargs)
+        return frame.assign(**{n: 1.0 for n in names if "@" in n})
+
+    monkeypatch.setattr(engine, "query", query)
+    monkeypatch.setattr(tools.intervals, "band_columns",
+                        lambda ws, metrics: [f"{m}@{end}" for m in metrics if m == "gross_adds" for end in ("low", "high")])
+    both = tools.query_metrics(workspace, ["gross_adds", "spend"], band=True)
+    assert read[-1] == ["gross_adds", "spend", "gross_adds@low", "gross_adds@high"]
+    assert both["columns"][-2:] == ["gross_adds@low", "gross_adds@high"]
+    assert both["notes"] == ["Spend has no forecast band."]
+    # 4: calendar's top-level keys ride on list_metrics
+    monkeypatch.setattr(calendar, "describe", lambda ws: {"calendar": {"weekStart": "monday"}, "now": "2026-12-18T12:00"})
+    listed = tools.list_metrics(workspace)
+    assert listed["calendar"] == {"weekStart": "monday"} and listed["now"] == "2026-12-18T12:00"
+    # 6: the grains are ranges'
+    assert tools.GRAINS == tuple(ranges.GRAINS)
+    # 7: the dashboard checks see the workspace (react: dashboards, D18.2)
+    seen = []
+    real = tools.check_dashboard
+    monkeypatch.setattr(tools, "check_dashboard", lambda d, e, workspace=None: seen.append(workspace) or real(d, e))
+    assert tools.save_dashboard(workspace, "spend", GOOD)["saved"] and seen == [workspace]
+
+
+def test_a_grain_is_checked_against_the_metric_when_called(weekly_project):
+    # 6: the schema lists every grain; a metric stored by week says so, in a sentence, when asked by day
+    ws = Workspace.for_project(weekly_project)
+    assert tools.list_dimensions(ws, "predicted_gross_adds_weekly")["grains"] == ["week", "month", "quarter", "year"]
+    with pytest.raises(ProjectError, match="is stored by week, so it can't be shown by day. Use grain: week."):
+        tools.query_metrics(ws, "predicted_gross_adds_weekly", grain="day")
+    assert tools.query_metrics(ws, "predicted_gross_adds_weekly", grain="month")["columns"][0] == "metric_time__month"
