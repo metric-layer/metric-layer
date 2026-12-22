@@ -518,6 +518,8 @@ def test_ml_says_the_long_path_sentence_instead_of_a_traceback(monkeypatch, caps
 @pytest.mark.parametrize("windows", [False, True])
 def test_no_follow_refuses_links_and_reads_files(tmp_path, monkeypatch, windows):
     """Windows has no O_NOFOLLOW: lstat refuses the link there (and here, with its branch on)."""
+    if not windows and not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("POSIX's branch refuses links with O_NOFOLLOW, which this OS hasn't")
     monkeypatch.setattr(oscompat, "WINDOWS", windows)
     secret, plain = tmp_path / "secret.txt", tmp_path / "growth.yml"
     secret.write_text("not yours", encoding="utf-8")
