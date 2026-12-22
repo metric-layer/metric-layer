@@ -92,7 +92,8 @@ says why, nothing else changes, and ml exits 1:
 
 `ml sync` refuses symbolic links and submodules in the part's folder (the cloud keeps regular files
 only), a repository over 200 MB at that commit (the cloud's limit), and a path that isn't in the
-commit. It needs git: `ml sync needs git. Install it from https://git-scm.com and run this again.`
+commit, with its folders named in the same case (the cloud's disk tells `DBT` from `dbt`). A `rev`
+pins exactly that commit: an `ml.lock` whose commit differs is out of date. It needs git: `ml sync needs git. Install it from https://git-scm.com and run this again.`
 
 ### In CI: `--check`
 
@@ -148,10 +149,14 @@ variables.
 ## Git, safely
 
 ml runs git only for `ml sync` and for the commands that fetch, always by its full path (never one
-in the current folder), with only the https and ssh transports allowed, hooks pointed at an empty
-folder, links checked out as plain files, and no submodules. An address must start with
-`https://`, `ssh://` or `git@`, so it can't become an option, and it comes after `--`. git uses your
-own sign-in (a credential helper or an SSH key); ml never asks for or stores credentials.
+in the current folder; on Windows only `git.exe`), with only the https and ssh transports allowed,
+hooks pointed at an empty folder, links checked out as plain files, and no submodules. An address
+must start with `https://`, `ssh://` or `git@`, so it can't become an option, and it comes after
+`--`. A part's `.gitattributes` runs no filter (Git LFS included): its files come out as committed.
+git never sees the variables a git hook sets (`GIT_DIR`, `GIT_INDEX_FILE` and the like), so `ml
+build` in a pre-commit hook leaves your own repository alone. Each commit is fetched alone (depth
+1), and checked before its files are written. git uses your own sign-in (a credential helper or an
+SSH key); ml never asks for or stores credentials.
 
 ## In the cloud
 

@@ -17,6 +17,7 @@ import argparse
 import contextvars
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -55,8 +56,21 @@ SAFE_GIT = (
     "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always",
     "core.symlinks=false", "submodule.recurse=false", "fetch.recurseSubmodules=false",
     "core.fsmonitor=false", "core.autocrlf=false", "advice.detachedHead=false",
-    "gc.auto=0", "maintenance.auto=false", "init.templateDir=",
+    "gc.auto=0", "maintenance.auto=false", "init.templateDir=", "core.longpaths=true",
 )
+# What makes git act on another repository than the one ml names: a git hook (pre-commit,
+# post-checkout, …) running ml has these pointing at the user's own repository. Never passed on;
+# GIT_CONFIG_* are settings, not a repository, and stay.
+REPO_VARIABLES = frozenset({
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE", "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX",
+    "GIT_SHALLOW_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH", "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+})
+# A part's .gitattributes can name filter drivers from the user's git settings (git-lfs and others), which
+# would run programs in the fetched folder: info/attributes outranks it, and files come out as committed.
+NO_FILTERS = "* -filter -ident -text -working-tree-encoding\n"
+TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:[+-]\d\d:\d\d|Z)?")
 SKIPPED = frozenset({".git", "target", "dbt_packages", "dbt_modules", "logs", "node_modules"})
 
 
@@ -189,7 +203,9 @@ def _read_lock(text: str) -> tuple[dict[str, LockedPart], dict[str, int]]:
                 or not isinstance(path, str) or isinstance(entry[refs[0]], (dict, list, bool)):
             raise FileError(LOCK_FILE, line, REDO_LOCK)
         synced = entry.get("synced_at")
-        synced_at = synced.isoformat() if isinstance(synced, datetime) else "" if synced is None else str(synced)
+        if synced is not None and not isinstance(synced, datetime):
+            refuse(entry, "synced_at")
+        synced_at = synced.isoformat() if isinstance(synced, datetime) else ""
         locked[name] = LockedPart(part=name, git=git, ref_kind=refs[0], ref=str(entry[refs[0]]),
                                   path=path.strip("/"), sha=sha, synced_at=synced_at)
         lines[name] = line
@@ -227,6 +243,8 @@ def _mismatch(spec: PartSpec, locked: LockedPart) -> str | None:
         return f"ml.yml says git {spec.git}, ml.lock was synced for git {locked.git}"
     if (spec.ref_kind, spec.ref) != (locked.ref_kind, locked.ref):
         return f"ml.yml says {spec.ref_kind} {spec.ref}, ml.lock was synced for {locked.ref_kind} {locked.ref}"
+    if spec.ref_kind == "rev" and locked.sha != spec.ref:
+        return f"ml.yml says rev {spec.ref[:7]}, ml.lock pins {locked.sha[:7]}"
     if spec.path != locked.path:
         return f"ml.yml says {_path_words(spec.path)}, ml.lock was synced for {_path_words(locked.path)}"
     return None
@@ -274,7 +292,7 @@ def resolve(root: Path, spec: PartSpec, locked: LockedPart | None, env: Mapping[
         if not fetch or offline:
             then = "ML_PARTS_OFFLINE is set, so ml doesn't fetch it." if offline else "Run ml sync."
             raise ProjectError(f"{spec.part} comes from {repo} at {locked.sha[:7]}, which isn't fetched yet. {then}")
-        print(f"  · Fetching {spec.part} from {repo} at {locked.sha[:7]}", file=sys.stderr)
+        _note(f"  · Fetching {spec.part} from {repo} at {locked.sha[:7]}")
         try:
             with _Git("ml") as git:
                 _fetch(root, spec, locked.sha, None, git)
@@ -283,6 +301,8 @@ def resolve(root: Path, spec: PartSpec, locked: LockedPart | None, env: Mapping[
         except _GitFailed as failed:
             raise ProjectError(f"{spec.part} couldn't be fetched: git couldn't read {spec.git}: "
                                f"{_reason(failed.stderr, repo)}") from None
+        except OSError as error:
+            raise ProjectError(f"{spec.part} couldn't be fetched: {_unwritable(spec.part, error)}") from None
     try:
         _check_folder(checkout, spec, repo, locked.sha)
     except _Refused as refused:
@@ -313,6 +333,14 @@ def _check_local(spec: PartSpec, folder: Path, value: str) -> None:
         raise ProjectError(f"{variable} is {value}, which has no dbt_project.yml. Point it at the folder that holds it.")
 
 
+def _note(text: str) -> None:
+    """A line for people on stderr (stdout may carry ml mcp's protocol or JSON); none without a console."""
+    try:
+        print(text, file=sys.stderr)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def _announce(root: Path, spec: PartSpec, folder: Path, value: str) -> None:
     """Every command says a part comes from a local folder (on stderr: ml mcp and
     --format json keep stdout to themselves); the first time, which generated
@@ -322,10 +350,9 @@ def _announce(root: Path, spec: PartSpec, folder: Path, value: str) -> None:
         return
     first = not _ANNOUNCED
     _ANNOUNCED.add(key)
-    print(f"{chr(10) if first else ''}  · {spec.part} from {value} (ML_PART_{spec.part.upper()}), not ml.lock",
-          file=sys.stderr)
+    _note(f"{chr(10) if first else ''}  · {spec.part} from {value} (ML_PART_{spec.part.upper()}), not ml.lock")
     if spec.part == "pipeline" and _first_time(root, spec.part, folder):
-        print(f"  · Add {', '.join(GENERATED[:-1])} and {GENERATED[-1]} to its .gitignore.", file=sys.stderr)
+        _note(f"  · Add {', '.join(GENERATED[:-1])} and {GENERATED[-1]} to its .gitignore.")
 
 
 def _first_time(root: Path, part: str, folder: Path) -> bool:
@@ -349,25 +376,46 @@ def _checkout(root: Path, part: str, sha: str) -> Path:
     return Path(root) / "data" / "parts" / part / sha
 
 
+def _clean(path: str) -> str:
+    """A part's path as a folder of its repository: ./dbt, dbt/. and dbt// are dbt; "." is the root, ""."""
+    cleaned = posixpath.normpath(path) if path else "."
+    return "" if cleaned == "." else cleaned
+
+
 def _part_folder(checkout: Path, path: str) -> Path:
+    path = _clean(path)
     return checkout / path if path else checkout
 
 
 def _check_folder(checkout: Path, spec: PartSpec | LockedPart, repo: str, sha: str) -> None:
-    """A fetched commit holds the part: its folder (with dbt_project.yml for a
-    pipeline), and no link or submodule in it."""
+    """A fetched commit holds the part: its folder, named exactly (with dbt_project.yml
+    for a pipeline), and no link or submodule in it or at it."""
     marker = _marker(checkout)
-    prefix = f"{spec.path}/" if spec.path else ""
+    path = _clean(spec.path)
     for kind, sentence in (("links", LINK), ("submodules", SUBMODULE)):
         for name in marker.get(kind) or []:
-            if isinstance(name, str) and (not prefix or name.startswith(prefix)):
+            if isinstance(name, str) and (not path or name == path or name.startswith(f"{path}/")):
                 raise _Refused(sentence.format(repo=repo, path=name))
-    folder = _part_folder(checkout, spec.path)
-    if not folder.is_dir():
-        raise _Refused(f"{repo} has no folder {spec.path} at {sha[:7]}. Check path in ml.yml.")
+    folder = _part_folder(checkout, path)
+    if not folder.is_dir() or not _exact(checkout, path):
+        raise _Refused(f"{repo} has no folder {path} at {sha[:7]}. Check path in ml.yml; names are case-sensitive.")
     if spec.part == "pipeline" and not (folder / "dbt_project.yml").is_file():
-        raise _Refused(f"{repo} has no dbt_project.yml in {spec.path or 'its root'} at {sha[:7]}. "
+        raise _Refused(f"{repo} has no dbt_project.yml in {path or 'its root'} at {sha[:7]}. "
                        "pipeline's path is the folder that holds dbt_project.yml.")
+
+
+def _exact(root: Path, path: str) -> bool:
+    """Whether each folder of `path` is in `root` with exactly that name: a disk that
+    ignores case finds DBT for dbt, which the cloud's won't."""
+    current = root
+    for segment in path.split("/") if path else []:
+        try:
+            if segment not in os.listdir(current):
+                return False
+        except OSError:
+            return False
+        current = current / segment
+    return True
 
 
 def _marker(checkout: Path) -> dict:
@@ -406,7 +454,10 @@ class _Git:
         for setting in (*SAFE_GIT, f"core.hooksPath={self.empty}"):
             command += ["-c", setting]
         command += list(args)
-        env = oscompat.child_env({**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        # GIT_LFS_SKIP_SMUDGE: git-lfs never fetches for a part (its .lfsconfig could name any server), and
+        # the cloud's copy of a commit has LFS's pointer files too.
+        env = {key: value for key, value in os.environ.items() if key.upper() not in REPO_VARIABLES}
+        env = oscompat.child_env({**env, "GIT_OPTIONAL_LOCKS": "0", "GIT_LFS_SKIP_SMUDGE": "1"})
         try:
             done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   env=env, timeout=timeout, cwd=self.empty)
@@ -424,7 +475,7 @@ def _which(name: str) -> Path | None:
     Windows would search first."""
     from .oscompat import WINDOWS
 
-    names = [f"{name}{suffix}" for suffix in (".exe", ".cmd", ".bat")] if WINDOWS else [name]
+    names = [f"{name}.exe"] if WINDOWS else [name]  # never a .cmd or .bat: cmd.exe would read ^ and & in arguments
     for entry in (os.environ.get("PATH") or "").split(os.pathsep):
         folder = entry.strip().strip('"')
         if not folder or not os.path.isabs(folder):
@@ -486,22 +537,24 @@ def _fetch(root: Path, spec: PartSpec, sha: str, old: str | None, git: _Git) -> 
     folder, refusing links, submodules and parts over 200 MB, then .git dropped,
     .ml-part.json written, and the folder renamed into place. Keeps the three newest
     commits. Returns how many commits are new since `old`, when it can tell."""
+    from . import oscompat
+
     repo = repo_name(spec.git)
     parent = Path(root) / "data" / "parts" / spec.part
     parent.mkdir(parents=True, exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix=".fetch-", dir=parent))
     try:
         git.run("init", "-q", str(temp))
-        counting = bool(old) and old != sha
-        git.run("-C", str(temp), "fetch", "-q", "--no-tags", f"--depth={COUNTED + 1 if counting else 1}", "--",
-                spec.git, sha)
-        listing = git.run("-C", str(temp), "ls-tree", "-r", "-l", "-z", "--full-tree", "FETCH_HEAD", timeout=600)
+        here = f"--git-dir={temp / '.git'}"  # never GIT_DIR or a folder git finds on its own
+        git.run(here, "fetch", "-q", "--no-tags", "--depth=1", "--", spec.git, sha)
+        listing = git.run(here, "ls-tree", "-r", "-l", "-z", "--full-tree", "FETCH_HEAD", timeout=600)
         links, submodules, size = _tree(listing)
         if size > MAX_BYTES:
             raise _Refused(f"{repo} is {_megabytes(size)} at {sha[:7]}. A part can be at most "
                            f"{_megabytes(MAX_BYTES)}, the cloud's limit for a repository's files.")
-        git.run("-C", str(temp), "checkout", "-q", "--detach", "FETCH_HEAD")
-        count = _count(git, temp, old, sha) if counting else None
+        (temp / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (temp / ".git" / "info" / "attributes").write_text(NO_FILTERS, encoding="utf-8")
+        git.run(here, f"--work-tree={temp}", "checkout", "-q", "--detach", "FETCH_HEAD")
         _remove(temp / ".git")
         marker = {"git": spec.git, "sha": sha, "path": spec.path, "fetched_at": _now(), "links": links,
                   "submodules": submodules}
@@ -509,16 +562,20 @@ def _fetch(root: Path, spec: PartSpec, sha: str, old: str | None, git: _Git) -> 
         _check_folder(temp, spec, repo, sha)
         target = parent / sha
         try:
-            os.rename(temp, target)
+            oscompat.replace(temp, target)
         except OSError:
             if not (target / MARKER).is_file():
                 raise
             _remove(temp)  # another ml fetched it meanwhile
         _prune(parent, sha)
-        return count
     except BaseException:
         _remove(temp)
         raise
+    return _count(git, spec.git, old, sha, parent) if old and old != sha else None
+
+
+def _unwritable(part: str, error: OSError) -> str:
+    return f"data/parts/{part} couldn't be written ({error.strerror or error})."
 
 
 def _tree(listing: str) -> tuple[list[str], list[str], int]:
@@ -541,13 +598,26 @@ def _tree(listing: str) -> tuple[list[str], list[str], int]:
     return links, submodules, size
 
 
-def _count(git: _Git, folder: Path, old: str | None, new: str) -> int | None:
-    """Commits in `new` that `old` hasn't, when `old` is in the fetched history."""
+def _count(git: _Git, url: str, old: str, new: str, parent: Path) -> int | None:
+    """How many commits `new` has that `old` hasn't, for "(3 new commits)", when `old`
+    is among `new`'s last COUNTED commits: commits only (no files), fetched after the
+    part's own checks, into a folder of their own. None when it can't tell."""
+    temp = Path(tempfile.mkdtemp(prefix=".count-", dir=parent))
     try:
-        git.run("-C", str(folder), "cat-file", "-e", f"{old}^{{commit}}", timeout=60)
-        return int(git.run("-C", str(folder), "rev-list", "--count", f"{old}..{new}", timeout=60).strip())
-    except (_GitFailed, ValueError):
+        git.run("init", "-q", "--bare", str(temp))
+        here = f"--git-dir={temp}"
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                           ("remote.origin.url", url), ("remote.origin.promisor", "true"),
+                           ("remote.origin.partialclonefilter", "tree:0")):
+            git.run(here, "config", key, value, timeout=60)
+        git.run(here, "fetch", "-q", "--no-tags", f"--depth={COUNTED + 1}", "--filter=tree:0", "origin", new, timeout=300)
+        if old not in git.run(here, "rev-list", f"--max-count={COUNTED + 1}", new, timeout=60).split():
+            return None
+        return int(git.run(here, "rev-list", "--count", f"{old}..{new}", timeout=60).strip())
+    except (_GitFailed, ValueError, OSError):
         return None
+    finally:
+        _remove(temp)
 
 
 def _megabytes(size: int) -> str:
@@ -562,7 +632,7 @@ def _prune(parent: Path, current: str) -> None:
     for folder in parent.iterdir():
         if folder.is_dir() and SHA.fullmatch(folder.name):
             found.append((str(_marker(folder).get("fetched_at") or ""), _modified(folder / MARKER), folder.name, folder))
-        elif folder.name.startswith(".fetch-") and time.time() - _modified(folder) > 24 * 3600:
+        elif folder.name.startswith((".fetch-", ".count-")) and time.time() - _modified(folder) > 24 * 3600:
             _remove(folder)
     others = [folder for *_, folder in sorted(found, reverse=True) if folder.name != current]
     for folder in others[KEEP - 1:]:
@@ -627,6 +697,14 @@ def sync(project: Project, parts: list[str] | None = None, check: bool = False, 
         return []
     if check:
         return _check_lock(specs, locked, names, parts is None, lock_text is not None, say)
+    if unreadable is not None and parts:
+        raise ProjectError(f"ml.lock couldn't be read (line {unreadable.line}). Run ml sync without naming parts, "
+                           "to write it again.")
+    if not specs:  # every part is back in this repository: ml.lock pins nothing
+        _write_lock(root, _lock_text({}))
+        say("\n  ml.yml has no parts in other repositories now.\n\n"
+            "  ml.lock updated. Commit it so the cloud builds the same commits.\n")
+        return []
     if _offline(os.environ):
         raise ProjectError("ML_PARTS_OFFLINE is set, so ml sync fetches nothing. Unset it to sync.")
     with _Git("ml sync") as git:
@@ -674,6 +752,8 @@ def _sync_part(root: Path, spec: PartSpec, old: LockedPart | None, git: _Git, wi
         return SyncResult(spec.part, None, False, str(refused))
     except _GitFailed as failed:
         return SyncResult(spec.part, None, False, f"git couldn't read {spec.git}: {_reason(failed.stderr, repo)}")
+    except OSError as error:
+        return SyncResult(spec.part, None, False, _unwritable(spec.part, error))
     _REPOS[sha] = repo
     moved = old is not None and old.sha != sha
     changed = old is None or moved or _mismatch(spec, old) is not None
@@ -767,7 +847,8 @@ def _lock_text(entries: Mapping[str, LockedPart]) -> str:
         lines += [f"  {name}:", f"    git: {_scalar(entry.git)}", f"    {entry.ref_kind}: {_scalar(entry.ref)}"]
         if entry.path:
             lines.append(f"    path: {_scalar(entry.path)}")
-        lines += [f"    sha: {_scalar(entry.sha)}", f"    synced_at: {entry.synced_at or _now()}"]
+        synced_at = entry.synced_at if TIMESTAMP.fullmatch(entry.synced_at or "") else _now()
+        lines += [f"    sha: {_scalar(entry.sha)}", f"    synced_at: {synced_at}"]
     return "\n".join(lines) + "\n"
 
 
@@ -781,7 +862,7 @@ def _scalar(value: str) -> str:
                 return value
         except yaml.YAMLError:
             pass
-    return json.dumps(value)
+    return yaml.safe_dump(value, default_style='"', width=10**9, allow_unicode=True).rstrip("\n")
 
 
 def _write_lock(root: Path, text: str) -> None:
@@ -792,6 +873,7 @@ def _write_lock(root: Path, text: str) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
             out.write(text)
+        os.chmod(temp, oscompat.new_file_mode())
         oscompat.replace(temp, root / LOCK_FILE)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
@@ -831,7 +913,7 @@ def info(project: Project) -> list[dict]:
         if part is None or spec is None:
             continue
         found.append({"part": name, "repo": part.repo, "git": spec.git, "ref": {spec.ref_kind: spec.ref},
-                      "path": spec.path, "sha": part.sha, "local": part.local is not None})
+                      "path": _clean(spec.path), "sha": part.sha, "local": part.local is not None})
     return found
 
 
@@ -855,7 +937,7 @@ def _path_in_repo(project: Project, part: str) -> str:
         except ValueError:
             pass
     spec = _specs(project.root).get(part)
-    return spec.path if spec else ""
+    return _clean(spec.path) if spec else ""
 
 
 def display(path: Path, project: Project) -> str:
@@ -913,12 +995,12 @@ def check(project: Project) -> list[FileError]:
         if part.local is not None:
             for link in _links_in(part.local):
                 inside = link.relative_to(part.local).as_posix()
-                where = f"{spec.path}/{inside}" if spec.path else inside
+                where = f"{_clean(spec.path)}/{inside}" if _clean(spec.path) else inside
                 problems.append(FileError(display(link, project), 1, LINK.format(repo=part.repo, path=where)))
         elif part.sha is not None:
             checkout = _checkout(root, name, part.sha)
             marker = _marker(checkout)
-            if marker.get("sha") != part.sha or marker.get("git") != spec.git:
+            if marker.get("sha") != part.sha:
                 problems.append(FileError(LOCK_FILE, lines.get(name, 1),
                                           f"data/parts/{name}/{part.sha[:7]} isn't the commit ml.lock pins. "
                                           "Delete it and run ml sync."))

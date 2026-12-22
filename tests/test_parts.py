@@ -30,12 +30,19 @@ def git(*args: str, cwd: Path) -> str:
 
 
 def set_part(root: Path, key: str, *lines: str) -> None:
-    """ml.yml's `key` as the mapping `lines`, in place of the template's folder."""
+    """ml.yml's `key` as the mapping `lines` (one line: a folder), in place of what it was."""
     config = root / "ml.yml"
-    kept = [line for line in config.read_text(encoding="utf-8").splitlines(keepends=True)
-            if not line.startswith(f"{key}:")]
-    config.write_text("".join(kept) + "\n".join([f"{key}:", *(f"  {line}" for line in lines)]) + "\n",
-                      encoding="utf-8")
+    kept, inside = [], False
+    for line in config.read_text(encoding="utf-8").splitlines(keepends=True):
+        if line.startswith(f"{key}:"):
+            inside = True
+            continue
+        if inside and line[:1] in (" ", "\t"):
+            continue
+        inside = False
+        kept.append(line)
+    added = [f"{key}: {lines[0]}"] if len(lines) == 1 and ":" not in lines[0] else [f"{key}:", *(f"  {line}" for line in lines)]
+    config.write_text("".join(kept) + "\n".join(added) + "\n", encoding="utf-8")
 
 
 def part_project(tmp_path: Path, repo, ref: str = "branch: main", path: str | None = "dbt", key: str = "pipeline",
@@ -352,7 +359,8 @@ def test_a_part_over_the_limit_is_refused(repo, tmp_path, ml, monkeypatch):
 def test_the_part_must_be_in_the_commit(repo, tmp_path, ml):
     root = part_project(tmp_path, repo, path="nope")
     code, out, _ = ml(root, "sync")
-    assert code == 1 and f"{REPO} has no folder nope at {repo.sha()[:7]}. Check path in ml.yml." in out
+    assert code == 1 and f"{REPO} has no folder nope at {repo.sha()[:7]}. Check path in ml.yml; names are " \
+                         "case-sensitive." in out
     root = part_project(tmp_path / "root", repo, path=None)
     code, out, _ = ml(root, "sync")
     assert code == 1 and f"{REPO} has no dbt_project.yml in its root at {repo.sha()[:7]}. pipeline's path is the " \
@@ -373,6 +381,22 @@ def test_git_failures_name_the_address(repo, tmp_path, ml, monkeypatch):
     assert code == 1 and err == "\n  ml.lock wasn't changed.\n\n"
     assert out.endswith(f"  ✗ pipeline     git couldn't read {missing}: git.example.test/acme/missing isn't there, "
                         "or your sign-in can't see it.\n")
+
+
+@pytest.mark.git
+def test_a_folder_ml_cant_write_is_named(repo, tmp_path, ml):
+    root = part_project(tmp_path, repo)
+    folder = root / "data" / "parts" / "pipeline"
+    folder.mkdir(parents=True)
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("this user can write to read-only folders")
+        code, out, err = ml(root, "sync")
+        assert code == 1 and err == "\n  ml.lock wasn't changed.\n\n"
+        assert "  ✗ pipeline     data/parts/pipeline couldn't be written (Permission denied).\n" in out
+    finally:
+        folder.chmod(0o755)
 
 
 @pytest.mark.git
@@ -418,9 +442,9 @@ def test_named_parts_offline_and_a_lock_with_a_conflict(repo, tmp_path, ml, monk
 
 
 FAKE_GIT = """\
-import json, sys
+import json, os, sys
 with open({calls!r}, "a", encoding="utf-8") as out:
-    out.write(json.dumps(sys.argv[1:]) + "\\n")
+    out.write(json.dumps({{"args": sys.argv[1:], "lfs": os.environ.get("GIT_LFS_SKIP_SMUDGE")}}) + "\\n")
 sys.exit(1)
 """
 
@@ -454,10 +478,12 @@ def test_commands_that_serve_never_run_git(repo, tmp_path, ml, monkeypatch):
     with pytest.raises(ProjectError, match="pipeline couldn't be fetched: git couldn't read"):
         find_project(root, fetch_parts=True)  # ml build fetches, with the git on PATH, safely (D21.6)
     first = json.loads(calls.read_text(encoding="utf-8").splitlines()[0])
-    settings = [first[i + 1] for i, arg in enumerate(first) if arg == "-c"]
-    assert "init" in first and {"protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always",
-                                "core.symlinks=false", "submodule.recurse=false"} <= set(settings)
+    args = first["args"]
+    settings = [args[i + 1] for i, arg in enumerate(args) if arg == "-c"]
+    assert "init" in args and {"protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always",
+                               "core.symlinks=false", "submodule.recurse=false"} <= set(settings)
     assert any(setting.startswith("core.hooksPath=") for setting in settings)
+    assert first["lfs"] == "1"  # git-lfs never fetches for a part
 
 
 @pytest.mark.git
@@ -504,6 +530,150 @@ def test_a_project_whose_pipeline_lives_in_another_repository(repo, tmp_path, ml
                                "path": "dbt", "sha": repo.sha(), "local": False}]
     code, out, _ = ml(root, "query", "gross_adds", "--last", "7")
     assert code == 0 and "gross_adds" in out.lower().replace(" ", "_")
-    assert parts.check(find_project(root)) == []
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver.app import create_app
+    from metric_layer.workspace import Workspace
+
+    project = find_project(root)
+    with TestClient(create_app(Workspace.for_project(project), project=project, port=4000),
+                    base_url="http://127.0.0.1:4000") as client:  # ml dev serves it
+        assert [d["name"] for d in client.get("/api/dashboards").json()["dashboards"]] == ["currencies", "growth"]
+        assert client.get("/api/dashboards/growth").status_code == 200
+    assert parts.check(project) == []
     repo.commit({"dbt/README.md": "moved\n"})
     assert ml(root, "sync", "--check")[0] == 1
+
+
+# ---- the review's findings -------------------------------------------------------------------
+
+
+@pytest.mark.git
+def test_a_git_hooks_variables_never_reach_another_repository(repo, tmp_path, ml, monkeypatch):
+    """A pre-commit or post-checkout hook that runs ml has GIT_DIR and GIT_INDEX_FILE
+    pointing at the user's own repository: fetching a part never touches it."""
+    own = tmp_path / "own"
+    git("init", "-q", "-b", "main", str(own), cwd=tmp_path)
+    git("-c", "user.name=A", "-c", "user.email=a@b.c", "commit", "-q", "--allow-empty", "-m", "mine", cwd=own)
+    before = git("rev-parse", "HEAD", cwd=own), git("symbolic-ref", "HEAD", cwd=own)
+    root = part_project(tmp_path, repo)
+    monkeypatch.setenv("GIT_DIR", str(own / ".git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(own / ".git" / "index"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(own))
+    assert ml(root, "sync")[0] == 0
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
+        monkeypatch.delenv(name)
+    assert (git("rev-parse", "HEAD", cwd=own), git("symbolic-ref", "HEAD", cwd=own)) == before
+    assert git("status", "--porcelain", cwd=own) == ""
+    assert (root / "data" / "parts" / "pipeline" / repo.sha() / "dbt" / "dbt_project.yml").is_file()
+
+
+@pytest.mark.git
+@pytest.mark.skipif(sys.platform == "win32", reason="a filter command is written for a POSIX shell")
+def test_a_parts_gitattributes_runs_no_filter(repo, tmp_path, ml, monkeypatch):
+    ran = tmp_path / "filter-ran"
+    script = tmp_path / "smudge.py"
+    script.write_text(f"import sys\nopen({str(ran)!r}, 'a').write('ran\\n')\nsys.stdout.write(sys.stdin.read())\n",
+                      encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "4")  # the user's own settings name a filter driver
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", "filter.record.smudge")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_2", f"'{sys.executable}' '{script}'")
+    monkeypatch.setenv("GIT_CONFIG_KEY_3", "filter.record.required")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_3", "true")
+    repo.commit({".gitattributes": "*.sql filter=record\n"})
+    root = part_project(tmp_path, repo)
+    assert ml(root, "sync")[0] == 0
+    assert not ran.exists()
+
+
+@pytest.mark.git
+@pytest.mark.parametrize("path", ["./dbt", "dbt/.", "dbt//"])
+def test_a_path_written_another_way_is_the_same_folder(repo, tmp_path, ml, path):
+    commit_entry(repo, "120000", "dbt/models/x.sql", "fct_marketing.sql")
+    root = part_project(tmp_path, repo, path=path)
+    code, out, _ = ml(root, "sync")
+    assert code == 1 and f"{REPO} has a symbolic link at dbt/models/x.sql." in out
+
+
+@pytest.mark.git
+def test_a_folder_named_in_another_case_or_a_submodule_at_the_path(repo, tmp_path, ml):
+    root = part_project(tmp_path, repo, path="DBT")
+    code, out, _ = ml(root, "sync")
+    assert code == 1 and f"{REPO} has no folder DBT at {repo.sha()[:7]}." in out
+    commit_entry(repo, "160000", "boards")
+    root = part_project(tmp_path / "boards", repo, path="boards", key="dashboards")
+    code, out, _ = ml(root, "sync")
+    assert code == 1 and f"{REPO} has a submodule at boards." in out
+
+
+@pytest.mark.git
+def test_a_rev_pins_its_own_commit(repo, tmp_path, ml):
+    first = repo.sha()
+    moved = repo.commit({"dbt/models/evil.sql": "select 1\n"})
+    root = part_project(tmp_path, repo, ref=f"rev: {first}")
+    assert ml(root, "sync")[0] == 0
+    lock = root / "ml.lock"
+    lock.write_text(lock.read_text(encoding="utf-8").replace(f"sha: {first}", f"sha: {moved}"), encoding="utf-8")
+    with pytest.raises(ProjectError, match=rf"ml\.lock is out of date for pipeline: ml\.yml says rev {first[:7]}, "
+                                           rf"ml\.lock pins {moved[:7]}\."):
+        load_project(root)
+    code, out, _ = ml(root, "sync", "--check")
+    assert code == 1 and f"ml.yml says rev {first[:7]}, ml.lock pins {moved[:7]}" in out
+    assert parts.stale(*parts.parse_parts((root / "ml.yml").read_text(encoding="utf-8"),
+                                          lock.read_text(encoding="utf-8"))) == ["pipeline"]
+
+
+def test_synced_at_is_a_time():
+    edited = LOCK.replace("synced_at: 2026-12-19T10:02:11+00:00", 'synced_at: "Dec 19: after review"')
+    with pytest.raises(FileError) as refused:
+        parts.parse_parts("name: p\n", edited)
+    assert (refused.value.line, refused.value.message) == (9, parts.REDO_LOCK)
+
+
+def test_odd_values_come_back_from_ml_lock_as_written():
+    for value in ("boards 📊", "é", "x: y", "1.0", "on", "a\x85b", "main", "feature/x", "-x", "#x"):
+        entry = parts.LockedPart("dashboards", "https://github.com/acme/x.git", "branch", value, value, "a" * 40,
+                                 "2026-12-19T10:02:11+00:00")
+        assert parts._read_lock(parts._lock_text({"dashboards": entry}))[0]["dashboards"] == entry, value
+
+
+@pytest.mark.git
+def test_a_named_sync_never_drops_the_other_pins(repo, tmp_path, ml):
+    root = part_project(tmp_path, repo)
+    assert ml(root, "sync")[0] == 0
+    conflicted = "<<<<<<< HEAD\n" + (root / "ml.lock").read_text(encoding="utf-8") + "=======\n>>>>>>> main\n"
+    (root / "ml.lock").write_text(conflicted, encoding="utf-8")
+    code, _, err = ml(root, "sync", "pipeline")
+    assert code == 1 and "ml.lock couldn't be read (line 3). Run ml sync without naming parts, to write it again." in err
+    assert (root / "ml.lock").read_text(encoding="utf-8") == conflicted
+
+
+@pytest.mark.git
+def test_another_address_for_the_same_commit(repo, tmp_path, ml, monkeypatch):
+    root = part_project(tmp_path, repo)
+    assert ml(root, "sync")[0] == 0
+    other = "https://git.example.test/acme/analytics-dbt"  # no .git: the same repository
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", f"url.{repo.bare.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_2", other)
+    set_part(root, "pipeline", f"git: {other}", "branch: main", "path: dbt")
+    code, out, err = ml(root, "sync")
+    assert code == 0, out + err
+    assert parts.check(find_project(root)) == []
+
+
+@pytest.mark.git
+def test_ml_lock_gets_a_new_files_mode_and_no_parts_need_no_git(repo, tmp_path, ml, monkeypatch):
+    from metric_layer import oscompat
+
+    root = part_project(tmp_path, repo)
+    assert ml(root, "sync")[0] == 0
+    if sys.platform != "win32":
+        assert (root / "ml.lock").stat().st_mode & 0o777 == oscompat.new_file_mode()
+    set_part(root, "pipeline", "./pipeline")  # back in this repository
+    config = root / "ml.yml"
+    shutil.copytree(repo.work / "dbt", root / "pipeline")
+    monkeypatch.setenv("PATH", str(tmp_path / "no-git"))
+    code, out, err = ml(root, "sync")
+    assert code == 0 and "ml.yml has no parts in other repositories now." in out, out + err
+    assert parts.parse_parts(config.read_text(encoding="utf-8"), (root / "ml.lock").read_text(encoding="utf-8")) == ({}, {})
