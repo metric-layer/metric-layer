@@ -427,9 +427,10 @@ def describe_tables(project: Project, target: Target, stats: bool = True,
     """Every raw table, read-only, at build: its columns and types, dlt's primary key,
     its row count and, with `stats`, approximate distinct and null counts per column
     (one query per table, only for tables of at most `max_rows` rows and `max_columns`
-    columns, within `seconds` for the whole call). dlt's own tables, its staging schemas,
-    ml's records and snapshots are left out. Snowflake targets get [] until the
-    package can query Snowflake at build (track P4)."""
+    columns, within `seconds` for the whole call). Every schema counts, a source whose
+    file is gone included; dlt's own tables, its staging schemas, ml's records and
+    snapshots are left out. Snowflake targets get [] until the package can query
+    Snowflake at build (track P4)."""
     if target.type != "duckdb" or target.raw_path is None or not target.raw_path.exists():
         return []
     limits = {**DESCRIBE_LIMITS, **dict(limits or {})}

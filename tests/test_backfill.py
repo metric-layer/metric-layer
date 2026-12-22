@@ -5,7 +5,7 @@ process and the network is blocked (test_ingest.py's `http` fixture)."""
 from __future__ import annotations
 
 import textwrap
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -98,6 +98,14 @@ def test_backfill_heading_and_closing_through_the_command(live, http, capsys, mo
     ('@dlt.resource(name="events", primary_key="id", write_disposition="merge")\ndef events(n=dlt.sources.'
      'incremental("id", initial_value=0)):',
      "shop.events counts with a number, so --start and --end, which are dates, don't apply."),
+    ('@dlt.resource(name="events", primary_key="id", write_disposition="merge", columns={"day": {"data_type": '
+     '"date"}})\ndef events(day=dlt.sources.incremental("day")):',
+     "shop.events's cursor day has no initial_value, so ml can't tell how its days are written. Give it one, like "
+     'initial_value="2025-01-01".'),
+    ('@dlt.resource(name="events", primary_key="id", write_disposition="merge")\ndef events(day=dlt.sources.'
+     'incremental("day", initial_value="Jan 1")):',
+     "shop.events's cursor day has no type ml can tell, so its days can't be set. Give it a date or timestamp "
+     'initial_value, like initial_value="2025-01-01".'),
 ])
 def test_resources_a_backfill_refuses(project_copy, http, decorator, message):
     (project_copy.ingestion / "shop.py").write_text(
@@ -228,8 +236,206 @@ def test_schema_suffix_and_raw_from(project_copy, monkeypatch):
                                            r"the source with --dev\.$"):
         ingest.check_options(project_copy, target, ["exchange_rates"])
     ingest.check_options(project_copy, target, ["exchange_rates"], dev=True)  # --dev may
+    from metric_layer import rawstore
+
+    monkeypatch.setattr(rawstore, "require_snowflake_extra", lambda: None)
+    monkeypatch.setattr(ingest, "check_profile", lambda project, target: None)
+    monkeypatch.setattr(ingest, "_child_list", lambda project, target, names: {})
+    with pytest.raises(ProjectError, match=r"^exchange_rates has no data in ML_PROD_RAW_EXCHANGE_RATES yet\. Ingest it "
+                                           r"in the environment that owns ML_PROD\.$"):
+        ingest.prepare_for_build(project_copy, target, say=lambda line: None)
     # Any SNOWFLAKE_SCHEMA turns both off: they never reach a cloud environment.
     target = snowflake(project_copy, monkeypatch, {"schema_suffix": "user", "raw_from": "ml_prod"},
                        SNOWFLAKE_SCHEMA="ml_ci", ML_USER="frank")
     assert ingest.dev_schemas(target) == (None, None)
     assert ingest.raw_schema(target, "exchange_rates", reading=True) == "ML_CI_RAW_EXCHANGE_RATES"
+
+
+# ---- what the review found (each fails on a487e66) -----------------------------------------------
+
+
+def test_a_source_with_dynamic_table_names_still_loads(project_copy, http):
+    write(project_copy.ingestion / "events.py", '''
+        import dlt
+
+        @dlt.resource(name="events", table_name=lambda row: row["kind"], write_disposition="append")
+        def events():
+            yield [{"kind": "push", "id": 1}, {"kind": "pull", "id": 2}]
+    ''')
+    results = ingest.ingest(project_copy, project_copy.target(), ["events"], say=lambda line: None)
+    assert results[0].ok, results[0].error
+    assert set(results[0].tables) == {"push", "pull"}
+
+
+TIMESTAMPS = '''
+    import dlt
+
+    @dlt.resource(name="events", primary_key="id", write_disposition="merge")
+    def events(seen=dlt.sources.incremental("seen", initial_value={example!r}{extra})):
+        yield [{{"id": n, "seen": value}} for n, value in enumerate({rows!r})]
+'''
+
+
+def backfilled(project, monkeypatch, http, example, rows, zone="UTC", extra="", first="2025-01-02", last="2025-01-02"):
+    write(project.ingestion / "events.py", TIMESTAMPS.format(example=example, rows=rows, extra=extra))
+    monkeypatch.setenv("ML_TIMEZONE", zone)
+    results = ingest.ingest(project, project.target(), ["events"], start=date.fromisoformat(first),
+                            end=date.fromisoformat(last), say=lambda line: None)
+    assert results[0].ok, results[0].error
+    return sorted(value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if isinstance(value, datetime)
+                  else str(value) for value, in raw_rows(project, "select seen from events.events"))
+
+
+def test_timestamp_cursors_take_the_range_in_the_project_zone(project_copy, monkeypatch, http):
+    rows = ["2025-01-02T03:00:00Z", "2025-01-03T02:00:00Z", "2025-01-03T06:00:00Z"]  # 1 Jan 22:00, 2 Jan 21:00, 3 Jan in NY
+    loaded = backfilled(project_copy, monkeypatch, http, "2024-12-01T00:00:00Z", rows, zone="America/New_York")
+    assert loaded == ["2025-01-03 02:00:00"]
+
+
+def test_space_separated_timestamps(project_copy, monkeypatch, http):
+    rows = ["2025-01-01 10:00:00", "2025-01-02 10:00:00", "2025-01-03 10:00:00"]
+    loaded = backfilled(project_copy, monkeypatch, http, "2024-12-01 00:00:00", rows)
+    assert loaded == ["2025-01-02 10:00:00"]
+
+
+@pytest.mark.parametrize("extra", [', range_start="open"', ', range_end="closed"'])
+def test_a_backfill_includes_both_days_whatever_the_resource_declares(project_copy, monkeypatch, http, extra):
+    rows = ["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04"]
+    loaded = backfilled(project_copy, monkeypatch, http, "2024-12-01", rows, extra=extra, last="2025-01-03")
+    assert loaded == ["2025-01-02", "2025-01-03"]
+
+
+def test_start_applies_to_the_first_daily_load_after_a_backfill(project_copy, http):
+    settings = project_copy.ingestion / "exchange_rates.yml"
+    settings.write_text(settings.read_text(encoding="utf-8").replace("start: -400d", "start: 2024-06-01"),
+                        encoding="utf-8")
+    http.answer(rates("2025-01-01"))
+    lines: list[str] = []
+    ingest.ingest(project_copy, project_copy.target(), ["exchange_rates"], start=date(2025, 1, 1),
+                  end=date(2025, 1, 3), say=lines.append)
+    assert " rows loaded, replacing the offline sample · " in lines[0]
+    http.answer(rates("2026-12-18"))
+    lines = []
+    ingest.ingest(project_copy, project_copy.target(), say=lines.append)
+    assert http.calls() == [{"base": "USD", "from": "2024-06-01"}]  # a backfill keeps no state: still the first load
+    assert not any("start applies only" in line for line in lines)
+
+
+@pytest.mark.parametrize("cursor, window, message", [
+    ('dlt.sources.incremental("id", initial_value=0)', "3d",
+     "shop.events counts with a number, so a lookback in days or hours doesn't apply."),
+    ('dlt.sources.incremental("day", initial_value="2025-01-01")', "12h",
+     "shop.events loads by day, so its lookback is in days, like 3d."),
+])
+def test_lookbacks_a_cursor_cant_take(project_copy, http, cursor, window, message):
+    write(project_copy.ingestion / "shop.py", f'''
+        import dlt
+
+        @dlt.resource(name="events", primary_key="id", write_disposition="merge")
+        def events(c={cursor}):
+            yield [{{"id": 1, "day": "2025-01-02"}}]
+    ''')
+    with pytest.raises(ProjectError) as failure:
+        ingest.ingest(project_copy, project_copy.target(), ["shop"], lookback=window)
+    assert str(failure.value).splitlines()[0] == message
+
+
+def test_child_resources_follow_their_parent(project_copy, http):
+    write(project_copy.ingestion / "shop.py", '''
+        import dlt
+
+        @dlt.source
+        def shop():
+            @dlt.resource(name="orders", primary_key="id", write_disposition="merge")
+            def orders(day=dlt.sources.incremental("day", initial_value="2025-01-01")):
+                yield [{"id": 1, "day": "2025-01-02"}]
+
+            @dlt.transformer(data_from=orders, name="items", primary_key="id", write_disposition="merge")
+            def items(page):
+                yield [{"id": order["id"], "sku": "a"} for order in page]
+
+            return orders, items
+    ''')
+    results = ingest.ingest(project_copy, project_copy.target(), ["shop"], start=date(2025, 1, 2),
+                            end=date(2025, 1, 2), say=lambda line: None)
+    assert results[0].ok, results[0].error
+
+
+def test_build_json_says_a_source_cant_be_backfilled(project_copy, http):
+    from metric_layer.build import build
+
+    write(project_copy.ingestion / "plain.py", '''
+        import dlt
+
+        @dlt.resource(name="items", write_disposition="replace")
+        def items():
+            yield [{"id": 1}]
+    ''')
+    http.answer(rates("2026-12-18"))
+    ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
+    entries = {entry["source"]: entry for entry in build(project_copy, say=lambda line: None)["ingestion"]}
+    assert entries["plain"]["backfill"] is False and entries["exchange_rates"]["backfill"] is True
+
+
+def test_a_user_suffix_is_a_clean_name(project_copy, monkeypatch):
+    target = snowflake(project_copy, monkeypatch, {"schema_suffix": "user"}, ML_USER="__frank..l_")
+    assert ingest.raw_schema(target, "exchange_rates") == "ML_DEV_FRANK_L_RAW_EXCHANGE_RATES"
+
+
+def test_a_failing_child_resource_names_its_own_error(project_copy, http):
+    write(project_copy.ingestion / "shop.py", '''
+        import dlt
+
+        @dlt.source
+        def shop():
+            @dlt.resource(name="orders")
+            def orders():
+                yield [{"id": 1}]
+
+            @dlt.transformer(data_from=orders, name="items")
+            def items(page):
+                yield [{"id": page["id"]}]
+
+            return orders, items
+    ''')
+    results = ingest.ingest(project_copy, project_copy.target(), ["shop"], say=lambda line: None)
+    assert "list indices must be integers" in results[0].error and "StopIteration" not in results[0].error
+
+
+def test_snowflake_says_when_a_failed_load_kept_its_rows(project_copy, monkeypatch):
+    def result(**report):
+        return ingest.SourceResult("exchange_rates", False, {}, False, 1.0, "x", report=report)
+
+    target = snowflake(project_copy, monkeypatch, {})
+    schema = ingest.raw_schema(target, "exchange_rates")
+    assert ingest._nothing_changed(project_copy, target, [result(kind="check", landed=True)]) == (
+        f"The new rows are already in {schema} because all-or-nothing Snowflake ingests aren't built yet in this "
+        "branch; fix the source and ingest again.")
+    assert ingest._nothing_changed(project_copy, target, [result(kind="source")]) == ingest.NOTHING_CHANGED
+    target = snowflake(project_copy, monkeypatch, {"atomic": False})
+    assert "because atomic is off;" in ingest._nothing_changed(project_copy, target, [result(kind="settings", landed=True)])
+
+
+def test_snowflake_keeps_the_last_loads_facts_in_its_raw_schema(project_copy, monkeypatch, tmp_path):
+    import dlt
+
+    from metric_layer import rawstore
+
+    pipeline = dlt.pipeline(pipeline_name="facts", destination=dlt.destinations.duckdb((tmp_path / "f.duckdb").as_posix()),
+                            dataset_name="raw_facts", pipelines_dir=(tmp_path / "pipes").as_posix())
+    pipeline.run([{"id": 1}], table_name="items")
+    assert ingest._snowflake_facts(pipeline) == {}  # none yet
+    facts = {"source": "exchange_rates", "backfill": True, "lookback_days": 3,
+             "checks": {"passed": 4, "warned": 1, "warnings": ["rates: 0 new rows (min_new_rows 1)"]},
+             "freshness": None, "start": "-400d"}
+    ingest._record_snowflake(pipeline, {"source": "exchange_rates", "backfill": False})
+    ingest._record_snowflake(pipeline, facts)  # the last load's facts replace the ones before
+    assert ingest._snowflake_facts(pipeline) == facts
+
+    target = snowflake(project_copy, monkeypatch, {})
+    monkeypatch.setattr(rawstore, "require_snowflake_extra", lambda: None)
+    monkeypatch.setattr(ingest, "_child_list", lambda project, target, names: {
+        "exchange_rates": {"tables": {"rates": 10}, "loaded_at": 1766000000.0, "facts": facts}})
+    ingest.inventory(project_copy, target)
+    [entry] = ingest.build_info(project_copy, target)
+    assert (entry["backfill"], entry["lookback_days"], entry["checks"]) == (True, 3, facts["checks"])

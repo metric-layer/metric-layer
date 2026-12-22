@@ -150,9 +150,12 @@ def load(project: Project, source: str, today: date | None = None) -> SourceSett
 
 def parse(text: str, source: str, file: str, today: date) -> SourceSettings:
     """Reads one settings file's text (`file` is what errors call it)."""
+    _refuse_duplicates(text, file)
     raw = load_yaml(text, file)
     if raw is None:
         return SourceSettings(source, file)
+    if isinstance(raw, dict):  # a key left empty (lookback:) is a key not set
+        raw = {key: value for key, value in raw.items() if value is not None or key.startswith("__")}
     if not isinstance(raw, dict):
         raise FileError(file, 1, f"{file} holds settings: key: value lines, like lookback: 3d.")
     lines = raw.get("__lines__", {})
@@ -189,6 +192,36 @@ def parse(text: str, source: str, file: str, today: date) -> SourceSettings:
         if entry.check is not None and any(key in raw for key in entry.keys):
             entry.check(settings)
     return settings
+
+
+def _refuse_duplicates(text: str, file: str) -> None:
+    """A key given twice would silently drop the first (two checks: blocks, say)."""
+    import yaml
+
+    from .files import LineLoader
+
+    try:
+        loader = LineLoader(text)
+        try:
+            root = loader.get_single_node()
+        finally:
+            loader.dispose()
+    except yaml.YAMLError:
+        return  # load_yaml reports it, with its line
+    stack = [root] if root is not None else []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, yaml.MappingNode):
+            seen: dict = {}
+            for key, value in node.value:
+                if isinstance(key, yaml.ScalarNode):
+                    line = key.start_mark.line + 1
+                    if key.value in seen:
+                        raise FileError(file, line, f"Duplicate key {key.value} on lines {seen[key.value]} and {line}.")
+                    seen[key.value] = line
+                stack.append(value)
+        elif isinstance(node, yaml.SequenceNode):
+            stack.extend(node.value)
 
 
 def _start(value: object, today: date, fail) -> tuple[date, str]:
@@ -229,6 +262,16 @@ def parse_lookback(text: str, what: str = "lookback") -> timedelta:
 def _unit_list(units: str) -> str:
     words = [UNIT_WORDS[unit] + "s" for unit in units]
     return " or ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 2 else " or ".join(words)
+
+
+def age_text(delta: timedelta) -> str:
+    """How old something is, in its largest unit: 5 days, 3 hours, 12 minutes."""
+    seconds = max(int(delta.total_seconds()), 0)
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            count = seconds // size
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return "less than a minute"
 
 
 def duration_text(delta: timedelta) -> str:
@@ -340,6 +383,9 @@ def _check_value(kind: str, value: object, fail) -> object:
         values = value.get("values")
         if not isinstance(values, list) or not values or not all(_scalar(v) for v in values):
             fail("Give the accepted values as a list, like values: [USD].")
+        if any(isinstance(v, bool) for v in values):
+            fail("YAML reads yes, no, on, off, true and false as true or false: write such a value in quotes, "
+                 "like values: ['NO'].")
         return {"column": _column(value, fail), "values": values}
     if kind == "range":
         if set(value) - {"column", "min", "max"}:
@@ -349,7 +395,7 @@ def _check_value(kind: str, value: object, fail) -> object:
             fail("range needs min, max or both, like min: 0.")
         for key, bound in bounds.items():
             if isinstance(bound, bool) or not isinstance(bound, (int, float, date)):
-                fail(f"{key} is a number or a date, not {bound}.")
+                fail(f"{key} is a number or a date, without quotes, like {key}: 0 or {key}: 2025-01-01.")
         if len(bounds) == 2 and type(bounds["min"]) is not type(bounds["max"]) and not (
                 isinstance(bounds["min"], (int, float)) and isinstance(bounds["max"], (int, float))):
             fail("min and max are both numbers or both dates.")
@@ -377,10 +423,8 @@ def check(project: Project) -> list[FileError]:
 
     try:
         known = {source.name for source in ingest.find_sources(project)}
-    except FileError as error:
-        return [error]
-    except ProjectError:
-        known = set()
+    except ProjectError as error:  # a source file ml can't use: say that, not that every settings file is alone
+        return [error if isinstance(error, FileError) else FileError("ingestion/", 1, str(error))]
     for path in sorted(folder.glob("*.yml")):
         if path.name.startswith((".", "_")):
             continue

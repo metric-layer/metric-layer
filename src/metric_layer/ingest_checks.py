@@ -75,14 +75,29 @@ def _shown(values: Sequence[object], limit: int = 5) -> str:
     return shown + (f" and {len(values) - limit} more" if len(values) > limit else "")
 
 
-def compile_check(check: Check, tables: Tables) -> tuple[str, list[object]]:
+ROW_KINDS = ("not_null", "accepted_values", "range", "relationship", "expression")  # judged on this load's rows
+LOAD_COLUMN = "_dlt_load_id"  # dlt stamps each row with the load that wrote it
+
+
+def compile_check(check: Check, tables: Tables, load_ids: Sequence[str] = ()) -> tuple[str, list[object]]:
     """The check as one `select count(*)` and its bound values. For min_rows the count
-    is the table's rows; for every other kind it counts what fails."""
+    is the table's rows; for every other kind it counts what fails. Row checks look
+    only at the rows of `load_ids` (this run's loads) when given: checks are rules on
+    the new data (D22.1), and an old row can't fail every later load."""
+    sql, params = _compile(check, tables)
+    if load_ids and check.kind in ROW_KINDS:
+        marks = ", ".join(tables.placeholder for _ in load_ids)
+        sql += f" and {tables.column(LOAD_COLUMN)} in ({marks})"
+        params = [*params, *load_ids]
+    return sql, params
+
+
+def _compile(check: Check, tables: Tables) -> tuple[str, list[object]]:
     table, column, mark = tables.table(check.table), tables.column, tables.placeholder
     value = check.value
     if check.kind == "not_null":
         condition = " or ".join(f"{column(c)} is null" for c in value)
-        return f"select count(*) from {table} where {condition}", []
+        return f"select count(*) from {table} where ({condition})", []
     if check.kind == "unique":
         key = ", ".join(column(c) for c in value)
         return (f"select count(*) from (select {key} from {table} group by {key} having count(*) > 1) as ml_keys", [])
@@ -98,7 +113,7 @@ def compile_check(check: Check, tables: Tables) -> tuple[str, list[object]]:
         if "max" in value:
             parts.append(f"{column(value['column'])} > {mark}")
             params.append(value["max"])
-        return f"select count(*) from {table} where {' or '.join(parts)}", params
+        return f"select count(*) from {table} where ({' or '.join(parts)})", params
     if check.kind == "min_rows":
         return f"select count(*) from {table}", []
     if check.kind == "relationship":
@@ -145,9 +160,10 @@ def _message(check: Check, count: int) -> str:
         what = f"no {value[0]}" if len(value) == 1 else f"a null in {', '.join(value)}"
         return f"{table} has {_plural(count, 'row')} with {what}"
     if check.kind == "unique":
-        key = value[0] if len(value) == 1 else f"({', '.join(value)})"
-        return f"{table} has {_plural(count, key + ' value')} that appear more than once" if len(value) == 1 else (
-            f"{table} has {_plural(count, 'key')} {key} that appear more than once")
+        verb = "appears" if count == 1 else "appear"
+        if len(value) == 1:
+            return f"{table} has {_plural(count, value[0] + ' value')} that {verb} more than once"
+        return f"{table} has {_plural(count, 'key')} ({', '.join(value)}) that {verb} more than once"
     if check.kind == "accepted_values":
         return f"{table}.{value['column']} has {_plural(count, 'row')} outside {_shown(value['values'])}"
     if check.kind == "range":
@@ -159,19 +175,28 @@ def _message(check: Check, count: int) -> str:
     if check.kind == "min_new_rows":
         return f"{table}: {_plural(count, 'new row')} (min_new_rows {value:,})"
     if check.kind == "relationship":
-        return f"{table}.{value['column']} has {_plural(count, 'value')} missing from {value['to']}"
+        return f"{table}.{value['column']} has {_plural(count, 'row')} with a value missing from {value['to']}"
     return f"{table} has {_plural(count, 'row')} where {value} isn't true"
 
 
 def run_checks(settings: SourceSettings, tables: Tables, new_rows: dict[str, int],
                log: Callable[[str], None] = lambda line: None,
-               skip_missing_others: bool = False) -> list[CheckResult]:
+               skip_missing_others: bool = False, totals: dict[str, int] | None = None,
+               load_ids: Sequence[str] = ()) -> list[CheckResult]:
     """Every check of the source, in the file's order. Raises SettingsMistake for a
-    check naming a table or column that doesn't exist. With skip_missing_others (a
-    --dev store holds only the sources being tried), a relationship to another source's
-    table that isn't there is a warning instead."""
+    check naming a table or column that doesn't exist, or whose SQL fails. With
+    skip_missing_others (a --dev store holds only the sources being tried), a
+    relationship to another source's table that isn't there is a warning instead.
+    `totals` (rows per table after the load): a table with no rows yet is empty, so its
+    row checks pass and min_rows counts 0. `load_ids`: this run's loads (row checks)."""
     results = []
+    file = settings.file or f"ingestion/{settings.source}.yml"
     for check in settings.checks:
+        if totals is not None and not totals.get(check.table) and check.kind != "min_new_rows":
+            count = 0
+            passed = check.kind not in ("min_rows",) or count >= check.value
+            results.append(CheckResult(check, passed, "" if passed else _message(check, count)))
+            continue
         if skip_missing_others and check.kind == "relationship":
             source, other, _ = check.value["to"].split(".")
             if tables.other_columns(source, other) is None:
@@ -184,9 +209,14 @@ def run_checks(settings: SourceSettings, tables: Tables, new_rows: dict[str, int
             count = new_rows.get(check.table, 0)
             passed = count >= check.value
         else:
-            sql, params = compile_check(check, tables)
+            filtered = load_ids if check.table and LOAD_COLUMN in (tables.columns(check.table) or []) else ()
+            sql, params = compile_check(check, tables, filtered)
             log(f"check {check.describe()} on {check.table}: {sql}")
-            count = tables.count(sql, params)
+            try:
+                count = tables.count(sql, params)
+            except Exception as error:  # noqa: BLE001 - an expression or value the database refuses
+                first = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+                raise SettingsMistake(file, check.line, f"This check's SQL fails: {first}") from None
             passed = count >= check.value if check.kind == "min_rows" else count == 0
         results.append(CheckResult(check, passed, "" if passed else _message(check, count)))
     return results

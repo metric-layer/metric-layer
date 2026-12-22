@@ -137,8 +137,11 @@ def register_source_kind(kind: str, find: Callable[[Project], list[SourceFile]],
     at import, cheaply."""
     if kind == PYTHON or kind in _kinds:
         raise ValueError(f"The source kind {kind} is already registered.")
+    caller = sys._getframe(1).f_globals.get("__name__", "")
+    if caller in ("", "__main__"):
+        raise ValueError("Register source kinds from an importable module: ml ingest's child imports it again.")
     _kinds[kind] = SourceKind(kind, find, make)
-    _registrants.update({find.__module__, make.__module__})
+    _registrants.add(caller)
 
 
 def registrant_modules() -> list[str]:
@@ -322,7 +325,7 @@ def dev_schemas(target: Target, env: Mapping[str, str] | None = None) -> tuple[s
             name = env.get("ML_USER") or getpass.getuser()
         except (OSError, KeyError):
             name = "user"
-        suffix = re.sub(r"[^A-Za-z0-9]", "_", name).upper()[:32] or "USER"
+        suffix = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9]", "_", name)).strip("_").upper()[:32].strip("_") or "USER"
     raw_from = str(target.settings["raw_from"]).upper() if target.settings.get("raw_from") else None
     return suffix, raw_from
 
@@ -521,6 +524,9 @@ def ingest(
                     raise _Failed(results)
                 if copy is not None:
                     _record(project, copy, results, settings, had, say, mode)
+                for result in results:  # Snowflake: the child decided (it has the connection)
+                    if result.report.get("start_note"):
+                        say(f"    {result.report['start_note']}")
         except _Failed as failed:
             return failed.results
     return results
@@ -558,7 +564,8 @@ def _record(project: Project, copy: Path, results: list[SourceResult], settings:
         report = result.report
         start_text = rule.start_text if rule is not None else None
         before = recorded.get(result.source) or {}
-        if (mode == "load" and start_text and result.source in had and before.get("start") != start_text):
+        # Once per change of start: after the first load (D22.4); a backfill keeps no state, so it says nothing.
+        if mode == "load" and not report.get("first") and start_text and before.get("start") != start_text:
             say(f"    start applies only to the first load of {result.source}; to load older days, run "
                 f"ml ingest {result.source} --start {rule.start.isoformat()}.")
         rows.append({
@@ -567,7 +574,7 @@ def _record(project: Project, copy: Path, results: list[SourceResult], settings:
             "lookback_days": report.get("lookback_days") if mode == "load" else before.get("lookback_days"),
             "checks": report.get("checks") or {"passed": 0, "warned": 0, "warnings": []},
             "freshness": report.get("freshness"),
-            "start": start_text if (result.source not in had or mode == "load") else before.get("start"),
+            "start": _start_recorded(report, start_text, before, mode != "load"),
         })
     rawstore.record_loads(copy, rows)
 
@@ -589,7 +596,7 @@ def _wipe_working_folders(project: Project, names: Iterable[str]) -> None:
 def _nothing_changed(project: Project, target: Target, results: list[SourceResult]) -> str:
     if target.type != "duckdb":
         failed = next((r for r in results if not r.ok and r.source != PROCESS), None)
-        if failed is not None and failed.report.get("kind") == "check":
+        if failed is not None and failed.report.get("landed"):
             # Snowflake loads in place, so the checks run after the load (D22.7's atomic: false path).
             why = ("atomic is off" if not target.settings.get("atomic", True)
                    else "all-or-nothing Snowflake ingests aren't built yet in this branch")
@@ -846,7 +853,8 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
     for table, counts in result.tables.items():
         new, total = int(counts.get("new", 0)), int(counts.get("total", 0))
         if mode == "backfill":
-            parts.append(f"{table}: {_rows(int(loaded.get(table, 0)))} loaded")
+            replacing = ", replacing the offline sample" if result.replaced_sample else ""
+            parts.append(f"{table}: {_rows(int(loaded.get(table, 0)))} loaded{replacing}")
         elif mode == "dev":
             parts.append(f"{table}: {_rows(total)}")
         elif result.replaced_sample:
@@ -854,10 +862,8 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
         else:
             parts.append(f"{table}: {new:,} new row{'' if new == 1 else 's'}, {total:,} in all")
     extras = []
-    if report.get("lookback_days") and mode == "load":
-        from .ingest_settings import duration_text
-
-        extras.append(f"lookback {duration_text(timedelta(days=float(report['lookback_days'])))}")
+    if report.get("lookback_text") and mode == "load":
+        extras.append(f"lookback {report['lookback_text']}")
     checks = report.get("checks") if isinstance(report.get("checks"), dict) else None
     if checks and (checks.get("passed") or checks.get("warned")):
         warned = int(checks.get("warned") or 0)
@@ -1049,7 +1055,7 @@ def _refuse_reloads(name: str, source, plan: _Plan) -> None:
     if plan.start is not None:
         problem = resources.backfill_problem(name, items)
     elif plan.lookback is not None:
-        problem = resources.lookback_problem(name, items)
+        problem = resources.lookback_problem(name, items, plan.lookback)
     if problem:
         raise _Refused("contract", problem, before=True)
 
@@ -1366,7 +1372,7 @@ def _age(newest, today: date, now: datetime) -> timedelta:
 def _freshness(tables: _DltTables, plan: _Plan, loaded_tables: Iterable[str]) -> tuple[dict | None, str | None]:
     """After a load: how new the newest row is. Past warn_after or error_after it is a
     warning: ml freshness is what stops a job on stale data (D29.1)."""
-    from .ingest_settings import duration_text
+    from .ingest_settings import age_text, duration_text
 
     rule = plan.settings.freshness
     if rule is None:
@@ -1393,7 +1399,7 @@ def _freshness(tables: _DltTables, plan: _Plan, loaded_tables: Iterable[str]) ->
         return record, None
     shown = newest.date() if isinstance(newest, datetime) and rule.column != "loaded_at" else newest
     when = f"{shown.day} {shown:%b}" if hasattr(shown, "day") else str(shown)
-    return record, f"{where}: newest row {when} ({duration_text(age)} old) · {late[0]} after {duration_text(late[1])}"
+    return record, f"{where}: newest row {when} ({age_text(age)} old) · {late[0]} after {duration_text(late[1])}"
 
 
 def _days(window: timedelta) -> int | float:
@@ -1439,37 +1445,48 @@ def _run_source(project: Project, target: Target, name: str, source, into: str |
             dataset_name=dataset,
             pipelines_dir=(project.data / "dlt" / "pipelines").as_posix(),
         )
-        before = {}
+        if plan.dev and target.type == "snowflake":
+            _drop_dev_schema(pipeline)  # a trial starts empty, even after a --keep
+        before, previous = {}, {}
         if not plan.full_refresh:
             pipeline.sync_destination()  # the state and schema the raw store holds: what "new" is measured against
             before = _counts(pipeline)
-        first = plan.full_refresh or not before
-        items = resources.read_resources(source)
-        report["backfill"] = bool(items) and resources.backfill_problem(name, items) is None
+            if target.type == "snowflake" and not plan.dev:
+                previous = _snowflake_facts(pipeline)
+        # The first load is the one with no cursor state yet: rows from a backfill (which keeps no state) don't count.
+        first = plan.full_refresh or _continues_from(pipeline) is None
+        report["first"] = first
+        items = None
+        if plan.start is not None or plan.lookback is not None or (first and plan.settings.start is not None):
+            items = resources.read_resources(source)
         if plan.start is not None:
             for item in items:
                 resources.bounded(item, plan.start, plan.end, plan.zone)
         else:
             if first and plan.settings.start is not None:
-                for item in items:
-                    if item.incremental is not None:
-                        resources.with_floor(item, plan.settings.start, plan.zone)
+                report["floor"] = any([resources.with_floor(item, plan.settings.start, plan.zone)
+                                       for item in items if item.incremental is not None])
             if plan.lookback is not None:
                 for item in items:
                     if item.incremental is not None:
                         resources.lagged(item, plan.lookback)
                 report["lookback_days"] = _days(plan.lookback)
-        contract = FREEZE if plan.settings.schema == "freeze" and not first else None
+                report["lookback_text"] = _lookback_text(plan.lookback)
+        report["backfill"] = _qualifies(name, source, items)
+        contract = FREEZE if plan.settings.schema == "freeze" and before else None
         pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
+        report["landed"] = target.type != "duckdb"  # Snowflake loads in place: from here on the rows stay
         after = _counts(pipeline)
         # New rows are those the table didn't have: a merge that rewrites rows adds none.
         tables = {table: {"new": total if plan.full_refresh else max(total - before.get(table, 0), 0), "total": total}
                   for table, total in after.items()}
         report.update(tables=tables, loaded=_loaded(pipeline))
+        load_info = pipeline.last_trace.last_load_info if pipeline.last_trace else None
+        load_ids = [str(i) for i in (getattr(load_info, "loads_ids", None) or [])]
         with pipeline.sql_client() as client:
             adapter = _DltTables(pipeline, target, client)
             results = run_checks(plan.settings, adapter, {t: v["new"] for t, v in tables.items()},
-                                 skip_missing_others=plan.dev)
+                                 skip_missing_others=plan.dev, totals=after, load_ids=load_ids)
             freshness, stale = _freshness(adapter, plan, tables)
             if plan.dev:
                 report["preview"] = _preview(adapter, tables, after)
@@ -1484,20 +1501,112 @@ def _run_source(project: Project, target: Target, name: str, source, into: str |
             report.update(kind="check", error=f"check failed: {check_line(failed[0], plan.settings.file)}{more}")
         else:
             report["ok"] = True
+            if target.type == "snowflake" and not plan.dev:
+                report["start_note"] = _start_note(name, plan, first, previous)
+                _record_snowflake(pipeline, _facts(report, plan, first, previous))
     except SettingsMistake as mistake:
         report.update(kind="settings", error=str(mistake))
     except _Refused as refused:
         report.update(kind=refused.kind, error=str(refused))
     except BaseException as error:  # noqa: BLE001 - SystemExit too: every failure is reported, with the log's tail
-        kind, message = describe(project, name, error)
-        if kind == "source":
-            _print_innermost(error)
-        report.update(kind=kind, error=message)
+        frozen = _freeze_refusal(plan, error)
+        if frozen:
+            report.update(kind="settings", error=frozen)
+        else:
+            kind, message = describe(project, name, error)
+            if kind == "source":
+                _print_innermost(error)
+            report.update(kind=kind, error=message)
     finally:
         if plan.dev and target.type == "snowflake" and not plan.keep and pipeline is not None:
             _drop_dev_schema(pipeline)
     report["seconds"] = round(time.monotonic() - started, 1)
     return report
+
+
+def _qualifies(name: str, source, items) -> bool:
+    """Whether the source can be backfilled (D22.8's backfill); never fails a load."""
+    from . import ingest_resources as resources
+
+    try:
+        items = items if items is not None else resources.read_resources(source)
+        return bool(items) and resources.backfill_problem(name, items) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _lookback_text(window: timedelta) -> str:
+    from .ingest_settings import duration_text
+
+    return duration_text(window)
+
+
+def _freeze_refusal(plan: _Plan, error: BaseException) -> str | None:
+    """schema: freeze refused a change: one line with the settings line, without the row
+    (dlt's message quotes the offending data item)."""
+    found = next((item for item in _chain(error) if type(item).__name__ == "DataValidationError"), None)
+    if found is None:
+        return None
+    table = getattr(found, "table_name", None) or "a table"
+    column = getattr(found, "column_name", None)
+    entity = getattr(found, "schema_entity", None) or "change"
+    what = f"a new column {column} in {table}" if column and entity == "columns" else (
+        f"a new table {table}" if entity == "tables" else f"a changed type in {table}" + (f".{column}" if column else ""))
+    file = plan.settings.file or f"ingestion/{plan.settings.source}.yml"
+    return (f"{file}, line {plan.settings.line('schema')}\nschema: freeze refused {what}. "
+            "Allow it with schema: evolve for one load, then freeze again.")
+
+
+def _facts(report: dict, plan: _Plan, first: bool, previous: dict) -> dict:
+    """What a load records for build.json (D22.8), and the start: it applied."""
+    return {"source": report["source"], "backfill": bool(report.get("backfill")),
+            "lookback_days": report.get("lookback_days") if plan.start is None else previous.get("lookback_days"),
+            "checks": report.get("checks") or {"passed": 0, "warned": 0, "warnings": []},
+            "freshness": report.get("freshness"),
+            "start": _start_recorded({**report, "first": first}, plan.settings.start_text, previous,
+                                     plan.start is not None)}
+
+
+def _start_recorded(report: dict, start_text: str | None, previous: dict, backfill: bool) -> str | None:
+    """The start: a load leaves on record (both warehouses): the one it began at when the
+    floor applied; the one before when nothing applied it (a backfill, or a first load
+    whose cursor couldn't take it); otherwise today's, once the start note has been said."""
+    if report.get("floor"):
+        return start_text
+    if report.get("first") or backfill:
+        return previous.get("start")
+    return start_text
+
+
+def _start_note(name: str, plan: _Plan, first: bool, previous: dict) -> str | None:
+    """The one-time note when start: changed after the first load (D22.4)."""
+    text = plan.settings.start_text
+    if plan.start is not None or first or not text or previous.get("start") == text:
+        return None
+    return (f"start applies only to the first load of {name}; to load older days, run "
+            f"ml ingest {name} --start {plan.settings.start.isoformat()}.")
+
+
+SNOWFLAKE_FACTS = "_ml_loads"  # Snowflake: each raw schema keeps its source's last-load facts here
+
+
+def _snowflake_facts(pipeline) -> dict:
+    try:
+        with pipeline.sql_client() as client:
+            rows = client.execute_sql(f"select facts from {client.make_qualified_table_name(SNOWFLAKE_FACTS)}")
+        return json.loads(rows[0][0]) if rows else {}
+    except Exception:  # noqa: BLE001 - none yet
+        return {}
+
+
+def _record_snowflake(pipeline, facts: dict) -> None:
+    """Snowflake keeps D22.8's facts in the source's raw schema (the parent has no
+    connection); _list_snowflake reads them back for build.json."""
+    with pipeline.sql_client() as client:
+        table = client.make_qualified_table_name(SNOWFLAKE_FACTS)
+        client.execute_sql(f"create table if not exists {table} (facts varchar)")
+        client.execute_sql(f"delete from {table}")
+        client.execute_sql(f"insert into {table} (facts) values (%s)", json.dumps(facts, default=str))
 
 
 def _drop_dev_schema(pipeline) -> None:
@@ -1511,12 +1620,19 @@ def _drop_dev_schema(pipeline) -> None:
         print(f"The trial schema couldn't be dropped: {error}", file=sys.stderr)
 
 
+CONTROL_FLOW = (StopIteration, StopAsyncIteration, GeneratorExit)
+
+
 def _chain(error: BaseException) -> list[BaseException]:
+    """The error and what it came from. A StopIteration context is dlt moving on to its
+    next generator (inside its own except), not what went wrong, so the walk ends there."""
     found, seen = [], set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
         found.append(error)
         error = error.__cause__ or error.__context__
+        if isinstance(error, CONTROL_FLOW):
+            break
     return found
 
 
@@ -1573,7 +1689,8 @@ def _list_snowflake(project: Project, target: Target, names: list[str]) -> dict:
             rows = client.execute_sql(
                 "select table_name, row_count from information_schema.tables "
                 "where table_schema = %s and table_type = 'BASE TABLE'", schema.upper())
-            tables = {str(t).lower(): int(n or 0) for t, n in rows or [] if not str(t).lower().startswith("_dlt_")}
+            tables = {str(t).lower(): int(n or 0) for t, n in rows or []
+                      if not str(t).lower().startswith(("_dlt_", SNOWFLAKE_FACTS))}
             loaded = None
             if tables:
                 try:
@@ -1582,13 +1699,14 @@ def _list_snowflake(project: Project, target: Target, names: list[str]) -> dict:
                     loaded = done[0][0].timestamp() if done and done[0][0] else None
                 except Exception:  # noqa: BLE001
                     loaded = None
-        found[name] = {"tables": tables, "loaded_at": loaded}
+        found[name] = {"tables": tables, "loaded_at": loaded, "facts": _snowflake_facts(pipeline) if tables else {}}
     return found
 
 
 # ---- what ml build calls ------------------------------------------------------------
 
 _inventories: dict[tuple[str, str], dict] = {}  # (project, target) -> the last inventory, for build_info
+_facts_listed: dict[tuple[str, str], dict] = {}  # Snowflake: (project, target) -> {source: its last load's facts}
 
 
 def inventory(project: Project, target: Target, sources: list[SourceFile] | None = None):
@@ -1604,6 +1722,8 @@ def inventory(project: Project, target: Target, sources: list[SourceFile] | None
         rawstore.require_snowflake_extra()
         check_raw_schemas(target, names)
         listed = _child_list(project, target, names)
+        _facts_listed[(project.root.as_posix(), target.name)] = {
+            name: dict(listed.get(name, {}).get("facts") or {}) for name in names}
         found = {
             name: rawstore.SourceData(
                 dict(listed.get(name, {}).get("tables") or {}), False,
@@ -1647,6 +1767,10 @@ def prepare_for_build(project: Project, target: Target, say: Callable[[str], Non
             raise ProjectError(f"{_relative(project, source.path)} has no dlt source. Name helper files with a "
                                "leading _ (like _helpers.py) so ml skips them.")
         if target.type != "duckdb" or not source.has_sample:
+            _, raw_from = dev_schemas(target)
+            if raw_from:
+                raise ProjectError(f"{source.name} has no data in {raw_schema(target, source.name, reading=True)} "
+                                   f"yet. Ingest it in the environment that owns {raw_from}.")
             raise ProjectError(
                 f"{source.name} has no data yet. Run ml ingest {source.name} first (it needs the network)."
             )
@@ -1875,7 +1999,8 @@ def build_info(project: Project, target: Target) -> list[dict]:
     found = _inventories.get((project.root.as_posix(), target.name)) if target.type != "duckdb" else None
     if found is None:
         found = inventory(project, target)
-    records = rawstore.load_records(target.raw_path) if target.type == "duckdb" and target.raw_path else {}
+    records = (rawstore.load_records(target.raw_path) if target.type == "duckdb" and target.raw_path
+               else _facts_listed.get((project.root.as_posix(), target.name), {}))
     entries = []
     for name, data in sorted(found.items()):
         if not data.has_data:

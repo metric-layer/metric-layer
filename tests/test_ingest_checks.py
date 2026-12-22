@@ -49,6 +49,24 @@ def test_every_key_with_its_defaults():
     assert settings("start: 2025-01-01\n").start == date(2025, 1, 1)
 
 
+def test_ages_in_their_largest_unit():
+    from datetime import timedelta
+
+    assert [ingest_settings.age_text(timedelta(seconds=n)) for n in (30, 125, 3 * 3600 + 7, 5 * 86400 + 3600)] == [
+        "less than a minute", "2 minutes", "3 hours", "5 days"]
+
+
+def test_ml_check_names_a_bad_source_file_once(project_copy):
+    (project_copy.ingestion / "shop.yml").write_text("version: 1\n", encoding="utf-8")
+    (project_copy.ingestion / "Bad-Name.py").write_text("import dlt\n", encoding="utf-8")
+    problems = ingest_settings.check(project_copy)
+    assert len(problems) == 1 and "Bad-Name" in str(problems[0])
+
+
+def test_an_empty_value_is_unset():
+    assert settings("lookback:\nstart:\n").lookback is None and settings("start:\n").start is None
+
+
 @pytest.mark.parametrize("text, line, message", [
     ("lookbak: 3d\n", 1, "Unknown setting lookbak. Did you mean lookback?"),
     ("version: 2\n", 1, "version must be 1."),
@@ -74,6 +92,11 @@ def test_every_key_with_its_defaults():
     ("checks:\n  - table: t\n    relationship: {column: x, to: other.table}\n", 3,
      "to names a raw table's column: <source>.<table>.<column>, like to: currencies.codes.code."),
     ("checks:\n  - table: t\n    expression: rate > 0; drop table t\n", 3, "expression is one condition, without ;."),
+    ("checks:\n  - table: t\n    accepted_values: {column: x, values: [GB, NO]}\n", 3,
+     "YAML reads yes, no, on, off, true and false as true or false: write such a value in quotes, like values: ['NO']."),
+    ("lookback: 3d\nschema: freeze\nlookback: 5d\n", 3, "Duplicate key lookback on lines 1 and 3."),
+    ("checks:\n  - table: t\n    min_rows: 1\nchecks:\n  - table: u\n    min_rows: 1\n", 4,
+     "Duplicate key checks on lines 1 and 4."),
 ])
 def test_mistakes_name_the_line(text, line, message):
     with pytest.raises(FileError) as failure:
@@ -147,6 +170,7 @@ def shop():
     connection.execute("create table shop.orders as select * from (values (1, 'EUR', 10.0, 'a'), (2, 'USD', -1.0, 'b'), "
                        "(2, null, 5.0, 'zz')) t(id, currency, amount, code)")
     connection.execute("create table ref.codes as select * from (values ('a'), ('b')) t(code)")
+    connection.execute("create table ref.currencies as select * from (values ('EUR'), ('USD')) t(code)")
     yield Tables(connection)
     connection.close()
 
@@ -155,7 +179,7 @@ def shop():
     ("not_null: [id]", True, None),
     ("not_null: [id, currency]", False, "orders has 1 row with a null in id, currency"),
     ("unique: [code]", True, None),
-    ("unique: [id]", False, "orders has 1 id value that appear more than once"),
+    ("unique: [id]", False, "orders has 1 id value that appears more than once"),
     ("accepted_values: {column: currency, values: [EUR, USD]}", True, None),
     ("accepted_values: {column: currency, values: [EUR]}", False, "orders.currency has 1 row outside EUR"),
     ("range: {column: amount, min: -5, max: 10}", True, None),
@@ -165,7 +189,9 @@ def shop():
     ("min_rows: 4", False, "orders has 3 rows, fewer than 4"),
     ("min_new_rows: 2", True, None),
     ("min_new_rows: 5", False, "orders: 2 new rows (min_new_rows 5)"),
-    ("relationship: {column: code, to: ref.codes.code}", False, "orders.code has 1 value missing from ref.codes.code"),
+    ("relationship: {column: code, to: ref.codes.code}", False,
+     "orders.code has 1 row with a value missing from ref.codes.code"),
+    ("relationship: {column: currency, to: ref.currencies.code}", True, None),
     ("expression: amount > -10", True, None),
     ("expression: amount >= 0", False, "orders has 1 row where amount >= 0 isn't true"),
 ])
@@ -245,7 +271,9 @@ def test_schema_freeze_refuses_a_new_column(project_copy, http):
     before = digest(raw)
     http.answer([{**row, "source": "ecb"} for row in rates("2026-12-18")])
     results = ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
-    assert not results[0].ok and "freeze" in results[0].error
+    assert not results[0].ok
+    assert results[0].error == ("ingestion/exchange_rates.yml, line 5\nschema: freeze refused a new column source in "
+                                "rates. Allow it with schema: evolve for one load, then freeze again.")
     assert digest(raw) == before
 
 
@@ -256,6 +284,40 @@ def test_a_check_naming_a_missing_column(project_copy, http):
     ingest.ingest(project_copy, project_copy.target(), say=lines.append)
     assert lines[:2] == ["  ✗ exchange_rates   ingestion/exchange_rates.yml, line 18",
                          "      rates has no column rat. Did you mean rate?"]
+
+
+def test_a_check_whose_sql_fails_names_its_line(project_copy, http):
+    path = project_copy.ingestion / "exchange_rates.yml"
+    path.write_text(path.read_text(encoding="utf-8") + "  - table: rates\n    expression: rat > 0\n", encoding="utf-8")
+    http.answer(rates("2026-12-18"))
+    raw = project_copy.data / "raw.duckdb"
+    before = digest(raw)
+    lines: list[str] = []
+    results = ingest.ingest(project_copy, project_copy.target(), say=lines.append)
+    assert not results[0].ok and digest(raw) == before
+    assert lines[0] == "  ✗ exchange_rates   ingestion/exchange_rates.yml, line 23"
+    assert lines[1].startswith("      This check's SQL fails: Binder Error") and "Traceback" not in "\n".join(lines)
+
+
+def test_checks_judge_only_the_rows_this_load_brought(project_copy, http):
+    edit_settings(project_copy, "range: {column: rate, min: 0}", "range: {column: rate, min: 0}\n    severity: warn")
+    rows = rates("2026-12-16", "2026-12-17")
+    rows[0]["rate"] = -1.0
+    http.answer(rows)
+    results = ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
+    assert results[0].ok and results[0].warnings[0] == "rates.rate has 1 row below 0"
+    edit_settings(project_copy, "range: {column: rate, min: 0}\n    severity: warn", "range: {column: rate, min: 0}")
+    http.answer(rates("2026-12-18"))  # the bad row is still in rates, but this load's rows are fine
+    results = ingest.ingest(project_copy, project_copy.target(), say=lambda line: None)
+    assert results[0].ok, results[0].error
+
+
+def test_a_load_that_brings_no_rows_is_judged_as_empty(project_copy, http):
+    http.answer([])  # the first live load: no table yet
+    lines: list[str] = []
+    results = ingest.ingest(project_copy, project_copy.target(), say=lines.append)
+    assert results[0].ok, results[0].error
+    assert "checks: 4 passed, 1 warned" in lines[0] and "    ! rates: 0 new rows (min_new_rows 1)" in lines
 
 
 # ---- Part 12's seams (12.5.3) ----------------------------------------------------------------------
@@ -308,6 +370,31 @@ def test_a_registered_kind_of_source(project_copy, http, monkeypatch):
         ingest._kinds.pop("list", None)
         ingest._registrants.discard(module.__name__)
         sys.modules.pop("listkind", None)
+
+
+def test_the_registering_module_is_imported_again(project_copy, http, monkeypatch):
+    folder = http.routes.parent / "site"
+    (folder / "listimpl.py").write_text(KIND.replace('ingest.register_source_kind("list", find, make)', ""),
+                                        encoding="utf-8")
+    (folder / "listreg.py").write_text('import listimpl\nfrom metric_layer import ingest\n\n'
+                                       'ingest.register_source_kind("list", listimpl.find, listimpl.make)\n',
+                                       encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    import importlib
+
+    importlib.import_module("listreg")
+    try:
+        assert "listreg" in ingest.registrant_modules() and "listimpl" not in ingest.registrant_modules()
+        (project_copy.ingestion / "lucky.list").write_text("7\n", encoding="utf-8")
+        results = ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=lambda line: None)
+        assert results[0].ok, results[0].error
+        with pytest.raises(ValueError, match="importable module"):
+            exec("ingest.register_source_kind('other', None, None)", {"__name__": "__main__", "ingest": ingest})
+    finally:
+        ingest._kinds.pop("list", None)
+        ingest._registrants.discard("listreg")
+        sys.modules.pop("listreg", None)
+        sys.modules.pop("listimpl", None)
 
 
 def test_describe_tables(project_copy, http):
