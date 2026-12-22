@@ -719,7 +719,7 @@ def serve(project: Project, *, port: int, environment_id: int = 123456, token: s
 
 # ---- helpers for tests and demos -----------------------------------------------------------------------------
 
-TEMPLATE = Path(__file__).resolve().parent.parent / "template_dbt_cloud"
+TEMPLATE = Path(__file__).resolve().parent.parent / "template_dbt_cloud"  # scaffold.TEMPLATE_DBT_CLOUD
 
 
 def free_port() -> int:
@@ -732,24 +732,11 @@ def free_port() -> int:
 
 
 def new_project(root: Path, zone: str = "UTC") -> Project:
-    """A dbt Cloud project from ml's template_dbt_cloud/, as `ml setup NAME
-    --dbt-cloud` makes one (scaffold.py's renames and names)."""
-    import shutil
-
+    """A dbt Cloud project made as `ml setup NAME --dbt-cloud` makes one."""
     from .. import scaffold
     from ..project import load_project
 
-    root = Path(root)
-    shutil.copytree(TEMPLATE, root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for stored, real in scaffold.RENAMES.items():
-        if (root / stored).exists():
-            (root / stored).rename(root / real)
-    for name in scaffold.NAMED_FILES:
-        path = root / name
-        project_name = json.dumps(root.name) if name == "ml.yml" else root.name
-        text = path.read_text(encoding="utf-8").replace("__NAME__", project_name).replace("__TIMEZONE__", zone)
-        path.write_text(text, encoding="utf-8", newline="\n")
-    return load_project(root)
+    return load_project(scaffold.create_project(Path(root), zone, template=scaffold.TEMPLATE_DBT_CLOUD))
 
 
 def synced(project: Project, server: Server, **options: Any):

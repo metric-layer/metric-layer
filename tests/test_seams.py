@@ -784,7 +784,6 @@ NEW_COMMANDS = [
     (["generate", "mart", "fct_orders"], "generate", "ml generate isn't built yet in this branch."),
     (["dbt-cloud", "sync"], "dbtcloud.sync", "ml dbt-cloud sync isn't built yet in this branch."),
     (["bundle", "somewhere", "--restore"], "restore", "ml bundle --restore isn't built yet in this branch."),
-    (["setup", "x", "--dbt-cloud"], None, "ml setup --dbt-cloud isn't built yet in this branch."),
 ]
 
 
