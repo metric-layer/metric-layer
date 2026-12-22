@@ -106,7 +106,7 @@ def test_ml_bundle_on_a_dbt_cloud_target(synced, server, monkeypatch, tmp_path, 
     monkeypatch.chdir(project.root)
     out = tmp_path / "bundle"
     assert main(["bundle", str(out)]) == 0
-    assert f"Bundle in {out}: 7 metrics, 1 dashboard." in capsys.readouterr().out
+    assert f"Bundle in {out}: 8 metrics, 1 dashboard." in capsys.readouterr().out
     assert json.loads((out / "bundle.json").read_text(encoding="utf-8"))["warehouse"]["type"] == "dbt_cloud"
 
 

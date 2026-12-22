@@ -55,15 +55,15 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
         "",
         "  ✓ 1/4  connect        DuckDB, service token set (DBT_CLOUD_TOKEN)",
         "    metrics: page 1 of 1",
-        "  ✓ 2/4  metrics        7 metrics, 9 dimensions, 6 entities (1 page)",
+        "  ✓ 2/4  metrics        8 metrics, 10 dimensions, 7 entities (1 page)",
         "    saved queries: page 1 of 1",
         "  ✓ 3/4  saved queries  0",
         "    lineage: semantic models page 1",
         "    lineage: models page 1",
-        "  ✓ 4/4  lineage        7 semantic models, 7 measures, 8 models (Discovery API)",
+        "  ✓ 4/4  lineage        8 semantic models, 8 measures, 10 models (Discovery API)",
         "  Wrote dashboards/overview.yml with exchange_rate, spend_converted and gross_adds.",
     ]
-    assert re.fullmatch(r"  Synced in \d+\.\d s\. 7 metrics\.", lines[13]) and lines[14:] == ["  Next: ml dev", ""]
+    assert re.fullmatch(r"  Synced in \d+\.\d s\. 8 metrics\.", lines[13]) and lines[14:] == ["  Next: ml dev", ""]
     target = acme.target()
     assert sorted(_files(target)) == ["catalog.json", "lineage.json", "sl_snapshot.json", "sync.json"]
     assert not target.building.exists()
@@ -71,9 +71,9 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
     assert info["source"] == "dbt_cloud" and info["synced_at"] == info["built_at"] and info["first"] is True
     assert info["warehouse"] == {"type": "dbt_cloud", "host": host, "environment_id": 123456, "dialect": "DUCKDB"}
     assert info["target"] == {"name": "dbtcloud", "type": "dbt_cloud", "label": "dbt Cloud · DuckDB"}
-    assert info["counts"] == {"metrics": 7, "dimensions": 9, "entities": 6, "measures": 7, "semantic_models": 7,
+    assert info["counts"] == {"metrics": 8, "dimensions": 10, "entities": 7, "measures": 8, "semantic_models": 8,
                               "saved_queries": 0}
-    assert info["diff"]["added"] == sorted(info["diff"]["added"]) and len(info["diff"]["added"]) == 7
+    assert info["diff"]["added"] == sorted(info["diff"]["added"]) and len(info["diff"]["added"]) == 8
     assert [s["name"] for s in info["steps"]] == ["connect", "metrics", "saved queries", "lineage"]
     assert set(info["checked"]) == {"formats.yml"} and info["data"] is None and info["predictions"] == []
     overview = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
@@ -266,7 +266,7 @@ def test_ml_run_syncs_with_progress_events(acme, cli, monkeypatch, tmp_path, cap
     assert main(["run", "sync_dbt_cloud", "--events", str(events)]) == 0
     found = [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
     progress = [e for e in found if e["event"] == "step_progress"]
-    assert {"event": "step_progress", "step": 1, "message": "metrics: page 1 of 1", "done": 7} in [
+    assert {"event": "step_progress", "step": 1, "message": "metrics: page 1 of 1", "done": 8} in [
         {k: v for k, v in e.items() if k != "at"} for e in progress]
     assert any(e["message"] == "lineage: models page 1" for e in progress)
     assert [e["event"] for e in found if e["event"].startswith("step_")].count("step_finished") == 1
@@ -363,8 +363,8 @@ def test_a_broken_last_sync_never_blocks_the_next(acme, server):
     target.snapshot.write_text(json.dumps({"format": 1, "metrics": 5, "dimensions": [], "entities": "x"}),
                                encoding="utf-8")
     result, lines = fake.synced(acme, server)
-    assert re.fullmatch(r"  Synced in \d+\.\d s\. 7 metrics\.", lines[-3])  # as a first sync
-    assert snapshots.load(target.snapshot).counts["metrics"] == 7
+    assert re.fullmatch(r"  Synced in \d+\.\d s\. 8 metrics\.", lines[-3])  # as a first sync
+    assert snapshots.load(target.snapshot).counts["metrics"] == 8
 
 
 ODD = [

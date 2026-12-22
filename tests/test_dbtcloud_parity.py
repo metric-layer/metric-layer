@@ -52,7 +52,8 @@ def dashboards(project, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def both(project, server, dashboards, tmp_path_factory):
-    acme = fake.new_project(tmp_path_factory.mktemp("parity_cloud") / "acme")
+    # The same zone as the template: today's hours are the project zone's (PD1's hourly visits)
+    acme = fake.new_project(tmp_path_factory.mktemp("parity_cloud") / "acme", zone=project.zone())
     fake.synced(acme, server)
     store = FileStore(dashboards, "dashboards")
     local = Workspace.for_project(project).with_store(store)
@@ -89,16 +90,21 @@ def _differences(left: dict, right: dict) -> list:
 
 def test_the_template_dashboards_cover_what_parity_needs(both):
     local, _ = both
-    assert local.store.names() == ["channels", "currencies", "growth"]
+    assert local.store.names() == ["channels", "currencies", "growth", "today"]
 
 
-@pytest.mark.parametrize("name", ["growth", "currencies", "channels"])
+# today offers the grains hour and day (PD1): ranges of hours across midnight, a whole day, a week by day
+OTHER_REQUESTS = {"today": ({"dates": "last_24_hours"}, {"dates": "yesterday", "grain": "day"},
+                            {"dates": "last_7_days", "grain": "day"})}
+
+
+@pytest.mark.parametrize("name", ["growth", "currencies", "channels", "today"])
 def test_every_block_gives_the_same_numbers_on_both_engines(both, name):
     local, cloud = both
     dashboard = local.dashboard(name)
     assert cloud.dashboard(name).blocks == dashboard.blocks
     for index in range(len(dashboard.blocks)):
-        for request in ({}, {"dates": "last_30_days", "grain": "week"}):
+        for request in ({}, *OTHER_REQUESTS.get(name, ({"dates": "last_30_days", "grain": "week"},))):
             mine = dashboard_api.block(cloud, name, index, dict(request))
             theirs = dashboard_api.block(local, name, index, dict(request))
             assert _differences(theirs, mine) == [], (name, index, request)
