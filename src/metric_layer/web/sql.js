@@ -3,20 +3,31 @@
 // each with two tabs: SQL, as MetricFlow compiled it, and Request, the
 // MetricFlow request in words. Copy copies the tab on screen.
 //
-// TABS is the list of tabs; another module adds one per query with
-// TABS.push({name, render(query, view) -> Node}) (the seam Part 12's
-// registerSqlTab wraps).
+// TABS is the list of tabs: SQL and Request, then the ones other modules add
+// with registerSqlTab(name, render(query, view) -> Node) (registry.js).
 
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
 import { copyText } from "./logs.js";
+import { sqlTabs } from "./registry.js";
 
 const code = (text) => el("pre", { class: "sql-code", tabindex: "0" }, el("code", {}, text));
 
-export const TABS = [
+export const TABS = sqlTabs();
+TABS.unshift(
   { name: "SQL", text: (query) => String(query.sql ?? ""), render: (query) => code(String(query.sql ?? "")) },
   { name: "Request", text: (query) => JSON.stringify(query.request ?? {}, null, 2), render: (query) => code(JSON.stringify(query.request ?? {}, null, 2)) },
-];
+);
+
+// A tab another module draws; one that fails says so in the panel.
+function tabBody(tab, query, view) {
+  try {
+    return tab.render(query, view) || el("p", { class: "muted sql-note" }, "Nothing to show.");
+  } catch (error) {
+    console.error(error);
+    return el("p", { class: "muted sql-note" }, `The ${tab.name} tab couldn't be drawn.`);
+  }
+}
 
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -51,10 +62,10 @@ export function sqlPanel(view, load) {
         });
         return node;
       })) : null;
-      const shown = TABS[tab];
+      const shown = TABS[tab] || TABS[0];
       const copy = el("button", { type: "button", class: "plain small" }, icon("copy", 14), "Copy");
       copy.addEventListener("click", () => copyText(panel.closest(".ml"), shown.text ? shown.text(queries[query]) : body.textContent, `${shown.name} copied.`));
-      body.replaceChildren(shown.render(queries[query], view));
+      body.replaceChildren(tabBody(shown, queries[query], view));
       panel.replaceChildren(
         el("div", { class: "sql-head" },
           el("div", { class: "sql-tabs", role: "tablist", "aria-label": "SQL or request" }, tabs),

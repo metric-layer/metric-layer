@@ -21,6 +21,7 @@ import { base, categoryAxis, columnSeries, display, lighter, lineSeries, openMar
 import { inkOn, mix, resolve, seriesColors, valueColors } from "../colors.js";
 import { BLANK, dayLabel, diffDays, fmt, partialText, periodLabel, periodName, periodTitle, share } from "../format.js";
 import { legend } from "../legend.js";
+import { overlays } from "../registry.js";
 import { tipNode } from "../tooltip.js";
 import { chip, emptyState } from "./frame.js";
 
@@ -204,6 +205,14 @@ export function timeChart(card, block, data, page, slots) {
         option.series.push(marker.series);
       }
     }
+    // What other modules add (a comparison line, a band, a target), in the order they registered.
+    for (const overlay of overlays()) {
+      try {
+        overlay.apply(option, data, { block, page, theme: t, width, categories, series, panel: slots.panel ?? null });
+      } catch (error) {
+        console.error(error); // one overlay failing leaves the chart as it was
+      }
+    }
     return {
       option,
       names: series.map((s) => s.key),
@@ -217,8 +226,9 @@ export function timeChart(card, block, data, page, slots) {
 
   let handle = null;
   const t = slots.theme();
+  let groups = [];
   if (d.legend && !each && (series.length > 1 || series[0].predicted)) {
-    const groups = sides.map((side) => {
+    groups = sides.map((side) => {
       const split = onSide(side).some((s) => s.value != null);
       const alone = sides.length > 1 && !split;
       return {
@@ -238,10 +248,14 @@ export function timeChart(card, block, data, page, slots) {
     card.append(el("div", { class: "regions", "aria-hidden": "true" },
       el("span", {}, "Actual"), el("span", {}, `Predicted to ${dayLabel(forecast.last, today)}`)));
   }
+  // The chart's accessible name is the server's sentence about the block (Part 12, 12.2.10).
   const host = el("div", { class: "chart", role: "img", "aria-label": data.summary || block.summary || "Chart" });
   card.append(host);
-  handle = mountChart(host, build, { pointer: band ? "shadow" : "line" });
+  // In print mode (a report's picture or PDF) charts are SVG: sharp at any size.
+  const print = Boolean(host.closest(".ml[data-print]"));
+  handle = mountChart(host, build, { pointer: band ? "shadow" : "line", renderer: print ? "svg" : "canvas", still: print });
   slots.onDispose(() => handle.dispose());
+  slots.chart?.(handle, groups);
 
   // What the lighter marks mean, in the footer.
   const cutPeriods = categories.filter((period) => partial[period] && series.some((s) => isPartial(period, s)));
@@ -255,4 +269,30 @@ export function timeChart(card, block, data, page, slots) {
       slots.aside(`${mark}s: partial ${grain}s`);
     }
   }
+}
+
+// Download CSV. Over time: Period (and Partial, like "4 of 7 days"), then one column per
+// series ("Gross adds · Aurora"); a predicted series ends "(predicted)". With a dimension
+// on the horizontal axis: its label, then the series.
+export function timeChartRows(block, data, page) {
+  const series = data.series || [];
+  const rows = data.rows || [];
+  const byDimension = Boolean(data.x);
+  const partial = byDimension ? {} : data.partial || {};
+  const cut = (period) => {
+    const p = partial[period];
+    return p && typeof p.days === "number" && typeof p.of === "number" && p.days < p.of ? `${p.days} of ${p.of} days` : null;
+  };
+  const anyCut = rows.some((row) => cut(row.period));
+  const name = (s) => {
+    const metric = page.metricLabel(s.metric);
+    const several = series.filter((each) => each.metric === s.metric).length > 1;
+    const text = s.value != null || (several && s.label && s.label !== metric) ? `${metric} \u00b7 ${s.label}` : metric;
+    return s.predicted ? `${text} (predicted)` : text;
+  };
+  const headers = [byDimension ? (data.x && data.x.label) || "Value" : "Period", ...(anyCut ? ["Partial"] : []), ...series.map(name)];
+  return {
+    headers,
+    rows: rows.map((row) => [byDimension ? row.x ?? null : row.period, ...(anyCut ? [cut(row.period)] : []), ...series.map((s) => row[s.key] ?? null)]),
+  };
 }

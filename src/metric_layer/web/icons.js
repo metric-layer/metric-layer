@@ -23,9 +23,14 @@ const PATHS = {
   plus: "M8 3.5 V12.5 M3.5 8 H12.5",
   minus: "M3.5 8 H12.5",
   code: "M5.5 4.5 L2 8 L5.5 11.5 M10.5 4.5 L14 8 L10.5 11.5",
+  dots: "M3.5 8 H3.6 M8 8 H8.1 M12.5 8 H12.6",
+  expand: "M2.5 6 V2.5 H6 M10 2.5 H13.5 V6 M13.5 10 V13.5 H10 M6 13.5 H2.5 V10",
+  image: "M2.5 3 H13.5 V13 H2.5 Z M2.5 10.5 L6 7.5 L9 10 L11 8.5 L13.5 10.5 M10.6 5.6 V5.7",
+  clock: "M8 1.8 A6.2 6.2 0 1 0 8 14.2 A6.2 6.2 0 1 0 8 1.8 M8 4.6 V8 L10.3 9.4",
+  key: "M6 7.2 A2.6 2.6 0 1 0 6 12.4 A2.6 2.6 0 1 0 6 7.2 M8 8 L13 3 M11 5 L12.6 6.6",
 };
 
 export function icon(name, size = 14) {
   return el("svg:svg", { width: size, height: size, viewBox: "0 0 16 16", "aria-hidden": "true", class: "icon" },
-    el("svg:path", { d: PATHS[name], fill: "none", stroke: "currentColor", "stroke-width": 1.4, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    el("svg:path", { d: PATHS[name], fill: "none", stroke: "currentColor", "stroke-width": name === "dots" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round" }));
 }

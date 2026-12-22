@@ -11,15 +11,20 @@
 // like a dashboard's, and the last 10 explores are kept in this browser as
 // Recent explores (localStorage, keyed by apiBase).
 //
-// SECTIONS is where other modules add sections to a metric's page:
-// SECTIONS.push({name, render(metric, view) -> Node | null}).
+// Other modules add to these pages through registry.js: sections on a metric's
+// page (registerMetricSection; SECTIONS is that list), items in a metric row's
+// menu and buttons on a metric's page (registerMetricAction), and controls in
+// the explorer (registerExplorerControl). Each gets the page's view, with
+// view.host (propose, applyOverride, removeOverride) and view.writes.
 
+import { blockMenu } from "./blockmenu.js";
 import { el } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
 import { openFileButton } from "./dashboard.js";
 import { fmt, periodLabel, plural, share } from "./format.js";
 import { icon } from "./icons.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
+import { allowed, explorerControls, metricActions, metricSections } from "./registry.js";
 import { href } from "./router.js";
 import { sqlToggle } from "./sql.js";
 import { readStored, storageKey, writeStored } from "./theme.js";
@@ -28,11 +33,31 @@ import { normal, readUrl, writeUrl } from "./url.js";
 import { emptyState, errorCard, notes, skeleton } from "./blocks/frame.js";
 import { timeChart } from "./blocks/timechart.js";
 import { dateControl } from "./controls/dates.js";
+import { dimPicker, groupCounts, loadDimensions } from "./controls/dimpicker.js";
 import { filterControl } from "./controls/filters.js";
-import { menuButton } from "./controls/popover.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
 
-export const SECTIONS = [];
+export const SECTIONS = metricSections();
+
+// The actions this role may use, each run with the metric and the page's view.
+const actionsFor = (view) => metricActions().filter((action) => allowed(view, action.action));
+function runAction(action, metric, view) {
+  try {
+    Promise.resolve(action.onClick(metric, view)).catch((error) => console.error(error));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// What another module draws; one that fails is left out, and says so in the console.
+function drawn(render, ...args) {
+  try {
+    return render(...args) || null;
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+}
 
 const capital = (text) => String(text || "").charAt(0).toUpperCase() + String(text || "").slice(1);
 const FACETS = { tags: "tag", groups: "group", models: "model", kinds: "kind" }; // a facet's key -> its query parameter
@@ -147,14 +172,19 @@ async function listPage(main, view) {
       moreButton));
   }
 
+  const actions = actionsFor(view);
   function row(metric) {
+    const menu = actions.length ? blockMenu({
+      title: metric.label || metric.name, label: `Actions: ${metric.label || metric.name}`, signal: view.signal,
+      groups: [actions.map((action) => ({ label: action.label, glyph: "right", run: () => runAction(action, metric, view) }))],
+    }) : null;
     const format = [capital(metric.format || "count"), typeof metric.currency === "string" ? metric.currency : metric.currency && metric.currency.dimension ? `set by ${metric.currency.dimension}` : null];
     const used = dashboardLinks(view, metric);
     return el("tr", { class: metric.predicted ? "predicted-row" : "" },
       el("th", { scope: "row", class: "text metric-cell" },
         el("div", { class: "metric-name" },
           link(view, href(basePath, { page: "metric", name: metric.name }), metric.label || metric.name, { class: "metric-link" }),
-          el("code", { class: "name-chip" }, metric.name)),
+          el("code", { class: "name-chip" }, metric.name), menu),
         el("div", { class: `metric-description${metric.description ? "" : " none"}` }, metric.description || "No description"),
         predictedBadge(metric)),
       el("td", { class: "text", "data-label": "Kind" }, el("div", {}, capital(metric.kind || "")), metric.agg ? el("div", { class: "cell-sub" }, String(metric.agg).replace(/_/g, " ")) : null),
@@ -203,8 +233,8 @@ async function listPage(main, view) {
 
 // ---- one metric ----------------------------------------------------------------------------
 
-const facts = (title, rows) => el("section", { class: "card facts-card" },
-  el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, title))),
+const facts = (title, rows, note = null) => el("section", { class: "card facts-card" },
+  el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, title)), note),
   el("dl", { class: "facts" }, rows.filter(Boolean).map(([name, value, mono]) => el("div", { class: "fact" }, el("dt", {}, name), el("dd", { class: mono ? "mono" : "" }, value)))));
 
 async function detailPage(main, view, name) {
@@ -217,6 +247,16 @@ async function detailPage(main, view, name) {
   const good = metric.good === "up" || metric.good === "down" ? `${capital(metric.good)} is good${metric.goodGuessed ? " (guessed from the name)" : ""}` : null;
   const used = dashboardLinks(view, metric);
   const explorer = el("div", { class: "explore-area" });
+  const buttons = [
+    ...actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label)),
+    view.features.openFile ? openFileButton(view, { metric: metric.name }) : null,
+  ].filter(Boolean);
+  // The dimensions counted by join path, as the picker groups them: "Brand 2 · Channel 3 · Time 2".
+  const counts = el("span", { class: "card-note dimension-counts" });
+  loadDimensions({ api: view.api }, [metric.name]).then((found) => {
+    if (view.stale()) return;
+    counts.textContent = groupCounts(found.groups).map((each) => `${each.label} ${each.count}`).join(" \u00b7 ");
+  }, () => {});
 
   main.replaceChildren(
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"), icon("right", 12), el("span", {}, metric.label || metric.name)),
@@ -226,7 +266,7 @@ async function detailPage(main, view, name) {
         el("h1", {}, metric.label || metric.name, " ", el("code", { class: "name-chip" }, metric.name)),
         metric.description ? el("p", { class: "description" }, metric.description) : null,
         predictedBadge(metric)),
-      view.features.openFile ? el("div", { class: "actions" }, openFileButton(view, { metric: metric.name })) : null),
+      buttons.length ? el("div", { class: "actions" }, buttons) : null),
     el("div", { class: "facts-grid" },
       facts("Definition", [
         ["Type", capital(definition.type || metric.kind || "")],
@@ -246,8 +286,8 @@ async function detailPage(main, view, name) {
         ["Grains", (metric.grains || []).join(", ")],
         ["Dashboards", used.length ? el("span", { class: "link-list" }, used) : "None"],
       ]),
-      facts("Dimensions", (metric.dimensions || []).map((dimension) => [dimension.label || dimension.name, dimension.name, true]))),
-    ...SECTIONS.map((section) => section.render(metric, view)).filter(Boolean),
+      facts("Dimensions", (metric.dimensions || []).map((dimension) => [dimension.label || dimension.name, dimension.name, true]), counts)),
+    ...SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
     explorer);
   await explore(explorer, view, metric);
 }
@@ -312,6 +352,7 @@ async function explore(area, view, metric) {
   let by = dimensions.some((dimension) => dimension.name === view.route.query.get("by")) ? view.route.query.get("by") : "";
   let show = view.route.query.get("show") === "table" ? "table" : "line";
   let adding = null; // a filter added and not yet picked: its control is shown, waiting
+  let added = {}; // what registered controls add to the request (setRequest)
   const ctx = { api: view.client(view.signal), signal: view.signal };
   const store = recent(view);
   const controls = el("div", { class: "controls explore-controls" });
@@ -370,11 +411,13 @@ async function explore(area, view, metric) {
         rangeLabel: range ? range.label : "This range", onChange: (value) => change({ grain: value }, { focus: ".control-grain .seg.on" }),
         onDispose: (fn) => view.signal.addEventListener("abort", fn, { once: true }),
       }) : null,
-      dimensions.length ? menuButton({
-        label: "Split by", className: "control-split", value: by, signal: view.signal,
-        options: [{ value: "", label: "Nothing" }, ...dimensions.map((dimension) => ({ value: dimension.name, label: dimension.label || dimension.name }))],
-        onChange: (value) => {
-          by = value;
+      dimensions.length ? dimPicker(ctx, {
+        label: "Split by", className: "control-split", metrics: [metric.name], value: by || null, text: by ? labelOf(by) : "Nothing", none: "Nothing",
+        kinds: ["category", "entity"],
+        onPick: (dimension) => {
+          const name = dimension ? dimension.name : "";
+          if (name && !dimensions.some((each) => each.name === name)) return;
+          by = name;
           change({}, { focus: ".control-split .trigger" });
         },
       }) : null,
@@ -386,15 +429,25 @@ async function explore(area, view, metric) {
           change({ filters: { [filter.dimension]: pick } }, { focus: `.control-filter[data-dimension="${CSS.escape(filter.dimension)}"] .trigger, .control-add .trigger` });
         },
       })),
-      free.length ? menuButton({
-        label: "Filters", text: "Add a filter", className: "control-add", value: null, signal: view.signal,
-        options: free.map((filter) => ({ value: filter.dimension, label: filter.label })),
-        onChange: (value) => {
-          adding = value;
+      free.length ? dimPicker(ctx, {
+        label: "Filters", className: "control-add", metrics: [metric.name], text: "Add a filter", kinds: ["category", "entity"],
+        hide: picked.map((filter) => filter.dimension),
+        onPick: (dimension) => {
+          if (!dimension || !free.some((filter) => filter.dimension === dimension.name)) return;
+          adding = dimension.name;
           drawControls();
-          controls.querySelector(`.control-filter[data-dimension="${CSS.escape(value)}"] .trigger`)?.click();
+          controls.querySelector(`.control-filter[data-dimension="${CSS.escape(dimension.name)}"] .trigger`)?.click();
         },
       }) : null,
+      // Controls other modules add (an AND/OR builder): each may add to the request.
+      ...explorerControls().map((each) => drawn(each.render, ctx, {
+        metric, state, request: () => ({ ...added }),
+        setRequest: (patch) => {
+          added = { ...added, ...patch };
+          for (const key of Object.keys(added)) if (added[key] == null) delete added[key];
+          load();
+        },
+      })),
       el("div", { class: "control control-show" }, el("span", { class: "control-label" }, "Show as"), el("div", { class: "segmented", role: "group", "aria-label": "Show as" }, tabs)),
     ].filter(Boolean));
   }
@@ -485,6 +538,7 @@ async function explore(area, view, metric) {
     const filters = {};
     for (const [dimension, pick] of Object.entries(state.filters)) filters[dimension] = pickRequest(pick);
     if (Object.keys(filters).length) body.filters = filters;
+    Object.assign(body, added);
     result.classList.add("stale");
     if (!run) result.replaceChildren(skeleton());
     const started = performance.now();

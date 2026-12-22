@@ -1,0 +1,45 @@
+# The page's own cases, for tests/test_page.py: blocks with titles the browser
+# tests find by name, and the two option values every_option.yml (P1-api's
+# fixture) doesn't use (`stack: true`, `sort: desc`).
+version: 2
+title: Page options
+description: Charts the page's browser tests look at by name.
+
+filters:
+  - brand__name
+
+dates:
+  default: last_10_weeks
+grain:
+  default: week
+  options: [day, week, month]
+colors: {Aurora: series-1}
+
+blocks:
+  - column: spend
+    title: Columns with a line on the right
+    by: brand__name
+    right: [cpa]
+    right_type: line
+    right_by: brand__name
+  - column: gross_adds
+    title: Columns side by side
+    by: brand__name
+    stack: false
+  - column: gross_adds
+    title: Stacked columns
+    by: brand__name
+    stack: true
+  - column: [spend, cpa]
+    title: Two axes
+    right: [cpa]
+    right_type: line
+    decimals: {left: 0, right: 2}
+  - bar: spend
+    title: Spend by brand
+    by: brand__name
+    sort: desc
+  - table: [gross_adds, spend]
+    title: Brands
+    by: brand__name
+    totals: true

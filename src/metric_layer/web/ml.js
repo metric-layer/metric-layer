@@ -11,6 +11,14 @@
 // the address itself, or hands it to the host's onNavigate, which then calls
 // handle.navigate(fullPath) with it. navigate() with the address already on
 // screen does nothing; refresh() runs every block again and keeps the view.
+//
+// Other modules add pages, overlays, cells, controls and tabs through the
+// register functions this module exports (registry.js says what each takes).
+// plugins.js imports those modules, once, before the page first draws.
+//
+// For a report's picture or PDF, mount(root, {print: true}) draws without
+// animation, tooltips or menus, with charts as SVG, and handle.ready() resolves
+// to {blocks, errors} once every block has its data or its error card.
 
 import "./plugins.js"; // every Part 11 module registers itself before the page draws (W-2)
 import { createApi } from "./api.js";
@@ -19,9 +27,15 @@ import { el } from "./dom.js";
 import { listen } from "./events.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
+import { allowed, pages as registeredPages } from "./registry.js";
 import { href, parse } from "./router.js";
 import { createShell } from "./shell.js";
 import { createTheme } from "./theme.js";
+
+export {
+  registerBlock, registerCell, registerDashboardBody, registerExplorerControl, registerFilterControl, registerMetricAction,
+  registerMetricSection, registerOverlay, registerPage, registerSqlTab, registerUrlParam,
+} from "./registry.js";
 
 const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
@@ -32,6 +46,12 @@ const DEFAULTS = {
   refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
   valuesRefresh: null, // the person's window for filter values ("build", "1h")
   host: null, // what the host offers the page: {savePreference({theme}), propose, applyOverride, removeOverride}
+  propose: null, // async ({kind, change}) => ({url, number}): opens a proposal; without it a page writes files only with features.openFile
+  applyOverride: null, // async (metric, settings) => item, and removeOverride(metric): the cloud's Apply now (Part 12, 12.3.2)
+  removeOverride: null,
+  onSaved: null, // ({name, version}) => void: a dashboard was saved from the page (the host's Undo toast)
+  can: null, // {view, explore, save_dashboard: false}: what this role may not do hides the pages and actions that need it
+  print: false, // a report's picture: no animation, tooltips or menus; charts as SVG; ready() says when it is drawn
   headers: () => ({}), // a function or an object, sent with every request: {"X-CSRF-Token": "..."}
   credentials: "same-origin",
   onNavigate: null, // (fullPath, {replace}) => void: the host's router owns the URL
@@ -42,6 +62,8 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
+// The built-in pages a registered page can be a tab of, and their names.
+const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
 // Before the first build, or after an older ml's (contracts.md 2.1): the server's own
 // sentence when it sends one (a 409 not_built names the command, or the run that is
 // building), else one made from the command that builds what is served.
@@ -67,10 +89,15 @@ export function mount(root, options = {}) {
 
   const shadow = root.shadowRoot || root.attachShadow({ mode: "open" });
   const wrapper = el("div", { class: "ml", "data-chrome": settings.chrome });
+  if (settings.print) wrapper.setAttribute("data-print", "");
   const theme = createTheme(wrapper, settings);
   const mounted = new AbortController(); // ends with unmount(): the shell's menus and the drawer
   // What the host offers, for this page and the pages and sections other modules add (ctx.host).
   const host = { ...(settings.host || {}), refresh: settings.refresh, valuesRefresh: settings.valuesRefresh };
+  for (const name of ["propose", "applyOverride", "removeOverride", "onSaved"]) {
+    if (typeof settings[name] === "function") host[name] = settings[name];
+    else if (typeof host[name] !== "function") host[name] = null;
+  }
   const stylesheet = el("link", { rel: "stylesheet", href: new URL("./ml.css", import.meta.url).href });
   const styled = new Promise((resolve) => {
     stylesheet.addEventListener("load", resolve);
@@ -96,6 +123,25 @@ export function mount(root, options = {}) {
   let builtAt = null; // the build on screen: a newer one reloads everything
   let stopEvents = null; // ends ml dev's event stream
   let unmounted = false;
+  let intercept = null; // the shown page's own way to follow a change of address (full screen)
+  let result = null; // {blocks, errors} once the shown page has drawn; null while it draws
+  const waiting = []; // ready()'s callers
+
+  // The page on screen has drawn: after the fonts and two frames, so charts have painted.
+  function drawn(call, found) {
+    const frames = new Promise((done) => {
+      const timer = setTimeout(done, 250); // a hidden tab has no frames
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        clearTimeout(timer);
+        done();
+      }));
+    });
+    Promise.all([frames, document.fonts ? document.fonts.ready.catch(() => {}) : null]).then(() => {
+      if (unmounted || call !== showing) return;
+      result = found;
+      for (const done of waiting.splice(0)) done(found);
+    });
+  }
 
   function go(fullPath, { replace = false } = {}) {
     const again = fullPath === shown; // the link to the page on screen adds no history
@@ -117,8 +163,15 @@ export function mount(root, options = {}) {
 
   // keep: the same page again (refresh(), a changed file, Back within a dashboard):
   // what is on screen stays, dimmed, until the new answer draws. fresh: skip kept results.
-  async function show(fullPath, { keep = false, fresh = false } = {}) {
+  // moved: Back, Forward or the host's navigate(); the page on screen may follow it by itself.
+  async function show(fullPath, { keep = false, fresh = false, moved = false } = {}) {
     if (unmounted) return;
+    if (moved && intercept && shown !== null && pathOf(shown) === pathOf(fullPath) && intercept(fullPath)) {
+      shown = fullPath;
+      return;
+    }
+    intercept = null;
+    result = null;
     keep = keep || (started && shown !== null && pathOf(shown) === pathOf(fullPath));
     started = true;
     stop();
@@ -156,7 +209,24 @@ export function mount(root, options = {}) {
     const features = { ...PAGE, ...SERVED, ...((info && info.features) || {}), ...(settings.features || {}) };
     const current = route.page === "dashboard" ? route.name
       : route.page === "home" && dashboards.length ? dashboards[0].name : null;
-    shell.draw({ project: info, label, dashboards, route, current, features });
+    // Pages other modules added: the ones this build and this role have.
+    const can = { project: info, settings };
+    const extra = registeredPages().filter((page) => (!page.feature || features[page.feature]) && allowed(can, page.action));
+    const rest = route.page === "missing" || route.page === "explore" ? pathOf(fullPath).slice(settings.basePath.length).replace(/\/+$/, "") || "/" : null;
+    const added = rest === null ? null : extra.filter((page) => rest === page.path || rest.startsWith(`${page.path}/`))
+      .sort((a, b) => b.path.length - a.path.length)[0] || null;
+    // The section the page belongs to: itself, or the page it is a tab of.
+    const builtIn = route.page === "metrics" || route.page === "metric" ? "/metrics" : route.page === "explore" ? "/explore" : route.page === "mcp" ? "/mcp" : null;
+    const section = added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
+    const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section);
+    const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS))
+      .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
+    shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section });
+    const parent = extra.find((page) => page.path === section);
+    shell.tabs(tabs.length ? [
+      { href: `${settings.basePath}${section}`, label: parent ? parent.title : SECTIONS[section] || section, on: !tabs.includes(added) },
+      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
+    ] : null);
     shell.busy(false);
     shell.banner("samples", info && Array.isArray(info.samples) && info.samples.length
       ? `Sample data in use for ${info.samples.join(", ")}.` : null);
@@ -165,23 +235,42 @@ export function mount(root, options = {}) {
       api, client, signal, settings, features, project: info, dashboards, main, go, stale, route, host, fresh,
       root: wrapper, path: pathOf(fullPath), setUrl,
       reshow: () => { if (!stale()) show(shown, { keep: true }); },
+      // What the host offers, for pages and sections other modules add: a proposal when the
+      // host opens them; else the project's own files, where ml dev can write them.
+      propose: host.propose,
+      writes: host.propose ? "propose" : features.openFile ? "file" : null,
+      intercept: (follow) => { if (!stale()) intercept = follow; },
+      drawing: () => { if (!stale()) result = null; },
+      drawn: (found) => { if (!stale()) drawn(call, found); },
     };
+    const done = () => view.drawn({ blocks: 0, errors: 0 });
 
     try {
       if (project.status === "rejected") throw project.reason;
       if (info.built === false) {
         notBuilt(view, listing.status === "rejected" && listing.reason.code === "not_built" ? listing.reason.message : null);
+        done();
         return;
       }
       if (listing.status === "rejected") throw listing.reason;
       if (!Array.isArray(list)) throw new Error("The server's answer has no list of dashboards. Reload the page to try again.");
-      if (current !== null) await showDashboard(view, current);
-      else if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
+      if (current !== null) {
+        await showDashboard(view, current); // says itself when its blocks have drawn
+        main.classList.remove("refreshing");
+        return;
+      }
+      if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
-      else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));
+      else if (added && (route.page !== "explore" || features.explore)) {
+        if (settings.chrome === "full") document.title = `${added.title} · ml`;
+        if (!keep) main.replaceChildren();
+        await added.render(main, { ...view, entry: added, rest: rest.slice(added.path.length) });
+      } else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));
       else main.replaceChildren(el("p", { class: "muted" }, "Nothing here. Pick a dashboard above."));
+      if (stale()) return;
       main.classList.remove("refreshing");
+      done();
     } catch (error) {
       if (stale() || error.code === "aborted") return;
       if (settings.chrome === "full") document.title = "ml";
@@ -189,6 +278,7 @@ export function mount(root, options = {}) {
       main.classList.remove("refreshing");
       main.replaceChildren(state);
       shell.busy(false);
+      view.drawn({ blocks: 0, errors: 1 });
     }
   }
 
@@ -251,7 +341,7 @@ export function mount(root, options = {}) {
     }, 150);
   });
 
-  const onPopState = () => show(location.pathname + location.search);
+  const onPopState = () => show(location.pathname + location.search, { moved: true });
   if (!settings.onNavigate) window.addEventListener("popstate", onPopState);
 
   styled.then(() => {
@@ -264,11 +354,17 @@ export function mount(root, options = {}) {
   const handle = {
     // The host's router moved: draws fullPath. The address already on screen needs nothing.
     navigate(fullPath) {
-      if (fullPath !== shown) show(fullPath);
+      if (fullPath !== shown) show(fullPath, { moved: true });
     },
     // Runs every block again, keeping what people picked.
     refresh() {
       if (shown !== null) show(shown, { keep: true });
+    },
+    // Resolves to {blocks, errors} when every block of the page on screen has its data or its
+    // error card and the charts have painted. A report's renderer waits for it (print mode).
+    ready() {
+      if (result) return Promise.resolve(result);
+      return new Promise((done) => waiting.push(done));
     },
     unmount() {
       if (unmounted) return;

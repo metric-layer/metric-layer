@@ -101,3 +101,17 @@ function change(compare, { data, info, label, today, page, slots }) {
   slots.onDispose(hide);
   return node;
 }
+
+// Download CSV: Metric, Value, From, To and, with a comparison, Compared value, Change.
+export function statRows(block, data, page) {
+  const metric = block.metrics[0];
+  const info = page.info.metrics[metric] || { label: metric };
+  const range = data.range || {};
+  const headers = ["Metric", "Value", "From", "To"];
+  const row = [block.label || block.title || info.label || metric, data.value ?? null, range.start ?? null, range.end ?? null];
+  if (data.compare) {
+    headers.push("Compared value", "Change");
+    row.push(data.compare.value ?? null, data.compare.change ?? null);
+  }
+  return { headers, rows: [row] };
+}

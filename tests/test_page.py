@@ -17,11 +17,15 @@ What is here:
 - tooltips, legends and the crosshair on the real page; partial periods; the Today marker;
 - changes coloured by whether up is good, with the words for screen readers;
 - a brand and a metric label that hold HTML show as text, with no request;
-- calendar days stay the same days in Pacific/Kiritimati and America/Los_Angeles.
+- calendar days stay the same days in Pacific/Kiritimati and America/Los_Angeles;
+- the seams other modules use (a test plug-in registers each one and sees it called), the block
+  menu, Download CSV and PNG, full screen, About this block, the dimension picker and print mode.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import shutil
@@ -37,7 +41,8 @@ from test_web import free_port, start_ml_dev, wait_for
 
 pytestmark = pytest.mark.browser
 
-FIXTURES = Path(__file__).parent / "fixtures" / "dashboards"
+FIXTURES = Path(__file__).parent / "fixtures" / "dashboards"  # P1-api's every_option.yml
+PAGE_FIXTURES = Path(__file__).parent / "fixtures" / "page"  # this file's own dashboards
 TEMPLATE = Path(__file__).parents[1] / "src" / "metric_layer" / "template" / "dashboards"
 TEMPLATE_DASHBOARDS = sorted(p.stem for p in TEMPLATE.glob("*.yml"))  # growth, channels (and currencies when it exists)
 HTML_BRAND = "<img src=x onerror=alert(1)>"
@@ -100,7 +105,7 @@ def site(project, tmp_path_factory):
     """ml dev on a copy of the built template, with the fixture dashboards added."""
     root = tmp_path_factory.mktemp("page") / "demo"
     shutil.copytree(project.root, root, ignore=shutil.ignore_patterns(".lock", "building"))
-    for fixture in FIXTURES.glob("*.yml"):
+    for fixture in [*FIXTURES.glob("*.yml"), *PAGE_FIXTURES.glob("*.yml")]:
         if fixture.stem != "growth_v1":
             shutil.copy(fixture, root / "dashboards" / fixture.name)
     process, base = _serve(root)
@@ -260,12 +265,13 @@ def test_echarts_works_in_a_shadow_root(site, opened):
 
 
 def test_the_fixture_uses_every_option():
-    """every_option.yml sets each block type and option of the first pass at least once."""
-    text = (FIXTURES / "every_option.yml").read_text()
+    """every_option.yml (P1-api's fixture) and page_options.yml (this file's) set each block type and
+    option of the first pass at least once between them."""
+    text = (FIXTURES / "every_option.yml").read_text() + (PAGE_FIXTURES / "page_options.yml").read_text()
     for needle in ("stat:", "line:", "area:", "column:", "bar:", "table:", "footnote:", "sparkline: true",
                    "sparkline: {grain", "compare: previous_year", "compare: none", "note:", "label:", "by: brand__name",
                    "y_zero: false", "forecast_style: area", "limit:", "stack: true", "stack: percent", "stack: false",
-                   "sort: desc", "sort: asc", "sort: label", "sublabel:", "totals: true", "totals: false",
+                   "sort: desc", "sort: asc", "sort: label", "sort: -spend", "sublabel:", "totals: true", "totals: false",
                    "by: [channel__group_name, channel__name]", "{sparkline: gross_adds", "subtitle:", "dates:",
                    "grain:", "filters: []", "legend: false", "grid:", "axes:", "labels: true", "labels: percent",
                    "decimals:", "ticks:", "opacity:", "colors:", "colors: each", "x: brand__name", "right: [cpa]",
@@ -274,7 +280,7 @@ def test_the_fixture_uses_every_option():
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("name", [*TEMPLATE_DASHBOARDS, "every_option"])
+@pytest.mark.parametrize("name", [*TEMPLATE_DASHBOARDS, "every_option", "page_options"])
 def test_every_block_renders(site, opened, name, scheme):
     o = opened(scheme=scheme)
     page = o.dashboard(site, name)
@@ -342,7 +348,7 @@ def test_growth_draws_what_the_boards_show(site, opened):
     table.get_by_role("button", name="CPA").click()
     assert table.locator("thead th[aria-sort=descending]").inner_text().startswith("CPA")
     assert table.locator("tbody tr").first.locator("th").inner_text() == "Aurora"
-    table.get_by_role("button", name="Brand").click()
+    table.get_by_role("button", name="Brand", exact=True).click()
     assert [r.split("\t")[0].strip() for r in table.locator("tbody tr").all_inner_texts()] == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
 
     bars = page.locator(".b-bar .bar-row")
@@ -455,7 +461,7 @@ def test_partial_periods_and_stacks(site, opened):
 
 def test_a_brand_keeps_its_colour_and_axes_are_named(site, opened):
     o = opened()
-    page = o.dashboard(site, "every_option")
+    page = o.dashboard(site, "page_options")
 
     def colours(title: str) -> dict:
         card = page.locator(".card", has=page.locator("h2", has_text=title)).first
@@ -538,7 +544,9 @@ def test_changes_are_coloured_by_whether_up_is_good(site, opened, scheme):
     o = opened(scheme=scheme)
 
     def describe(body):
-        body["metrics"]["gross_adds"].update(good="up")  # set by an admin
+        # The template sets no `good`, so the server sends its guess for all three (goodGuessed: true).
+        body["metrics"]["gross_adds"].update(good="up")  # here: set by an admin, so no flag
+        body["metrics"]["gross_adds"].pop("goodGuessed", None)
         body["metrics"]["spend"].update(good="down", goodGuessed=True)  # ml's guess from the name
         body["metrics"]["cpa"].update(good="down")
         body["metrics"]["cpa"].pop("goodGuessed", None)
@@ -549,9 +557,9 @@ def test_changes_are_coloured_by_whether_up_is_good(site, opened, scheme):
         _edit(o.page, f"**/api/dashboards/growth/blocks/{index}", change)
 
     _edit(o.page, "**/api/dashboards/growth", describe)
-    block(0, {"change": 0.011, "direction": "better"})
+    block(0, {"change": 0.011, "direction": "better", "guessed": False})
     block(1, {"change": 0.042, "direction": "worse", "guessed": True})
-    block(2, {"change": -0.004, "direction": "better"})
+    block(2, {"change": -0.004, "direction": "better", "guessed": False})
     page = o.dashboard(site, "growth")
     stats = page.locator(".b-stat")
     ink = _token(page, "ink-2")
@@ -609,8 +617,8 @@ def test_changes_that_stay_neutral(site, opened):
     # features.changeColors off: neutral whatever good says, and the words stay
     o = opened()
     _edit(o.page, "**/api/project", lambda body: body["features"].update(changeColors=False))
-    _edit(o.page, "**/api/dashboards/growth", lambda body: body["metrics"]["cpa"].update(good="down"))
-    _edit(o.page, "**/api/dashboards/growth/blocks/2", lambda body: body["compare"].update(change=0.03, direction="worse"))
+    _edit(o.page, "**/api/dashboards/growth", lambda body: body["metrics"]["cpa"].update(good="down", goodGuessed=False))
+    _edit(o.page, "**/api/dashboards/growth/blocks/2", lambda body: body["compare"].update(change=0.03, direction="worse", guessed=False))
     page = o.dashboard(site, "growth")
     change = page.locator(".b-stat").nth(2).locator(".change")
     assert change.get_attribute("class") == "change"
@@ -1044,7 +1052,7 @@ def test_include_exclude_and_blank(site, opened):
         assert any("filters" in body for body in posted)
 
     # a link's in_blank and not_in_blank restore the popover; parameters of other controls survive the round trip
-    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in_blank&m.spend=gt:5&op.brand__name=gt&s.top=10&w=abc")
+    page.goto(f"{site}/dashboards/channels?f.channel__group_name=Owned&op.channel__group_name=not_in_blank&m.spend=gt5&op.brand__name=gt&s.top=10&w=abc")
     settle(page)
     assert label() == "Channel group: not Owned, no blanks"
     pop = pick([], clear=False)
@@ -1054,7 +1062,7 @@ def test_include_exclude_and_blank(site, opened):
     pop.get_by_role("button", name="Apply").click()
     settle(page)
     assert query(page) == ("?f.channel__group_name=Owned&f.channel__group_name=Social&op.channel__group_name=not_in_blank"
-                           "&m.spend=gt%3A5&op.brand__name=gt&s.top=10&w=abc")
+                           "&m.spend=gt5&op.brand__name=gt&s.top=10&w=abc")
     page.goto(f"{site}/dashboards/channels?f.channel__group_name=Social&op.channel__group_name=in_blank")
     settle(page)
     assert label() == "Channel group: Social or blank"
@@ -1198,7 +1206,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert explore.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
     assert explore.locator(".status").inner_text().startswith("10 rows · ")
     explore.get_by_role("button", name="Split by: Nothing").click()
-    page.get_by_role("option", name="Brand", exact=True).click()
+    page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.explore-result .legend button').length >= 5")
     assert query(page) == "?by=brand__name"
     explore.get_by_role("button", name="Table").click()
@@ -1207,7 +1215,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert query(page) == "?by=brand__name&show=table"
     # a filter
     explore.get_by_role("button", name="Filters: Add a filter").click()
-    page.get_by_role("option", name="Channel group").click()
+    page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=channel__group_name]").click()
     pop = page.get_by_role("dialog", name="Channel group")
     pop.get_by_text("Social").click()
     pop.get_by_role("button", name="Apply").click()
@@ -1240,15 +1248,22 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
         page.locator(".explore-result canvas").wait_for()
     assert page.locator(".recent-card .recent").count() == 10
 
-    # on a dashboard, each block's footer has Show SQL too, with one entry for each query
+    # on a dashboard, each block's menu has Show SQL too, with one entry for each query
     o.dashboard(site, "growth")
     table = page.locator(".b-table")
-    table.get_by_role("button", name="Show SQL").click()
+    table.get_by_role("button", name="Block menu: By brand").click()
+    table.get_by_role("menuitem", name="Show SQL").click()
     table.locator(".sql-code").wait_for()
     queries = table.locator(".sql-queries button").all_inner_texts()
     assert queries[0] == "Rows" and "Totals" in queries
-    table.get_by_role("button", name="Hide SQL").click()
+    table.get_by_role("button", name="Block menu: By brand").click()
+    table.get_by_role("menuitem", name="Hide SQL").click()
     assert table.locator(".sql-panel").count() == 0
+    # a stat has it too
+    stat = page.locator(".b-stat").first
+    stat.get_by_role("button", name="Block menu: Gross adds").click()
+    stat.get_by_role("menuitem", name="Show SQL").click()
+    stat.locator(".sql-code").wait_for()
     assert o.errors == []
 
 
@@ -1350,7 +1365,7 @@ def test_controls_are_at_least_44_px_tall_on_a_phone(site, opened):
     assert sheet.bounding_box()["height"] == 844 and page.evaluate(SHORT) == []
     sheet.get_by_role("button", name="Cancel").click()
     # the drawer: the dashboards with their files, Metrics, the theme, the source chip and the build line
-    page.get_by_role("button", name="Menu").click()
+    page.get_by_role("button", name="Menu", exact=True).click()
     drawer = page.get_by_role("dialog", name="Menu")
     assert "Growth overview\ndashboards/growth.yml" in drawer.inner_text() and drawer.locator(".pill").count() == 1
     assert "on" in drawer.locator(".drawer-dashboard", has_text="Growth overview").get_attribute("class")
@@ -1535,10 +1550,10 @@ def test_the_metrics_list_pages_with_the_servers_cursor(site, opened):
     page = o.page
 
     def paged(route):
-        response = route.fetch()
+        second = "cursor=two" in route.request.url
+        response = route.fetch(url=route.request.url.split("?")[0])  # the test's cursor isn't one of the server's
         body = response.json()
         every = body["metrics"]
-        second = "cursor=two" in route.request.url
         body.update(metrics=every[2:4] if second else every[:2], total=len(every), nextCursor=None if second else "two")
         route.fulfill(response=response, json=body)
     page.route("**/api/metrics*", paged)
@@ -1553,3 +1568,744 @@ def test_the_metrics_list_pages_with_the_servers_cursor(site, opened):
     assert page.locator(".head .description").inner_text() == f"Showing 4 of {total} metrics."
     assert page.get_by_role("button", name="Show more").count() == 0
     assert o.errors == []
+
+
+# ---- the seams other modules use (Part 11, 11.6.5; Part 12, 12.5.2) ---------------------------------
+
+# A plug-in as a track writes one: a module plugins.js imports, which imports the register
+# functions from ml.js and calls them when it is loaded. Everything it is handed goes to window.seen.
+PLUGIN = """
+import {
+  registerBlock, registerCell, registerDashboardBody, registerExplorerControl, registerFilterControl, registerMetricAction,
+  registerMetricSection, registerOverlay, registerPage, registerSqlTab, registerUrlParam,
+} from "./ml.js";
+
+const seen = (window.seen = { overlay: [], cell: [], filter: [], read: [], write: [], request: [], pages: [], section: [], action: [], body: [], explorer: [], tab: [], block: [] });
+const text = (tag, className, words) => {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.textContent = words;
+  return node;
+};
+const hostOf = (ctx) => ({ propose: typeof ctx.propose, writes: ctx.writes, apply: typeof ctx.host.applyOverride, remove: typeof ctx.host.removeOverride, saved: typeof ctx.host.onSaved });
+
+registerOverlay("first", (option, payload, ctx) => {
+  seen.overlay.push({ name: "first", block: ctx.block.type, rows: payload.rows.length, series: option.series.length, width: ctx.width, theme: ctx.theme.name, categories: ctx.categories.length });
+  option.series.push({ id: "overlay-first", name: "overlay-first", type: "line", data: payload.rows.map(() => 1), silent: true, symbol: "none" });
+});
+registerOverlay("second", (option) => {
+  seen.overlay.push({ name: "second", sawFirst: option.series.some((s) => s.id === "overlay-first") });
+});
+registerCell("change", (value, ctx) => {
+  seen.cell.push({ value, key: ctx.column.key, total: ctx.total, row: ctx.row.brand__name ?? null, block: ctx.block.type });
+  return text("b", "test-cell", `moved ${value}`);
+});
+registerFilterControl("number", (ctx, { filter, page, change }) => {
+  seen.filter.push({ dimension: filter.dimension, api: typeof ctx.api.get, extra: JSON.stringify(page.state.extra) });
+  const button = text("button", "test-number", `${filter.label}: ${(page.state.extra["m."] || {})[filter.dimension] || "any"}`);
+  button.type = "button";
+  button.addEventListener("click", () => change({ extra: { "m.": { [filter.dimension]: "gt5" } } }));
+  return button;
+});
+registerUrlParam("m.", (entries, info) => {
+  seen.read.push({ entries, title: info.title });
+  return Object.fromEntries(entries.map(([key, value]) => [key.slice(2), value]));
+}, (value, info) => {
+  seen.write.push({ value, title: info.title });
+  return Object.entries(value).map(([key, each]) => [`m.${key}`, each]);
+}, { request: (value, body) => { seen.request.push({ value, keys: Object.keys(body) }); } });
+registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature: "jobs", render: (main, ctx) => {
+  seen.pages.push({ path: "/jobs", rest: ctx.rest, features: Boolean(ctx.features.jobs), api: typeof ctx.api.get, ...hostOf(ctx) });
+  main.replaceChildren(text("h1", "test-page", "Jobs page"));
+} });
+registerPage({ path: "/models", title: "Models", nav: { parent: "/metrics", label: "Models" }, action: "explore", render: (main, ctx) => {
+  seen.pages.push({ path: "/models", rest: ctx.rest });
+  main.replaceChildren(text("h1", "test-page", "Models page"));
+} });
+registerPage({ path: "/exports", title: "Exports", nav: true, feature: "exports", render: (main) => main.replaceChildren(text("h1", "test-page", "Exports page")) });
+registerPage({ path: "/editor", title: "Editor", nav: true, action: "save_dashboard", render: (main) => main.replaceChildren(text("h1", "test-page", "Editor page")) });
+registerMetricSection("backtest", (metric, ctx) => {
+  seen.section.push({ metric: metric.name, ...hostOf(ctx) });
+  return text("section", "card test-section", `Backtest of ${metric.label}`);
+});
+registerMetricAction({ label: "Display…", action: "explore", onClick: (metric, ctx) => { seen.action.push({ metric: metric.name, api: typeof ctx.api.get }); } });
+registerDashboardBody("react", (body, page) => {
+  seen.body.push({ kind: page.info.kind, name: page.info.name, tag: body.className });
+  body.append(text("p", "test-body", "A React dashboard"));
+});
+registerExplorerControl("advanced", (ctx, { metric, state, request, setRequest }) => {
+  seen.explorer.push({ metric: metric.name, grain: state.grain, request: request() });
+  const button = text("button", "test-advanced", "Advanced");
+  button.type = "button";
+  button.addEventListener("click", () => setRequest({ limit: 7 }));
+  return button;
+});
+registerSqlTab("Plan", (query, view) => {
+  seen.tab.push({ purpose: query.purpose, sql: typeof query.sql, features: typeof view.features });
+  return text("p", "test-plan", `Plan for ${query.purpose}`);
+});
+registerBlock("gauge", (card, block, data, page, slots) => {
+  seen.block.push({ type: block.type, rows: data.rows.length, label: page.metricLabel(block.metrics[0]), slots: Object.keys(slots).sort() });
+  card.append(text("div", "test-gauge", `Gauge of ${data.rows.length} rows`));
+}, { exportRows: (block, data) => ({ headers: ["Group", "Value"], rows: data.rows.map((row) => [row[data.by], row[block.metrics[0]]]) }) });
+"""
+
+
+def _with_plugin(page) -> None:
+    """Serves the plug-in the way F0-seams-11's plugins.js does: ml.js imports plugins.js first,
+    which imports the plug-in, which imports ml.js back for the register functions."""
+    def entry(route):
+        response = route.fetch()
+        route.fulfill(response=response, body='import "./plugins.js";\n' + response.text())
+    script = {"status": 200, "content_type": "text/javascript"}
+    page.route("**/assets/ml.js", entry)
+    page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./test-plugin.js";\n', **script))
+    page.route("**/assets/test-plugin.js", lambda route: route.fulfill(body=PLUGIN, **script))
+    # ml dev answers its own pages' paths with index.html; a track's server module adds its page's
+    # path the same way (its routes(ctx)). Here the test does, for the plug-in's pages.
+    home = lambda route: route.fulfill(response=route.fetch(url=route.request.url.split("/", 3)[0] + "//" + route.request.url.split("/", 3)[2] + "/"))  # noqa: E731
+    for path in ("jobs", "jobs/*", "models", "exports", "editor"):
+        page.route(f"**/{path}", home)
+
+
+def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
+    o = opened()
+    page = o.page
+    _with_plugin(page)
+    posted: list[dict] = []
+    page.on("request", lambda r: posted.append(r.post_data_json) if r.url.endswith("/api/explore") else None)
+
+    def project(body):
+        body["features"].update(jobs=True)
+
+    def growth(body):
+        body["filters"].append({"dimension": "spend", "label": "Spend", "kind": "number"})
+        body["blocks"][6]["type"] = "gauge"  # the bar, drawn by the plug-in's block type
+
+    def table(body):
+        body["columns"].append({"key": "delta", "kind": "change", "label": "Change"})
+        for row in body["rows"]:
+            row["delta"] = 3
+        body["totals"]["delta"] = 9
+
+    _edit(page, "**/api/project", project)
+    _edit(page, "**/api/dashboards/growth", growth)
+    _edit(page, "**/api/dashboards/growth/blocks/5", table)
+    _edit(page, "**/api/dashboards/channels", lambda body: body.update(kind="react"))
+    o.dashboard(site, "growth?m.spend=gt9&w=abc")
+    seen = lambda: page.evaluate("window.seen")  # noqa: E731
+
+    # overlays: each chart, in registration order, with the option, the payload and the context
+    found = seen()["overlay"]
+    assert found[0]["name"] == "first" and found[0]["block"] == "line" and found[0]["rows"] == 104 == found[0]["categories"]
+    assert found[0]["series"] >= 2 and found[0]["width"] > 600 and found[0]["theme"] == "light"
+    assert found[1] == {"name": "second", "sawFirst": True}
+    # cells: a column kind the page doesn't know, in every row and in the Total row
+    cells = seen()["cell"]
+    assert {"value": 3, "key": "delta", "total": False, "row": "Ember", "block": "table"} in cells
+    assert {"value": 9, "key": "delta", "total": True, "row": None, "block": "table"} in cells
+    assert page.locator(".b-table tbody .test-cell").count() == 5
+    assert page.locator(".b-table tfoot .test-cell").inner_text() == "moved 9"
+    # a filter control and its part of the link: read from the link, written back, added to each request
+    assert seen()["read"] == [{"entries": [["m.spend", "gt9"]], "title": "Growth overview"}]
+    assert seen()["filter"][0] == {"dimension": "spend", "api": "function", "extra": '{"m.":{"spend":"gt9"}}'}
+    assert query(page) == "?m.spend=gt9&w=abc"  # w belongs to nobody: it stays as it came
+    assert seen()["request"][0] == {"value": {"spend": "gt9"}, "keys": []}
+    assert page.locator(".test-number").inner_text() == "Spend: gt9"
+    page.locator(".test-number").click()
+    settle(page)
+    assert query(page) == "?m.spend=gt5&w=abc" and page.locator(".test-number").inner_text() == "Spend: gt5"
+    assert seen()["write"][-1] == {"value": {"spend": "gt5"}, "title": "Growth overview"}
+    page.go_back()
+    settle(page)
+    assert page.locator(".test-number").inner_text() == "Spend: gt9"
+    # a block type, with its rows for Download CSV
+    assert seen()["block"][0]["type"] == "gauge" and seen()["block"][0]["rows"] == 5 and seen()["block"][0]["label"] == "Gross adds"
+    assert {"chips", "aside", "onDispose", "theme", "chart", "filterBy"} <= set(seen()["block"][0]["slots"])
+    gauge = page.locator(".b-gauge")
+    assert gauge.locator(".test-gauge").inner_text() == "Gauge of 5 rows"
+    gauge.locator(".block-menu-button").click()
+    assert gauge.get_by_role("menuitem").all_inner_texts() == ["Full screen", "Download CSV", "Show SQL", "About this block", "Refresh this block"]
+    with page.expect_download() as got:
+        gauge.get_by_role("menuitem", name="Download CSV").click()
+    rows = list(csv.reader(io.StringIO(Path(got.value.path()).read_text(encoding="utf-8-sig"), newline="")))
+    assert rows[0] == ["Group", "Value"] and rows[1][0] == "Social" and len(rows) == 6
+    # a tab in Show SQL, after SQL and Request
+    table_card = page.locator(".b-table")
+    table_card.locator(".block-menu-button").click()
+    table_card.get_by_role("menuitem", name="Show SQL").click()
+    table_card.locator(".sql-code").wait_for()
+    assert table_card.get_by_role("tab").all_inner_texts() == ["SQL", "Request", "Plan"]
+    table_card.get_by_role("tab", name="Plan").click()
+    assert table_card.locator(".test-plan").inner_text() == "Plan for rows"
+    assert seen()["tab"][0] == {"purpose": "rows", "sql": "string", "features": "object"}
+
+    # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
+    nav = page.locator(".top nav")
+    links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
+    assert links[0] == "Metrics" and links[-2:] == ["Jobs", "Editor"] and "Exports" not in links
+    nav.get_by_role("link", name="Jobs").click()
+    page.locator(".test-page").wait_for()
+    assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
+    assert nav.get_by_role("link", name="Jobs").get_attribute("aria-current") == "page"
+    # ml dev has no proposals: a page may write files, because features.openFile is on
+    assert seen()["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
+                                   "propose": "object", "writes": "file", "apply": "object", "remove": "object", "saved": "object"}
+    page.goto(f"{site}/jobs/run-7")  # a path under the page's own
+    page.locator(".test-page").wait_for()
+    assert page.evaluate("window.seen.pages.at(-1).rest") == "/run-7"
+    page.goto(f"{site}/exports")
+    page.get_by_text("Nothing here. Pick a dashboard above.").wait_for()
+    # a page with a parent is a tab of it
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    tabs = page.get_by_role("navigation", name="Sections")
+    assert tabs.get_by_role("link").all_inner_texts() == ["Metrics", "Models"]
+    assert tabs.get_by_role("link", name="Metrics").get_attribute("aria-current") == "page"
+    tabs.get_by_role("link", name="Models").click()
+    page.locator(".test-page", has_text="Models page").wait_for()
+    assert page.url.endswith("/models")
+    assert tabs.get_by_role("link", name="Models").get_attribute("aria-current") == "page"
+    assert nav.get_by_role("link", name="Metrics").get_attribute("aria-current") == "page"  # its parent stays lit
+    page.goto(f"{site}/jobs")
+    page.locator(".test-page").wait_for()
+    assert page.get_by_role("navigation", name="Sections").is_hidden()
+
+    # the Metrics page: an action in a row's menu and on the metric's page, a section, an explorer control
+    page.goto(f"{site}/metrics")
+    page.locator(".metrics-table").wait_for()
+    page.get_by_role("button", name="Actions: CPA").click()
+    page.get_by_role("menuitem", name="Display…").click()
+    assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
+    page.goto(f"{site}/metrics/cpa")
+    page.locator(".explore-result canvas").wait_for()
+    assert page.locator(".test-section").inner_text() == "Backtest of CPA"
+    assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "object", "writes": "file", "apply": "object", "remove": "object", "saved": "object"}
+    page.locator(".head .actions").get_by_role("button", name="Display…").click()
+    assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
+    assert page.evaluate("window.seen.explorer[0]") == {"metric": "cpa", "grain": None, "request": {}}
+    page.locator(".test-advanced").click()
+    page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.explore-result.stale')")
+    assert posted[-1]["limit"] == 7 and posted[0]["limit"] == 500
+
+    # a dashboard whose kind isn't blocks: its title, then the body another module draws
+    page.goto(f"{site}/dashboards/channels")
+    page.locator(".test-body").wait_for()
+    assert page.locator("h1").inner_text() == "Channels and brands" and page.locator(".dashboard-body").get_attribute("data-kind") == "react"
+    assert page.locator(".card").count() == 0 and page.locator(".controls").count() == 0
+    assert page.evaluate("window.seen.body") == [{"kind": "react", "name": "channels", "tag": "dashboard-body"}]
+    assert o.errors == [] and o.dialogs == []
+
+
+HOSTED_PAGE = """async ([path, can]) => {
+  const { mount } = await import("/assets/ml.js");
+  document.body.replaceChildren();
+  const host = document.createElement("div");
+  host.id = "host";
+  document.body.append(host);
+  window.proposed = [];
+  history.replaceState(null, "", path);
+  window.handle = mount(host, {
+    apiBase: "/api", basePath: "/acme/production", chrome: "embedded",
+    features: { openFile: false, events: false, logs: false, mcp: false, jobs: true, explore: true },
+    can,
+    propose: async (change) => { window.proposed.push(change); return { url: "https://example.test/pr/1", number: 1 }; },
+    applyOverride: async () => ({}), removeOverride: async () => ({}), onSaved: () => {},
+  });
+  await window.handle.ready();
+  return window.seen;
+}"""
+
+
+def test_a_host_hands_propose_and_overrides_to_registered_pages(site, opened):
+    """2.5.8 and 12.3.2: with a host's propose, a page proposes instead of writing files; applyOverride
+    and removeOverride reach pages and sections through ctx.host; a role's `can` hides what it may not use."""
+    o = opened()
+    page = o.page
+    _with_plugin(page)
+    page.goto(f"{site}/assets/index.html")
+    seen = page.evaluate(HOSTED_PAGE, ["/acme/production/jobs", {"save_dashboard": False}])
+    assert seen["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
+                                 "propose": "function", "writes": "propose", "apply": "function", "remove": "function", "saved": "function"}
+    # Explore is in the nav when features.explore is on; Editor needs save_dashboard, which this role lacks
+    assert page.locator("#host .top nav a").all_inner_texts() == ["Metrics", "Explore", "Jobs"]
+    assert page.locator("#host .top nav a", has_text="Explore").get_attribute("href") == "/acme/production/explore"
+    page.evaluate("window.handle.navigate('/acme/production/editor')")
+    page.locator("#host").get_by_text("Nothing here. Pick a dashboard above.").wait_for()
+    page.evaluate("window.handle.navigate('/acme/production/explore')")
+    page.locator("#host").get_by_text("Explore isn't built yet in this version of ml.").wait_for()
+    page.evaluate("window.handle.navigate('/acme/production/metrics/cpa')")
+    page.locator("#host .test-section").wait_for()
+    assert page.evaluate("window.seen.section.at(-1)") == {"metric": "cpa", "propose": "function", "writes": "propose", "apply": "function", "remove": "function", "saved": "function"}
+    # a viewer (no explore) has no Models tab and no Display… action
+    page.evaluate("window.handle.unmount()")
+    page.evaluate(HOSTED_PAGE, ["/acme/production/metrics", {"explore": False}])
+    page.locator("#host .metrics-table").wait_for()
+    assert page.locator("#host").get_by_role("navigation", name="Sections").is_hidden()
+    assert page.locator("#host").get_by_role("button", name="Actions: CPA").count() == 0
+    assert o.errors == [] and o.dialogs == []
+
+
+# ---- the block menu, downloads, full screen, About (Part 12, 12.2.9 and 12.2.10) -----------------------
+
+
+def _focused(page) -> str:
+    return page.evaluate("""() => {
+        const node = document.getElementById("ml").shadowRoot.activeElement;
+        return node ? (node.getAttribute("aria-label") || node.textContent.trim()) : "";
+    }""")
+
+
+def test_the_block_menu_opens_with_the_keyboard_and_the_mouse(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    chart = page.locator(".b-line")
+    button = chart.get_by_role("button", name="Block menu: Gross adds, actual and predicted")
+    assert button.get_attribute("aria-haspopup") == "menu" and button.get_attribute("aria-expanded") == "false"
+    size = button.bounding_box()
+    assert size["width"] >= 44 and size["height"] >= 44
+    # the mouse: a click opens it, a press outside closes it
+    button.click()
+    menu = chart.get_by_role("menu")
+    assert menu.get_by_role("menuitem").all_inner_texts() == ["Full screen", "Download CSV", "Download PNG", "Show SQL", "About this block", "Refresh this block"]
+    assert menu.get_by_role("separator").count() == 2 and button.get_attribute("aria-expanded") == "true"
+    assert all(item["height"] >= 44 for item in [menu.get_by_role("menuitem").nth(i).bounding_box() for i in range(6)])
+    page.mouse.click(5, 300)
+    assert chart.get_by_role("menu").count() == 0
+    # the keyboard: Enter opens on the first item; the arrows, Home and End move; Escape gives the focus back
+    button.focus()
+    page.keyboard.press("Enter")
+    assert _focused(page) == "Full screen"
+    page.keyboard.press("ArrowDown")
+    assert _focused(page) == "Download CSV"
+    page.keyboard.press("End")
+    assert _focused(page) == "Refresh this block"
+    page.keyboard.press("ArrowDown")
+    assert _focused(page) == "Full screen"  # round again
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("Home")
+    assert _focused(page) == "Full screen"
+    page.keyboard.press("Escape")
+    assert chart.get_by_role("menu").count() == 0 and _focused(page) == "Block menu: Gross adds, actual and predicted"
+    page.keyboard.press("ArrowDown")  # the down arrow opens it too
+    assert chart.get_by_role("menu").count() == 1 and _focused(page) == "Full screen"
+    page.keyboard.press("Escape")
+    # each kind of block has what fits it: a table and a stat have no picture; a footnote has no menu
+    def items(card):
+        card.locator(".block-menu-button").click()
+        found = card.get_by_role("menuitem").all_inner_texts()
+        page.keyboard.press("Escape")
+        return found
+    assert items(page.locator(".b-table")) == ["Full screen", "Download CSV", "Show SQL", "About this block", "Refresh this block"]
+    assert items(page.locator(".b-stat").first) == ["Full screen", "Download CSV", "Show SQL", "About this block", "Refresh this block"]
+    assert items(page.locator(".b-bar")) == ["Full screen", "Download CSV", "Download PNG", "Show SQL", "About this block", "Refresh this block"]
+    assert page.locator(".b-footnote .block-menu-button").count() == 0
+    assert page.locator(".block-menu-button").count() == 7
+    # Refresh this block runs that block again, and only that one, skipping any kept result
+    posted: list[tuple[str, dict]] = []
+    page.on("request", lambda r: posted.append((r.url.rsplit("/", 1)[-1], r.post_data_json)) if "/blocks/" in r.url and r.method == "POST" else None)
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="Refresh this block").click()
+    settle(page)
+    assert posted == [("4", {"refresh": True})]
+    # with features.sql off (a viewer in the cloud) there is no Show SQL, and the downloads stay
+    o2 = opened()
+    _edit(o2.page, "**/api/project", lambda body: body["features"].update(sql=False))
+    page2 = o2.dashboard(site, "growth")
+    page2.locator(".b-line .block-menu-button").click()
+    assert page2.locator(".b-line").get_by_role("menuitem").all_inner_texts() == ["Full screen", "Download CSV", "Download PNG", "About this block", "Refresh this block"]
+    # a phone: the menu fits the screen
+    o3 = opened(width=390, height=844)
+    page3 = o3.dashboard(site, "growth")
+    page3.locator(".b-line .block-menu-button").click()
+    box = page3.locator(".b-line").get_by_role("menu").bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 390
+    assert page3.evaluate("document.documentElement.scrollWidth") <= 390 and page3.evaluate(SHORT) == []
+    assert o.errors == [] and o2.errors == [] and o3.errors == []
+
+
+def _download_csv(page, card) -> tuple[str, bytes]:
+    card.locator(".block-menu-button").click()
+    with page.expect_download() as got:
+        card.get_by_role("menuitem", name="Download CSV").click()
+    return got.value.suggested_filename, Path(got.value.path()).read_bytes()
+
+
+def _rows(data: bytes) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
+
+
+def test_download_csv_saves_the_rows_the_block_shows(site, opened):
+    o = opened()
+    page = o.page
+    comma = 'Au"ro,ra'
+    formula = '=HYPERLINK("http://x")'
+
+    def table(body):
+        body["rows"][0]["brand__name"] = comma  # a comma and a quote: still one cell
+        body["rows"][1]["brand__name"] = formula  # a spreadsheet would run it
+        body["rows"][2]["gross_adds"] = -5  # a number: never touched
+        body["rows"][3]["brand__name"] = "-Bolt"
+    _edit(page, "**/api/dashboards/growth/blocks/5", table)
+    o.dashboard(site, "growth")
+    api = page.evaluate("fetch('/api/dashboards/growth/blocks/5', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then((r) => r.json())")
+
+    name, data = _download_csv(page, page.locator(".b-table"))
+    assert name == "growth-by-brand-2026-09-20_2026-12-18.csv"
+    assert data.startswith(b"\xef\xbb\xbf") and data.endswith(b"\r\n") and b"\n" not in data.replace(b"\r\n", b"")  # the mark, and CRLF only
+    rows = _rows(data)
+    assert rows[0] == ["Brand", "Gross adds", "Spend", "CPA", "Next 14 days"]  # the labels on screen, without the sparkline
+    assert len(rows) == 1 + 5 + 1 and all(len(row) == 5 for row in rows)
+    assert rows[1][0] == comma  # one cell
+    assert rows[2][0] == "'" + formula and rows[4][0] == "'-Bolt"  # text that looks like a formula is defused
+    assert rows[3][1] == "-5"  # and a number isn't
+    for shown, sent in zip(rows[1:6], api["rows"]):  # numbers as the API sent them: unformatted, at full precision
+        assert shown[2:] == [str(sent["spend"]), repr(sent["cpa"]), repr(sent["predicted_gross_adds"])]
+    totals = api["totals"]
+    assert rows[6] == ["Total", str(totals["gross_adds"]), str(totals["spend"]), repr(totals["cpa"]), repr(totals["predicted_gross_adds"])]
+
+    # a chart over time: Period, then one column per series; a predicted series says so
+    name, data = _download_csv(page, page.locator(".b-line"))
+    assert name == "growth-gross-adds-actual-and-predicted-2026-09-20_2026-12-18.csv"  # the title's slug, at most 40 characters
+    rows = _rows(data)
+    assert rows[0] == ["Period", "Gross adds", "Predicted gross adds (predicted)"]
+    assert rows[1][0] == "2026-09-20" and rows[1][2] == "" and rows[-1][0] == "2027-01-01" and rows[-1][1] == "" and len(rows) == 105
+    # a stat: the value, its dates and what it is compared with
+    name, data = _download_csv(page, page.locator(".b-stat").first)
+    rows = _rows(data)
+    assert name == "growth-gross-adds-2026-09-20_2026-12-18.csv"
+    assert rows[0] == ["Metric", "Value", "From", "To", "Compared value", "Change"]
+    assert rows[1][:4] == ["Gross adds", "725212", "2026-09-20", "2026-12-18"] and float(rows[1][5]) > 0
+    # a bar: the by label, the metric, the sublabel's metric
+    # (the description's `metrics` doesn't list the sublabel's metric yet, so its header is the metric's name)
+    rows = _rows(_download_csv(page, page.locator(".b-bar"))[1])
+    assert rows[0] == ["Channel group", "Gross adds", "channel_count"] and rows[1] == ["Social", "267647", "3"]
+
+    # a week grain: partial weeks say how many days they hold; a split names the metric and the value
+    o.dashboard(site, "page_options")
+    rows = _rows(_download_csv(page, page.locator(".card", has=page.locator("h2", has_text="Columns side by side")))[1])
+    assert rows[0][:2] == ["Period", "Partial"]  # then the series, in the chart's order
+    assert sorted(rows[0][2:]) == ["Gross adds · Aurora", "Gross adds · Bolt", "Gross adds · Comet", "Gross adds · Delta", "Gross adds · Ember"]
+    assert rows[-1][:2] == ["2026-12-14", "5 of 7 days"] and rows[1][1] == ""
+    assert o.errors == []
+
+
+def test_a_cut_block_says_so_in_its_csv(site, opened):
+    o = opened()
+    _edit(o.page, "**/api/dashboards/growth/blocks/5", lambda body: body.update(truncated=True, rowCount=5))
+    page = o.dashboard(site, "growth")
+    name, data = _download_csv(page, page.locator(".b-table"))
+    assert name == "growth-by-brand-2026-09-20_2026-12-18-first-5-rows.csv"
+    page.locator(".toast", has_text="Only the first 5 rows are in the file.").wait_for()
+    assert o.errors == []
+
+
+def _png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR"
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_download_png_saves_a_picture(site, opened, scheme):
+    o = opened(scheme=scheme)
+    page = o.dashboard(site, "growth")
+    chart = page.locator(".b-line")
+    box = chart.locator(".chart").bounding_box()
+    chart.locator(".block-menu-button").click()
+    with page.expect_download() as got:
+        chart.get_by_role("menuitem", name="Download PNG").click()
+    assert got.value.suggested_filename == "growth-gross-adds-actual-and-predicted-2026-09-20_2026-12-18.png"
+    data = Path(got.value.path()).read_bytes()
+    width, height = _png_size(data)
+    # twice the screen's resolution: the chart, a margin, and room for the title, summary, legend and footer
+    assert width == 2 * (round(box["width"]) + 48) and height > 2 * (box["height"] + 120)
+    # on the theme's card colour, with ink on it (the title is drawn as canvas text)
+    found = page.evaluate("""async (bytes) => {
+        const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        const corner = [...ctx.getImageData(2, 2, 1, 1).data];
+        const title = ctx.getImageData(48, 48, 400, 44).data;  // where the title is
+        let inked = 0;
+        for (let i = 0; i < title.length; i += 4) if (Math.abs(title[i] - corner[0]) + Math.abs(title[i + 1] - corner[1]) + Math.abs(title[i + 2] - corner[2]) > 200) inked += 1;
+        return { corner, inked };
+    }""", list(data))
+    card = page.evaluate("getComputedStyle(document.getElementById('ml').shadowRoot.querySelector('.ml')).getPropertyValue('--card').trim()")
+    assert "#%02x%02x%02x" % tuple(found["corner"][:3]) == card.lower() and found["corner"][3] == 255
+    assert found["inked"] > 300
+    # a bar block, which the page draws itself, has a picture too
+    bars = page.locator(".b-bar")
+    bars.locator(".block-menu-button").click()
+    with page.expect_download() as got:
+        bars.get_by_role("menuitem", name="Download PNG").click()
+    assert got.value.suggested_filename == "growth-gross-adds-by-channel-group-2026-09-20_2026-12-18.png"
+    width, height = _png_size(Path(got.value.path()).read_bytes())
+    assert width > 600 and height > 500
+    assert not any(url.startswith("data:") for url in o.requests if "fetch" in url)  # nothing is fetched from a data: URL
+    assert o.errors == []
+
+
+def test_full_screen_opens_and_closes(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    chart = page.locator(".grid .b-line")
+    small = chart.locator(".chart").bounding_box()
+    blocks = lambda: sum(1 for url in o.requests if "/blocks/" in url)  # noqa: E731
+    before = blocks()
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="Full screen").click()
+    full = page.get_by_role("dialog", name="Gross adds, actual and predicted, full screen")
+    full.locator(".chart canvas").wait_for()
+    assert query(page) == "?full=4"  # the link opens it
+    size = full.bounding_box()
+    assert (size["x"], size["y"], size["width"], size["height"]) == (0, 0, 1280, 900)  # over the whole window, inside the page
+    assert page.evaluate("document.fullscreenElement") is None  # not the browser's own full screen
+    assert full.get_attribute("aria-modal") == "true" and full.locator("h2").inner_text() == "Gross adds, actual and predicted"
+    big = full.locator(".chart").bounding_box()
+    assert big["width"] > small["width"] and big["height"] > 2 * small["height"]
+    assert full.locator(".legend button:not(.reset)").count() == 2 and "104 rows" in full.locator(".status").inner_text()
+    assert full.locator(".chart").get_attribute("aria-label") == chart.locator(".chart").get_attribute("aria-label")
+    assert _focused(page) == "Close"  # focus moves in, and stays in
+    for _ in range(6):
+        page.keyboard.press("Tab")
+        assert page.evaluate("document.getElementById('ml').shadowRoot.activeElement.closest('.fullscreen') !== null")
+    hover(page, full.locator(".chart"), 0.4)  # tooltips work as on the card
+    assert full.locator(".chart .tip").count() == 1
+    # Escape closes it: the link loses full=, focus returns to the menu button, and nothing is fetched again
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !location.search.includes('full')")
+    assert page.get_by_role("dialog").count() == 0 and query(page) == ""
+    assert _focused(page) == "Block menu: Gross adds, actual and predicted"
+    assert blocks() == before
+    # Forward opens it again, Back closes it, and Close does too
+    page.go_forward()
+    full.locator(".chart canvas").wait_for()
+    assert query(page) == "?full=4"
+    page.go_back()
+    page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.fullscreen')")
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="Full screen").click()
+    full.get_by_role("button", name="Close").click()
+    page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.fullscreen')")
+    assert query(page) == "" and blocks() == before
+
+    # a link with full= opens the block, with the rest of the view; a key that names no block is dropped
+    page.goto(f"{site}/dashboards/growth?grain=week&full=5")
+    full = page.get_by_role("dialog", name="By brand, full screen")
+    full.locator("table").wait_for()
+    assert full.locator("tbody tr").count() == 5 and full.locator("tfoot").count() == 1
+    full.get_by_role("button", name="Close").click()
+    page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.fullscreen')")
+    assert query(page) == "?grain=week"
+    page.goto(f"{site}/dashboards/growth?full=nope")
+    page.wait_for_function(DRAWN)
+    page.wait_for_function("() => location.search === ''")
+    # a stat and a bar open too
+    for card, name in ((page.locator(".grid .b-stat").first, "Gross adds, full screen"), (page.locator(".grid .b-bar"), "Gross adds by channel group, full screen")):
+        card.locator(".block-menu-button").click()
+        card.get_by_role("menuitem", name="Full screen").click()
+        page.get_by_role("dialog", name=name).wait_for()
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.fullscreen')")
+    # a phone
+    o2 = opened(width=390, height=844)
+    page2 = o2.dashboard(site, "growth?full=4")
+    full = page2.get_by_role("dialog", name="Gross adds, actual and predicted, full screen")
+    full.locator(".chart canvas").wait_for()
+    assert full.bounding_box()["width"] == 390 and page2.evaluate("document.documentElement.scrollWidth") <= 390
+    assert page2.evaluate(SHORT) == []
+    assert o.errors == [] and o2.errors == []
+
+
+def test_about_this_block_says_what_it_shows(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth")
+    chart = page.locator(".b-line")
+    sentence = "Gross adds and predicted gross adds, daily, last 90 days (20 Sep – 18 Dec)."
+    assert chart.locator(".chart").get_attribute("aria-label") == sentence  # the chart's accessible name
+    assert chart.locator(".chart").get_attribute("role") == "img"
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="About this block").click()
+    about = chart.locator(".about-panel")
+    assert [line for line in about.inner_text().split("\n") if line] == ["About this block", sentence]
+    # it stays through a pick, with the new view's sentence
+    page.get_by_role("group", name="Grain").get_by_role("button", name="Week").click()
+    settle(page)
+    assert chart.locator(".about-sentence").inner_text() == "Gross adds and predicted gross adds, weekly, last 90 days (20 Sep – 18 Dec)."
+    about.get_by_role("button", name="Close About this block").click()
+    assert chart.locator(".about-panel").count() == 0 and _focused(page) == "Block menu: Gross adds, actual and predicted"
+    # a stat and a table have theirs
+    stat = page.locator(".b-stat").first
+    stat.locator(".block-menu-button").click()
+    stat.get_by_role("menuitem", name="About this block").click()
+    assert stat.locator(".about-sentence").inner_text() == "Gross adds, last 90 days (20 Sep – 18 Dec), compared with the previous 90 days (22 Jun – 19 Sep)."
+    assert o.errors == []
+
+
+def test_a_summary_that_holds_html_stays_text(html_site, opened):
+    o = opened()
+    page = o.dashboard(html_site, "growth")
+    chart = page.locator(".b-line")
+    label = chart.locator(".chart").get_attribute("aria-label")
+    assert label.startswith(HTML_LABEL)  # the label is the server's sentence, as text
+    chart.locator(".block-menu-button").click()
+    chart.get_by_role("menuitem", name="About this block").click()
+    assert chart.locator(".about-sentence").inner_text() == label
+    assert chart.locator(".about-panel img, .about-panel b").count() == 0
+    # in the picture and the file too: the title and the brand are drawn and written as text
+    chart.locator(".block-menu-button").click()
+    with page.expect_download():
+        chart.get_by_role("menuitem", name="Download PNG").click()
+    table = page.locator(".b-table")
+    rows = _rows(_download_csv(page, table)[1])
+    assert HTML_BRAND in [row[0] for row in rows] and rows[0][1] == HTML_LABEL
+    assert page.locator(".card img").count() == 0
+    assert o.errors == [] and o.dialogs == []
+    assert not any("onerror" in url or url.endswith("/x") for url in o.requests)
+
+
+# ---- the dimension picker (Part 12, 12.2.7) ------------------------------------------------------------------
+
+
+def test_the_dimension_picker_groups_by_join_path(site, opened):
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/metrics/gross_adds")
+    page.locator(".explore-result canvas").wait_for()
+    # the metric's dimensions, counted by the same groups
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.dimension-counts')?.textContent")
+    assert page.locator(".dimension-counts").inner_text() == "Brand 2 · Channel 3 · Time 2"
+    explore = page.locator(".explore-card")
+    explore.get_by_role("button", name="Split by: Nothing").click()
+    pick = page.get_by_role("dialog", name="Pick a dimension")
+    pick.locator(".dim-option[data-name]").first.wait_for()
+    assert any(url.endswith("/api/dimensions?metrics=gross_adds") for url in o.requests)
+    # groups by join path with their counts; a split takes categories and keys, so Time isn't offered
+    assert [g.replace("\n", " ") for g in pick.locator(".dim-group").all_inner_texts()] == ["Brand 2", "Channel 3"]
+    assert pick.get_by_role("option").all_inner_texts()[0] == "Nothing"
+    assert pick.locator(".dim-option[data-name=brand__name]").inner_text().split("\n") == ["Brand", "brand__name"]
+    assert pick.locator(".dim-option[data-name]").evaluate_all("(nodes) => nodes.map((n) => n.dataset.name)") == [
+        "brand__name", "brand", "channel__group_name", "channel__name", "channel"]  # dimensions, then the entity's key
+    # a group folds away
+    pick.locator(".dim-group", has_text="Brand").click()
+    assert pick.locator(".dim-group", has_text="Brand").get_attribute("aria-expanded") == "false"
+    assert pick.locator(".dim-option[data-name]").count() == 3
+    pick.locator(".dim-group", has_text="Brand").click()
+    # search narrows by label or name, and the counts follow
+    pick.get_by_label("Search dimensions").fill("group")
+    assert pick.locator(".dim-option[data-name]").evaluate_all("(nodes) => nodes.map((n) => n.dataset.name)") == ["channel__group_name"]
+    assert [g.replace("\n", " ") for g in pick.locator(".dim-group").all_inner_texts()] == ["Channel 1"]
+    pick.get_by_label("Search dimensions").fill("zzz")
+    assert pick.locator(".pick-note").inner_text() == "No dimensions match “zzz”."
+    # the keyboard: down from the search box into the list, Enter picks
+    pick.get_by_label("Search dimensions").fill("brand")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    assert _focused(page).startswith("Brand")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => location.search === '?by=brand__name'")
+    assert explore.get_by_role("button", name="Split by: Brand").count() == 1
+    assert _focused(page) == "Split by: Brand"
+    # Escape closes it and changes nothing
+    explore.get_by_role("button", name="Split by: Brand").click()
+    assert page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option.on").get_attribute("data-name") == "brand__name"
+    page.keyboard.press("Escape")
+    assert page.get_by_role("dialog", name="Pick a dimension").count() == 0 and query(page) == "?by=brand__name"
+    # a filter already added isn't offered again
+    explore.get_by_role("button", name="Filters: Add a filter").click()
+    page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
+    page.get_by_role("dialog", name="Brand").get_by_role("button", name="Cancel").click()
+    explore.get_by_role("button", name="Filters: Add a filter").click()
+    assert page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").count() == 0
+    page.keyboard.press("Escape")
+    # a phone: the picker is a sheet, and nothing is shorter than 44 px
+    o2 = opened(width=390, height=844)
+    o2.page.goto(f"{site}/metrics/gross_adds")
+    o2.page.locator(".explore-result canvas").wait_for()
+    o2.page.locator(".explore-card").get_by_role("button", name="Split by: Nothing").click()
+    sheet = o2.page.get_by_role("dialog", name="Pick a dimension")
+    sheet.locator(".dim-option[data-name]").first.wait_for()
+    assert sheet.bounding_box()["height"] == 844 and o2.page.evaluate(SHORT) == []
+    assert o.errors == [] and o2.errors == []
+
+
+# ---- print mode (Part 11, D31.4) -------------------------------------------------------------------------------
+
+PRINT = """async ([name]) => {
+  const { mount } = await import("/assets/ml.js");
+  document.body.replaceChildren();
+  const host = document.createElement("div");
+  host.id = "host";
+  document.body.append(host);
+  history.replaceState(null, "", `/render/page/dashboards/${name}`);
+  window.handle = mount(host, {
+    apiBase: "/api", basePath: "/render/page", chrome: "embedded", theme: "light", print: true,
+    features: { openFile: false, events: false, logs: false, mcp: false, metrics: false, sql: false },
+  });
+  const ready = await window.handle.ready();
+  const root = host.shadowRoot;
+  const cards = [...root.querySelectorAll(".card")];
+  return {
+    ready,
+    states: cards.map((card) => card.dataset.state),
+    busy: cards.filter((card) => card.hasAttribute("aria-busy") || card.querySelector(".skeleton")).length,
+    svg: root.querySelectorAll(".chart svg").length,
+    paths: [...root.querySelectorAll(".chart svg")].map((svg) => svg.querySelectorAll("path").length),
+    canvas: root.querySelectorAll(".chart canvas").length,
+    menus: root.querySelectorAll(".block-menu-button").length,
+    width: root.querySelector(".ml").getBoundingClientRect().width,
+    top: getComputedStyle(root.querySelector(".top")).display,
+    view: root.querySelector(".print-view")?.textContent,
+    controls: root.querySelectorAll(".controls, .actions").length,
+    moving: [...root.querySelectorAll("*")].filter((node) => {
+      const style = getComputedStyle(node);
+      return style.animationName !== "none" || parseFloat(style.transitionDuration) > 0;
+    }).length,
+  };
+}"""
+
+
+@pytest.mark.parametrize("name", ["growth", "page_options"])
+def test_print_mode_is_ready_when_every_block_has_drawn(site, opened, name):
+    """D31.4: a report's renderer mounts the page with print: true and waits for ready()."""
+    o = opened(width=1300, height=900)
+    page = o.page
+    animated: list = []
+    page.goto(f"{site}/assets/index.html")
+    found = page.evaluate(PRINT, [name])
+    count = 8 if name == "growth" else 6
+    assert found["ready"] == {"blocks": count, "errors": 0}
+    assert found["states"] == ["drawn"] * count and found["busy"] == 0  # every block, when ready() resolves
+    charts = 1 if name == "growth" else 4
+    assert found["svg"] == charts and found["canvas"] == 0  # ECharts' SVG renderer: sharp in a PDF
+    assert all(paths > 5 for paths in found["paths"])  # and the charts have painted
+    assert found["menus"] == 0 and found["controls"] == 0 and found["top"] == "none"  # no tools
+    assert found["width"] == 1200  # a fixed layout
+    assert found["moving"] == 0  # nothing animates
+    assert found["view"].startswith("Last 90 days · 20 Sep – 18 Dec · By day" if name == "growth" else "Last 10 weeks · 12 Oct – 18 Dec · By week")
+    # no animation in the charts either
+    animated = page.evaluate("""async () => {
+        const echarts = await import("/assets/vendor/echarts.esm.min.js");
+        return [...document.getElementById("host").shadowRoot.querySelectorAll(".chart")].map((node) => echarts.getInstanceByDom(node).getOption().animation);
+    }""")
+    assert animated == [False] * charts
+    # hovering shows no tooltip
+    hover(page, page.locator("#host .chart").first, 0.5)
+    assert page.locator("#host .tip").count() == 0
+    assert o.errors == [] and o.dialogs == []
+
+
+def test_ready_counts_the_blocks_that_failed(site, opened):
+    o = opened(width=1300, height=900)
+    page = o.page
+    page.route("**/api/dashboards/growth/blocks/5", lambda route: route.fulfill(status=500, json={"error": "Broken.", "code": "internal"}))
+    page.goto(f"{site}/assets/index.html")
+    found = page.evaluate(PRINT, ["growth"])
+    assert found["ready"] == {"blocks": 8, "errors": 1}
+    assert sorted(set(found["states"])) == ["drawn", "error"] and found["busy"] == 0
+    # ml dev's own page has ready() too
+    o2 = opened()
+    page2 = o2.dashboard(site, "growth")
+    assert o2.errors == []
+    assert page2.evaluate("import('/assets/ml.js').then((m) => typeof m.mount)") == "function"

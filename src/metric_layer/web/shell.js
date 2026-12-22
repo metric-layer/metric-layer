@@ -55,9 +55,11 @@ export function createShell(wrapper, { chrome, basePath, go, refresh, theme, sig
   const menu = el("button", { type: "button", class: "icon-button menu-button", "aria-label": "Menu", "aria-haspopup": "dialog", "aria-expanded": "false" }, icon("menu", 18));
   const brand = embedded ? null : el("div", { class: "brand" }, el("span", { class: "logo" }, "ml"), name);
   const banners = el("div", { class: "banners" });
+  const tabRow = el("nav", { class: "page-tabs", "aria-label": "Sections" });
+  tabRow.hidden = true;
   const main = el(embedded ? "div" : "main", { class: "page" }, el("p", { class: "muted" }, "Loading…"));
   const top = el(embedded ? "div" : "header", { class: "top" }, brand, nav, el("div", { class: "top-right" }, facts, refreshButton, themeSlot, menu));
-  wrapper.replaceChildren(top, banners, main);
+  wrapper.replaceChildren(top, banners, tabRow, main);
 
   let drawn = null; // what draw() was last given, for the drawer
   let disposers = [];
@@ -108,12 +110,13 @@ export function createShell(wrapper, { chrome, basePath, go, refresh, theme, sig
     return nodes;
   }
 
-  function pageLinks({ route, features, pages }) {
+  // section: the built-in page a registered page is a tab of ("/metrics"), which stays lit.
+  function pageLinks({ route, features, pages, section }) {
     const links = [];
-    if (features.metrics) links.push(link(href(basePath, { page: "metrics" }), "Metrics", route.page === "metrics" || route.page === "metric"));
-    if (features.explore) links.push(link(href(basePath, { page: "explore" }), "Explore", route.page === "explore"));
-    if (features.mcp) links.push(link(href(basePath, { page: "mcp" }), "MCP", route.page === "mcp"));
-    for (const page of pages || []) links.push(link(`${basePath}${page.path}`, page.title, route.path === page.path));
+    if (features.metrics) links.push(link(href(basePath, { page: "metrics" }), "Metrics", route.page === "metrics" || route.page === "metric" || section === "/metrics"));
+    if (features.explore) links.push(link(href(basePath, { page: "explore" }), "Explore", route.page === "explore" || section === "/explore"));
+    if (features.mcp) links.push(link(href(basePath, { page: "mcp" }), "MCP", route.page === "mcp" || section === "/mcp"));
+    for (const page of pages || []) links.push(link(`${basePath}${page.path}`, page.title, Boolean(page.on)));
     return links;
   }
 
@@ -168,10 +171,11 @@ export function createShell(wrapper, { chrome, basePath, go, refresh, theme, sig
   return {
     main,
     // project: /project's answer, or null when it failed (the last name and chip stay);
-    // dashboards: /dashboards' list; current: the dashboard shown; pages: [{path, title}] from other modules.
-    draw({ project, label, dashboards, route, current, features, pages = [] }) {
+    // dashboards: /dashboards' list; current: the dashboard shown; pages: [{path, title, on}] from
+    // other modules (registerPage with nav: true); section: the nav item a tab belongs to.
+    draw({ project, label, dashboards, route, current, features, pages = [], section = null }) {
       for (const dispose of disposers.splice(0)) dispose();
-      drawn = { project, label, dashboards, route, current, features, pages };
+      drawn = { project, label, dashboards, route, current, features, pages, section };
       closeDrawer();
       if (project) name.textContent = project.name;
       const onDashboards = route.page === "dashboard" || route.page === "home";
@@ -184,6 +188,12 @@ export function createShell(wrapper, { chrome, basePath, go, refresh, theme, sig
       }) : first;
       nav.replaceChildren(...[list, ...pageLinks(drawn)].filter(Boolean));
       facts.replaceChildren(...factNodes(project, label));
+    },
+    // A page's tabs, under the banners: [{href, label, on}] (a page registered with
+    // nav: {parent, label} is a tab of its parent); null takes the row away.
+    tabs(list) {
+      tabRow.hidden = !list;
+      tabRow.replaceChildren(...(list || []).map((tab) => link(tab.href, tab.label, tab.on, { class: `page-tab${tab.on ? " on" : ""}` })));
     },
     // A line under the top bar: banner("needs-build", "pipeline/ changed. Run ml build to apply."); null takes it away.
     banner(key, text, kind = "info") {

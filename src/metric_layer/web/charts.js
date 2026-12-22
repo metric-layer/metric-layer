@@ -18,10 +18,11 @@ import { theme } from "./colors.js";
 //     {option, tooltip(index) -> Node | null, names: [series name]}
 //     `option` is an ECharts option without tooltip settings; `names` are the
 //     series the legend can highlight and isolate.
-//   options: {renderer: "canvas" | "svg", pointer: "line" | "shadow"}
+//   options: {renderer: "canvas" | "svg", pointer: "line" | "shadow",
+//             still: true for a picture: no animation, no tooltip, no hover}
 // handle: {highlight(name), downplay(), isolate(name | null), isolated(),
 //          chart, dispose()}
-export function mountChart(host, build, { renderer = "canvas", pointer = "line" } = {}) {
+export function mountChart(host, build, { renderer = "canvas", pointer = "line", still = false } = {}) {
   const chart = echarts.init(host, null, { renderer });
   let isolated = null;
   let names = [];
@@ -37,8 +38,9 @@ export function mountChart(host, build, { renderer = "canvas", pointer = "line" 
     const selected = Object.fromEntries(names.map((name) => [name, isolated === null || name === isolated]));
     chart.setOption({
       ...built.option,
+      ...(still ? { animation: false } : {}),
       legend: { show: false, data: names, selected },
-      tooltip: {
+      tooltip: still ? { show: false } : {
         trigger: "axis",
         confine: true,
         backgroundColor: "transparent",

@@ -6,9 +6,13 @@
 // Clicking a header sorts the rows on the page; the click isn't kept in the URL.
 // Clicking a row whose dimensions are filters of the page sets those filters to
 // the row's values (contracts.md 2.4.4).
+//
+// A column whose kind isn't dimension, metric or sparkline is drawn by the
+// module that registered it (registerCell: a change, a band, a target).
 
 import { el } from "../dom.js";
 import { BLANK, fmt, rangeLabel } from "../format.js";
+import { cells } from "../registry.js";
 import { sparkline } from "../sparkline.js";
 import { key } from "../tooltip.js";
 import { emptyState } from "./frame.js";
@@ -55,7 +59,20 @@ export function table(card, block, data, page, slots = {}) {
       const label = `${column.label}: ${points.length} ${column.grain || "period"}s, latest ${fmt(last, infoOf(column))}`;
       return el("td", { class: "spark-cell" }, sparkline(points, column.partial || {}, { width: 96, height: 28, label }));
     }
+    if (column.kind !== "metric") return el("td", { class: `cell-${column.kind}` }, registered(column, row, value, false));
     return el("td", { class: column.predicted ? "predicted" : "" }, fmt(value, infoOf(column), { decimals }));
+  }
+
+  // A cell another module draws. One that fails shows the plain value, and says so in the console.
+  function registered(column, row, value, total) {
+    const render = cells().get(column.kind);
+    if (!render) return total || value == null ? null : String(value);
+    try {
+      return render(value, { column, row, block, data, page, total });
+    } catch (error) {
+      console.error(error);
+      return value == null ? null : String(value);
+    }
   }
 
   function draw() {
@@ -101,10 +118,26 @@ export function table(card, block, data, page, slots = {}) {
 
   const totals = data.totals && typeof data.totals === "object" ? el("tfoot", {}, el("tr", {}, columns.map((column, index) => {
     if (column.kind === "dimension") return index === firstDimension ? el("th", { scope: "row", class: "text" }, "Total") : el("td", {});
-    if (column.kind !== "metric") return el("td", {});
+    if (column.kind === "sparkline") return el("td", {});
+    if (column.kind !== "metric") return el("td", { class: `cell-${column.kind}` }, registered(column, data.totals, data.totals[column.key], true));
     return el("td", { class: column.predicted ? "predicted" : "" }, fmt(data.totals[column.key], infoOf(column), { decimals }));
   }))) : null;
 
   draw();
   card.append(el("div", { class: "table-wrap" }, el("table", {}, el("thead", {}, head), body, totals)));
+}
+
+// Download CSV: the visible columns without sparklines, then the Total row.
+export function tableRows(block, data) {
+  const columns = (data.columns || []).filter((column) => column.kind !== "sparkline");
+  const first = columns.findIndex((column) => column.kind === "dimension");
+  const value = (row, column) => {
+    const found = row[column.key];
+    return found != null && typeof found === "object" ? JSON.stringify(found) : found ?? null;
+  };
+  const rows = (data.rows || []).map((row) => columns.map((column) => value(row, column)));
+  if (data.totals && typeof data.totals === "object") {
+    rows.push(columns.map((column, index) => (column.kind === "dimension" ? (index === first ? "Total" : null) : value(data.totals, column))));
+  }
+  return { headers: columns.map((column) => column.label || column.key), rows };
 }

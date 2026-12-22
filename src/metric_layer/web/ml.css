@@ -557,3 +557,94 @@ thead.plain-head th { padding-bottom: 10px; }
   .metric-description { margin-top: 0; }
 }
 .show-more { align-self: center; }
+
+/* ---- a block's menu (Part 12, 12.2.9; board P12-BlockMenu) ---- */
+.block-menu { position: relative; flex: none; display: flex; margin: -12px -14px -12px 0; }
+.block-menu-button { display: grid; place-items: center; width: 44px; height: 44px; border: none; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; }
+.block-menu-button:hover, .block-menu-button[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
+.block-menu .pop { left: auto; right: 0; top: calc(100% + 2px); min-width: 192px; padding: 4px; }
+.block-menu-item { justify-content: flex-start; flex-wrap: nowrap; gap: 10px; padding: 0 10px; white-space: nowrap; }
+.block-menu-item svg { flex: none; color: var(--ink-2); }
+.menu-separator { height: 1px; margin: 4px 6px; background: var(--hair); }
+/* A stat draws its whole card, so its menu sits in the corner, and the head leaves room for it. */
+.b-stat > .block-menu { position: absolute; top: 4px; right: 4px; margin: 0; }
+.b-stat:has(> .block-menu) .stat-head { padding-right: 30px; }
+.metric-name .block-menu { margin: -6px 0 -6px auto; }
+
+/* About this block: the server's sentence about what the block shows. */
+.about-panel { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 6px 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken); }
+.about-text { min-width: 0; }
+.about-caption { font-size: 12px; font-weight: 500; color: var(--muted); }
+.about-sentence { margin: 4px 0 0; font-size: 14px; line-height: 20px; color: var(--ink); overflow-wrap: anywhere; }
+.ml .about-close { margin: -6px 0; border-color: transparent; background: none; color: var(--muted); }
+.ml .about-close:hover { background: var(--chip); color: var(--ink); }
+.b-stat > .about-panel { padding: 10px 2px 10px 12px; }
+.b-stat .about-sentence { font-size: 13px; line-height: 18px; }
+
+/* ---- full screen: an overlay inside the page, not the browser's own ---- */
+.fullscreen { position: fixed; inset: 0; z-index: 57; display: flex; flex-direction: column; gap: 16px; padding: 20px 32px 16px; background: var(--card); color: var(--ink); overflow: auto; overscroll-behavior: contain; }
+.fullscreen-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.fullscreen-head h2 { font-size: 22px; line-height: 28px; min-width: 0; overflow-wrap: anywhere; }
+.fullscreen-close { flex: none; }
+.full-card { position: relative; display: flex; flex-direction: column; gap: 16px; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.full-card .chart { flex: 1 1 auto; height: auto; min-height: 320px; }
+.full-card .table-wrap { flex: 1 1 auto; overflow: auto; }
+.full-card.b-stat { justify-content: center; max-width: 560px; width: 100%; margin: 0 auto; flex: 0 1 auto; padding: 24px; border: 1px solid var(--line); border-radius: 12px; }
+.full-card.b-stat.predicted { border: 1px dashed var(--predicted-line); }
+.full-card.b-stat .stat-value { font-size: 56px; line-height: 60px; }
+.full-card.b-bar .bars { max-width: 960px; }
+
+/* ---- a page's tabs: pages other modules add under a parent (registerPage's nav.parent) ---- */
+.page-tabs { display: flex; flex-wrap: wrap; gap: 4px; max-width: 1264px; margin: 0 auto; padding: 16px 32px 0; }
+.page-tabs + .page { padding-top: 16px; }
+.page-tab { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 8px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; }
+.page-tab:hover { background: var(--card); }
+.page-tab.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+.dashboard-body { min-width: 0; }
+
+/* ---- the dimension picker (Part 12, 12.2.7; board P12-Pickers) ---- */
+.dim-pop { width: 310px; max-width: calc(100vw - 16px); }
+.dim-pop .search-box { margin: 12px 12px 6px; }
+.dim-list { display: flex; flex-direction: column; max-height: min(380px, 50vh); overflow-y: auto; padding: 0 12px 10px; }
+.dim-group { display: flex; align-items: center; gap: 6px; min-height: 44px; width: 100%; padding: 0 8px; border: none; border-radius: 6px; background: none; color: var(--ink); font-size: 13px; font-weight: 600; text-align: left; flex: none; }
+.dim-group svg { flex: none; color: var(--muted); }
+.dim-count { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dim-option { display: flex; align-items: center; gap: 8px; min-height: 52px; width: 100%; padding: 6px 8px 6px 30px; border: none; border-radius: 6px; background: none; color: var(--ink); text-align: left; flex: none; }
+.dim-option.dim-none { min-height: 44px; padding-left: 8px; font-weight: 500; }
+.dim-group:hover, .dim-option:hover, .dim-group:focus-visible, .dim-option:focus-visible { background: var(--sunken); }
+.dim-option.on { background: var(--accent-bg); color: var(--accent-ink); }
+.dim-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.dim-label { font-size: 14px; }
+.dim-name { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.dim-mark { display: flex; flex: none; color: var(--faint); }
+.dim-option > svg { flex: none; }
+.dim-only { flex: none; }
+.dim-some { justify-content: flex-start; gap: 10px; min-height: 44px; font-size: 13px; cursor: pointer; }
+.dimension-counts { font-variant-numeric: tabular-nums; }
+
+/* ---- print mode: a report's picture or PDF (mount's print: true) ----
+   A fixed 1200 px layout, no top bar, tools or menus, nothing that moves. */
+.ml[data-print] { width: 1200px; min-height: 0; }
+.ml[data-print] .top, .ml[data-print] .banners, .ml[data-print] .page-tabs, .ml[data-print] .toasts, .ml[data-print] .card-tools { display: none; }
+.ml[data-print] .page { max-width: none; padding: 24px 32px 32px; }
+.ml[data-print] .card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); break-inside: avoid; }
+.ml[data-print] .card.stale > * { opacity: 1; }
+.ml[data-print] *, .ml[data-print] *::before, .ml[data-print] *::after { animation: none !important; transition: none !important; }
+.ml[data-print] .status-button, .ml[data-print] .legend button, .ml[data-print] .pick-button { pointer-events: none; }
+.print-view { margin: 0 0 20px; font-size: 14px; font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+@media print {
+  .card, .about-panel, .sql-panel { break-inside: avoid; }
+  .top, .banners, .toasts, .block-menu, .card-tools, .fullscreen-close { display: none !important; }
+}
+
+@media (max-width: 640px) {
+  .fullscreen { padding: 12px 16px; gap: 12px; }
+  .fullscreen-head h2 { font-size: 18px; line-height: 24px; }
+  .full-card .chart { min-height: 260px; }
+  .full-card.b-stat .stat-value { font-size: 40px; line-height: 44px; }
+  .page-tabs { padding: 12px 16px 0; }
+  .block-menu { margin-right: -10px; }
+  .dim-pop .dim-list { max-height: none; flex: 1 1 auto; }
+  .dim-pop .sheet-head { padding-bottom: 0; }
+}
+.ml[data-print] .chart svg { overflow: visible; }

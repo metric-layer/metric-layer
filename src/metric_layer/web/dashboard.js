@@ -10,24 +10,30 @@
 // and said in a toast.
 
 import { ApiError } from "./api.js";
+import { blockMenu } from "./blockmenu.js";
 import { el } from "./dom.js";
 import { theme } from "./colors.js";
+import { rangeLabel } from "./format.js";
+import { openFullscreen } from "./fullscreen.js";
 import { icon } from "./icons.js";
 import { copyText, logsButton } from "./logs.js";
-import { ALL, defaultPick, pickRequest, samePick } from "./picks.js";
-import { sqlToggle } from "./sql.js";
+import { ALL, defaultPick, isAll, pickRequest, pickText, samePick } from "./picks.js";
+import { dashboardBodies, filterControls, urlParams } from "./registry.js";
+import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, writeUrl } from "./url.js";
+import { downloadCsv, fileName } from "./export/csv.js";
+import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
-import { errorCard, foot, head, notes, skeleton } from "./blocks/frame.js";
+import { errorCard, foot, head, notes, skeleton, titleOf } from "./blocks/frame.js";
 import { dateControl } from "./controls/dates.js";
 import { filterControl } from "./controls/filters.js";
-import { compareMenu, grainSwitch } from "./controls/switches.js";
+import { compareMenu, grainLabel, grainSwitch } from "./controls/switches.js";
 
 // Controls for filter kinds other than category and entity (numbers, booleans,
 // segments): kind -> render(ctx, {filter, page, change}) -> Node | null. Other
-// modules add theirs here (the seam Part 11's registerFilterControl wraps).
-export const FILTER_CONTROLS = new Map();
+// modules add theirs with registerFilterControl (registry.js), which fills this map.
+export const FILTER_CONTROLS = filterControls();
 
 const whole = (text) => (/^\d+$/.test(text || "") ? Number(text) : null);
 
@@ -63,8 +69,47 @@ export async function showDashboard(view, name) {
   const was = view.route.query.toString();
   if (query !== (was ? `?${was}` : "")) view.setUrl(view.path + query, { replace: true });
   for (const text of dropped) toast(view.root, text);
-  render(page);
+  // Back, Forward or the host's navigate() to the same view with only `full` changed:
+  // the block opens or closes full screen, and nothing is fetched again.
+  view.intercept((fullPath) => {
+    const url = new URL(fullPath, "http://ml.invalid");
+    const next = readUrl(url.searchParams, info).state;
+    if (writeUrl({ ...next, full: null }, info, []) !== writeUrl({ ...page.state, full: null }, info, [])) return false;
+    page.state.full = next.full;
+    syncFull(page);
+    return true;
+  });
+  if (info.kind && info.kind !== "blocks") renderBody(page);
+  else render(page);
 }
+
+// A dashboard that isn't made of blocks (a React dashboard): its title, then the
+// body another module draws (registerDashboardBody).
+function renderBody(page) {
+  const { info } = page;
+  const body = el("div", { class: "dashboard-body", "data-kind": info.kind });
+  page.main.classList.remove("refreshing");
+  page.main.replaceChildren(header(page), body);
+  const draw = dashboardBodies().get(info.kind);
+  if (!draw) {
+    body.append(el("p", { class: "muted" }, `This version of the page can't draw ${info.kind} dashboards.`));
+    page.drawn({ blocks: 0, errors: 1 });
+    return;
+  }
+  Promise.resolve().then(() => draw(body, page)).then(() => page.drawn({ blocks: 0, errors: 0 }), (error) => {
+    if (error && error.code === "aborted") return;
+    console.error(error);
+    body.replaceChildren(el("div", { class: "error", role: "alert" }, String((error && error.message) || error)));
+    page.drawn({ blocks: 0, errors: 1 });
+  });
+}
+
+const header = (page) => el("div", { class: "head" },
+  el("div", { class: "head-text" },
+    el("div", { class: "file" }, icon("file", 13), page.info.file),
+    el("h1", {}, page.info.title),
+    page.info.description ? el("p", { class: "description" }, page.info.description) : null),
+  actions(page));
 
 // What a block's request carries: only what was picked; the rest is the file's.
 function request(page) {
@@ -80,6 +125,11 @@ function request(page) {
   const version = whole(state.version);
   if (version !== null) body.version = version;
   if (page.fresh) body.refresh = true; // the Refresh button: skip any kept result
+  // What registered controls add (number and metric filters, segments, a builder's where).
+  for (const each of urlParams()) {
+    const value = (state.extra || {})[each.prefix];
+    if (value != null && each.request) each.request(value, body, page.info);
+  }
   return body;
 }
 
@@ -88,7 +138,8 @@ const pickOf = (page, filter) => page.state.filters[filter.dimension] || default
 // A pick in a control: the new state goes to the link, then the page draws it.
 function change(page, patch, { range = null, focus = null } = {}) {
   const filters = patch.filters ? { ...page.state.filters, ...patch.filters } : page.state.filters;
-  page.state = normal({ ...page.state, ...patch, filters }, page.info);
+  const extra = patch.extra ? { ...page.state.extra, ...patch.extra } : page.state.extra;
+  page.state = normal({ ...page.state, ...patch, filters, extra }, page.info);
   if (range) page.range = range;
   page.setUrl(page.path + writeUrl(page.state, page.info, page.rest));
   render(page);
@@ -111,7 +162,21 @@ function filterBy(page, dimension) {
   };
 }
 
+// In print mode (a report's picture) there are no controls: the view is said in words.
+function viewLine(page) {
+  const { info, state, range } = page;
+  const grain = info.grain || {};
+  const picked = state.grain || grain.default;
+  const parts = [
+    range.start && range.end ? `${range.label} · ${rangeLabel(range.start, range.end, info.today)}` : range.label,
+    picked && (grain.options || []).length > 1 ? `By ${grainLabel(picked, grain.labels).toLowerCase()}` : null,
+    ...(info.filters || []).filter((filter) => !isAll(pickOf(page, filter))).map((filter) => `${filter.label || filter.dimension}: ${pickText(pickOf(page, filter))}`),
+  ].filter(Boolean);
+  return el("p", { class: "print-view" }, parts.join(" · "));
+}
+
 function controlsRow(page) {
+  if (page.settings.print) return viewLine(page);
   const { info, state, range } = page;
   const ctx = { api: page.client(page.signal), signal: page.signal };
   const row = el("div", { class: "controls" });
@@ -157,7 +222,9 @@ function controlsRow(page) {
 
 function render(page) {
   const { info } = page;
+  page.drawing(); // ready() waits for these blocks
   const api = blocksApi(page);
+  const run = page.run; // this pick's blocks; a newer pick ends them
   const blocks = info.blocks || [];
   // The same cards are kept from one pick to the next: a card that has drawn
   // dims while its new answer loads, and only a new card shows the shimmer.
@@ -181,18 +248,21 @@ function render(page) {
     const failed = cards.filter((card) => card.dataset.state === "error").length;
     failures.hidden = failed === 0;
     if (failed) failures.replaceChildren(...[icon("warning", 16), el("span", { class: "diagnostics-text" }, `${failed} block${failed === 1 ? "" : "s"} couldn't load`), logsButton(page)].filter(Boolean));
-    if (pending === 0) page.fresh = false;
+    if (pending !== 0 || run.aborted) return; // a newer pick is drawing
+    page.fresh = false;
+    // A link whose full= names no block of this dashboard: the plain view, and the link is tidied.
+    if (page.state.full && !page.fullOpen) {
+      page.state.full = null;
+      page.setUrl(page.path + writeUrl(page.state, page.info, page.rest), { replace: true });
+    }
+    page.drawn({ blocks: blocks.length, errors: failed });
   };
+  if (!blocks.length) page.drawn({ blocks: 0, errors: 0 });
   blocks.forEach((block, index) => drawBlock(page, api, cards[index], block, block.index ?? index).then(settled));
 
   page.main.classList.remove("refreshing");
   page.main.replaceChildren(
-    el("div", { class: "head" },
-      el("div", { class: "head-text" },
-        el("div", { class: "file" }, icon("file", 13), info.file),
-        el("h1", {}, info.title),
-        info.description ? el("p", { class: "description" }, info.description) : null),
-      actions(page)),
+    header(page),
     controlsRow(page),
     failures,
     grid,
@@ -247,6 +317,7 @@ function watchTheme(page, cards) {
 function actions(page) {
   const listed = page.dashboards.find((d) => d.name === page.info.name) || {};
   const dashboard = { ...listed, ...page.info };
+  if (page.settings.print) return null;
   const buttons = page.settings.actions ? (page.settings.actions(dashboard) || []).map((action) =>
     el("button", { type: "button", class: "plain", onclick: () => action.onClick(dashboard) }, action.label)) : [];
   if (page.features.openFile) buttons.unshift(openFileButton(page, { dashboard: page.info.name }));
@@ -295,7 +366,183 @@ function recheck(page) {
   return page.rechecking;
 }
 
-async function drawBlock(page, api, card, block, index) {
+// What a block's menu holds (blockmenu.js). In print mode there is none.
+function menuFor(page, card, block, kind, drawn) {
+  if (page.settings.print) return null;
+  const { data } = drawn;
+  const root = () => card.closest(".ml");
+  const title = blockTitle(block, page);
+  const range = data.range || {};
+  const name = (extension, truncated = null) => fileName({ dashboard: page.info.name, title, range, truncated, extension });
+  const count = typeof data.rowCount === "number" ? data.rowCount : Array.isArray(data.rows) ? data.rows.length : null;
+  const failed = (what) => (error) => {
+    console.error(error);
+    toast(root(), `${what} couldn't be saved. ${(error && error.message) || ""}`.trim());
+  };
+  return blockMenu({
+    title, signal: page.run,
+    groups: [[
+      { label: "Full screen", glyph: "expand", run: () => openFull(page, card, { push: true }) },
+      kind.exportRows ? { label: "Download CSV", glyph: "download", run: () => {
+        try {
+          downloadCsv(root(), kind.exportRows(block, data, page), name("csv", data.truncated && count !== null ? count : null));
+          if (data.truncated && count !== null) toast(root(), `Only the first ${count.toLocaleString("en-US")} rows are in the file.`);
+        } catch (error) {
+          failed("The CSV")(error);
+        }
+      } } : null,
+      kind.exportImage && card.querySelector(".chart, .bars") ? { label: "Download PNG", glyph: "image", run: () => {
+        const footer = ["ml", page.info.name, range.label, range.start && range.end ? rangeLabel(range.start, range.end, page.info.today) : null].filter(Boolean).join(" · ");
+        Promise.resolve().then(() => kind.exportImage(card, block, data, page))
+          .then((painter) => downloadPng(root(), { painter, title, summary: data.summary || block.summary || "", footer, theme: theme(card) }, name("png")))
+          .catch(failed("The picture"));
+      } } : null,
+    ], [
+      page.features.sql ? { label: () => (card.sqlPanel ? "Hide SQL" : "Show SQL"), glyph: "code", run: () => {
+        card.sqlPanel = card.sqlPanel ? null : sqlPanel(page, () => page.client(page.run).post(`${drawn.path}/sql`, drawn.sent));
+        placePanels(card, block, drawn);
+        card.sqlPanel?.scrollIntoView({ block: "nearest" });
+      } } : null,
+      { label: "About this block", glyph: "info", run: () => {
+        card.aboutOpen = !card.aboutOpen;
+        placePanels(card, block, drawn);
+        card.querySelector(":scope > .about-panel .about-close")?.focus({ preventScroll: true });
+      } },
+    ], [
+      { label: "Refresh this block", glyph: "refresh", run: () => drawn.again() },
+    ]],
+  });
+}
+
+const blockTitle = (block, page) => (block.type === "stat"
+  ? block.label || block.title || (page.info.metrics[(block.metrics || [])[0]] || {}).label || titleOf(block, page)
+  : titleOf(block, page));
+
+// Show SQL and About this block, where the card keeps them: About under the title, SQL at the foot.
+function placePanels(card, block, drawn) {
+  card.querySelector(":scope > .sql-panel")?.remove();
+  card.querySelector(":scope > .about-panel")?.remove();
+  if (card.aboutOpen) {
+    const close = el("button", { type: "button", class: "icon-button about-close", "aria-label": "Close About this block" }, icon("x", 14));
+    close.addEventListener("click", () => {
+      card.aboutOpen = false;
+      placePanels(card, block, drawn);
+      card.querySelector(".block-menu-button")?.focus({ preventScroll: true });
+    });
+    // The server's sentence, as text: a label that holds HTML stays text.
+    const panel = el("div", { class: "about-panel", role: "note" },
+      el("div", { class: "about-text" }, el("div", { class: "about-caption" }, "About this block"),
+        el("p", { class: "about-sentence" }, drawn.data.summary || block.summary || "This block has no description.")),
+      close);
+    const top = card.querySelector(":scope > .card-head");
+    if (top) top.after(panel);
+    else card.append(panel);
+  }
+  if (card.sqlPanel) card.append(card.sqlPanel);
+}
+
+// Draws a block's body into `target`: the card, or the full-screen overlay. Returns its dispose.
+function drawInto(page, target, block, kind, drawn, { chips = null, full = false } = {}) {
+  const disposers = [];
+  const onDispose = (fn) => disposers.push(fn);
+  let aside = null;
+  kind.render(target, block, drawn.data, page, {
+    chips: chips || el("div", {}),
+    aside: (text) => { aside = text; },
+    onDispose,
+    theme: () => theme(target),
+    full,
+    chart: (handle, legend) => { target.chartParts = { handle, legend }; },
+    // Click to filter: {set, picked} when the dimension is a filter of the page.
+    filterBy: (dimension) => (full ? null : filterBy(page, dimension)),
+    filterRow: (pairs) => {
+      const filters = {};
+      for (const [dimension, value] of pairs) {
+        const pick = filterBy(page, dimension);
+        if (pick) filters[dimension] = pick.pickFor(value);
+      }
+      if (Object.keys(filters).length) change(page, { filters });
+    },
+  });
+  if (!kind.bare) target.append(...[notes(drawn.data.notes), foot(drawn.data, aside, { onDispose })].filter(Boolean));
+  return () => {
+    target.chartParts = null;
+    for (const dispose of disposers.splice(0)) dispose();
+  };
+}
+
+// ---- full screen ----
+
+const keyOf = (block, index) => String(block.key ?? block.index ?? index);
+
+// Opens a block full screen. push: the menu was used, so the link gains full=<key> and Back closes it.
+function openFull(page, card, { push = false } = {}) {
+  const made = card.drawn;
+  if (!made || page.fullOpen) return;
+  const root = page.main.closest(".ml");
+  const { block, kind } = made;
+  if (push) {
+    page.state.full = made.key;
+    page.setUrl(page.path + writeUrl(page.state, page.info, page.rest));
+    page.fullPushed = true;
+  }
+  const overlay = openFullscreen(root, { title: blockTitle(block, page), className: `b-${block.type}`, onClose: () => closeFull(page) });
+  let dispose = drawInto(page, overlay.body, block, kind, made, { full: true });
+  const themed = new MutationObserver(() => {
+    dispose();
+    overlay.body.replaceChildren();
+    dispose = drawInto(page, overlay.body, block, kind, made, { full: true });
+  });
+  themed.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  const gone = () => shut(page);
+  page.signal.addEventListener("abort", gone, { once: true });
+  page.fullOpen = {
+    key: made.key,
+    end() {
+      themed.disconnect();
+      page.signal.removeEventListener("abort", gone);
+      dispose();
+      overlay.close();
+      // Focus goes back to the block's menu button.
+      card.querySelector(".block-menu-button")?.focus({ preventScroll: true });
+    },
+  };
+}
+
+function shut(page) {
+  const open = page.fullOpen;
+  page.fullOpen = null;
+  open?.end();
+}
+
+// Close or Escape: the link loses full=. When the menu opened it, that is one step Back.
+function closeFull(page) {
+  if (!page.fullOpen) return;
+  if (page.fullPushed && !page.settings.onNavigate) {
+    page.fullPushed = false;
+    history.back(); // popstate comes back through intercept(), which closes the overlay
+    return;
+  }
+  page.fullPushed = false;
+  page.state.full = null;
+  page.setUrl(page.path + writeUrl(page.state, page.info, page.rest), { replace: true });
+  shut(page);
+}
+
+// The link changed under the page (Back, Forward, the host): open or close to match it.
+function syncFull(page) {
+  const wanted = page.state.full;
+  if (page.fullOpen && page.fullOpen.key !== wanted) {
+    page.fullPushed = false;
+    shut(page);
+  }
+  if (wanted && !page.fullOpen) {
+    const card = (page.cards || []).find((each) => each.drawn && each.drawn.key === wanted);
+    if (card) openFull(page, card);
+  }
+}
+
+async function drawBlock(page, api, card, block, index, { fresh = false } = {}) {
   const top = () => head(block, page);
   const again = card.dataset.state === "drawn" && typeof card.redraw === "function";
   let kind = null;
@@ -306,50 +553,39 @@ async function drawBlock(page, api, card, block, index) {
     else card.replaceChildren(...(kind.bare ? [] : [top().node]), skeleton());
     card.setAttribute("aria-busy", "true");
     const sent = request(page);
+    if (fresh) sent.refresh = true;
     const path = `/dashboards/${encodeURIComponent(page.info.name)}/blocks/${index}`;
     const data = await api.post(path, sent);
     card.dispose?.();
-    let disposers = [];
+    let dispose = () => {};
     card.dispose = () => {
-      for (const dispose of disposers.splice(0)) dispose();
+      dispose();
+      dispose = () => {};
     };
     card.resizes = kind.resizes;
     card.classList.add(`b-${block.type}`);
+    card.sqlPanel = null; // the SQL of the answer before this one
+    const drawn = {
+      block, kind, data, path, sent, key: keyOf(block, index),
+      // Refresh this block: run it again, skipping any kept result.
+      again: () => drawBlock(page, page.client(page.run), card, block, index, { fresh: true }),
+    };
+    card.drawn = drawn;
     card.redraw = () => {
       card.dispose();
       const parts = kind.bare ? null : top();
-      let aside = null;
       card.replaceChildren(...(parts ? [parts.node] : []));
-      const onDispose = (fn) => disposers.push(fn);
-      kind.render(card, block, data, page, {
-        chips: parts ? parts.chips : el("div", {}),
-        aside: (text) => { aside = text; },
-        onDispose,
-        theme: () => theme(card),
-        // Click to filter: {set, picked} when the dimension is a filter of the page.
-        filterBy: (dimension) => filterBy(page, dimension),
-        filterRow: (pairs) => {
-          const filters = {};
-          for (const [dimension, value] of pairs) {
-            const pick = filterBy(page, dimension);
-            if (pick) filters[dimension] = pick.pickFor(value);
-          }
-          if (Object.keys(filters).length) change(page, { filters });
-        },
-      });
-      if (!kind.bare) {
-        // Show SQL: what this block runs, with the same picks. (The block menu takes it over.)
-        const more = page.features.sql ? [sqlToggle(page, () => page.client(page.run).post(`${path}/sql`, sent), (panel) => {
-          card.querySelector(":scope > .sql-panel")?.remove();
-          if (panel) card.append(panel);
-        })] : [];
-        card.append(...[notes(data.notes), foot(data, aside, { onDispose, more })].filter(Boolean));
-      }
+      dispose = drawInto(page, card, block, kind, drawn, { chips: parts ? parts.chips : null });
+      const menu = block.type === "footnote" ? null : menuFor(page, card, block, kind, drawn);
+      if (menu && parts) parts.node.append(menu);
+      else if (menu) card.append(menu);
+      placePanels(card, block, drawn);
       card.dataset.state = "drawn";
     };
     card.removeAttribute("aria-busy");
     card.classList.remove("stale");
     card.redraw();
+    if (page.state.full === drawn.key && !page.fullOpen) openFull(page, card);
   } catch (error) {
     if (error.code === "aborted") return;
     if (error.status === 400 && await recheck(page)) return;
@@ -357,6 +593,7 @@ async function drawBlock(page, api, card, block, index) {
     card.classList.remove("stale");
     card.dispose?.();
     card.redraw = null;
+    card.drawn = null;
     card.dataset.state = "error";
     // A failed block keeps its title, so you can tell which one it was.
     card.classList.remove("b-footnote");
