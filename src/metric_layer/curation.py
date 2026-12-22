@@ -233,15 +233,23 @@ def _featured(value: object, node, file: str, line: int) -> tuple[bool, list[Pat
 
 
 def _categories(value: object, node, file: str, line: int) -> list[tuple[str, int, tuple[Pattern, ...]]]:
+    import yaml
+
     from .files import items
 
     if not isinstance(value, dict):
         raise FileError(file, line, "categories maps each category to its metrics, like Growth: [gross_adds, spend].")
     lines = value.get("__lines__", {})
+    # Each name as written and its line, from the nodes: YAML makes 2025 a number and On true.
+    written = [(k.value, k.start_mark.line + 1) for k, _ in node.value] if isinstance(node, yaml.MappingNode) else []
     found = []
-    for name, patterns in items(value):
-        name_line = lines.get(name, line)
-        if not isinstance(name, str) or not CATEGORY_NAME.match(name) or name.strip() != name:
+    for position, (name, patterns) in enumerate(items(value)):
+        text, name_line = written[position] if position < len(written) else (str(name), lines.get(name, line))
+        if not isinstance(name, str):
+            what = "true or false" if isinstance(name, bool) else "a number" if isinstance(name, (int, float)) else "nothing"
+            raise FileError(file, name_line, f'{text} isn\'t a category name: YAML reads it as {what}. Quote it, '
+                                             f'like "{text}": [gross_adds].')
+        if not CATEGORY_NAME.match(name) or name.strip() != name:
             raise FileError(file, name_line, f'"{name}" isn\'t a category name. {CATEGORY_RULE}')
         found.append((name, name_line, tuple(_patterns(patterns, _child(node, name), file, name_line, name))))
     return found
@@ -326,30 +334,30 @@ def _project(root: Path):
 
 # ---- resolving (NEW-5.2, NEW-14.2) ----------------------------------------------------------------------
 
-_resolved: dict[tuple, tuple[Any, Curation]] = {}  # key -> (the catalog it was made for, the curation)
-_resolved_lock = threading.Lock()
-
-
 def resolve(ws: Any, metrics: Iterable[str] | None = None, *, catalog: Any = None) -> Curation:
     """Each metric's featured flag and category, with where each came from, the
     categories in the order the page shows them, and each metric's place in the
-    list. Cached for the catalog, catalog.yml as it is now, and the overrides."""
+    list. Kept on the catalog (so it lives as long as the catalog does) for each
+    catalog.yml and overrides, and made again when catalog.yml is read again: read()
+    gives one Settings object per version of the file, which is what is compared."""
     from . import catalog as catalogs
 
     catalog = catalog if catalog is not None else catalogs.load(ws)
     path, name = file_for(ws)
     settings = read(path, name)
     overrides = getattr(ws, "overrides", None)
-    key = (id(catalog), str(path), id(settings), getattr(overrides, "id", ""))
-    with _resolved_lock:
-        cached = _resolved.get(key)
-    found = cached[1] if cached is not None and cached[0] is catalog else None  # an id can be reused
+    key = (str(path), getattr(overrides, "id", ""))
+    cache = catalog.__dict__.get("_curations")
+    if cache is None:
+        cache = {}
+        object.__setattr__(catalog, "_curations", cache)  # a frozen dataclass: its fields never change
+    cached = cache.get(key)
+    found = cached[1] if cached is not None and cached[0] is settings else None
     if found is None:
         found = _resolve_all(catalog, settings, getattr(overrides, "settings", None) or {})
-        with _resolved_lock:
-            if len(_resolved) > 64:
-                _resolved.clear()
-            _resolved[key] = (catalog, found)
+        if len(cache) >= 16:
+            cache.clear()
+        cache[key] = (settings, found)
     if metrics is None:
         return found
     wanted = [m for m in metrics if m in found.metrics]
@@ -375,10 +383,9 @@ def _resolve_all(catalog: Any, settings: Settings, overrides: Any) -> Curation:
         category, category_from = _category_of(entry, own, settings, exact_category)
         placements[metric] = Placement(featured, featured_from, category, category_from)
     used = {p.category for m, p in placements.items() if not (catalog.metric(m) or {}).get("hidden")}
-    ordered = [name for name, _, _ in settings.categories if name in used]
-    ordered = list(dict.fromkeys(ordered))
+    ordered = list(dict.fromkeys(name for name, _, _ in settings.categories if name in used))
     ordered += sorted(c for c in used if c not in ordered and c != OTHER)
-    if OTHER in used or not ordered:
+    if (OTHER in used and OTHER not in ordered) or not ordered:  # catalog.yml may place Other itself
         ordered.append(OTHER)
     index = {name: i for i, name in enumerate(ordered)}
     order = {}

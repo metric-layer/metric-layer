@@ -136,13 +136,19 @@ export async function renderMetricsList(main, view) {
   async function load() {
     const call = ++asked;
     let answer;
+    let featured = onFeatured(); // what the list is asked for: the featured ones, or all
     try {
-      answer = await view.api.get(asking());
-      // Nothing is featured: the list shows every metric, and there is no switch.
-      if (onFeatured() && !(answer.featured > 0)) {
+      answer = await view.api.get(asking(null, { featured }));
+      if (featured && !(answer.featured > 0)) {
+        // Nothing is featured: the list shows every metric, and there is no switch.
         noneFeatured.add(apiBase);
-        answer = await view.api.get(asking());
-      } else if (answer.featured > 0) noneFeatured.delete(apiBase);
+        featured = false;
+        answer = await view.api.get(asking(null, { featured }));
+      } else if (answer.featured > 0 && noneFeatured.delete(apiBase) && onFeatured()) {
+        // The project features metrics again (catalog.yml changed, or an override): open on them.
+        featured = true;
+        answer = await view.api.get(asking(null, { featured }));
+      }
     } catch (error) {
       if (error.code === "aborted" || call !== asked || view.stale()) return;
       body.replaceChildren(errorCard(error, view));
@@ -150,16 +156,17 @@ export async function renderMetricsList(main, view) {
       return;
     }
     if (call !== asked || view.stale()) return;
-    draw(answer);
+    draw(answer, featured);
   }
 
-  function draw(answer) {
+  // `featured`: whether this answer is the featured metrics only (what was asked, never guessed after).
+  function draw(answer, featured) {
     const metrics = Array.isArray(answer.metrics) ? answer.metrics : [];
     const facets = answer.facets && typeof answer.facets === "object" ? answer.facets : {};
     const total = typeof answer.total === "number" ? answer.total : metrics.length;
     const all = typeof answer.all === "number" ? answer.all : total;
     const search = (query.get("search") || "").trim();
-    const featuredOn = onFeatured() && answer.featured > 0;
+    const featuredOn = featured && answer.featured > 0;
     const sets = featuredCounts(facets);
     const categories = (Array.isArray(answer.categories) ? answer.categories : []).filter((name) => name !== OTHER).length;
 

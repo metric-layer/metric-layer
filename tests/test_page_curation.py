@@ -32,7 +32,6 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-
 from test_web import free_port, start_ml_dev, wait_for
 
 pytestmark = pytest.mark.browser
@@ -62,7 +61,7 @@ def _stop(process) -> None:
     process.send_signal(signal.SIGINT)
     try:
         process.wait(timeout=10)
-    except Exception:
+    except Exception:  # noqa: BLE001 - it didn't stop in time: stop it for good
         process.kill()
 
 
@@ -218,6 +217,38 @@ def test_nothing_featured_hides_the_switch_and_lists_every_metric(site, opened):
     assert page.get_by_role("group", name="Which metrics to list").count() == 0
     assert page.locator(".head .description").inner_text() == "8 metrics, in 3 categories."
     assert page.locator(".catalog-table .star.on").count() == 0
+    assert o.errors == []
+
+
+def test_the_list_opens_on_featured_again_when_the_project_starts_featuring(site, opened):
+    """Review, finding 2: the page learnt the project featured nothing; once it
+    features metrics again (catalog.yml changed, an override) the list asks for the
+    featured ones, never labels every metric Featured. No reload in between, so the
+    page keeps what it learnt."""
+    o, page = opened, opened.page
+
+    def none(route):
+        response = route.fetch()
+        body = response.json()
+        if "featured=true" in route.request.url:
+            body.update(metrics=[], total=0)
+        body["featured"] = 0
+        body["facets"]["featured"] = [["true", 0], ["false", body["all"]]]
+        route.fulfill(response=response, json=body)
+    page.route("**/api/metrics?*", none)
+    page.goto(f"{site}/metrics")
+    listed(page, 8)
+    page.evaluate("window.stillHere = true")
+    page.unroute("**/api/metrics?*", none)
+    tabs = page.get_by_role("navigation", name="Sections")
+    tabs.get_by_role("link", name="Models").click()
+    page.locator(".models-table").wait_for()
+    tabs.get_by_role("link", name="Metrics").click()
+    listed(page, 4)
+    assert page.evaluate("window.stillHere") is True  # the same page: its module state is what was tested
+    switch = page.get_by_role("group", name="Which metrics to list")
+    assert switch.get_by_role("button", name=re.compile("^Featured")).get_attribute("aria-pressed") == "true"
+    assert page.locator("section.catalog-card").get_attribute("aria-label") == "Featured metrics"
     assert o.errors == []
 
 

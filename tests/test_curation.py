@@ -126,6 +126,10 @@ def test_category_names_from_groups():
      "catalog.yml, line 4\ncolour:red isn't a pattern ml knows: use a name, a glob like spend*, tag:<tag>, group:<group> or kind:<kind>."),
     ('version: 1\nfeatured: ["tag:"]\n', "catalog.yml, line 2\ntag: needs a value after the colon, like tag:growth."),
     ("version: 1\nfeatured: [tag:]\n", "catalog.yml, line 2\nfeatured lists metric names and patterns as text"),  # YAML: a mapping
+    ("version: 1\ncategories:\n  Growth: [a]\n  Marketing: [b]\n  2025: [cpa]\n",
+     'catalog.yml, line 5\n2025 isn\'t a category name: YAML reads it as a number. Quote it, like "2025": [gross_adds].'),
+    ("version: 1\ncategories:\n  On: [cpa]\n",
+     'catalog.yml, line 3\nOn isn\'t a category name: YAML reads it as true or false. Quote it, like "On": [gross_adds].'),
     ("featured: all\n", "catalog.yml, line 1\nSet version: 1 at the top of catalog.yml."),
     ("version: 2\n", "catalog.yml, line 1\nThis ml reads catalog.yml version 1, not 2."),
     ("version: 1\nfeaturd: all\n", "catalog.yml, line 2\nUnknown setting featurd. Did you mean featured?"),
@@ -331,3 +335,68 @@ def test_resolve_reads_the_catalog_once_per_change(ws, monkeypatch):
     curation.resolve(ws.with_overrides(MetricOverrides({"cpa": {"featured": False}})))
     assert len(calls) == 1
     assert json.dumps(sorted(first.order.items()))  # plain values, for anything that serializes it
+
+
+
+def test_globs_and_pattern_excludes_decide_on_their_own():
+    """Review: a glob that never matched, or a pattern exclude that was dropped, must fail a test."""
+    entries = [entry("spend_eur"), entry("spend_usd"), entry("cpa", kind="ratio"), entry("gross_adds")]
+    found = resolved(entries, """\
+        version: 1
+        featured: {include: [spend*, kind:ratio], exclude: ["*_eur"]}
+        categories:
+          Money: [spend*]
+    """)
+    assert placed(found, "spend_usd") == (True, "catalog", "Money", "catalog")  # the glob alone features and places it
+    assert placed(found, "spend_eur") == (False, "catalog", "Money", "catalog")  # the pattern exclude alone keeps it out
+    assert placed(found, "cpa")[:2] == (True, "catalog") and placed(found, "gross_adds")[:2] == (False, None)
+    tagged = resolved([entry("a", tags=["finance"]), entry("b", tags=["finance", "draft"])],
+                      "version: 1\nfeatured: {include: [tag:finance], exclude: [tag:draft]}\n")
+    assert placed(tagged, "a")[:2] == (True, "catalog") and placed(tagged, "b")[:2] == (False, "catalog")
+
+
+def test_other_from_catalog_yml_keeps_its_place_once():
+    """Review, finding 8: a category named Other in catalog.yml is listed once, where the file puts it."""
+    found = resolved([entry("a"), entry("b"), entry("c")], "version: 1\ncategories:\n  Other: [a]\n  Growth: [b]\n")
+    assert found.categories == ("Other", "Growth")
+    assert sorted(found.order, key=found.order.get) == ["a", "c", "b"]  # unplaced c joins Other, first
+
+
+def test_every_catalog_yml_edit_shows_at_once(project_copy):
+    """Review, finding 1: many edits in a row, each read again and each shown, with
+    no answer from an older version of the file (an old cache entry must never be
+    taken for a new one)."""
+    workspace = Workspace.for_project(project_copy, locked=True)
+    file = project_copy.root / "catalog.yml"
+    names = ["gross_adds", "spend", "cpa", "gross_billings", "channel_count", "exchange_rate", "spend_converted"]
+    try:
+        for edit in range(40):
+            featured = names[edit % len(names)]
+            file.write_text(f"version: 1\nfeatured: [{featured}]\ncategories:\n  Cat {edit}: [{featured}]\n",
+                            encoding="utf-8")
+            later = time.time() + 2 * (edit + 1)
+            os.utime(file, (later, later))
+            found = catalog.metrics_route(workspace, featured="true")
+            assert [m["name"] for m in found["metrics"]] == [featured], edit
+            assert found["categories"][0] == f"Cat {edit}", edit
+            assert tools.list_metrics(workspace)["metrics"][0]["category"] in (f"Cat {edit}", "Other")
+    finally:
+        workspace.close()
+
+
+def test_the_caches_live_as_long_as_the_catalog(ws):
+    """Review, finding 12: the search index and the placements are kept on the
+    catalog, so nothing outside load()'s cache keeps an old catalog alive."""
+    import gc
+    import weakref
+
+    loaded = catalog.load(ws)
+    catalog.search(ws, "spend")
+    assert "_search_index" in loaded.__dict__ and "_curations" in loaded.__dict__
+    copy = catalog.Catalog(metrics=loaded.metrics, models=loaded.models)
+    curation.resolve(ws, catalog=copy)
+    catalog._index(copy)
+    gone = weakref.ref(copy)
+    del copy
+    gc.collect()
+    assert gone() is None

@@ -108,7 +108,7 @@ def test_sections_add_their_keys(project_copy, monkeypatch, capsys):
 
 def test_v28_writing_the_catalog_of_500_metrics(big_catalog):
     """V28: catalog.write on a 500-metric project adds under a second to a build
-    (0.4 s on the machine that wrote this; the bound leaves room for a slow runner)."""
+    (0.4 s on the machine that wrote this; the faster of two writes counts)."""
     from metric_layer.engine import Engine
     from metric_layer.warehouse import open_warehouse
 
@@ -118,14 +118,16 @@ def test_v28_writing_the_catalog_of_500_metrics(big_catalog):
     try:
         engine = Engine(big_catalog.manifest, warehouse)
         engine.metrics  # noqa: B018 - parsed before the clock starts, as the build has it parsed
-        started = time.perf_counter()
-        written = catalog.write(big_catalog, target, dbt, engine)
-        seconds = time.perf_counter() - started
+        seconds = 9.9
+        for _ in range(2):
+            started = time.perf_counter()
+            written = catalog.write(big_catalog, target, dbt, engine)
+            seconds = min(seconds, time.perf_counter() - started)
     finally:
         warehouse.close()
     data = json.loads(Path(written).read_text(encoding="utf-8"))
     Path(written).unlink()
-    assert len(data["metrics"]) == 508 and seconds < 2.0, seconds
+    assert len(data["metrics"]) == 508 and seconds < 1.0, seconds
     print(f"V28: catalog.write on {len(data['metrics'])} metrics took {seconds:.2f} s")
 
 
@@ -145,6 +147,11 @@ def test_ranking_on_the_500_metric_fixture(big):
     assert typo.total > 0 and all(m["name"].startswith("refund_") for m in typo.metrics)
     assert typo.metrics[0]["matched"][:2] == ["name", "label"]
     assert catalog.search(big, "signups").total == catalog.search(big, "signup").total  # a plural s is dropped
+    one = catalog.search(big, "r", limit=200)  # a single letter is a word's beginning too (review, finding 4)
+    assert one.total and all(any(w.startswith("r") for w in catalog.words(" ".join(
+        [m["name"], m["label"] or "", m["description"] or "", *m["synonyms"], *m["tags"], m["group"] or "",
+         m["semanticModel"] or "", *(d["label"] for d in m["dimensions"])]))) for m in one.metrics)
+    assert catalog.search(big, "churn's").total == 50 and catalog.words("Churn\u2019s rate") == ["churn", "rate"]
     prefix = catalog.search(big, "renew")
     assert prefix.total and all(m["name"].startswith("renewal_") for m in prefix.metrics)
     both = catalog.search(big, "churn finance", limit=200)  # every word must match: churn metrics tagged finance
@@ -162,7 +169,9 @@ def test_ranking_on_the_500_metric_fixture(big):
 def test_tag_facets_and_filters(big):
     finance = catalog.search(big, "", tag="finance", limit=200)
     assert finance.total == 100 and all("finance" in m["tags"] for m in finance.metrics)
-    assert finance.facets["tags"] == [["finance", 100]]
+    # Like every facet, Tags ignores its own filter: another tag can be picked in its place (NEW-5.4).
+    assert finance.facets["tags"] == [["finance", 100], ["growth", 100], ["marketing", 100], ["support", 100],
+                                      ["product", 50]]
     everything = catalog.search(big, "")
     tags = dict(everything.facets["tags"])
     assert tags["finance"] == 100 and sum(tags.values()) == everything.total - 8  # the template's 8 have no tags
@@ -236,6 +245,8 @@ def test_search_answers_5000_metrics_within_30_ms(monkeypatch, tmp_path):
     for query in ("churn", "custmer revenue", "sub", ""):
         best = min(_timed(lambda query=query: catalog.search(ws, query)) for _ in range(5))
         assert best < 0.030, (query, best)
+    for letter in ("c", "s"):  # one letter matches the most words of all
+        assert min(_timed(lambda letter=letter: catalog.search(ws, letter)) for _ in range(5)) < 0.030
 
 
 def _timed(call) -> float:
@@ -274,6 +285,7 @@ def test_the_metrics_routes_keep_p1_api_entries_and_add_d25s_fields(ws):
     assert [m["name"] for m in found["metrics"]] == ["predicted_gross_adds", "gross_adds", "cpa"]
     adds = found["metrics"][1]
     assert adds["matched"] == ["name", "label"] and adds["score"] == 8.0
+    assert catalog.metrics_route(ws, search="spend's")["metrics"][0]["name"] == "spend"  # a possessive 's
     assert {"heldOutError", "baseGrain", "grains", "dimensions", "dashboards", "currency"} <= set(adds)  # P1-api's
     assert found["total"] == 3 and found["nextCursor"] is None and found["all"] == 8
     assert found["facets"]["kinds"] == [["simple", 2], ["ratio", 1]]
@@ -469,6 +481,8 @@ def test_ml_metrics_lines(ws):
         "      exchange_rate          Exchange rate                  number    simple",
     ]
     assert catalog.cli_lines(catalog.cli_metrics(ws, featured=True))[0] == "  ml metrics · 4 featured of 8 metrics"
+    assert catalog.cli_lines(catalog.cli_metrics(ws, search="spend", featured=True))[0] == (
+        '  ml metrics · 2 of 8 metrics match "spend" · featured')  # review, finding 7
     assert catalog.cli_lines(catalog.cli_metrics(ws, kind="RATIO")) == [
         "  ml metrics · 1 of 8 metrics · kind ratio", "  Marketing", "    ★ cpa   CPA   currency  ratio"]
     assert catalog.cli_lines(catalog.cli_metrics(ws, search="spend")) == [
@@ -560,3 +574,29 @@ def test_ml_metrics_the_command(project_copy, monkeypatch, capsys):
     assert capsys.readouterr().out.splitlines()[1] == '  No metrics match "refunds" with tag finance. ml metrics lists all 8.'
     assert main(["metrics", "--kind", "sum"]) == 1
     assert "kind is one of simple, ratio, derived, cumulative, conversion." in capsys.readouterr().err
+
+
+def test_the_reasons_are_the_same_under_any_hash_seed(tmp_path):
+    """Review, finding 10: two synonyms that match equally; which one `matched`
+    names must not depend on PYTHONHASHSEED (D25.4: deterministic)."""
+    import subprocess
+
+    code = """
+import json, sys
+from types import SimpleNamespace
+from metric_layer import catalog
+entries = [{"name": "churn", "label": "Churn", "description": "", "kind": "simple", "format": "count", "tags": [],
+            "group": None, "certified": False, "synonyms": ["custom cancellations", "customer losses"], "hidden": False,
+            "semanticModel": None, "dimensions": [], "predicts": None, "plan": None}]
+big = catalog.Catalog(metrics=tuple(entries))
+catalog.load = lambda ws: big
+ws = SimpleNamespace(folder=None, manifest=sys.argv[1], overrides=None)
+print(json.dumps(catalog.search(ws, "custom").metrics[0]["matched"]))
+"""
+    seen = set()
+    for seed in range(1, 9):
+        done = subprocess.run([sys.executable, "-c", code, str(tmp_path / "data" / "m.json")], capture_output=True,
+                              text=True, encoding="utf-8", env={**__import__("os").environ, "PYTHONHASHSEED": str(seed)},
+                              check=True)
+        seen.add(done.stdout.strip())
+    assert seen == {'["synonym: custom cancellations"]'}

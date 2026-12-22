@@ -96,8 +96,9 @@ The file is parsed, never run: no anchors, aliases or YAML tags.
   `synonym: new signups`, `tag: finance`, `dimension: Brand`. `/` jumps to the search box; the
   arrows move through the results and Enter opens one. The count reads `812 metrics · 23 match
   "churn"`, and results come 50 at a time.
-- **Facets** narrow the list: Tags, Group, Semantic model, Format and Kind, each with its counts,
-  and three switches, Predicted, Plan and Certified.
+- **Facets** narrow the list: Category, Tags, Group, Semantic model, Format and Kind, each with its
+  counts, and three switches, Predicted, Plan and Certified. A facet's counts say what each of its
+  values would leave, so with one tag picked the others still show what picking them instead gives.
 - **Featured.** When the project features any metric, the list opens on Featured with a switch,
   `Featured 4 · All metrics 8` (`?set=all` in the link). A star marks featured metrics everywhere.
 - **Kind tiles**, `All 8 · Simple 7 · Ratio 1`, filter by MetricFlow's metric type; their counts
@@ -183,8 +184,9 @@ Bundles carry it. A bundle made before it existed gets a catalog from its semant
 tags, groups, owners or dates.
 
 Search runs in memory over that file, with no SQL: 5,000 metrics answer in a few milliseconds.
-Words are lower case, split on spaces, punctuation and `_`, with a plural `s` dropped; every word
-of a search must match. A match weighs 4 in the name or label, 3 in a synonym, 2 in a tag or the
+Words are lower case, split on spaces, punctuation and `_`, with a plural `s` dropped (and a
+possessive `'s`: `spend's` is `spend`); every word of a search must match, and a word, even one
+letter, also matches the words it begins. A match weighs 4 in the name or label, 3 in a synonym, 2 in a tag or the
 group, 1 in the description or semantic model and 0.5 in a dimension; a word's beginning counts for
 less, and a typo (within difflib's 0.85, for words of four letters or more) for less again. A search
 equal to a metric's name or label adds 10. Certified metrics win ties, then names in order.

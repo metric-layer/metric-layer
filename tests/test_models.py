@@ -140,6 +140,20 @@ def test_row_estimates_and_column_types_on_duckdb_and_compiled_for_snowflake(tmp
     assert columns[("warehouse", "main", "fct_orders")] == [("order_id", "BIGINT"), ("status", "VARCHAR")]
     assert columns[("warehouse", "main", "dim_status")] == [("status", "VARCHAR")]
 
+    roles = catalog.build_catalog(  # review, finding 5: Snowflake's upper-case names still find their roles
+        {"semantic_models": [{"name": "orders", "node_relation": {"alias": "fct_orders"},
+                              "entities": [{"name": "order", "type": "primary", "expr": "order_id"}],
+                              "dimensions": [{"name": "status", "type": "categorical", "expr": "status"}],
+                              "measures": []}], "metrics": []},
+        {"nodes": dict([node("fct_orders", database="ANALYTICS", schema="ML_PROD")]),
+         "semantic_models": {"semantic_model.p.orders": {"name": "orders", "depends_on": {"nodes": ["model.p.fct_orders"]}}}},
+        type("E", (), {"warehouse": Recording("snowflake", [
+            pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", "ORDER_ID", "NUMBER"],
+                          ["ANALYTICS", "ML_PROD", "FCT_ORDERS", "STATUS", "TEXT"]]),
+            pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", 10]])])})(), ranges=False)
+    assert roles["models"][0]["columns"] == [{"name": "ORDER_ID", "type": "NUMBER", "entity": "order"},
+                                             {"name": "STATUS", "type": "TEXT", "dimension": "order__status"}]
+
     snowflake = Recording("snowflake", [
         pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", "ORDER_ID", "NUMBER"]]),
         pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", 4800]])])
@@ -270,3 +284,17 @@ def test_an_all_or_nothing_snowflake_build_names_the_final_schemas(monkeypatch):
     duck = {"models": [{"relation": '"warehouse"."main"."x__ml_b1a2b3c4d"'}]}
     catalog._final_relations(duck, type("T", (), {"type": "duckdb"})())
     assert duck["models"][0]["relation"] == '"warehouse"."main"."x__ml_b1a2b3c4d"'  # DuckDB builds swap files, not schemas
+
+
+
+def test_hidden_metrics_leave_the_models_page(big_catalog):
+    """Review, finding 6: D25.2's hidden metrics leave the Models page's counts and lists too."""
+    workspace = Workspace.for_project(big_catalog, locked=True)
+    try:
+        row = next(m for m in catalog.models_route(workspace)["models"] if m["name"] == "fct_catalog_sales")
+        assert row["metrics"] == catalog.metrics_route(workspace, model="catalog_sales")["total"] == 225
+        defined = [m["name"] for m in catalog.model_route(workspace, "fct_catalog_sales")["metricsDefined"]]
+        assert len(defined) == 225 and "visit_metric_003" not in defined
+        assert "visit_metric_003" in catalog.load(workspace).model("fct_catalog_sales")["metrics"]  # catalog.json keeps it
+    finally:
+        workspace.close()

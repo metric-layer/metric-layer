@@ -468,8 +468,8 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
         table_type, table_from = _table_type(node, meta, held or measures, entities, foreign)
         relation = node.get("relation_name")
         cols = columns.get(_relation_key(node)) or []
-        entity_columns = {e["column"]: e["name"] for e in entities}
-        dimension_columns = {d["column"]: d["name"] for d in dimensions}
+        entity_columns = {str(e["column"]).lower(): e["name"] for e in entities}  # Snowflake: ORDER_ID
+        dimension_columns = {str(d["column"]).lower(): d["name"] for d in dimensions}
         found.append({
             "name": node.get("name"),
             "resourceType": node.get("resource_type"),
@@ -487,8 +487,10 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "tableType": table_type,
             "tableTypeFrom": table_from,
             "rowsAbout": rows.get(_relation_key(node)),
-            "columns": [{"name": c, "type": t, **({"entity": entity_columns[c]} if c in entity_columns else {}),
-                         **({"dimension": dimension_columns[c]} if c in dimension_columns else {})} for c, t in cols],
+            "columns": [{"name": c, "type": t,
+                         **({"entity": entity_columns[c.lower()]} if c.lower() in entity_columns else {}),
+                         **({"dimension": dimension_columns[c.lower()]} if c.lower() in dimension_columns else {})}
+                        for c, t in cols],
             "tags": _strings(node.get("tags") or []),
             "group": node.get("group") or (node.get("config") or {}).get("group") or None,
             "sources": _sources(node_id, nodes),
@@ -679,9 +681,13 @@ _WORD = re.compile(r"[^\W_]+")
 FILTERS = ("tag", "group", "model", "kind", "format", "certified", "predicted", "plan", "featured", "category")
 
 
+_POSSESSIVE = re.compile(r"['\u2019]s\b")
+
+
 def words(text: object) -> list[str]:
-    """Lower case, split on spaces, punctuation and _, with a plural s dropped."""
-    return [_singular(w) for w in _WORD.findall(str(text or "").lower())]
+    """Lower case, split on spaces, punctuation and _, with a plural s dropped (and a
+    possessive 's: spend's is spend)."""
+    return [_singular(w) for w in _WORD.findall(_POSSESSIVE.sub("", str(text or "").lower()))]
 
 
 def _singular(word: str) -> str:
@@ -702,22 +708,19 @@ class _Index:
     names: dict[str, int]  # normalized name or label -> metric
 
 
-_indexes: dict[int, tuple[Catalog, _Index]] = {}
-_index_lock = threading.Lock()
-
-
 def _index(catalog: Catalog) -> _Index:
-    with _index_lock:
-        found = _indexes.get(id(catalog))
-        if found is not None and found[0] is catalog:
-            return found[1]
+    """The catalog's search index, made once and kept on the catalog itself, so it
+    lives exactly as long as the catalog does (load()'s cache holds at most 16)."""
+    found = catalog.__dict__.get("_search_index")
+    if found is not None:
+        return found
     entries = [m for m in catalog.metrics if not m.get("hidden")]
     by_name = {m["name"]: m for m in catalog.metrics}
     postings: dict[str, list[tuple[int, str, str]]] = {}
     names: dict[str, int] = {}
 
     def post(i: int, kind: str, text: object, shown: str | None = None) -> None:
-        for word in set(words(text)):
+        for word in dict.fromkeys(words(text)):  # in the text's order: the same reasons under any hash seed
             postings.setdefault(word, []).append((i, kind, shown if shown is not None else str(text)))
 
     for i, entry in enumerate(entries):
@@ -742,10 +745,7 @@ def _index(catalog: Catalog) -> _Index:
     for word in postings:
         vocabulary.setdefault(len(word), []).append(word)
     index = _Index(entries, by_name, postings, vocabulary, names)
-    with _index_lock:
-        if len(_indexes) > 32:
-            _indexes.clear()
-        _indexes[id(catalog)] = (catalog, index)
+    object.__setattr__(catalog, "_search_index", index)  # a frozen dataclass: its fields never change
     return index
 
 
@@ -756,7 +756,7 @@ def _matching(index: _Index, word: str) -> dict[str, float]:
     if word in index.postings:
         found[word] = 1.0
     for length, candidates in index.vocabulary.items():
-        if length > len(word) and len(word) >= 2:
+        if length > len(word):
             for candidate in candidates:
                 if candidate.startswith(word):
                     found.setdefault(candidate, PREFIX)
@@ -954,7 +954,7 @@ def _facets(rows: list, placed: Any) -> dict:
     """Counts of the matches by tag, group, semantic model, kind, format, featured
     and category. Each counts the matches that pass every other filter, so a
     facet shows what each of its values would leave (NEW-5.4: both numbers of the
-    Featured switch). Tags count the matches as they are (tags narrow together)."""
+    Featured switch, and every tag while one is picked)."""
     def others(failed: frozenset, key: str) -> bool:
         return not failed or (len(failed) == 1 and key in failed)
 
@@ -963,7 +963,7 @@ def _facets(rows: list, placed: Any) -> dict:
     for _, _, _, entry, place, failed in rows:
         if len(failed) > 1:
             continue
-        if not failed:
+        if others(failed, "tag"):
             for tag in entry.get("tags") or []:
                 counters["tags"][tag] += 1
         if others(failed, "group") and entry.get("group"):
@@ -1230,11 +1230,16 @@ def metric_route(ws: Workspace, name: str) -> dict:
 MODELS_LIMIT, MAX_MODELS_LIMIT = 50, 200
 
 
-def _model_row(model: dict) -> dict:
+def _shown_metrics(model: dict, catalog: Catalog) -> list[str]:
+    """The metrics a model holds, hidden ones left out (D25.2: they leave lists)."""
+    return [m for m in model.get("metrics") or [] if not (catalog.metric(m) or {}).get("hidden")]
+
+
+def _model_row(model: dict, catalog: Catalog) -> dict:
     return {"name": model["name"], "resourceType": model.get("resourceType"), "semanticModel": model.get("semanticModel"),
             "tableType": model.get("tableType"), "tableTypeFrom": model.get("tableTypeFrom"),
             "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
-            "metrics": len(model.get("metrics") or []), "dimensions": len(model.get("dimensions") or []),
+            "metrics": len(_shown_metrics(model, catalog)), "dimensions": len(model.get("dimensions") or []),
             "description": model.get("description") or "", "sqlFile": model.get("sqlFile")}
 
 
@@ -1262,7 +1267,7 @@ def models_route(ws: Workspace, search: str | None = None, type: str | None = No
     counts = Counter(m.get("tableType") or "other" for m in matching)
     shown = [m for m in matching if type in (None, "") or m.get("tableType") == type]
     page = shown[start:start + size]
-    return {"total": len(shown), "all": len(catalog.models), "models": [_model_row(m) for m in page],
+    return {"total": len(shown), "all": len(catalog.models), "models": [_model_row(m, catalog) for m in page],
             "facets": {"tableTypes": [[kind, counts[kind]] for kind in TABLE_TYPES if counts[kind]]},
             "nextCursor": str(start + size) if start + size < len(shown) else None}
 
@@ -1303,13 +1308,13 @@ def model_route(ws: Workspace, name: str) -> dict:
                                  "kind": "many_to_one"})
     labels = {m["name"]: m for m in catalog.metrics}
     defined = []
-    for metric in model.get("metrics") or []:
+    for metric in _shown_metrics(model, catalog):
         entry = labels.get(metric) or {}
         defined.append({"name": metric, "label": entry.get("label") or metric, "agg": entry.get("agg"),
                         "expr": entry.get("expr"), "kind": entry.get("kind"), "hidden": bool(entry.get("hidden")),
                         "expression": _defined(entry, labels)})
     first = next((m["name"] for m in defined if not m["hidden"]), None)
-    return {**_model_row(model), "relation": model.get("relation"), "file": model.get("sqlFile"),
+    return {**_model_row(model, catalog), "relation": model.get("relation"), "file": model.get("sqlFile"),
             "yamlFile": model.get("yamlFile"), "primaryEntity": primary, "entities": model.get("entities") or [],
             "links": {"out": links_out, "in": links_in},
             "dimensions": [{"name": d.get("name"), "label": d.get("label"), "type": d.get("type")}
@@ -1433,6 +1438,7 @@ def cli_lines(listed: dict) -> list[str]:
     if searching:
         verb = "matches" if len(shown) == 1 else "match"
         heading = f'{len(shown):,} of {total:,} {metrics} {verb} "{listed["search"]}"'
+        heading += " · featured" if listed.get("featured") else ""
     elif listed.get("featured") and not narrowed:
         heading = f"{len(shown):,} featured of {total:,} {metrics}"
     elif listed.get("featured") or narrowed:
