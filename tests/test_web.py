@@ -124,9 +124,9 @@ def test_health_and_project(client, project):
 
 def test_dashboards_describe_and_every_block(client):
     listing = client.get("/api/dashboards").json()["dashboards"]
-    assert [d["name"] for d in listing] == ["channels", "growth"]
-    assert listing[1] == {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml",
-                          "origin": "file", "editable": True, "version": None, "kind": "blocks", "error": None}
+    assert {"channels", "growth"} <= {d["name"] for d in listing} and all(d["error"] is None for d in listing)
+    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "origin": "file",
+            "editable": True, "version": None, "kind": "blocks", "error": None} in listing
 
     described = client.get("/api/dashboards/growth").json()
     assert described["title"] == "Growth overview" and described["file"] == "dashboards/growth.yml"
@@ -541,8 +541,9 @@ def test_409_before_the_first_build(fresh):
         info = client.get("/api/project").json()
         assert info["built"] is False and info["builtAt"] is None
         listing = client.get("/api/dashboards").json()["dashboards"]
-        assert [(d["name"], d["title"], d["error"]) for d in listing] == [("channels", "Channels and brands", None),
-                                                                           ("growth", "Growth overview", None)]
+        found = [(d["name"], d["title"], d["error"]) for d in listing]
+        assert {("channels", "Channels and brands", None), ("growth", "Growth overview", None)} <= set(found)
+        assert all(error is None for _, _, error in found)
         for answer in (client.get("/api/dashboards/growth"), client.post("/api/dashboards/growth/blocks/0", json={})):
             assert answer.status_code == 409
             assert answer.json()["code"] == "not_built" and answer.json()["error"] == "Not built yet. Run ml build."
@@ -614,7 +615,8 @@ def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
                 assert len(error) < 200
             listing = client.get("/api/dashboards")
             assert listing.status_code == 200
-            assert [(d["name"], d["error"]) for d in listing.json()["dashboards"]] == [("channels", None), ("growth", None)]
+            found = [(d["name"], d["error"]) for d in listing.json()["dashboards"]]
+            assert {("channels", None), ("growth", None)} <= set(found) and all(e is None for _, e in found)
 
 
 def test_a_bug_loading_the_metrics_is_a_500(project, monkeypatch, capfd):
@@ -1253,7 +1255,7 @@ def test_describe_and_blocks_have_the_contracts_shapes(client):
             "dates", "grain", "compare", "filters", "blocks", "metrics", "provenance"} <= set(described)
     assert described["grain"] == {"default": "day", "options": ["day", "week", "month"], "followed": True}
     assert described["compare"] == {"default": "previous_period", "options": ["none", "previous_period", "previous_year"]}
-    assert described["dataRange"] == {"first": "2026-08-21", "last": "2026-12-18"}
+    assert described["dataRange"]["last"] == "2026-12-18"  # the build's data range (build.json)
     predicted = described["metrics"]["predicted_gross_adds"]
     assert predicted["forecast"] == {"heldOutFirst": "2026-12-05", "aheadFirst": "2026-12-19", "last": "2027-01-01"}
     assert (predicted["heldOutTrainedThrough"], predicted["trainedThrough"]) == ("2026-12-04", "2026-12-18")

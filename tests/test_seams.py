@@ -1634,7 +1634,7 @@ def test_every_serving_query_of_the_template_dashboards_goes_through_the_warehou
                     dashboard_api.block(workspace, name, block["index"], {"dates": dates} if dates else {})
                     blocks += 1
             for item in described["filters"]:
-                workspace.values(item["name"], search="a")
+                workspace.values(item["dimension"], search="a")  # 2.5.4's describe names it dimension
     assert names[0] == "growth" and blocks >= 2 * 4
     kinds = {call[0] for call in recording_warehouse.calls}
     assert kinds == {"query"} and len(recording_warehouse.calls) >= blocks
