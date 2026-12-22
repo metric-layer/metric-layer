@@ -57,7 +57,8 @@ model and choose which columns become dimensions, each with a label.
 ## Add a table, expose dimensions, remove a link
 
 - **Add a table** gives a table a semantic model. You choose its key (the primary entity) and
-  which columns become dimensions.
+  which columns become dimensions. ml checks the key in one query: a column whose values repeat
+  can't be a table's key, and Save is refused.
 - **Expose dimensions** makes more columns of a semantic model into dimensions, with labels.
   Date and time columns become time dimensions, by day.
 - **Remove a link** takes the entity line away. First it warns which dashboards and metrics use
@@ -160,7 +161,7 @@ pull request with **Propose as pull request**.
 | Route (under /api) | Where | What |
 |---|---|---|
 | `GET /relationships` | ml dev and the cloud | the map: `models`, `links` (each with its `kind`, `many_to_one` or `one_to_one`), `unmodelled`, `dangling` |
-| `POST /relationships/check` | ml dev and the cloud | `{from, to}`: the two queries' answer, the entity, what becomes possible |
+| `POST /relationships/check` | ml dev and the cloud | `{from, to}`: the two queries' answer, the entity, what becomes possible; `{to}` alone: a key, in one query. A name another table uses comes back as `entityProblem` with `suggestions` |
 | `POST /relationships/preview` | ml dev and the cloud | a change: each file's diff and base hash, a summary, and what uses it |
 | `POST /relationships/apply` | ml dev only | `{change, files}`: writes the files, refusing one that changed since its preview |
 | `GET /relationships/suggestions` | ml dev and the cloud | likely links, within 20 queries and 30 seconds |
