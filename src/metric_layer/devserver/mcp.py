@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import threading
 import time
 import weakref
 from collections import deque
@@ -34,12 +35,15 @@ from starlette.routing import BaseRoute, Route
 
 from .. import tools
 from ..dashboard_api import BadRequest, clip, too_deep
-from ..mcp_server import ToolRunner, activity_log, clear_log, log_entry, make_server, read_log
+from ..files import ProjectError
+from ..mcp_server import ToolRunner, activity_log, clear_log, log_entry, log_file, make_server, read_log
 
 if TYPE_CHECKING:
     from .app import Context
 
 LOG_LIMIT = 1000  # calls GET /api/mcp/log returns at most
+POLL = 0.5  # seconds between looks at mcp.jsonl, for the live log's events
+SEND_AT_MOST = 100  # new lines sent as events per look; the page shows 100
 _SERVERS: dict[int, object] = {}  # id(ctx) -> its HTTP server, for lifespan(ctx); dropped with ctx
 
 
@@ -51,7 +55,75 @@ class _MemoryLog:
         self.calls: deque[dict] = deque(maxlen=LOG_LIMIT)
 
     def hook(self, transport: str):
-        return lambda record: self.calls.appendleft(log_entry(record, transport))
+        def write(record) -> None:
+            entry = log_entry(record, transport)
+            self.calls.appendleft(entry)
+            _send(entry)
+
+        return write
+
+
+def _send(entry: dict) -> None:
+    """The live log's event (2.6.3 item 4): one call, as the log keeps it."""
+    from . import events
+
+    events.publish("mcp-call", entry)
+
+
+class _LogWatcher:
+    """Sends each new line of mcp.jsonl as an `mcp-call` event. ml mcp in another
+    process writes only to the file, so the file is what the page follows, for
+    every transport. It starts at the file's end, sends whole lines only (a writer
+    may be mid-line), and starts again at 0 when the file is rotated or cleared."""
+
+    def __init__(self, path: Path, send=_send, interval: float | None = None):
+        self.path, self.send = path, send
+        self.interval = POLL if interval is None else interval
+        self.stopped = threading.Event()
+        self.offset, self.inode = 0, None
+        try:
+            stat = path.stat()
+            self.offset, self.inode = stat.st_size, stat.st_ino
+        except OSError:  # not written yet
+            pass
+        self.thread = threading.Thread(target=self._run, name="ml-mcp-log", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.thread.join(timeout=2)
+
+    def _run(self) -> None:
+        while not self.stopped.wait(self.interval):
+            try:
+                self.check()
+            except Exception:  # noqa: BLE001 - the live log never takes ml dev down
+                pass
+
+    def check(self) -> None:
+        try:
+            stat = self.path.stat()
+        except OSError:  # cleared, or rotated and not written again yet
+            self.offset, self.inode = 0, None
+            return
+        if stat.st_ino != self.inode or stat.st_size < self.offset:
+            self.offset, self.inode = 0, stat.st_ino
+        if stat.st_size <= self.offset:
+            return
+        with open(self.path, "rb") as file:
+            file.seek(self.offset)
+            data = file.read(stat.st_size - self.offset)
+        end = data.rfind(b"\n") + 1
+        self.offset += end
+        for line in data[:end].decode("utf-8", errors="replace").splitlines()[-SEND_AT_MOST:]:
+            try:
+                entry = json.loads(line, parse_constant=str)
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                self.send(entry)
 
 
 def routes(ctx: Context) -> list[BaseRoute]:
@@ -84,12 +156,20 @@ def routes(ctx: Context) -> list[BaseRoute]:
 
 @asynccontextmanager
 async def lifespan(ctx: Context):
-    server = _SERVERS.get(id(ctx))  # a second start of the same app fails loudly: its session manager ran
-    if server is None:
-        yield
-        return
-    async with server.session_manager.run():
-        yield
+    watcher = None
+    if ctx.mcp and ctx.watch and ctx.project is not None:  # the live log's events (2.6.3 item 4)
+        watcher = _LogWatcher(log_file(ctx.project))
+        watcher.start()
+    try:
+        server = _SERVERS.get(id(ctx))  # a second start of the same app fails loudly: its session manager ran
+        if server is None:
+            yield
+            return
+        async with server.session_manager.run():
+            yield
+    finally:
+        if watcher is not None:
+            watcher.stop()
 
 
 # ---- the MCP page's routes ---------------------------------------------------------------
@@ -104,7 +184,7 @@ def _tools(ctx: Context, runner: ToolRunner):
         registry = tools.REGISTRY
         found = [{"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"],
                   "readOnly": registry[t["name"]].read_only if t["name"] in registry else False} for t in listed]
-        return _json({"tools": found, "connect": connect(ctx)})
+        return _json({"tools": found, "connect": connect(ctx), "status": status(ctx)})
 
     return endpoint
 
@@ -116,7 +196,37 @@ def connect(ctx: Context) -> dict:
     folder = str(ctx.project.root) if ctx.project is not None else None
     desktop = {"mcpServers": {"ml": {"command": ml, "args": ["mcp", "--project", folder]}}} if ml and folder else None
     return {"httpUrl": f"http://localhost:{ctx.port}{ctx.mcp_path}", "mlPath": ml, "projectPath": folder,
-            "desktopConfig": desktop, "platform": _platform()}
+            "desktopConfig": desktop, "platform": _platform(), "mcpJson": _declares_ml(ctx)}
+
+
+def status(ctx: Context) -> dict:
+    """The MCP page's status line (2.6.3 item 1): whether the tools have built
+    metrics, when they were built, and how many metrics and dashboards they see."""
+    from ..dashboard_api import project_info
+
+    ws = ctx.workspace
+    info = project_info(ws)
+    metrics = None
+    if info["built"]:
+        try:
+            metrics = sum(1 for m in ws.engine().metrics.values() if not (m.meta or {}).get("hidden"))
+        except ProjectError:  # built by an older ml, or a broken manifest: the page says to build
+            info["built"] = False
+    return {"built": info["built"], "builtAt": info["builtAt"], "metrics": metrics,
+            "dashboards": len(ws.store.names())}
+
+
+def _declares_ml(ctx: Context) -> bool | None:
+    """Whether the project's .mcp.json (ml setup writes it) declares the ml server,
+    so the Claude Code card can say no command is needed; None for a bundle."""
+    if ctx.project is None:
+        return None
+    try:
+        declared = json.loads((ctx.project.root / ".mcp.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    servers = declared.get("mcpServers") if isinstance(declared, dict) else None
+    return isinstance(servers, dict) and "ml" in servers
 
 
 def _call(runner: ToolRunner):
