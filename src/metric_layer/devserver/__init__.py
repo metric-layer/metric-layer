@@ -321,8 +321,14 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
             where = "" if same else f"  ({label})"
             lines.append(f"  {ctx.name.ljust(width)}{url}{ctx.base}{where}")
     lines += start_lines(contexts)  # D24: the Schedules lines
-    if any(ctx.features.get("events") for ctx in contexts):
-        lines.append("  Watching    dashboards/ pipeline/ predictions/ ingestion/")
+    watched = [ctx for ctx in contexts if ctx.features.get("events")]
+    if watched:  # a dbt Cloud project has dashboards/ only: no pipeline, predictions or ingestion (NEW-1.3)
+        folders: list[str] = []
+        for ctx in watched:
+            own = ["dashboards/"] if getattr(ctx.workspace, "kind", None) == "dbt_cloud" else \
+                ["dashboards/", "pipeline/", "predictions/", "ingestion/"]
+            folders += [folder for folder in own if folder not in folders]
+        lines.append(f"  Watching    {' '.join(folders)}")
     for ctx in contexts:
         if not is_built(ctx.workspace):
             who = "" if len(contexts) == 1 else f"{ctx.name}: "
