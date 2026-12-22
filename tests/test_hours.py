@@ -492,3 +492,20 @@ def test_a_pinned_grain_against_a_longer_default_range():
     for phrase, grain in (("today", "hour"), ("this_month", "hour"), ("last_30_minutes", "minute"),
                           ("last_90_seconds", "second"), ("last_7_days", "day"), ("this_fiscal_quarter", "hour")):
         assert ranges.pinned_grain_problem(phrase, grain) is None, (phrase, grain)
+
+
+def test_ml_query_by_hour_names_hours_and_its_csv_keeps_their_instants(hourly_project, monkeypatch, capsys):
+    """D11.8: the table names hours ("18 Dec 00:00", "14:00"); CSV keeps each hour's
+    first instant with the zone's offset."""
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(hourly_project.root)
+    monkeypatch.setenv("ML_NOW", "2026-12-18T14:30")
+    asked = ["query", "visits", "--grain", "hour", "--dates", "last_24_hours"]
+    assert main(asked) == 0
+    table = capsys.readouterr().out
+    assert "18 Dec 00:00" in table and "  14:00 " in table and "-08:00" not in table
+    assert main([*asked, "--format", "csv"]) == 0
+    rows = capsys.readouterr().out.splitlines()
+    assert len(rows) == 25 and rows[0] == "metric_time__hour,visits"
+    assert rows[1].startswith("2026-12-17T15:00:00-08:00,") and rows[-1].startswith("2026-12-18T14:00:00-08:00,")

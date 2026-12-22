@@ -541,7 +541,7 @@ def test_the_macro_agrees_with_calendar_py_every_day_from_2000_to_2040(fiscal_da
     assert not wrong, f"{len(wrong)} days differ, like {wrong[:3]}"
 
 
-def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path):
+def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, monkeypatch, capsys):
     """ml build hands dbt the calendar (dbt_vars into --vars), the template's spine
     holds its periods, its metrics declare them, and MetricFlow groups by them,
     giving each period's first day."""
@@ -574,6 +574,18 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path):
     found = sorted(d.date() if isinstance(d, datetime) else d for d in months["metric_time__fiscal_month"])
     assert all(cal.start(d, "fiscal_month") == d for d in found) and found[-1] == date(2026, 11, 29)
     assert sum(months["gross_adds"]) == sum(quarters["gross_adds"])
+    # D11.8: ml query's table names fiscal periods; CSV keeps each period's first day
+    from metric_layer.cli import main
+
+    monkeypatch.chdir(root)
+    asked = ["query", "gross_adds", "--grain", "fiscal_quarter", "--dates", "this_fiscal_year"]
+    assert main(asked) == 0
+    table = capsys.readouterr().out
+    assert "Q3 FY27" in table and "Q4 FY27" in table and "2026-08-02" not in table
+    assert main([*asked, "--format", "csv"]) == 0
+    rows = capsys.readouterr().out.splitlines()
+    assert rows[0] == "metric_time__fiscal_quarter,gross_adds" and [r[:10] for r in rows[1:]] == ["2026-08-02",
+                                                                                                "2026-11-01"]
 
 
 # ---- Snowflake: the macro compiles, offline ----------------------------------------------------------------
