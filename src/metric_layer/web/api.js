@@ -12,6 +12,7 @@ export class ApiError extends Error {
     this.file = body.file ?? null;
     this.line = body.line ?? null;
     this.suggestions = body.suggestions || [];
+    this.path = body.path ?? null; // POST /open: the file an editor couldn't open
     this.requestId = body.requestId || null;
   }
 }
