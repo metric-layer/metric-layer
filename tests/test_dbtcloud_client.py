@@ -276,10 +276,14 @@ def test_the_fake_servers_address(connect):
     assert client.check_host("127.0.0.1:8765", "http", allowed) is None
     dbt = connect([info("DUCKDB")], settings=local, env=allowed)
     assert dbt.client.environment_info() == {"dialect": "DUCKDB"}
-    # only 127.0.0.1 is the fake server's, even without the list
-    for host in ("localhost:8765", "127.0.0.2:8765", "0.0.0.0:8765"):
+    # this computer is 127.0.0.1, localhost or [::1] (as targets.py says), and only over http
+    for host in ("localhost:8765", "[::1]:8765"):
+        assert client.check_host(host, "http", {}) is None and client.check_host(host, "http", allowed) is None
+        refused(lambda: client.check_host(host, "https", {}), NOT_A_HOST.format(host), "host")
+    for host in ("127.0.0.2:8765", "0.0.0.0:8765", "localhost.evil.com:8765"):
         refused(lambda: client.check_host(host, "http", {}), NOT_A_HOST.format(host), "host")
         refused(lambda: client.check_host(host, "http", allowed), NOT_A_HOST.format(host), "host")
+    refused(lambda: client.check_host("127.0.0.1:8765", "https", {}), sentence, "host")
 
 
 def test_requests_are_graphql_posts_to_each_api(connect):

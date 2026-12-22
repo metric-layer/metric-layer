@@ -191,6 +191,18 @@ $ python -m metric_layer.dbtcloud.fake ../demo --port 8123
   Fake dbt Cloud on http://127.0.0.1:8123 (environment 123456), answering from demo.
 ```
 
+Point a project at it with variables, never `ml.yml`:
+
+```
+$ export DBT_CLOUD_HOST=127.0.0.1:8123 DBT_CLOUD_ENVIRONMENT_ID=123456 DBT_CLOUD_TOKEN=fake-token
+$ export DBT_CLOUD_ALLOW_LOCAL=true
+$ ml dbt-cloud sync
+```
+
+`DBT_CLOUD_ALLOW_LOCAL=true` lets `DBT_CLOUD_HOST` and `DBT_CLOUD_DISCOVERY_HOST` name this computer
+(`127.0.0.1`, `localhost` or `[::1]`, with a port) over http. It is for development: the cloud's
+runner never sets it, and without it ml refuses this computer as a host with a sentence.
+
 ## Not yet checked against a real account
 
 ml has been built and tested against the fake server only. A few names in dbt Cloud's API differ

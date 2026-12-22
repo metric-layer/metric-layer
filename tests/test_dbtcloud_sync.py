@@ -410,3 +410,74 @@ def test_odd_answers_from_dbt_cloud_are_skipped_not_fatal():
         synced_at="2026-12-22T00:00:00+00:00", ml_version="0.2.0")
     assert [m["name"] for m in built.data["metrics"]] == ["fine"]
     assert built.data["semantic_models"][0]["measures"] == [{"name": "x", "agg": "sum", "expr": None}]
+
+
+# ---- the fake server from the command line (targets.py: DBT_CLOUD_ALLOW_LOCAL) ------------------------------------
+
+
+def _variables(server, monkeypatch, **more) -> None:
+    for name in ("DBT_CLOUD_HOSTS", "DBT_CLOUD_DISCOVERY_HOST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DBT_CLOUD_HOST", f"127.0.0.1:{server.port}")
+    monkeypatch.setenv("DBT_CLOUD_ENVIRONMENT_ID", "123456")
+    monkeypatch.setenv("DBT_CLOUD_TOKEN", "fake-token")
+    for name, value in more.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_the_command_line_reaches_the_fake_server_when_allowed(acme, server, monkeypatch, capsys):
+    monkeypatch.chdir(acme.root)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    assert main(["dbt-cloud", "sync"]) == 0
+    out = capsys.readouterr().out
+    assert f"(dbt Cloud environment 123456 · 127.0.0.1:{server.port})" in out and "  ✓ 4/4  lineage" in out
+    assert main(["query", "cpa", "--by", "brand__name"]) == 0 and "Aurora" in capsys.readouterr().out
+
+
+def test_without_the_flag_this_computer_is_refused(acme, server, monkeypatch, capsys):
+    monkeypatch.chdir(acme.root)
+    _variables(server, monkeypatch)
+    monkeypatch.delenv("DBT_CLOUD_ALLOW_LOCAL", raising=False)
+    assert main(["dbt-cloud", "sync"]) == 1
+    assert capsys.readouterr().err.strip() == (f"DBT_CLOUD_HOST: 127.0.0.1:{server.port} is this computer. Set "
+                                               "DBT_CLOUD_ALLOW_LOCAL=true to use the fake dbt Cloud server (for "
+                                               "development; the cloud never does).")
+    for host in ("localhost:8123", "[::1]:8123", "127.0.0.1"):
+        monkeypatch.setenv("DBT_CLOUD_HOST", host)
+        assert main(["dbt-cloud", "sync"]) == 1
+        assert f"DBT_CLOUD_HOST: {host} is this computer." in capsys.readouterr().err
+
+
+def test_with_the_flag_any_other_host_still_needs_https(acme, server, monkeypatch, capsys):
+    monkeypatch.chdir(acme.root)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    for host in ("evil.example.com:8080", "http://evil.example.com", "10.0.0.5:8123"):
+        monkeypatch.setenv("DBT_CLOUD_HOST", host)
+        assert main(["dbt-cloud", "sync"]) == 1, host
+        assert "DBT_CLOUD_HOST: host must be a host name like semantic-layer.cloud.getdbt.com" in \
+            capsys.readouterr().err
+    from metric_layer.targets import DbtCloudSettings
+
+    settings = DbtCloudSettings.from_env({"DBT_CLOUD_HOST": "semantic-layer.cloud.getdbt.com", "DBT_CLOUD_TOKEN": "t",
+                                          "DBT_CLOUD_ENVIRONMENT_ID": "1", "DBT_CLOUD_ALLOW_LOCAL": "true"})
+    assert settings.scheme == "https"
+
+
+def test_ml_yml_can_never_name_this_computer(acme, server, monkeypatch, capsys):
+    from metric_layer.files import FileError
+    from metric_layer.project import load_project
+
+    monkeypatch.chdir(acme.root)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    monkeypatch.delenv("DBT_CLOUD_HOST")
+    text = (acme.root / "ml.yml").read_text(encoding="utf-8")
+    (acme.root / "ml.yml").write_text(text.replace("    type: dbt_cloud\n", "    type: dbt_cloud\n    host: 127.0.0.1\n"),
+                                      encoding="utf-8")
+    assert main(["dbt-cloud", "sync"]) == 1
+    assert capsys.readouterr().err.strip() == ("ml.yml: host 127.0.0.1 is this computer. Only DBT_CLOUD_HOST can "
+                                               "point at the fake dbt Cloud server, with DBT_CLOUD_ALLOW_LOCAL=true.")
+    (acme.root / "ml.yml").write_text(text.replace("    type: dbt_cloud\n",
+                                                   f"    type: dbt_cloud\n    host: 127.0.0.1:{server.port}\n"),
+                                      encoding="utf-8")
+    with pytest.raises(FileError, match="host must be a host name"):
+        load_project(acme.root)

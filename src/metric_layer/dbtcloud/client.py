@@ -54,7 +54,7 @@ PAGE_ROWS = 1024  # dbt's page of results
 MAX_PAGES = 100
 MAX_RESPONSE = 64 * 1024 * 1024
 MAX_MESSAGE = 500
-LOCAL = re.compile(r"^127\.0\.0\.1(?::\d{1,5})?\Z")
+LOCAL = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?\Z", re.IGNORECASE)  # targets.DBT_CLOUD_LOCAL_HOST
 HOST = re.compile(r"^(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\Z")
 DEFAULT_HOSTS = (  # NEW-1.8: the hosts dbt documents for multi-tenant and cell accounts
     r"^semantic-layer\.cloud\.getdbt\.com$",
@@ -109,7 +109,7 @@ def check_host(host: str, scheme: str = "https", env: Mapping[str, str] | None =
     if scheme == "http" or LOCAL.match(host):  # only the fake server, on this computer
         patterns = allowed_patterns(env)
         local_ok = patterns is None or str(env.get("DBT_CLOUD_ALLOW_LOCAL", "")).strip().lower() == "true"
-        if scheme in ("http", "https") and LOCAL.match(host) and local_ok:
+        if scheme == "http" and LOCAL.match(host) and local_ok:  # the fake is http; this computer never https
             return
         raise DbtCloudError(f"{host[:80]} isn't a dbt Cloud Semantic Layer host. Copy it from dbt Cloud › "
                             "Account settings › Access URLs.", "host")
