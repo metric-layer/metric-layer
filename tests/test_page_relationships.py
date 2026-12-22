@@ -2,8 +2,8 @@
 
 Run with:  uv run --with playwright pytest tests/test_page_relationships.py -m browser
 
-The project is the template plus tests/fixtures/pd6's two models, built once: 7 semantic
-models and 7 links; `dim_channel_groups`, which isn't in the semantic layer and is the one
+The project is the template plus tests/fixtures/pd6's two models, built once: 8 semantic
+models and 8 links (PD1's fct_site_visits links to dim_brands too); `dim_channel_groups`, which isn't in the semantic layer and is the one
 suggestion (`fct_marketing.group_name` matches it, every value); and `odd_orders`, whose
 columns are `"Brand Name"` and `"Order Date"`. `ml dev` serves a copy of it and Chromium
 opens it. A test that saves gets a copy and a server of its own, so what one writes never
@@ -173,10 +173,11 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
     assert page.title() == "Relationships · ml"
     # a tab of Metrics, and Metrics stays lit in the bar
     assert page.locator(".page-tabs .page-tab.on").inner_text() == "Relationships"
-    assert page.get_by_role("heading", name="7 semantic models, 7 links").is_visible()
+    assert page.get_by_role("heading", name="8 semantic models, 8 links").is_visible()
     boxes = page.locator(".rel-box")
     assert sorted(boxes.evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)")) == [
-        "dim_brands", "dim_channels", "dim_currencies", "fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds", "fct_spend_fx"]
+        "dim_brands", "dim_channels", "dim_currencies", "fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
+        "fct_site_visits", "fct_spend_fx"]
     marketing = squash(page.locator(".rel-box[data-model=fct_marketing]").inner_text())
     assert marketing == "marketing FACT fct_marketing primary: fact (fact_id) foreign: brand (brand_name) foreign: channel (channel_name) 1 dimension · 5 metrics"
     assert "brands DIM dim_brands primary: brand (brand_name)" in squash(page.locator(".rel-box[data-model=dim_brands]").inner_text())
@@ -186,10 +187,10 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
 
     # an arrow for each link, each with its entity and kind; a screen reader hears where it runs
     labels = page.locator(".rel-arrow-label")
-    assert labels.count() == 7 and page.locator(".rel-line").count() == 7 and page.locator(".rel-head").count() == 7
+    assert labels.count() == 8 and page.locator(".rel-line").count() == 8 and page.locator(".rel-head").count() == 8
     said = [squash(text) for text in labels.all_text_contents()]
     assert sorted(said).count("From marketing to brands: brand · many to one") == 1
-    assert sum(text.endswith("brand · many to one") for text in said) == 3
+    assert sum(text.endswith("brand · many to one") for text in said) == 4  # PD1's site visits link to brands too
     assert sum(text.endswith("currency · many to one") for text in said) == 2 and sum(text.endswith("channel · many to one") for text in said) == 2
     # every arrow ends at the left edge of the box it points to, inside that box's height
     ends = page.evaluate(f"""() => {{
@@ -204,7 +205,7 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
         return boxes.some((box) => Math.abs(box.left - x) <= 2 && y > box.top && y < box.bottom);
       }});
     }}""")
-    assert ends == [True] * 7
+    assert ends == [True] * 8
     legend = squash(page.locator(".rel-legend").inner_text())
     assert legend == ("primary: the column that names one row. foreign: a column that points to another table's primary. "
                       "An arrow runs from the foreign entity to its primary.")
@@ -253,7 +254,7 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
 def test_the_links_list_says_each_join_and_remove_warns_and_shows_the_diff(site, opened):
     page = opened.relationships(site)
     rows = page.locator(".rel-links tbody tr")
-    assert rows.count() == 7
+    assert rows.count() == 8
     assert squash(page.locator(".rel-links tr[data-from='fct_marketing.brand_name']").inner_text()) == (
         "fct_marketing.brand_name → dim_brands.brand_name brand many to one Remove" if opened.phone  # a card: "brand · many to one"
         else "fct_marketing.brand_name dim_brands.brand_name brand many to one Remove")
@@ -686,11 +687,11 @@ def test_columns_spelt_in_capitals_keep_their_roles_ticks_and_links(site, opened
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
     assert rows == {"CHANNEL_ID integer": "Not exposed", "CHANNEL_NAME varchar": "primary: channel · dimension", "GROUP_NAME varchar": "dimension"}
     # the arrows still leave from each foreign entity's own line (two lines apart on marketing)
-    assert page.locator(".rel-line").count() == 7
+    assert page.locator(".rel-line").count() == 8
     # a one to one link joins two keys: no Remove; the others keep theirs
     assert page.locator(".rel-links tr[data-from='fct_exchange_rates.currency'] button").count() == 0
     assert "one to one" in page.locator(".rel-links tr[data-from='fct_exchange_rates.currency']").inner_text()
-    assert page.locator(".rel-links .rel-remove").count() == 6
+    assert page.locator(".rel-links .rel-remove").count() == 7  # 8 links, one of them one to one
     # Expose dimensions: what is a dimension is ticked, with its label; the key says so
     card.get_by_role("button", name="Expose dimensions").click()
     dialog = page.get_by_role("dialog", name="Expose dimensions")
@@ -773,7 +774,9 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     # opened on its own, the child page's row is styled: the row loads the stylesheet itself
     page.goto(f"{site}/relationships/generate")
     row = page.get_by_role("navigation", name="Relationships")
-    page.wait_for_function(f"() => getComputedStyle({ROOT}.querySelector('.rel-tabs')).visibility === 'visible'")
+    # the row may not be drawn at the first look: wait for it before reading its style
+    page.wait_for_function(f"() => {{ const row = {ROOT}.querySelector('.rel-tabs'); "
+                           f"return !!row && getComputedStyle(row).visibility === 'visible'; }}")
     assert row.evaluate("(node) => getComputedStyle(node).display") == "flex"
     assert row.get_by_role("link").nth(1).evaluate("(node) => getComputedStyle(node).minHeight") == "44px"
     assert opened.errors == []
@@ -813,7 +816,8 @@ def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened)
     text = squash(card.inner_text())
     assert "Links out This model links to no other." in text
     froms = card.locator(".rel-join .rel-join-columns .rel-mono:first-child").all_inner_texts()
-    assert froms == ["fct_marketing.brand_name", "fct_predicted_gross_adds.brand", "fct_spend_fx.brand_name"]
+    assert froms == ["fct_marketing.brand_name", "fct_predicted_gross_adds.brand", "fct_site_visits.brand_name",
+                     "fct_spend_fx.brand_name"]
     assert card.get_by_role("link", name="See dim_brands on the Relationships map").get_attribute("href") == "/relationships?table=dim_brands"
     assert opened.fits()
     # a fact: links out, none in
@@ -848,7 +852,7 @@ def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
         assert page.locator(".rel-page").get_by_role("button", name=name, exact=True).count() == 0, name
     assert page.locator(".rel-links .rel-remove").count() == 0 and page.locator(".rel-links thead th").count() == 4
     # everything to read is still there
-    assert page.locator(".rel-box").count() == 7 and page.locator(".rel-links tbody tr").count() == 7
+    assert page.locator(".rel-box").count() == 8 and page.locator(".rel-links tbody tr").count() == 8
     assert page.locator(".rel-suggestion").count() == 1 and page.locator(".rel-waiting-row").count() == 2
     page.locator(".rel-box[data-model=dim_channels]").click()
     assert page.locator(".rel-selected").get_attribute("data-model") == "dim_channels"

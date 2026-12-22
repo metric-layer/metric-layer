@@ -450,8 +450,8 @@ def ws(pd6_project):
 def test_the_map(ws):
     found = relationships.map(ws)
     assert {m["name"] for m in found["models"]} == {"fct_marketing", "fct_spend_fx", "fct_exchange_rates",
-                                                    "fct_predicted_gross_adds", "dim_brands", "dim_channels",
-                                                    "dim_currencies"}
+                                                    "fct_predicted_gross_adds", "fct_site_visits", "dim_brands",
+                                                    "dim_channels", "dim_currencies"}  # PD1 added site visits
     marketing = next(m for m in found["models"] if m["name"] == "fct_marketing")
     assert (marketing["semanticModel"], marketing["yamlFile"], marketing["style"], marketing["tableType"]) == (
         "marketing", "pipeline/models/metrics.yml", "models", "fact")
@@ -460,7 +460,9 @@ def test_the_map(ws):
     assert "gross_adds" in marketing["metrics"] and "dim_channels" in marketing["parents"]
     assert {"from": {"model": "fct_marketing", "column": "brand_name"}, "to": {"model": "dim_brands", "column": "brand_name"},
             "entity": "brand", "kind": "many_to_one"} in found["links"]
-    assert len(found["links"]) == 7 and {link["kind"] for link in found["links"]} == {"many_to_one"}
+    assert len(found["links"]) == 8 and {link["kind"] for link in found["links"]} == {"many_to_one"}
+    assert {"from": {"model": "fct_site_visits", "column": "brand_name"}, "to": {"model": "dim_brands",
+            "column": "brand_name"}, "entity": "brand", "kind": "many_to_one"} in found["links"]
     unmodelled = {m["name"] for m in found["unmodelled"]}
     assert unmodelled == {"dim_channel_groups", "odd_orders"}  # models only: no time spine, no seeds
     assert {(m["name"], m["resourceType"]) for m in found["notAddable"]} >= {("sample_brands", "seed"),
@@ -901,7 +903,7 @@ def test_the_routes(pd6_copy):
     before = metrics.read_bytes()
     with TestClient(create_app(Workspace.for_project(pd6_copy), project=pd6_copy, port=4000), base_url=BASE) as client:
         drawn = client.get("/api/relationships")
-        assert drawn.status_code == 200 and len(drawn.json()["links"]) == 7
+        assert drawn.status_code == 200 and len(drawn.json()["links"]) == 8
         checked = client.post("/api/relationships/check", json={"from": GROUP_LINK["from"], "to": GROUP_LINK["to"]})
         assert checked.status_code == 200 and checked.json()["toUnique"] is True
         assert client.get("/api/relationships/suggestions").json()["suggestions"][0]["entity"] == "group"
