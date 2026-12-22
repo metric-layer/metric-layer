@@ -356,6 +356,16 @@ def test_a_snapshot_stored_in_the_warehouse_is_refused(project_copy, monkeypatch
         capsys.readouterr().err.replace("\n  ", " "))
 
 
+def test_a_snapshots_file_is_named_with_slashes_when_dbt_wrote_backslashes(tmp_path):
+    """dbt's manifest holds Windows paths as Windows writes them (snapshots\\brands.yml): messages
+    name files with / everywhere (Portability run 51066629782)."""
+    pipeline = tmp_path / "pipeline"
+    (pipeline / "snapshots").mkdir(parents=True)
+    (pipeline / "snapshots" / "brands.yml").write_text("snapshots:\n  - name: brands_snapshot\n", encoding="utf-8")
+    node = {"name": "brands_snapshot", "original_file_path": "snapshots\\brands.yml"}
+    assert dbtsteps._where(SimpleNamespace(pipeline=pipeline), node) == ("pipeline/snapshots/brands.yml", 2)
+
+
 def test_a_sql_snapshot_uses_the_templates_macros(project_copy, monkeypatch, capsys):
     add_snapshot(project_copy, "channels.sql")
     assert run(project_copy, monkeypatch, "snapshot") == 0
