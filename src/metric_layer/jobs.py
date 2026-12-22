@@ -1876,7 +1876,7 @@ def run(args) -> None:
         raise UsageError("Give a job name or --job-file, not both.")
     if not args.job and not args.job_file:
         raise UsageError("Name a job to run, like ml run daily, or give --job-file PATH. ml jobs lists the jobs.")
-    project = find_project()
+    project = find_project(fetch_parts=True)  # its steps run the project's code in this process (D21.4)
     later: list[Job] = []
     if args.job_file:
         try:
