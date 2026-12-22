@@ -62,7 +62,8 @@ from ruamel.yaml.tokens import CommentToken
 
 from .files import ALIASES_REFUSED, FileError
 
-__all__ = ["load", "dump", "newline", "set_in", "move_block", "sha", "KEY_ORDERS", "read_for_format", "dump_formatted"]
+__all__ = ["load", "dump", "newline", "set_in", "move_block", "sha", "KEY_ORDERS", "read_for_format", "dump_formatted",
+           "dump_formatted_parts"]
 
 MERGE_REFUSED = "YAML merge keys (<<) aren't allowed. Write the settings out."
 _MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -166,10 +167,15 @@ class _Constructor(RoundTripConstructor):
     (how null and true were spelled, the column of each block)."""
 
     root: Any = None
+    value_line: int = 0  # the line of the value being built, for one Python can't build (2026-02-30)
 
     def construct_document(self, node: Any) -> Any:
         self.root = node
         return super().construct_document(node)
+
+    def construct_object(self, node: Any, deep: bool = False) -> Any:
+        self.value_line = node.start_mark.line
+        return super().construct_object(node, deep=deep)
 
     def flatten_mapping(self, node: Any) -> Any:  # ruamel deletes merge keys from the nodes here
         for key_node, _ in node.value:
@@ -336,12 +342,22 @@ def dump_formatted(data: Any) -> str:
     indented 2 spaces, lists 4 with the dash at 2, "\n" line endings, one line break
     at the end. Comments, quotes, flow style, spellings, a byte order mark and the
     lines around "---" and "..." stay."""
+    return "".join(dump_formatted_parts(data))
+
+
+def dump_formatted_parts(data: Any) -> tuple[str, str, str, str]:
+    """dump_formatted()'s text in its four parts: (the byte order mark, the comment
+    lines and "---" above the data, the data, a "..." line and what follows it), so
+    `ml format` moves lines of the data alone."""
     style = _kept(data, _STYLE)
     if style is None:
-        return dump(data)
+        return "", "", dump(data), ""
     house = replace(style, mapping=2, sequence=4, offset=2, newline="\n", final_newline=True)
-    text = style.head + _body(data, house) + style.tail
-    return style.bom + text
+    body = _body(data, house)
+    if style.tail.lstrip("\n").startswith("...") and body.endswith("...\n") and \
+            (body == "...\n" or body[:-4].endswith("\n")):
+        body = body[:-4]  # ruamel's own "..." after a |+ text, and the file's: one is enough
+    return style.bom, style.head, body, style.tail
 
 
 class _OpenComposer(_Composer):
@@ -389,6 +405,13 @@ def _read(text: str, name: str, aliases: bool = False, any_newlines: bool = Fals
                         _sentence(error.problem or error.context or "")) from None
     except YAMLError as error:
         raise FileError(name, 1 + above, _sentence(str(error))) from None
+    except RecursionError:
+        raise FileError(name, 1 + above, "This file nests too deeply, or an alias refers to itself.") from None
+    except (ValueError, TypeError, AttributeError, LookupError) as error:  # a value Python can't build (2026-02-30)
+        lines = str(error).strip().splitlines()
+        why = lines[0][:120] if lines else type(error).__name__
+        line = getattr(yaml.constructor, "value_line", 0)
+        raise FileError(name, line + 1 + above, f"A value in this file can't be read ({why}).") from None
     if data is None:
         data = CommentedMap()
         if all(not line.strip() or line.lstrip().startswith("#") for line in body.split("\n")):

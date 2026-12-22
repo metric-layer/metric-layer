@@ -328,9 +328,10 @@ def test_500_files_in_under_5_seconds(tmp_path):
     for index in range(500):
         (folder / f"m{index:03}.yml").write_text(scrambled, encoding="utf-8")
     started = time.monotonic()
-    results = format_paths(tmp_path, [tmp_path / "pipeline"], check=False, diff=False)
+    results = format_paths(tmp_path, [tmp_path / "pipeline"], check=False, diff=False, parallel=True)
     assert time.monotonic() - started < 5
     assert len(results) == 500 and all(r.changed for r in results)
+    assert not any(r.changed for r in format_paths(tmp_path, [tmp_path / "pipeline"], check=True, diff=False))
 
 
 def test_set_in_puts_a_new_key_where_ml_format_does():
@@ -347,3 +348,230 @@ def test_set_in_puts_a_new_key_where_ml_format_does():
     first = yamlio.load("title: T\n")
     yamlio.set_in(first, ["version"], 1, order=yamlio.KEY_ORDERS["dashboard"])
     assert yamlio.dump(first) == "version: 1\ntitle: T\n"
+
+
+# ---- the review's findings (each fails on c23143f) ----------------------------------------
+
+
+def stable(text: str, kind: str) -> str:
+    """Formats twice and checks the second run changes nothing and the result is YAML."""
+    import yaml
+
+    once, _ = format_text(text, kind)
+    assert format_text(once, kind)[0] == once, once
+    yaml.safe_load(once)
+    return once
+
+
+def test_aliases_never_turn_into_broken_yaml():
+    item_alias = ("models:\n  - name: orders\n    semantic_model: {enabled: true}\n    columns:\n"
+                  "      - &customer_id\n        name: customer_id\n        entity: {type: foreign, name: customer}\n"
+                  "  - columns:\n      - *customer_id\n    name: returns\n    semantic_model: {enabled: true}\n")
+    formatted = stable(item_alias, "dbt")
+    assert formatted.count("&customer_id") == 1 and formatted.count("*customer_id") == 1
+    below = ("models:\n  - name: m\n    metrics:\n      - name: a\n        config: &owned\n          meta: {x: 1}\n"
+             "    columns:\n      - name: k\n        config: *owned\n        entity: {type: primary, name: k}\n")
+    formatted = stable(below, "dbt")
+    assert formatted.index("&owned") < formatted.index("*owned")
+
+
+def test_the_byte_order_mark_and_the_document_end_stay_put():
+    bom = "\ufefftitle: T\nversion: 1\n"
+    assert format_text(bom, "dashboard")[0] == "\ufeffversion: 1\ntitle: T\n"
+    ended = "version: 1\nblocks:\n  - stat: a\ntitle: T\n...\n"
+    assert stable(ended, "dashboard") == "version: 1\ntitle: T\nblocks:\n  - stat: a\n...\n"
+    kept = "version: 1\ntitle: T\ndescription: |+\n  text\n\n"
+    stable(kept, "dashboard")
+
+
+def test_directives_and_a_byte_order_mark_before_a_comment_are_kept():
+    directive = "# c\n%YAML 1.2\n---\ntitle: T\nversion: 1\n"
+    assert stable(directive, "dashboard") == "# c\n%YAML 1.2\n---\nversion: 1\ntitle: T\n"
+    assert stable("\ufeff\n\n# c\ntitle: T\nversion: 1\n", "dashboard") == "\ufeff# c\nversion: 1\ntitle: T\n"
+    with pytest.raises(FileError, match="only above a --- line of its own"):
+        format_text("%YAML 1.2\n--- {version: 1}\n", "dashboard")
+
+
+def test_a_tag_ruamel_would_mangle_is_refused_not_written():
+    with pytest.raises(FileError, match="would change what this file means"):
+        format_text("version: 1\ntitle: !!str 12\n", "dashboard")
+
+
+def test_a_text_block_ending_an_item_adds_no_blank_line():
+    """Each run added a blank line after a | text that ended a list item (MetricFlow's filter: |)."""
+    text = ("version: 2\nmetrics:\n  - name: a\n    type: simple\n    filter: |\n      {{ Dimension('x__y') }} = 1\n\n"
+            "  - name: b\n    type: simple\n    filter: >-\n      folded\n")
+    assert stable(text, "dbt") == text
+
+
+def test_comments_are_never_lost():
+    flow = "version: 1\ntitle: T\nfilters: [\n  brand__name,  # the brand\n  channel__group_name]\n"
+    with pytest.raises(FileError, match="would lose a comment"):
+        format_text(flow, "dashboard")
+
+
+def test_a_comment_moves_with_its_key_in_a_file_indented_another_way():
+    text = ("metrics:\n    -   name: m\n        expr: amount\n        # sums every order\n        agg: sum\n"
+            "        type: simple\n")
+    assert stable(text, "dbt") == ("metrics:\n  - name: m\n    type: simple\n    # sums every order\n    agg: sum\n"
+                                   "    expr: amount\n")
+
+
+def test_comments_at_the_end_of_a_block_stay_at_its_end():
+    assert stable("title: T\nversion: 1\n# end\n", "dashboard") == "version: 1\ntitle: T\n# end\n"
+    nested = ("jobs:\n  daily:\n    steps: [ml build]\n    title: Daily\n    # retries: 2\n  build:\n"
+              "    steps: [ml build]\n")
+    assert stable(nested, "jobs") == ("jobs:\n  daily:\n    title: Daily\n    steps: [ml build]\n    # retries: 2\n"
+                                      "  build:\n    steps: [ml build]\n")
+
+
+def test_one_bad_file_never_stops_the_run(tmp_path):
+    folder = tmp_path / "models"
+    folder.mkdir()
+    files = {"date.yml": "metrics:\n  - name: m\n    type: simple\n    start: 2024-02-30\n",
+             "separator.yml": 'metrics:\n  - type: simple\n    name: "a\u2028b"\n',
+             "loop.yml": "metrics: &a\n  - *a\n",
+             "good.yml": "metrics:\n  - type: SIMPLE\n    name: m\n"}
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    results = {r.path.rsplit("/", 1)[-1]: r for r in format_paths(tmp_path, [folder], check=False, diff=False)}
+    assert results["good.yml"].changed and not results["good.yml"].error
+    assert results["date.yml"].error.startswith("A value in this file can't be read")
+    assert results["date.yml"].line == 4
+    assert results["loop.yml"].error
+    assert not results["separator.yml"].error  # re-indented only; never moved line by line
+
+
+def test_a_folder_that_cant_be_written_is_reported(tmp_path):
+    import os
+
+    folder = tmp_path / "models"
+    folder.mkdir()
+    (folder / "a.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("this user can write to read-only folders")
+        [result] = format_paths(tmp_path, [folder], check=False, diff=False)
+        assert result.error.startswith("This file can't be written")
+    finally:
+        folder.chmod(0o755)
+
+
+def test_which_files_named_folders_and_links(project_copy, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    root = project_copy.root
+    generated = root / "pipeline" / "models" / "predictions" / "x.yml"
+    generated.parent.mkdir(parents=True, exist_ok=True)
+    generated.write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    (root / "data" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    (root / "pipeline" / "models" / "link.yml").symlink_to(root / "pipeline" / "models" / "metrics.yml")
+    monkeypatch.chdir(root)
+    shown = {r.path for r in format_paths(root, [root], check=True, diff=False)}
+    assert "pipeline/models/metrics.yml" in shown
+    assert not {p for p in shown if p.startswith(("data/", "pipeline/models/predictions/")) or p.endswith("link.yml")}
+    assert main(["format", "pipeline/models/link.yml"]) == 0
+    assert "is a link, so ml format leaves it alone" in capsys.readouterr().out
+
+
+def test_custom_files_and_dbts_own_folders(project_copy):
+    root = project_copy.root
+    with (root / "ml.yml").open("a", encoding="utf-8") as config:
+        config.write("formats: config/formats.yml\n")
+    (root / "config").mkdir()
+    (root / "config" / "formats.yml").write_text("version: 1\nrules:\n  - decimals: 2\n    match: cpa\n",
+                                                 encoding="utf-8")
+    dbt_project = root / "pipeline" / "dbt_project.yml"
+    dbt_project.write_text(dbt_project.read_text(encoding="utf-8") + "metrics:\n  +enabled: true\n"
+                           "target-path: built\n", encoding="utf-8")
+    (root / "pipeline" / "built").mkdir()
+    (root / "pipeline" / "built" / "x.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    results = {r.path: r for r in format_paths(root, None, check=True, diff=False)}
+    assert results["config/formats.yml"].changes == ("key order",)
+    assert "pipeline/dbt_project.yml" not in results and "pipeline/built/x.yml" not in results
+    assert any(path.startswith("dashboards/") for path in results)
+    with (root / "ml.yml").open("a", encoding="utf-8") as config:  # a part in another repository (D21)
+        config.write("dashboards:\n  git: https://github.com/acme/dashboards.git\n  branch: main\n")
+    results = {r.path for r in format_paths(root, None, check=True, diff=False)}
+    assert not any(path.startswith("dashboards/") for path in results)
+
+
+def test_outside_a_project_ml_format_needs_paths(tmp_path, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    (tmp_path / "jobs.yml").write_text("jobs:\n  a:\n    steps: [x]\n    title: A\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["format"]) == 2
+    assert "ml format needs an ml project here" in capsys.readouterr().err
+    assert (tmp_path / "jobs.yml").read_text(encoding="utf-8") == "jobs:\n  a:\n    steps: [x]\n    title: A\n"
+
+
+def test_project_data_in_meta_and_merged_keys_keep_their_case():
+    text = ("metrics:\n  - name: m\n    type: SIMPLE\n    config:\n      meta: {type: Primary, owner: Finance}\n")
+    formatted, changes = format_text(text, "dbt")
+    assert "meta: {type: Primary, owner: Finance}" in formatted and changes == ("1 value lowercased",)
+    merged = ("metrics:\n  - &base\n    name: a\n    type: SIMPLE\n  - <<: *base\n    name: b\n")
+    formatted, changes = format_text(merged, "dbt")
+    assert changes == ("1 value lowercased",) and formatted.count("type:") == 1
+
+
+def test_diff_names_a_change_of_line_endings(tmp_path):
+    path = tmp_path / "dashboards" / "a.yml"
+    path.parent.mkdir()
+    path.write_bytes(b"version: 1\r\ntitle: T\r\n")
+    [result] = format_paths(tmp_path, [path], check=True, diff=True)
+    assert result.changes == ("line endings",) and "line endings only" in result.diff
+
+
+def test_500_realistic_files_in_under_5_seconds(tmp_path):
+    from metric_layer.scaffold import create_project
+
+    metrics = (create_project(tmp_path / "p") / "pipeline" / "models" / "metrics.yml").read_text(encoding="utf-8")
+    folder = tmp_path / "many" / "models"
+    folder.mkdir(parents=True)
+    for index in range(500):
+        (folder / f"m{index:03}.yml").write_text(metrics, encoding="utf-8")
+    started = time.monotonic()
+    results = format_paths(tmp_path / "many", [tmp_path / "many"], check=True, diff=False, parallel=True)
+    assert time.monotonic() - started < 5
+    assert len(results) == 500 and not any(r.changed or r.error for r in results)
+
+
+def test_a_named_folder_gives_its_yaml_as_the_project_walk_finds_it(project_copy, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    root = project_copy.root
+    (root / "other").mkdir()
+    (root / "other" / "metrics.yml").write_text("metrics:\n  - type: SIMPLE\n    name: m\n", encoding="utf-8")
+    (root / "other" / "sources.yml").write_text("sources:\n  - name: raw\n", encoding="utf-8")
+    monkeypatch.chdir(root)
+    assert main(["format", "other"]) == 0
+    out = capsys.readouterr().out
+    assert "other/metrics.yml" in out and "sources.yml" not in out  # quietly left alone: not named
+    assert main(["format", "data"]) == 0
+    assert "Nothing here for ml format" in capsys.readouterr().out
+
+
+def test_the_summary_names_why_a_file_was_left(tmp_path, monkeypatch, capsys):
+    from metric_layer.cli import main
+
+    (tmp_path / "dashboards").mkdir()
+    (tmp_path / "dashboards" / "a.yml").write_text("version: 1\ntitle: !!str 12\n", encoding="utf-8")
+    (tmp_path / "dashboards" / "b.yml").write_text("version: 1\ntitle: [\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["format", "dashboards"]) == 1
+    err = capsys.readouterr().err
+    assert "1 file couldn't be read, 1 file couldn't be formatted." in err
+
+
+def test_check_prints_the_files_before_the_summary_in_a_ci_log(tmp_path):
+    import subprocess
+    import sys
+
+    (tmp_path / "dashboards").mkdir()
+    (tmp_path / "dashboards" / "a.yml").write_text("title: T\nversion: 1\n", encoding="utf-8")
+    run = subprocess.run([sys.executable, "-m", "metric_layer", "format", "--check", "dashboards"], cwd=tmp_path,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    assert run.returncode == 1
+    assert run.stdout.index("would change") < run.stdout.index("isn't formatted"), run.stdout
