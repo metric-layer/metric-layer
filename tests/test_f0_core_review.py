@@ -826,8 +826,11 @@ def test_fixes_review_8_a_value_python_cant_build_names_its_line():
 
     with pytest.raises(FileError) as refused:
         load_yaml("version: 1\ntitle: x\ndate: 2026-02-30\n", "dashboards/x.yml")
-    assert refused.value.line == 1  # PyYAML gives no line for it; the dashboard API's words and line
-    assert refused.value.message == "A value in this file can't be read (day is out of range for month)."
+    assert refused.value.line == 3  # the date's own line, in the dashboard API's words
+    # Python's words for the date vary by version (3.12: "day is out of range for month";
+    # 3.14: "day 30 must be in range 1..28 for month 2 in year 2026"), so only ml's are pinned.
+    message = refused.value.message
+    assert message.startswith("A value in this file can't be read (") and message.endswith(").") and "day" in message
 
 
 def test_fixes_review_9_saved_dashboards_keep_the_files_mode(tmp_path):

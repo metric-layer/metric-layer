@@ -399,6 +399,17 @@ EXPLORE = {"/dashboards/{name}/blocks/{index}/sql", "/metrics", "/metrics/{name}
 ROUTES = [Route(r.method, r.path, r.function, r.where, "explore" if r.path in EXPLORE else "view") for r in ROUTES]
 
 
+def routes() -> list[Route]:
+    """The route table, after every module that registers rows has run
+    (extensions.load): what ml dev and the cloud's page API serve. Call this, not
+    ROUTES, when building a server (12.5.1 item 2: loaded from the entry points,
+    never at import)."""
+    from . import extensions
+
+    extensions.load()
+    return ROUTES
+
+
 def register_route(route: Route) -> None:
     """Adds a row from another module without editing this file (track P1-api and
     Parts 11 and 12); a row with the same method and path is replaced."""

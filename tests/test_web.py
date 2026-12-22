@@ -333,7 +333,7 @@ def test_versions_come_from_the_store(project):
     class Versioned(FileStore):
         def __init__(self, folder):
             super().__init__(folder, "dashboards")
-            text = (folder / "growth.yml").read_text()
+            text = (folder / "growth.yml").read_text(encoding="utf-8")
             self.saved = {1: text, 2: text.replace("title: Growth overview", "title: Growth, take two")}
 
         def read(self, name, version=None):
@@ -384,7 +384,7 @@ def test_a_target_before_its_first_build(project_copy, capsys):
     """ml dev --target ci, before ci's first build: the top bar and the start-up
     lines name ci, and the page says to run ml build --target ci."""
     yml = project_copy.root / "ml.yml"
-    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    yml.write_text(yml.read_text(encoding="utf-8") + "targets:\n  ci:\n    type: duckdb\n", encoding="utf-8")
     project = load_project(project_copy.root)
     ci = project.target("ci")
     app = create_app(Workspace.for_project(project, ci), project=project, port=4000, target=ci)
@@ -408,7 +408,7 @@ def test_the_build_command_never_resolves_the_default(project_copy, monkeypatch)
     (ML_TARGET names no target), and with ML_TARGET set the command always names
     the target, since another terminal may not have it."""
     yml = project_copy.root / "ml.yml"
-    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    yml.write_text(yml.read_text(encoding="utf-8") + "targets:\n  ci:\n    type: duckdb\n", encoding="utf-8")
     project = load_project(project_copy.root)
     local = project.target("local")
     monkeypatch.setenv("ML_TARGET", "bogus")
@@ -424,7 +424,7 @@ def test_the_build_command_never_resolves_the_default(project_copy, monkeypatch)
 
 def test_several_projects_on_different_targets_say_which(project_copy, fresh, capsys):
     yml = project_copy.root / "ml.yml"
-    yml.write_text(yml.read_text() + "targets:\n  ci:\n    type: duckdb\n")
+    yml.write_text(yml.read_text(encoding="utf-8") + "targets:\n  ci:\n    type: duckdb\n", encoding="utf-8")
     demo = load_project(project_copy.root)
     ci = demo.target("ci")
     app = create_app([Workspace.for_project(demo, ci), Workspace.for_project(fresh)], project=[demo, fresh],
@@ -443,7 +443,7 @@ def test_odd_ingestion_in_build_json_isnt_a_500(project, monkeypatch):
 
 
 def test_project_info_comes_from_build_json(project):
-    built = json.loads((project.root / "data" / "build.json").read_text())
+    built = json.loads((project.root / "data" / "build.json").read_text(encoding="utf-8"))
     with TestClient(create_app(Workspace.for_project(project), project=project, port=4000), base_url=BASE) as client:
         info = client.get("/api/project").json()
     assert info["dataRange"] == {"first": built["data"]["first"], "last": built["data"]["last"]}
@@ -540,14 +540,14 @@ def test_422_for_values_and_files(project, tmp_path):
     folder = tmp_path / "dashboards"
     folder.mkdir()
     shutil.copy(project.dashboards / "growth.yml", folder)
-    (folder / "old.yml").write_text("version: 1\ntitle: Old\nblocks:\n  - stat: revenue\n")
-    (folder / "broken.yml").write_text("version: 1\ntitle: [unclosed\n")
+    (folder / "old.yml").write_text("version: 1\ntitle: Old\nblocks:\n  - stat: revenue\n", encoding="utf-8")
+    (folder / "broken.yml").write_text("version: 1\ntitle: [unclosed\n", encoding="utf-8")
     (folder / "latin.yml").write_bytes("version: 1\ntitle: Caf\u00e9\nblocks:\n  - stat: spend\n".encode("latin-1"))
     (folder / "folder.yml").mkdir()
-    (folder / "baddate.yml").write_text("version: 1\ntitle: 2026-02-30\nblocks:\n  - stat: spend\n")
-    (folder / "badint.yml").write_text('version: 1\ntitle: !!int ""\n')
-    (folder / "badstamp.yml").write_text("version: 1\ntitle: !!timestamp hello\n")
-    (folder / "badbool.yml").write_text("version: 1\ntitle: !!bool maybe\n")
+    (folder / "baddate.yml").write_text("version: 1\ntitle: 2026-02-30\nblocks:\n  - stat: spend\n", encoding="utf-8")
+    (folder / "badint.yml").write_text('version: 1\ntitle: !!int ""\n', encoding="utf-8")
+    (folder / "badstamp.yml").write_text("version: 1\ntitle: !!timestamp hello\n", encoding="utf-8")
+    (folder / "badbool.yml").write_text("version: 1\ntitle: !!bool maybe\n", encoding="utf-8")
     ws = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards"), project.name)
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         listing = {d["name"]: d for d in client.get("/api/dashboards").json()["dashboards"]}
@@ -561,7 +561,7 @@ def test_422_for_values_and_files(project, tmp_path):
         fixed = {"latin": "dashboards/latin.yml, line 1\nThis file isn't UTF-8 text. Save it as UTF-8.",
                  "folder": "dashboards/folder.yml, line 1\nThis is a folder, not a file."}
         assert listing["baddate"]["error"]["message"].startswith(
-            "dashboards/baddate.yml, line 1\nA value in this file can't be read (day ")
+            "dashboards/baddate.yml, line 2\nA value in this file can't be read (day ")  # the date's own line
         for name in ("latin", "folder", "baddate", "badint", "badstamp", "badbool"):
             error = listing[name]["error"]
             assert error and error["message"].startswith(f"dashboards/{name}.yml, line "), (name, error)
@@ -587,10 +587,10 @@ def test_422_for_values_and_files(project, tmp_path):
 def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
     """A metrics file cut short (dbt writing it) or from another ml: 409, with the
     first line of why, never the file's text; the list still lists every dashboard."""
-    text = project.manifest.read_text()
+    text = project.manifest.read_text(encoding="utf-8")
     for body in (text[: len(text) // 2], "{}"):
         manifest = tmp_path / "semantic_manifest.json"
-        manifest.write_text(body)
+        manifest.write_text(body, encoding="utf-8")
         ws = Workspace(manifest, project.warehouse, FileStore(project.dashboards, "dashboards"), project.name)
         with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
             for answer in (client.get("/api/dashboards/growth"), client.post("/api/dashboards/growth/blocks/0", json={})):
@@ -818,9 +818,9 @@ def test_asset_id_is_a_hash_of_the_page(tmp_path):
     assert web.digest(copy) == web.asset_id()
     (copy / "__pycache__").mkdir()
     (copy / "__pycache__" / "x.pyc").write_bytes(b"changes nothing")
-    (copy / "notes.py").write_text("# changes nothing")
+    (copy / "notes.py").write_text("# changes nothing", encoding="utf-8")
     assert web.digest(copy) == web.asset_id()
-    (copy / "ml.css").write_text((copy / "ml.css").read_text() + "\n")
+    (copy / "ml.css").write_text((copy / "ml.css").read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert web.digest(copy) != web.asset_id()
 
 
@@ -828,19 +828,19 @@ def test_every_module_the_page_imports_exists():
     """No build step: each import is a file served from the folder, and every
     module named in contracts.md 5.2 item 21 is there."""
     for path in web.FOLDER.rglob("*.js"):
-        for target in re.findall(r'from "(\.[^"]+)"', path.read_text()):
+        for target in re.findall(r'from "(\.[^"]+)"', path.read_text(encoding="utf-8")):
             assert (path.parent / target).resolve().is_file(), f"{path.name} imports {target}"
     for name in ("ml.js", "router.js", "api.js", "dom.js", "format.js", "shell.js", "dashboard.js", "metrics.js",
                  "sql.js", "events.js", "mcp.js", "blocks/index.js", "controls/filters.js", "controls/dates.js"):
         assert (web.FOLDER / name).is_file(), name
-    assert "export function mount(root, options" in (web.FOLDER / "ml.js").read_text()
-    assert "export function registerBlock(type, render" in (web.FOLDER / "blocks/index.js").read_text()
-    assert "export function renderMcpPage(root, ctx)" in (web.FOLDER / "mcp.js").read_text()
+    assert "export function mount(root, options" in (web.FOLDER / "ml.js").read_text(encoding="utf-8")
+    assert "export function registerBlock(type, render" in (web.FOLDER / "blocks/index.js").read_text(encoding="utf-8")
+    assert "export function renderMcpPage(root, ctx)" in (web.FOLDER / "mcp.js").read_text(encoding="utf-8")
 
 
 def test_the_page_never_builds_html_from_text():
     for path in web.FOLDER.rglob("*.js"):
-        text = re.sub(r"//.*", "", path.read_text())  # comments may name what the code avoids
+        text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))  # comments may name what the code avoids
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
             assert unsafe not in text, f"{path.name} uses {unsafe}"
 
@@ -865,7 +865,7 @@ def start_ml_dev(root: Path, port: int) -> subprocess.Popen:
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
 
 
 def wait_for(port: int, process: subprocess.Popen) -> dict:
@@ -947,7 +947,7 @@ def start_slow_ml_dev(project, port: int) -> subprocess.Popen:
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
 
 
 def ask_in_background(url: str) -> list:
@@ -1030,7 +1030,7 @@ def test_the_ml_dev_command_stops_on_ctrl_c(project):
         sys.exit(main(["dev", "--port", "{port}"]))
     """)
     process = subprocess.Popen([sys.executable, "-c", code], cwd=project.root, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True)
+                               stderr=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         wait_for(port, process)
         answers = ask_in_background(f"http://127.0.0.1:{port}/api/dashboards")
@@ -1066,7 +1066,7 @@ def test_serve_as_a_library_leaves_the_process_alone(project):
         time.sleep(5)
         print("still here", flush=True)
     """)
-    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         wait_for(port, process)
         process.send_signal(signal.SIGINT)
@@ -1093,7 +1093,7 @@ def test_a_bug_prints_one_traceback(project):
         except KeyboardInterrupt:
             sys.exit(130)
     """)
-    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         wait_for(port, process)
         request = urllib.request.Request(f"http://127.0.0.1:{port}/api/mcp/call", data=b"{}", method="POST",

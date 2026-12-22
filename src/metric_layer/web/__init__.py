@@ -18,9 +18,31 @@ from pathlib import Path, PurePosixPath
 
 FOLDER = Path(__file__).parent
 
-# What the page is made of. Python files, caches and hidden files are never served.
-SERVED = frozenset({".html", ".js", ".mjs", ".css", ".woff2", ".woff", ".ttf", ".svg", ".png", ".ico", ".json",
-                    ".map", ".txt"})
+# What the page is made of, with the content type each is served with: ml's own
+# table, never mimetypes or the OS registry, which on some Windows machines says
+# text/plain for .js, and browsers then refuse the page's modules (W-1, D19).
+# Python files, caches and hidden files are never served.
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json",
+    ".map": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".ttf": "font/ttf",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+SERVED = frozenset(CONTENT_TYPES)
+
+
+def content_type(path: str) -> str:
+    """The content type a page file is served with, from CONTENT_TYPES."""
+    return CONTENT_TYPES[PurePosixPath(path).suffix.lower()]
 
 
 def servable(path: str) -> bool:
@@ -54,13 +76,22 @@ def asset_id() -> str:
 def static_app():
     """A Starlette app serving the page's files from FOLDER, and nothing else
     there. Mount it at "/api/assets/ml/" + asset_id() (the cloud) or "/assets"."""
+    from starlette.datastructures import Headers
     from starlette.exceptions import HTTPException
-    from starlette.staticfiles import StaticFiles
+    from starlette.responses import FileResponse
+    from starlette.staticfiles import NotModifiedResponse, StaticFiles
 
     class PageFiles(StaticFiles):
         async def get_response(self, path, scope):
             if not servable(path):
                 raise HTTPException(status_code=404)
             return await super().get_response(path, scope)
+
+        def file_response(self, full_path, stat_result, scope, status_code=200):
+            response = FileResponse(full_path, status_code=status_code, stat_result=stat_result,
+                                    media_type=content_type(str(full_path)))
+            if self.is_not_modified(response.headers, Headers(scope=scope)):
+                return NotModifiedResponse(response.headers)
+            return response
 
     return PageFiles(directory=FOLDER)
