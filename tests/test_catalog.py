@@ -353,7 +353,7 @@ def _ml() -> list[str]:
 
 async def _talk(client) -> dict:
     listed = {tool.name: tool for tool in (await client.list_tools()).tools}
-    assert sorted(listed) == EIGHT
+    assert set(EIGHT) <= set(listed)
     assert listed["search_metrics"].annotations.read_only_hint and listed["describe_metric"].annotations.read_only_hint
     for name in ("search_metrics", "describe_metric"):
         assert listed[name].description.rstrip().endswith(tools.DATA)

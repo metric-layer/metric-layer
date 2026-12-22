@@ -334,9 +334,8 @@ def test_bundle_format_1(project_copy, tmp_path):
     assert list(info) == [key for key in ORDER if key in info]
     assert info["format"] == 1 and info["ml_version"] == __version__ and info["bundled_at"].endswith("+00:00")
     assert info["paths"] == {"dashboards": "dashboards"} and info["environment"] is None
-    assert sorted(f for f in info["files"] if not f.startswith("dashboards/")) == [
-        "dbt/manifest.json", "formats.yml", "lineage.json", "queries/top_brands.sql", "semantic_manifest.json",
-        "warehouse.duckdb"]
+    assert {"dbt/manifest.json", "formats.yml", "lineage.json", "queries/top_brands.sql", "semantic_manifest.json",
+            "warehouse.duckdb"} <= set(info["files"])  # and other tracks' files, like the catalog's
     assert {f for f in info["files"] if f.startswith("dashboards/")} == {
         f"dashboards/{p.name}" for p in project_copy.dashboards.glob("*.yml")}
     for name, facts in info["files"].items():
@@ -450,7 +449,9 @@ def test_a_bundle_serves_nothing_it_does_not_list(project, tmp_path):
         (folder / name).unlink()
         del info["files"][name]
     (folder / "bundle.json").write_text(json.dumps(info), encoding="utf-8")
-    assert read_bundle(folder, verify=True)["files"].keys() == {"semantic_manifest.json", "warehouse.duckdb", "dbt/manifest.json"}
+    kept = read_bundle(folder, verify=True)["files"].keys()
+    assert {"semantic_manifest.json", "warehouse.duckdb", "dbt/manifest.json"} <= kept
+    assert not any(name.startswith("dashboards/") for name in kept)
 
 
 def test_bundles_refuse_what_they_should(project, tmp_path):

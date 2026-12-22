@@ -27,7 +27,7 @@ def test_server_lists_and_calls_the_tools(project, tmp_path):
         async with Client(server) as client:
             assert "save_dashboard" in client.instructions
             listed = {tool.name: tool for tool in (await client.list_tools()).tools}
-            assert sorted(listed) == SIX
+            assert set(SIX) <= set(listed)  # and other tracks' tools, like the catalog's two
             assert "version: 1" in listed["save_dashboard"].description
             assert listed["query_metrics"].input_schema["properties"]["limit"]["maximum"] == 1000
             assert listed["list_metrics"].annotations.read_only_hint
@@ -57,7 +57,7 @@ def test_ml_mcp_command_over_stdio(project):
 
     async def talk():
         async with Client(params) as client:
-            assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
+            assert set(SIX) <= {t.name for t in (await client.list_tools()).tools}
             result = await client.call_tool("list_dashboards", {})
             assert {"name": "growth", "title": "Growth overview", "origin": "file", "editable": True, "version": None} in result.structured_content["dashboards"]
 
@@ -127,7 +127,7 @@ def test_tool_runner_specs_are_the_messages_api_format(project, tmp_path):
 
     workspace, _ = copied_workspace(project, tmp_path)
     specs = anyio.run(ToolRunner(make_server(workspace)).specs)
-    assert sorted(s["name"] for s in specs) == SIX
+    assert set(SIX) <= {s["name"] for s in specs}
     for spec in specs:
         assert set(spec) == {"name", "description", "input_schema"} and spec["input_schema"]["type"] == "object"
         assert spec["description"].endswith(DATA)
@@ -156,7 +156,7 @@ def test_ml_mcp_project_from_any_folder_logs_each_call(project_copy, tmp_path):
 
     async def talk():
         async with Client(params) as client:
-            assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
+            assert set(SIX) <= {t.name for t in (await client.list_tools()).tools}
             assert not (await client.call_tool("list_metrics", {})).is_error
             rows = await client.call_tool("query_metrics", {"metrics": ["spend"], "group_by": ["brand__name"]})
             assert len(rows.structured_content["rows"]) == 5
@@ -191,7 +191,7 @@ def test_ml_dev_serves_mcp_over_http_for_this_machine_only(project_copy, free_po
 
         async def talk():
             async with Client(url) as client:
-                assert sorted(t.name for t in (await client.list_tools()).tools) == SIX
+                assert set(SIX) <= {t.name for t in (await client.list_tools()).tools}
                 rows = await client.call_tool("query_metrics", {"metrics": ["spend"], "group_by": ["brand__name"],
                                                                 "dates": "last_30_days"})
                 assert not rows.is_error and rows.structured_content["range"]["phrase"] == "last_30_days"
@@ -222,7 +222,7 @@ def test_the_mcp_pages_routes(project_copy):
     with TestClient(app, base_url="http://127.0.0.1:4000") as client:
         assert client.get("/api/project").json()["features"]["mcp"] is True
         listed = client.get("/api/mcp/tools").json()
-        assert sorted(t["name"] for t in listed["tools"]) == SIX
+        assert set(SIX) <= {t["name"] for t in listed["tools"]}
         assert {t["name"]: t["readOnly"] for t in listed["tools"]} == {n: e.read_only for n, e in REGISTRY.items()}
         assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in listed["tools"])
         connect = listed["connect"]
@@ -304,6 +304,7 @@ def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, 
     # Every tool's annotation (Part 11, 11.6.5 item 8): the unmarked new tool counts as writing.
     assert anyio.run(talk) == {"list_metrics": True, "list_dimensions": True, "query_metrics": True,
                                "list_dashboards": True, "get_dashboard": True, "save_dashboard": False,
+                               "search_metrics": True, "describe_metric": True,  # the catalog's (D25.5)
                                "count_dashboards": False}
     counted = anyio.run(ToolRunner(server).call, "count_dashboards", {})
     assert counted.structured == {"count": len(workspace.store.names())}
