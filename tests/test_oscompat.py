@@ -10,10 +10,12 @@ portability.yml run them for real on Windows.
 from __future__ import annotations
 
 import ctypes
+import errno
 import json
 import ntpath
 import os
 import signal
+import stat
 import subprocess
 import sys
 import textwrap
@@ -511,6 +513,52 @@ def test_ml_says_the_long_path_sentence_instead_of_a_traceback(monkeypatch, caps
     monkeypatch.setattr("metric_layer.scaffold.run", too_long)
     assert cli.main(["setup", "demo"]) == 1
     assert "Windows refused a path longer than 260 characters: C:/folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_no_follow_refuses_links_and_reads_files(tmp_path, monkeypatch, windows):
+    """Windows has no O_NOFOLLOW: lstat refuses the link there (and here, with its branch on)."""
+    monkeypatch.setattr(oscompat, "WINDOWS", windows)
+    secret, plain = tmp_path / "secret.txt", tmp_path / "growth.yml"
+    secret.write_text("not yours", encoding="utf-8")
+    plain.write_text("title: Growth", encoding="utf-8")
+    try:
+        os.symlink(secret, tmp_path / "notes.yml")
+    except OSError:
+        pytest.skip("this account can't make links")
+    with pytest.raises(OSError) as raised:
+        oscompat.open_no_follow(tmp_path / "notes.yml")
+    assert raised.value.errno == errno.ELOOP
+    handle = oscompat.open_no_follow(plain)
+    with os.fdopen(handle, "rb") as file:
+        assert file.read() == b"title: Growth"
+    if windows:  # a folder: IsADirectoryError, which read_dashboard_file says as "This is a folder"
+        with pytest.raises(IsADirectoryError):
+            oscompat.open_no_follow(tmp_path)
+    else:  # POSIX opens a folder; read_dashboard_file's fstat says it is one
+        handle = oscompat.open_no_follow(tmp_path)
+        assert stat.S_ISDIR(os.fstat(handle).st_mode)
+        os.close(handle)
+
+
+def test_a_file_swapped_for_a_link_after_lstat_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(oscompat, "WINDOWS", True)
+    one, two = tmp_path / "one.yml", tmp_path / "two.yml"
+    one.write_text("one", encoding="utf-8")
+    two.write_text("two", encoding="utf-8")
+    real_open = os.open
+    monkeypatch.setattr(oscompat.os, "open", lambda path, flags: real_open(two, flags))  # another file by then
+    with pytest.raises(OSError) as raised:
+        oscompat.open_no_follow(one)
+    assert raised.value.errno == errno.ELOOP
+
+
+def test_running_says_whether_a_process_is_there():
+    """Never os.kill(pid, 0) on Windows: that is Ctrl+C to the whole console."""
+    assert oscompat.running(os.getpid())
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    assert not oscompat.running(process.pid)
 
 
 def test_windows_file_addresses_use_slashes(tmp_path):
