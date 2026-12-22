@@ -405,6 +405,23 @@ def test_a_store_that_refuses_says_so_before_anything_loads(error, message):
     assert str(failure.value) == message
 
 
+def test_rawstores_memory_connection_downloads_nothing():
+    """rawstore.memory_connection() (rule 5): in memory, and DuckDB's own installs and loads are off,
+    so a query naming an extension fails at once instead of downloading it (A-CC2)."""
+    from metric_layer import rawstore
+
+    connection = rawstore.memory_connection()
+    try:
+        assert connection.execute("select database_name, path from duckdb_databases() where not internal").fetchall() \
+            == [("memory", None)]
+        assert connection.execute("select current_setting('autoinstall_known_extensions'), "
+                                  "current_setting('autoload_known_extensions')").fetchone() == (False, False)
+        with pytest.raises(duckdb.CatalogException, match="exists in the delta extension"):
+            connection.execute("select * from delta_scan('lake/orders')")
+    finally:
+        connection.close()
+
+
 # ---- what make() refuses, before any load --------------------------------------------------------
 
 

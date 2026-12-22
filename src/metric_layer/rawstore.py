@@ -146,6 +146,15 @@ def _connect(path: Path, read_only: bool) -> duckdb.DuckDBPyConnection:
     return duckdb.connect(str(path), read_only=read_only)
 
 
+def memory_connection() -> duckdb.DuckDBPyConnection:
+    """A DuckDB connection in memory, never the raw store or the warehouse: what ml ingest's child
+    reads a lake's Iceberg and Delta tables with (Part 12, 12.3.7; rule 5 keeps the driver here).
+    It installs and loads no extension by itself, where DuckDB would download one the first time
+    a query names it (iceberg_scan, delta_scan, an s3:// path): lake.py loads what it needs."""
+    return duckdb.connect(":memory:", config={"autoinstall_known_extensions": False,
+                                              "autoload_known_extensions": False})
+
+
 def _tables(connection: duckdb.DuckDBPyConnection) -> dict[str, list[str]]:
     """schema -> tables in the file's own catalog, dlt's tables and ml's left out."""
     rows = connection.execute(
