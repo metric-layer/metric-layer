@@ -280,7 +280,7 @@ def activity_log(project: Project, transport: str) -> Callable[[CallRecord], Non
         line = json.dumps(log_entry(record, transport), default=str) + "\n"
         with lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path.with_name(path.name + ".lock"), "a") as guard:
+            with open(path.with_name(path.name + ".lock"), "a", encoding="utf-8") as guard:
                 if fcntl is not None:
                     fcntl.flock(guard, fcntl.LOCK_EX)  # released when the file closes
                 try:

@@ -104,7 +104,7 @@ def test_hooks_refuse_record_and_say_who_saves(project, tmp_path):
     server = make_server(workspace, before_call=before, after_call=records.append,
                          save_context=lambda: SaveContext(author="ana@acme.com", source="web"))
     runner = ToolRunner(server)
-    good = (folder / "growth.yml").read_text()
+    good = (folder / "growth.yml").read_text(encoding="utf-8")
 
     async def talk():
         refused = await runner.call("save_dashboard", {"name": "secret", "yaml": good})

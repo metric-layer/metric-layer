@@ -217,7 +217,7 @@ def test_save_dashboard_checks_before_saving(workspace):
     saved = tools.save_dashboard(workspace, "spend", GOOD)
     assert saved == {"saved": True, "name": "spend", "where": "dashboards/spend.yml", "title": "Spend", "replaced": False,
                      "version": None, "minMl": "0.1"}
-    assert (folder / "spend.yml").read_text() == GOOD
+    assert (folder / "spend.yml").read_text(encoding="utf-8") == GOOD
     assert [d["name"] for d in tools.list_dashboards(workspace)["dashboards"]] == ["growth", "spend"]
     assert tools.save_dashboard(workspace, "spend", GOOD)["replaced"]
 
@@ -228,7 +228,7 @@ def test_save_dashboard_checks_before_saving(workspace):
 
 
 def test_a_broken_dashboard_is_listed_with_its_error(workspace):
-    (workspace.store.folder / "old.yml").write_text(GOOD.replace("spend", "revenue"))
+    (workspace.store.folder / "old.yml").write_text(GOOD.replace("spend", "revenue"), encoding="utf-8")
     [growth, old] = tools.list_dashboards(workspace)["dashboards"]
     assert old["name"] == "old" and "line 5\nNo metric named revenue" in old["error"]
     got = tools.get_dashboard(workspace, "old")
@@ -269,12 +269,12 @@ def test_locked_engine_runs_metrics_but_reads_no_files(project):
 def test_locked_engine_stops_sql_in_metric_definitions(project, tmp_path):
     """A dimension defined as SQL that reads a file: what a hostile project could ship."""
     secret = tmp_path / "secret.txt"
-    secret.write_text("top secret")
-    manifest = json.loads(project.manifest.read_text())
+    secret.write_text("top secret", encoding="utf-8")
+    manifest = json.loads(project.manifest.read_text(encoding="utf-8"))
     brands = next(m for m in manifest["semantic_models"] if m["name"] == "brands")
     brands["dimensions"][0]["expr"] = f"(select content from read_text('{secret}'))"
     hostile = tmp_path / "semantic_manifest.json"
-    hostile.write_text(json.dumps(manifest))
+    hostile.write_text(json.dumps(manifest), encoding="utf-8")
 
     unlocked = Engine(hostile, project.warehouse).query(["gross_adds"], ["brand__name"])
     assert list(unlocked["brand__name"]) == ["top secret"]
@@ -307,7 +307,7 @@ def test_bundle_holds_what_a_server_needs(project, tmp_path):
 
 
 def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):
-    (tmp_path / "notes.txt").write_text("mine")
+    (tmp_path / "notes.txt").write_text("mine", encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't a bundle"):
         write_bundle(project, tmp_path)
     assert (tmp_path / "notes.txt").exists()
@@ -316,7 +316,7 @@ def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):
 
     forged = tmp_path / "forged"
     forged.mkdir()
-    (forged / FILE).write_text(json.dumps({"format": 1, "warehouse": {"type": "duckdb", "file": "../../elsewhere.duckdb"}, "files": {}}))
+    (forged / FILE).write_text(json.dumps({"format": 1, "warehouse": {"type": "duckdb", "file": "../../elsewhere.duckdb"}, "files": {}}), encoding="utf-8")
     with pytest.raises(ProjectError, match="isn't a plain file name"):
         Workspace.for_bundle(forged)
 
@@ -329,7 +329,7 @@ def test_build_bundle_command(tmp_path, monkeypatch, capsys):
     assert read_bundle(tmp_path / "out")["project"] == "fresh"
 
     (tmp_path / "taken").mkdir()
-    (tmp_path / "taken" / "keep.txt").write_text("mine")
+    (tmp_path / "taken" / "keep.txt").write_text("mine", encoding="utf-8")
     assert main(["build", "--bundle", str(tmp_path / "taken")]) == 1
     assert "isn't a bundle" in capsys.readouterr().err
     assert load_project(root).warehouse.exists()
@@ -349,7 +349,7 @@ def test_a_dimension_name_that_is_not_a_name_never_reaches_a_filter():
 def test_list_metrics_says_today_the_data_and_how_forecasts_did(project, ml_today):
     workspace = Workspace.for_project(project)  # with its build.json
     result = tools.list_metrics(workspace)
-    built = json.loads((project.root / "data" / "build.json").read_text())
+    built = json.loads((project.root / "data" / "build.json").read_text(encoding="utf-8"))
     assert result["today"] == workspace.today().isoformat()
     assert result["dataRange"] == {"first": built["data"]["first"], "last": built["data"]["last"]}
     assert result["truncated"] is False and "cursor" not in result
