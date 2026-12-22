@@ -1,104 +1,361 @@
-"""`ml mcp`: the six tools in tools.py as an MCP server, so an AI client such as
-Claude Code can read this project's metrics and save dashboards to dashboards/.
+"""The tools of tools.py as an MCP server, for every place an AI uses them.
 
-`ml mcp` serves it over stdio, on this machine only. The hosted service builds
-the same server for each customer's Workspace and serves it over HTTP, and its AI
-chat can call it in process (list_tools gives each tool's JSON schema), so every
-AI sees the same tools, descriptions and checks.
+`ml mcp` serves it over stdio and `ml dev` over HTTP at /mcp and on its MCP page;
+Metric Layer Cloud builds one per environment for its MCP endpoint, and its AI
+dashboard builder calls the same server in process through ToolRunner. Names,
+schemas, checks and errors are therefore the same everywhere (contracts.md 2.7.2,
+2.7.3).
 
-Problems the AI can fix (ProjectError) go back to it as tool errors with the
-message; anything else is a bug in ml, and the SDK hides its details.
+make_server builds each registered tool (tools.register_tool) from the tool's own
+signature: its arguments after the workspace, with their annotations, are the
+tool's input, and a `context` parameter is filled with who is saving. A
+ProjectError, from a tool or from before_call, goes back to the client as a tool
+error with its message, never as an HTTP status; anything else is a bug in ml, and
+the SDK keeps its details out of the answer. Every server can write an activity
+log (activity_log) with one line per call.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import os
 import sys
+import threading
+import time
+import traceback
+import typing
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal
+from typing import Any, Callable
 
+from mcp import Client
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from mcp.types import CallToolResult, Implementation, TextContent, ToolAnnotations
 
-from . import __version__, tools
-from .project import Project, ProjectError, find_project
-from .tools import Workspace
+from . import __version__, oscompat, tools
+from .files import ProjectError
+from .project import Project, find_project
+from .workspace import SaveContext, Workspace
 
-Grain = Literal["day", "week", "month", "quarter", "year"]
+__all__ = ["CallRecord", "ToolResult", "ToolRunner", "activity_log", "clear_log", "find_for_mcp", "log_file",
+           "make_server", "read_log", "run", "serve"]
+
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
+SERVER_FILLED = ("context",)  # parameters the server fills, never the client
+LOG_LIMIT = 1_000_000  # bytes in data/logs/mcp.jsonl before it rotates to mcp.jsonl.1
+ARGUMENTS_LIMIT = 2048  # characters of a call's arguments kept in the log
+ERROR_LIMIT = 1000  # characters of a call's error kept in the log
+BUG = "Something went wrong in ml."  # what a client reads for a bug; the traceback goes to stderr
+RUNNER = Implementation(name="ml", version=__version__)  # how ToolRunner's in-process calls name their client
 
 
-def make_server(workspace: Workspace, name: str = "ml") -> MCPServer:
+@dataclass(frozen=True)
+class CallRecord:
+    """One tool call, for after_call (the activity log, the cloud's audit).
+    `client` is the client's name when the SDK gives it, else the HTTP User-Agent."""
+
+    tool: str
+    arguments: dict
+    ok: bool
+    error: str | None
+    ms: int
+    rows: int | None
+    client: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    """A tool call's answer for an LLM tool-use loop."""
+
+    is_error: bool
+    text: str  # what the model reads: compact JSON or the error message
+    structured: dict | None
+
+
+def make_server(
+    workspace: Workspace,
+    *,
+    name: str = "ml",
+    instructions: str | None = None,
+    before_call: Callable[[str, dict], None] | None = None,
+    after_call: Callable[[CallRecord], None] | None = None,
+    save_context: Callable[[], SaveContext] | None = None,
+) -> MCPServer:
+    """An MCP server with every registered tool over `workspace`.
+
+    before_call(tool, arguments) runs first, with the arguments as the client sent
+    them, and raises ProjectError to refuse (a viewer saving); after_call(record)
+    gets every call: refused ones, unknown tools and arguments that fail the
+    tool's schema included. save_context() says who saves (default: source "mcp",
+    no author). The hooks take no request object: a server reads its own request
+    context inside them. A ProjectError, from a tool or before_call, reaches the
+    client as its sentence; any other exception is a bug: the client reads
+    "Something went wrong in ml." and the traceback goes to stderr, so no internal
+    text (a query, a connection string) leaves the server. `instructions` defaults to tools.GUIDE, and like it ends
+    with tools.DATA. Building one takes a few milliseconds, so build one per
+    workspace (and per start: its HTTP session manager runs once).
+    """
     from . import extensions
 
     extensions.load()  # the modules that register tools have run first (12.5.1 item 2)
-    server = MCPServer(name, instructions=tools.GUIDE, version=__version__, log_level="WARNING")
-
-    def run(tool: Callable[..., dict], *args: Any, **kwargs: Any) -> CallToolResult:
-        try:
-            value = tool(workspace, *args, **kwargs)
-        except ProjectError as error:
-            raise ToolError(str(error)) from error
-        # Compact JSON for the model to read, and the same value as structured content.
-        return CallToolResult(content=[TextContent(type="text", text=json.dumps(value))], structured_content=value)
-
-    def list_metrics() -> CallToolResult:
-        return run(tools.list_metrics)
-
-    def list_dimensions(
-        metric: Annotated[str, Field(description="A metric name from list_metrics, like gross_adds.")],
-    ) -> CallToolResult:
-        return run(tools.list_dimensions, metric)
-
-    def query_metrics(
-        metrics: Annotated[list[str], Field(description="Metric names from list_metrics.", min_length=1)],
-        group_by: Annotated[list[str], Field(description="Dimension or entity names from list_dimensions.")] = [],
-        grain: Annotated[Grain | None, Field(description="Adds time as the first column, at this grain.")] = None,
-        start: Annotated[str | None, Field(description="First date to include, like 2026-01-31.")] = None,
-        end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
-        filters: Annotated[
-            dict[str, list[str]],
-            Field(description='Values to keep for each dimension, like {"brand__name": ["Aurora"]}.'),
-        ] = {},
-        limit: Annotated[int, Field(description="Most rows to return.", ge=1, le=tools.MAX_ROWS)] = 200,
-    ) -> CallToolResult:
-        return run(tools.query_metrics, metrics, group_by, grain, start, end, filters, limit)
-
-    def list_dashboards() -> CallToolResult:
-        return run(tools.list_dashboards)
-
-    def get_dashboard(
-        name: Annotated[str, Field(description="A dashboard name from list_dashboards.")],
-    ) -> CallToolResult:
-        return run(tools.get_dashboard, name)
-
-    def save_dashboard(
-        name: Annotated[str, Field(description="Lowercase letters, digits, - and _, like spend_by_channel.")],
-        yaml: Annotated[str, Field(description="The whole dashboard file, in the format above.")],
-    ) -> CallToolResult:
-        return run(tools.save_dashboard, name, yaml)
-
-    for function, hints in (
-        (list_metrics, READ),
-        (list_dimensions, READ),
-        (query_metrics, READ),
-        (list_dashboards, READ),
-        (get_dashboard, READ),
-        (save_dashboard, WRITE),
-    ):
-        tool = tools.TOOLS[function.__name__]
-        server.add_tool(function, description=tools.description(tool), annotations=hints)
+    text = (instructions or tools.GUIDE).rstrip()
+    if not text.endswith(tools.DATA):
+        text = f"{text}\n\n{tools.DATA}"
+    server = _Server(name, instructions=text + "\n", version=__version__, log_level="WARNING")
+    server.before_call, server.after_call = before_call, after_call
+    for entry in tools.REGISTRY.values():
+        server.add_tool(
+            _tool(entry, workspace, save_context),
+            name=entry.name,
+            description=tools.description(entry.function),
+            annotations=READ if entry.read_only else WRITE,
+        )
     return server
 
 
+class _Server(MCPServer):
+    """MCPServer that hands every call to the hooks, before the SDK checks the
+    arguments: so a refusal, an unknown tool or a bad argument is logged too, with
+    the arguments as the client sent them."""
+
+    before_call: Callable[[str, dict], None] | None = None
+    after_call: Callable[[CallRecord], None] | None = None
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None):
+        started = time.perf_counter()
+        raw = dict(arguments or {})
+        record: dict = {"ok": False, "error": None, "rows": None}
+        try:
+            if self.before_call is not None:
+                try:
+                    self.before_call(name, dict(raw))
+                except ProjectError as error:
+                    record["error"] = str(error)
+                    return _error(str(error))
+                except Exception:  # a hook's bug: its text may hold secrets, so it stays on stderr
+                    traceback.print_exc(file=sys.stderr)
+                    record["error"] = BUG
+                    return _error(BUG)
+            result = await super().call_tool(name, arguments, context)
+            record.update(_outcome(result))
+            return result
+        except ToolError as error:  # an unknown tool, or arguments the tool's schema refuses
+            record["error"] = str(error)
+            raise
+        except Exception:
+            record["error"] = BUG
+            raise
+        finally:
+            if self.after_call is not None:
+                ms = round((time.perf_counter() - started) * 1000)
+                try:
+                    self.after_call(CallRecord(name, raw, record["ok"], record["error"], ms, record["rows"],
+                                               _client(context)))
+                except Exception:  # a log that can't be written never fails the call
+                    pass
+
+
+def _outcome(result: object) -> dict:
+    """ok, error and rows for a call's record, from its answer. A save that saved
+    nothing (saved: false) is not ok."""
+    structured = getattr(result, "structured_content", None)
+    if getattr(result, "is_error", False):
+        text = "".join(getattr(part, "text", "") for part in getattr(result, "content", []) or [])
+        return {"ok": False, "error": text or "The call failed."}
+    if isinstance(structured, dict) and structured.get("saved") is False:
+        return {"ok": False, "error": structured.get("error")}
+    rows = structured.get("rows") if isinstance(structured, dict) else None
+    return {"ok": True, "error": None, "rows": len(rows) if isinstance(rows, list) else None}
+
+
+def _error(message: str) -> CallToolResult:
+    """The sentence itself as a tool error: raising ToolError would prefix "Error executing tool …"."""
+    return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
+
+
+def _tool(entry: tools.RegisteredTool, workspace: Workspace, save_context):
+    """The registered tool as the SDK calls it: the tool's own arguments by name.
+    A parameter called `context` is the server's to fill, never the client's."""
+    function = entry.function
+    hints = typing.get_type_hints(function, include_extras=True)
+    parameters = list(inspect.signature(function).parameters.values())[1:]  # after the workspace
+    shown = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in parameters if p.name not in SERVER_FILLED]
+    filled = [p.name for p in parameters if p.name in SERVER_FILLED]
+
+    def call(**arguments: Any) -> CallToolResult:
+        kwargs = dict(arguments)
+        try:
+            if "context" in filled:
+                kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")
+            value = function(workspace, **kwargs)
+        except ProjectError as error:
+            return _error(str(error))
+        except Exception:  # a bug: the SDK would send its text to the client ("Error executing tool …")
+            traceback.print_exc(file=sys.stderr)
+            return _error(BUG)
+        structured = value if isinstance(value, dict) else {"result": value}  # MCP's structured content is an object
+        # Compact JSON for the model to read, and the same value as structured content.
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(structured, default=str))],
+                              structured_content=structured)
+
+    call.__name__ = entry.name
+    call.__doc__ = function.__doc__
+    call.__signature__ = inspect.Signature(shown, return_annotation=CallToolResult)
+    call.__annotations__ = {**{p.name: p.annotation for p in shown}, "return": CallToolResult}
+    return call
+
+
+def _client(ctx: Context | None) -> str | None:
+    """The client's name from its initialize request, else the HTTP User-Agent."""
+    if ctx is None:
+        return None
+    try:
+        params = ctx.session.client_params
+        info = getattr(params, "client_info", None) if params is not None else None
+        if info is not None and info.name:
+            return str(info.name)[:100]
+    except Exception:
+        pass
+    try:
+        headers = ctx.headers
+    except Exception:
+        headers = None
+    agent = headers.get("user-agent") if headers else None
+    return agent[:100] if agent else None
+
+
+class ToolRunner:
+    """The MCP server's tools for an LLM tool-use loop, through the SDK's in-process
+    client: specs() for the Messages API's `tools`, call() for each tool_use block.
+    Each call opens a short in-process session, so a runner needs no closing."""
+
+    def __init__(self, server: MCPServer):
+        self.server = server
+
+    async def specs(self) -> list[dict]:
+        """[{"name", "description", "input_schema"}]: the Messages API's tool format."""
+        async with Client(self.server, client_info=RUNNER) as client:
+            listed = await client.list_tools()
+        return [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
+                for t in listed.tools]
+
+    async def call(self, name: str, arguments: dict) -> ToolResult:
+        async with Client(self.server, client_info=RUNNER) as client:
+            try:
+                result = await client.call_tool(name, arguments or {})
+            except Exception as error:  # an unknown tool, or arguments the protocol refuses
+                return ToolResult(True, str(error) or f"The call to {name} failed.", None)
+        text = "".join(getattr(part, "text", "") for part in result.content)
+        return ToolResult(bool(result.is_error), text, None if result.is_error else result.structured_content)
+
+
+# ---- the activity log -----------------------------------------------------------------
+
+_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def log_file(project: Project) -> Path:
+    """data/logs/mcp.jsonl: git-ignored, like everything in data/."""
+    return project.data / "logs" / "mcp.jsonl"
+
+
+def log_entry(record: CallRecord, transport: str) -> dict:
+    """One call as the activity log keeps it: arguments cut to 2 KB (as text) and
+    the error to 1,000 characters, so a line stays small whatever was sent."""
+    try:
+        arguments: object = _plain(record.arguments)
+        text = json.dumps(arguments, default=str, allow_nan=False)
+    except (ValueError, RecursionError):  # too deep to write: keep the line, not the arguments
+        arguments = text = "(arguments too deeply nested to log)"
+    if len(text) > ARGUMENTS_LIMIT:
+        arguments = text[: ARGUMENTS_LIMIT - 1] + "…"
+    error = record.error
+    if error is not None and len(error) > ERROR_LIMIT:
+        error = error[: ERROR_LIMIT - 1] + "…"
+    return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
+            "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments, "ok": record.ok,
+            "error": error, "ms": record.ms, "rows": record.rows}
+
+
+def _plain(value: object) -> object:
+    """A value strict JSON can hold: 1e400 parses to inf, which json.dumps writes as
+    Infinity and a browser can't read back, so numbers like it are kept as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
+def activity_log(project: Project, transport: str) -> Callable[[CallRecord], None]:
+    """An after_call hook that appends one JSON line per call to log_file(project),
+    rotating to mcp.jsonl.1 at 1 MB. transport is stdio, http or playground. ml mcp
+    and ml dev may write at once: a lock file keeps their rotations apart."""
+    path = log_file(project)
+    lock = _LOCKS.setdefault(path, threading.Lock())
+
+    def write(record: CallRecord) -> None:
+        line = json.dumps(log_entry(record, transport), default=str) + "\n"
+        with lock, oscompat.lock(path.with_name(path.name + ".lock"), timeout=2):
+            try:
+                if path.stat().st_size >= LOG_LIMIT:
+                    oscompat.replace(path, path.with_name(path.name + ".1"))
+            except FileNotFoundError:
+                pass
+            with open(path, "a", encoding="utf-8") as file:
+                file.write(line)
+
+    return write
+
+
+def read_log(project: Project, limit: int = 100) -> list[dict]:
+    """The last `limit` calls, newest first, from mcp.jsonl and then mcp.jsonl.1.
+    A line that isn't a call (cut short, not JSON, not an object) is skipped, and
+    a log that can't be read reads as empty."""
+    path = log_file(project)
+    found: list[dict] = []
+    for part in (path, path.with_name(path.name + ".1")):
+        try:
+            data = part.read_bytes()
+        except OSError:  # missing, a folder, no permission
+            continue
+        for line in reversed(data.decode("utf-8", errors="replace").splitlines()):
+            try:
+                entry = json.loads(line, parse_constant=str)  # an old line's Infinity reads as text
+            except ValueError:
+                continue
+            if isinstance(entry, dict):
+                found.append(entry)
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+def clear_log(project: Project) -> None:
+    path = log_file(project)
+    with _LOCKS.setdefault(path, threading.Lock()):
+        for part in (path, path.with_name(path.name + ".1")):
+            try:
+                part.unlink(missing_ok=True)
+            except OSError as error:
+                raise ProjectError(f"{part.name} can't be cleared: {error.strerror or error}.") from None
+
+
+# ---- ml mcp -----------------------------------------------------------------------------
+
+
 def find_for_mcp(folder: Path | str | None = None) -> Project:
-    """The project named by --project, else the one around the current folder, as
-    for every command. AI clients don't always start servers in the project
-    folder, so Claude Code's CLAUDE_PROJECT_DIR is tried next."""
+    """The project named by --project (Claude Desktop starts servers with no working
+    folder), else the one around the current folder, as for every command, else
+    Claude Code's CLAUDE_PROJECT_DIR."""
     if folder:
         return find_project(Path(folder))
     try:
@@ -116,7 +373,8 @@ def serve(project: Project, target=None) -> None:
     target = target or project.target()
     if not target.manifest.exists():
         print(f"ml mcp: {project.name} isn't built yet. Run `ml build`; until then the tools say so.", file=sys.stderr)
-    make_server(Workspace.for_project(project, target)).run("stdio")
+    server = make_server(Workspace.for_project(project, target), after_call=activity_log(project, "stdio"))
+    server.run("stdio")
 
 
 def run(args) -> None:
