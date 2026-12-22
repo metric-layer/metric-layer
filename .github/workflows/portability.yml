@@ -42,6 +42,8 @@ jobs:
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List | Out-String | Write-Output
           "this step's session: $((Get-Process -Id $PID).SessionId)"
           reg query "HKCU\Console\%%Startup" 2>&1 | Out-String | Write-Output
+          Get-AppxPackage -Name Microsoft.WindowsTerminal -ErrorAction SilentlyContinue | Select-Object Name, Version | Format-List | Out-String | Write-Output
+          exit 0
       - name: ml schedule --once from Task Scheduler
         run: uv run python tests/fixtures/windows/schedule_probe.py "$env:RUNNER_TEMP\schedule"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

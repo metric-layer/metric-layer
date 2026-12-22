@@ -155,6 +155,7 @@ def wait_for(name: str) -> tuple[int | None, float]:
 def backdate(project: Path) -> None:
     """One fire of */15 is always inside the last 20 minutes, so --once runs the job."""
     tick = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat(timespec="seconds")
+    (project / "data").mkdir(exist_ok=True)
     (project / "data" / "schedule.json").write_text(json.dumps({"version": 1, "last_tick": tick, "paused": False,
                                                                 "jobs": {}}), encoding="utf-8")
 
