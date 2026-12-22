@@ -196,7 +196,8 @@ def connect(ctx: Context) -> dict:
     folder = str(ctx.project.root) if ctx.project is not None else None
     desktop = {"mcpServers": {"ml": {"command": ml, "args": ["mcp", "--project", folder]}}} if ml and folder else None
     return {"httpUrl": f"http://localhost:{ctx.port}{ctx.mcp_path}", "mlPath": ml, "projectPath": folder,
-            "desktopConfig": desktop, "platform": _platform(), "mcpJson": _declares_ml(ctx)}
+            "desktopConfig": desktop, "platform": _platform(), "mcpJson": _declares_ml(ctx),
+            "bundle": ctx.project is None}  # a bundle has no folder for ml mcp: HTTP only, while ml dev runs
 
 
 def status(ctx: Context) -> dict:
@@ -210,7 +211,7 @@ def status(ctx: Context) -> dict:
     if info["built"]:
         try:
             metrics = sum(1 for m in ws.engine().metrics.values() if not (m.meta or {}).get("hidden"))
-        except ProjectError:  # built by an older ml, or a broken manifest: the page says to build
+        except (ProjectError, ValueError, OSError):  # an older ml's build, or a manifest cut short: not built
             info["built"] = False
     return {"built": info["built"], "builtAt": info["builtAt"], "metrics": metrics,
             "dashboards": len(ws.store.names())}

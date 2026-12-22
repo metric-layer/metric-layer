@@ -147,6 +147,18 @@ function connectCards(connect) {
   const stdio = "claude mcp add ml -- ml mcp";
   const [file, system] = DESKTOP_FILE[connect.platform] || DESKTOP_FILE.linux;
   const desktop = connect.desktopConfig ? JSON.stringify(connect.desktopConfig, null, 2) : null;
+  if (connect.bundle) { // ml mcp needs a project folder: a bundle is reached over HTTP while ml dev runs
+    const only = () => el("p", { class: "mcp-note" }, "ml dev is serving a bundle, which has no project folder for ",
+      code("ml mcp"), ". Connect over HTTP while ml dev runs.");
+    return el("div", { class: "mcp-connect-grid" },
+      connectCard("Claude Code, over HTTP", "while ml dev runs", copyButton(http, "Copy the command for Claude Code over HTTP"),
+        codeBox(http),
+        el("p", { class: "mcp-note" }, "Works only while ", code("ml dev"), " is running. No sign-in on this machine.")),
+      connectCard("Claude Code, in a folder", "stdio", null, only()),
+      connectCard("Claude Desktop", "stdio", null, only()),
+      connectCard("claude.ai", "not from here", null,
+        el("p", { class: "mcp-body" }, "It can't reach localhost; connect the project to Metric Layer Cloud and use its MCP address.")));
+  }
   return el("div", { class: "mcp-connect-grid" },
     connectCard("Claude Code, in this folder", "stdio", copyButton(stdio, "Copy the command for Claude Code in this folder"),
       codeBox(stdio),
@@ -353,6 +365,30 @@ function namesEditor(common, name) {
   return { node: box, wide: true, read: () => { take(); return names.length ? [...names] : undefined; } };
 }
 
+// "Acme, Inc.", Bolt -> ["Acme, Inc.", "Bolt"]: commas split values, except inside
+// double quotes, and "" inside quotes is one quote.
+function splitValues(text) {
+  const values = [];
+  let current = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '"' && quoted && text[i + 1] === '"') {
+      current += '"';
+      i += 1;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      values.push(current);
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  values.push(current);
+  return values.map((value) => value.trim()).filter(Boolean);
+}
+
 // Filters: rows of a dimension or entity name and the values to keep.
 function filtersEditor(id, helpId, name) {
   const rows = [];
@@ -367,7 +403,7 @@ function filtersEditor(id, helpId, name) {
   function add() {
     const row = {
       name: el("input", { class: "mcp-input mcp-filter-name", type: "text", placeholder: "Dimension, like brand__name", autocomplete: "off", spellcheck: "false" }),
-      values: el("input", { class: "mcp-input mcp-filter-values", type: "text", placeholder: "Values, comma separated", autocomplete: "off", spellcheck: "false" }),
+      values: el("input", { class: "mcp-input mcp-filter-values", type: "text", placeholder: 'Values, comma separated ("A, B" keeps a comma)', autocomplete: "off", spellcheck: "false" }),
     };
     row.remove = el("button", { type: "button", class: "mcp-btn mcp-btn-square",
       onclick: () => { rows.splice(rows.indexOf(row), 1); row.node.remove(); number(); adder.focus(); } }, ICONS.cross());
@@ -377,18 +413,18 @@ function filtersEditor(id, helpId, name) {
     number();
     return row;
   }
-  const adder = el("button", { type: "button", class: "mcp-btn mcp-btn-quiet", id, onclick: () => add().name.focus() }, "+ Add a filter");
-  const box = el("div", { class: "mcp-filters", role: "group", "aria-label": name, ...(helpId ? { "aria-describedby": helpId } : {}) }, list, adder);
+  const adder = el("button", { type: "button", class: "mcp-btn mcp-btn-quiet", onclick: () => add().name.focus() }, "+ Add a filter");
+  const box = el("div", { class: "mcp-filters", role: "group", id, "aria-labelledby": `${id}-label`, ...(helpId ? { "aria-describedby": helpId } : {}) }, list, adder);
   return {
     node: box, wide: true,
     read: () => {
       const filters = {};
       for (const row of rows) {
         const key = row.name.value.trim();
-        const values = row.values.value.split(",").map((value) => value.trim()).filter(Boolean);
+        const values = splitValues(row.values.value);
         if (!key && !values.length) continue;
         if (!key) throw "A filter has values but no name.";
-        filters[key] = values;
+        filters[key] = [...(filters[key] || []), ...values.filter((value) => !(filters[key] || []).includes(value))];
       }
       return Object.keys(filters).length ? filters : undefined;
     },
@@ -410,7 +446,7 @@ function buildFields(schema) {
     const helpId = help ? `${id}-help` : null;
     const made = control(kind, s, id, helpId, name);
     const problem = el("span", { class: "mcp-field-error", role: "alert" });
-    const label = el("label", { for: id, class: "mcp-label" }, el("span", { class: "mcp-label-name" }, name),
+    const label = el("label", { for: id, id: `${id}-label`, class: "mcp-label" }, el("span", { class: "mcp-label-name" }, name),
       ` · ${word}${required.has(name) ? ", required" : ""}`);
     if (required.has(name)) for (const target of made.node.matches("input, select, textarea") ? [made.node] : []) target.setAttribute("aria-required", "true");
     const node = el("div", { class: `mcp-field${made.wide ? " mcp-field-wide" : ""}${made.inline ? " mcp-field-inline" : ""}` },
@@ -484,7 +520,7 @@ function savedProblem(structured) {
 }
 
 export function mountPlayground(root, options = {}) {
-  const apiBase = options.apiBase === undefined ? "/api" : options.apiBase;
+  const apiBase = (options.apiBase === undefined ? "/api" : String(options.apiBase)).replace(/\/+$/, "");
   const credentials = options.credentials || "same-origin";
   const serverLog = options.log && options.log.url ? options.log : null;
   const confirmSave = options.confirmSave || ((name) => `This writes dashboards/${name}.yml.`);
@@ -520,7 +556,7 @@ export function mountPlayground(root, options = {}) {
   const resultStatus = el("div", { class: "mcp-result-status", "aria-live": "polite", "aria-atomic": "true" });
   const resultTools = el("div", { class: "mcp-result-tools" });
   const resultBody = el("div", { class: "mcp-result-body" }, el("p", { class: "mcp-note" }, "Call a tool to see its result here."));
-  const result = el("section", { class: "mcp-result", "aria-label": "Result" },
+  const result = el("section", { class: "mcp-result", "aria-label": "Result", tabindex: "-1" },
     el("div", { class: "mcp-result-head" }, el("div", { class: "mcp-result-title" }, el("h3", {}, "Result"), resultStatus), resultTools),
     resultBody);
 
@@ -535,7 +571,13 @@ export function mountPlayground(root, options = {}) {
     }
     toolList.replaceChildren(...tools.map((tool) => el("button", {
       type: "button", class: "mcp-tool", "aria-pressed": String(tool === selected),
-      onclick: () => { selected = tool; drawTools(); drawForm(); },
+      onclick: () => {
+        selected = tool;
+        drawTools();
+        drawForm();
+        const pressed = toolList.querySelector('[aria-pressed="true"]');
+        if (pressed) pressed.focus();
+      },
     },
     el("span", { class: "mcp-tool-top" }, el("span", { class: "mcp-tool-name" }, tool.name), reads(tool)),
     el("span", { class: "mcp-tool-about" }, firstSentence(tool.description)))));
@@ -544,10 +586,19 @@ export function mountPlayground(root, options = {}) {
   function makeForm(tool) {
     const fields = buildFields(tool.inputSchema);
     const call = el("button", { type: "submit", class: "mcp-btn mcp-btn-primary" }, `Call ${tool.name}`);
-    const reset = el("button", { type: "button", class: "mcp-btn", onclick: () => { made.delete(tool.name); drawForm(); } }, "Reset");
+    const reset = el("button", {
+      type: "button", class: "mcp-btn",
+      onclick: () => {
+        made.delete(tool.name);
+        drawForm();
+        const first = formBox.querySelector("input, select, textarea, button");
+        if (first) first.focus();
+      },
+    }, "Reset");
     const actions = el("div", { class: "mcp-actions" }, call, reset);
     const confirm = el("div", { class: "mcp-confirm", role: "group", "aria-label": "Confirm the save" });
     confirm.hidden = true;
+    const fieldset = el("fieldset", { class: "mcp-fieldset" }, fields.node); // disabled while a save is confirmed
     const state = { busy: false };
 
     function setBusy(busy) {
@@ -556,18 +607,20 @@ export function mountPlayground(root, options = {}) {
       call.textContent = busy ? "Calling…" : `Call ${tool.name}`;
     }
     function ask(args) {
-      const yes = el("button", { type: "button", class: "mcp-btn mcp-btn-primary", onclick: () => { done(); run(tool, args, setBusy); } }, "Save the dashboard");
+      const yes = el("button", { type: "button", class: "mcp-btn mcp-btn-primary", onclick: () => { done(); run(tool, args, setBusy); result.focus(); } }, "Save the dashboard");
       const no = el("button", { type: "button", class: "mcp-btn", onclick: () => { done(); call.focus(); } }, "Cancel");
       function done() {
         confirm.hidden = true;
         confirm.replaceChildren();
         actions.hidden = false;
+        fieldset.disabled = false;
       }
       const name = typeof args.name === "string" && args.name ? args.name : "…";
       confirm.replaceChildren(el("p", { class: "mcp-confirm-text", role: "alert" }, String(confirmSave(name))),
         el("div", { class: "mcp-actions" }, yes, no));
       confirm.hidden = false;
       actions.hidden = true;
+      fieldset.disabled = true;
       yes.focus();
     }
     const about = String(tool.description || "").trim();
@@ -589,7 +642,7 @@ export function mountPlayground(root, options = {}) {
       about && about !== short
         ? el("details", { class: "mcp-details" }, el("summary", {}, "The description Claude reads"), el("div", { class: "mcp-about" }, about))
         : null),
-    fields.node, confirm, actions);
+    fieldset, confirm, actions);
     return node;
   }
 
@@ -631,10 +684,15 @@ export function mountPlayground(root, options = {}) {
   }
 
   // answer: /mcp/call's body; failure: the ApiError when the call itself didn't go through.
-  function showResult(tool, args, answer, failure) {
+  function judge(answer, failure) {
     const structured = answer ? answer.structured : null;
     const problem = failure ? failure.message : answer.isError ? String(answer.text || "The tool refused the call.") : savedProblem(structured);
-    const ok = problem === null;
+    return { ok: problem === null, problem };
+  }
+
+  function showResult(tool, args, answer, failure) {
+    const structured = answer ? answer.structured : null;
+    const { ok, problem } = judge(answer, failure);
     resultStatus.replaceChildren(
       badge(ok ? "ok" : "error", ok ? "ok" : "error"),
       answer && answer.ms !== undefined && answer.ms !== null ? el("span", { class: "mcp-ms" }, `${answer.ms} ms`) : null,
@@ -672,7 +730,9 @@ export function mountPlayground(root, options = {}) {
     return { ok, problem };
   }
 
+  let latest = 0;
   async function run(tool, args, setBusy) {
+    const mine = ++latest;
     setBusy(true);
     resultStatus.replaceChildren(el("span", { class: "mcp-ms" }, `Calling ${tool.name}…`));
     const at = new Date().toISOString();
@@ -685,7 +745,8 @@ export function mountPlayground(root, options = {}) {
     }
     if (destroyed || (failure && failure.code === "aborted")) return;
     setBusy(false);
-    const { ok, problem } = showResult(tool, args, answer, failure);
+    // the newest call's answer is the one shown; an older one only joins the list
+    const { ok, problem } = mine === latest ? showResult(tool, args, answer, failure) : judge(answer, failure);
     if (serverLog) {
       refresh();
       return;
@@ -785,7 +846,7 @@ export function mountPlayground(root, options = {}) {
         el("td", { class: "mcp-c-result" }, outcome(call)),
         el("td", { class: "mcp-num mcp-c-ms" }, call.ms === null || call.ms === undefined ? "" : String(call.ms)),
         el("td", { class: "mcp-col-more" }, el("button", {
-          type: "button", class: "mcp-more", "aria-expanded": String(isOpen),
+          type: "button", class: "mcp-more", "aria-expanded": String(isOpen), "data-key": key,
           "aria-label": `${isOpen ? "Hide" : "Show"} the full arguments of ${call.tool} at ${clock(call.at)}`,
           onclick: (event) => {
             if (isOpen) open.delete(key);
@@ -798,7 +859,13 @@ export function mountPlayground(root, options = {}) {
         }, isOpen ? ICONS.down() : ICONS.right()))));
       if (isOpen) rows.push(details(call, span));
     }
+    const focused = shadow.activeElement && logRows.contains(shadow.activeElement)
+      ? shadow.activeElement.getAttribute("data-key") : null;
     logRows.replaceChildren(...rows);
+    if (focused !== null) {
+      const same = [...logRows.querySelectorAll(".mcp-more")].find((button) => button.getAttribute("data-key") === focused);
+      if (same) same.focus();
+    }
     logTable.hidden = !shown.length;
     logEmpty.hidden = Boolean(shown.length);
     logEmpty.textContent = calls.length
@@ -841,6 +908,7 @@ export function mountPlayground(root, options = {}) {
 
   let reading = false;
   let again = false;
+  let generation = 0; // a Clear starts a new one; reads from before it are dropped
   async function refresh() {
     if (destroyed || !serverLog) return;
     if (reading) {
@@ -848,9 +916,10 @@ export function mountPlayground(root, options = {}) {
       return;
     }
     reading = true;
+    const asked = generation;
     try {
       const data = await logRequest("GET", serverLog.url);
-      if (data) {
+      if (data && asked === generation) {
         calls = Array.isArray(data.calls) ? data.calls : [];
         logProblem = "";
         logError.hidden = true;
@@ -876,6 +945,7 @@ export function mountPlayground(root, options = {}) {
       return;
     }
     clearButton.disabled = true;
+    generation += 1;
     try {
       const data = await logRequest("DELETE", serverLog.url.split("?")[0]);
       if (data) {
@@ -904,17 +974,22 @@ export function mountPlayground(root, options = {}) {
     logCard);
   drawLog(true);
 
-  api.get("/mcp/tools").then((answer) => {
-    if (destroyed) return;
-    tools = Array.isArray(answer.tools) ? answer.tools.filter((tool) => tool && typeof tool.name === "string") : [];
-    selected = tools[0] || null;
-    drawTools();
-    drawForm();
-    drawLog(true);
-  }).catch((error) => {
-    if (destroyed || error.code === "aborted") return;
-    toolList.replaceChildren(el("p", { class: "mcp-error", role: "alert" }, error.message));
-  });
+  function loadTools() {
+    toolList.replaceChildren(el("p", { class: "mcp-note" }, "Loading the tools…"));
+    api.get("/mcp/tools").then((answer) => {
+      if (destroyed) return;
+      tools = Array.isArray(answer.tools) ? answer.tools.filter((tool) => tool && typeof tool.name === "string") : [];
+      selected = tools[0] || null;
+      drawTools();
+      drawForm();
+      drawLog(true);
+    }).catch((error) => {
+      if (destroyed || error.code === "aborted") return;
+      toolList.replaceChildren(el("p", { class: "mcp-error", role: "alert" }, error.message),
+        el("button", { type: "button", class: "mcp-btn", onclick: loadTools }, "Try again"));
+    });
+  }
+  loadTools();
   refresh();
 
   return {

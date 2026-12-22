@@ -234,7 +234,7 @@ def test_the_mcp_pages_routes(project_copy):
         assert status["built"] is True and status["builtAt"] and status["dashboards"] == len(
             Workspace.for_project(project_copy).store.names())
         assert status["metrics"] == len(tools_module.list_metrics(Workspace.for_project(project_copy), limit=1000)["metrics"])
-        assert connect["mcpJson"] is (project_copy.root / ".mcp.json").exists()
+        assert connect["mcpJson"] is (project_copy.root / ".mcp.json").exists() and connect["bundle"] is False
         assert connect["desktopConfig"] == {"mcpServers": {"ml": {"command": connect["mlPath"],
                                                                   "args": ["mcp", "--project", str(project_copy.root)]}}}
         call = client.post("/api/mcp/call", json={"tool": "query_metrics",
@@ -521,3 +521,26 @@ def test_ml_dev_sends_each_call_to_the_page(project_copy, monkeypatch):
             time.sleep(0.05)
     assert [(event, data["tool"], data["transport"]) for event, data in sent] == [
         ("mcp-call", "list_dashboards", "playground")]
+
+
+def test_the_mcp_page_says_what_a_broken_build_or_a_bundle_can_do(project_copy, tmp_path):
+    """A manifest cut short reads as not built, never a 500; a bundle has no folder
+    for ml mcp, so the page offers HTTP only."""
+    from starlette.testclient import TestClient
+
+    from metric_layer.bundle import write_bundle
+    from metric_layer.devserver.app import create_app
+
+    write_bundle(project_copy, tmp_path / "bundle")
+    manifest = project_copy.manifest
+    manifest.write_text(manifest.read_text(encoding="utf-8")[:500], encoding="utf-8")
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000, watch=False)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        answer = client.get("/api/mcp/tools")
+        assert answer.status_code == 200 and answer.json()["status"]["built"] is False
+        assert answer.json()["status"]["metrics"] is None and len(answer.json()["tools"]) >= 6
+    bundle = create_app(Workspace.for_bundle(tmp_path / "bundle"), port=4000, watch=False)
+    with TestClient(bundle, base_url="http://127.0.0.1:4000") as client:
+        connect = client.get("/api/mcp/tools").json()["connect"]
+    assert connect["bundle"] is True and connect["projectPath"] is None and connect["desktopConfig"] is None
+    assert connect["mcpJson"] is None and connect["httpUrl"] == "http://localhost:4000/mcp"
