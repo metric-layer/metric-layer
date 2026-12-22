@@ -9,12 +9,13 @@ row, the list of recent runs, the run's steps and its log, and the line in the t
 
 from __future__ import annotations
 
+import gc
 import re
 import shutil
 
 import pytest
 
-from test_page import Opened, _serve, _stop, browser  # noqa: F401  (browser is the session's Chromium fixture)
+from test_page import Opened, _launch, _serve, _stop
 
 pytestmark = pytest.mark.browser
 
@@ -40,8 +41,25 @@ def jobs_site(project, tmp_path_factory):
     _stop(process)
 
 
+@pytest.fixture(scope="module")
+def browser():
+    """Chromium. Playwright's sync API runs once in a process, and test_page.py's own `browser`
+    fixture lasts the session, so when that one is already running this module uses it; else it
+    starts one and closes it before another module needs its own. (One shared fixture in
+    conftest.py would be simpler; conftest.py isn't this track's file.)"""
+    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
+    running = [each for each in gc.get_objects() if isinstance(each, sync_api.Browser) and each.is_connected()]
+    if running:
+        yield running[0]
+        return
+    with sync_api.sync_playwright() as playwright:
+        chromium = _launch(playwright)
+        yield chromium
+        chromium.close()
+
+
 @pytest.fixture
-def opened(browser):  # noqa: F811
+def opened(browser):
     made: list[Opened] = []
 
     def make(**options) -> Opened:
@@ -116,3 +134,29 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
     phone.page.locator(".jobs-lg").first.wait_for(timeout=30_000)
     assert phone.page.evaluate("document.documentElement.scrollWidth") <= 390
     assert phone.errors == [], phone.errors
+
+
+def test_three_tabs_on_jobs_leave_ml_dev_answering(jobs_site, browser):
+    """Each tab keeps one event stream, the page's own. A browser allows six connections to a
+    host, so three tabs that have drawn the Jobs page must leave room for every other request."""
+    context = browser.new_context()
+    try:
+        streams: list[str] = []
+        tabs = []
+        for _ in range(3):
+            page = context.new_page()
+            page.on("request", lambda request: streams.append(request.url) if request.url.endswith("/api/events") else None)
+            page.goto(f"{jobs_site}/jobs")
+            page.locator('.jobs-row[data-job="refresh"]').wait_for(timeout=30_000)
+            tabs.append(page)
+        tabs[0].wait_for_timeout(500)
+        assert len(streams) == 3, streams  # one stream a tab
+        said = tabs[0].evaluate("""() => Promise.race([
+            fetch('/api/project').then((response) => `answered ${response.status}`),
+            new Promise((done) => setTimeout(() => done('no answer in 5 s'), 5000))])""")
+        assert said == "answered 200"
+        fourth = context.new_page()
+        fourth.goto(f"{jobs_site}/jobs", timeout=15_000)
+        fourth.locator('.jobs-row[data-job="refresh"]').wait_for(timeout=15_000)
+    finally:
+        context.close()

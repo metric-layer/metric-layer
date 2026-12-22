@@ -7,13 +7,14 @@
 //   hello({builtAt}), dashboardChanged({name, file}), needsBuild({message}),
 //   needsRestart({message}), built({builtAt}), catalogChanged(), mcpCall(line),
 //   down(isDown)
+// more: [{name, call}], the events other modules registered (registerEvent): call(data).
 
 const EVENTS = {
   hello: "hello", "dashboard-changed": "dashboardChanged", "needs-build": "needsBuild", "needs-restart": "needsRestart",
   built: "built", "catalog-changed": "catalogChanged", "mcp-call": "mcpCall",
 };
 
-export function listen(apiBase, handlers) {
+export function listen(apiBase, handlers, more = []) {
   if (typeof EventSource !== "function") return () => {};
   const source = new EventSource(`${apiBase}/events`);
   const call = (name, data) => {
@@ -24,6 +25,13 @@ export function listen(apiBase, handlers) {
       let data = {};
       try { data = JSON.parse(message.data); } catch (_) { /* an empty event */ }
       call(name, data);
+    });
+  }
+  for (const each of more) {
+    source.addEventListener(each.name, (message) => {
+      let data = {};
+      try { data = JSON.parse(message.data); } catch (_) { /* an empty event */ }
+      try { each.call(data); } catch (error) { console.error(error); }
     });
   }
   source.addEventListener("open", () => call("down", false));

@@ -8,16 +8,16 @@
 // current: job-queued, job-started, job-step and job-finished carry the run, job-log the new
 // lines. Without the event stream the page asks again every two seconds while a run is going.
 //
-// While a job runs, the top bar says so on every page (D24.1): "Job daily running · step 2
-// of 2 (ml build)". The shell has no seam for that yet, so this module puts its own line in
-// the top bar the first time the Jobs page is drawn, and keeps it current from then on.
+// While a job runs, the top bar says so on every page (D24.3): "Job daily running · step 2
+// of 2 (ml build)". The line starts from the mount hook (registerMount), and the job events
+// come on the page's one event stream (registerEvent): this module opens no stream of its own.
 //
 // Everything from jobs.yml, a run or a log is drawn as text. The module first came as a stub
 // from F0-seams-11, which is why it still ends with an empty export.
 
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
-import { registerPage } from "./ml.js";
+import { registerEvent, registerMount, registerPage } from "./ml.js";
 import { toast } from "./toast.js";
 
 const ACTIVE = new Set(["queued", "waiting", "running"]);
@@ -94,7 +94,9 @@ const secondsBetween = (from, to) => {
   const value = (new Date(to).getTime() - new Date(from).getTime()) / 1000;
   return Number.isFinite(value) ? Math.max(0, value) : null;
 };
-const duration = (run) => (run && run.startedAt && run.finishedAt ? took(secondsBetween(run.startedAt, run.finishedAt)) : "");
+// How long a finished run took: the server's own figure (the one its summary names), else from its times.
+const duration = (run) => (!run ? "" : typeof run.seconds === "number" ? took(run.seconds)
+  : run.startedAt && run.finishedAt ? took(secondsBetween(run.startedAt, run.finishedAt)) : "");
 
 // ---- a schedule in words: "Mon–Fri 15:30 UTC", "Every hour, Mon–Fri" ----
 
@@ -164,8 +166,8 @@ export function statusText(run, count) {
 
 const HUBS = new WeakMap(); // the page's wrapper -> its hub
 
-// One per page: the event stream's job events, handed to whoever listens, and the line in
-// the top bar. It lives until the page is unmounted.
+// One per mounted page, from the mount hook: the page's job events, handed to whoever
+// listens, and the line in the top bar. It ends with unmount().
 function hubFor(ctx) {
   const root = ctx.root;
   let hub = HUBS.get(root);
@@ -173,16 +175,13 @@ function hubFor(ctx) {
   const listeners = new Set();
   const counts = new Map(); // job -> how many steps it has
   let current = null; // the run that is running
+  let hellos = 0;
   const text = el("span", {});
   const line = el("span", { class: "jobs-status", role: "status" }, el("span", { class: "jobs-dot", "aria-hidden": "true" }), text);
   line.hidden = true;
-  const place = () => {
-    if (line.isConnected) return;
-    // Last in the bar: at the far right when there is room, else on a row of its own.
-    root.querySelector(".top > .top-right")?.after(line);
-  };
   const draw = () => {
-    place();
+    // Last in the bar: at the far right when there is room, else on a row of its own.
+    if (!line.isConnected) root.querySelector(".top > .top-right")?.after(line);
     line.hidden = !current;
     const said = current ? statusText(current, counts.get(current.job)) : "";
     if (text.textContent !== said) text.textContent = said;
@@ -193,48 +192,48 @@ function hubFor(ctx) {
     else if (current && current.id === run.id) current = null;
     draw();
   };
-  let source = null;
-  let opened = 0;
-  const live = Boolean(ctx.features.events) && typeof EventSource === "function";
-  if (live) {
-    source = new EventSource(`${ctx.settings.apiBase}/events`);
-    for (const name of JOB_EVENTS) {
-      source.addEventListener(name, (message) => {
-        let data = {};
-        try { data = JSON.parse(message.data); } catch (_) { return; }
-        if (name !== "job-log") note(data.run);
-        for (const each of [...listeners]) {
-          try { each(name, data); } catch (error) { console.error(error); }
-        }
-      });
-    }
-    // The stream came back after a gap: what happened meanwhile is asked for again.
-    source.addEventListener("open", () => {
-      opened += 1;
-      if (opened > 1) for (const each of [...listeners]) each("reconnected", {});
-    });
-  }
-  const watch = setInterval(() => {
-    if (root.isConnected) return;
-    clearInterval(watch);
-    source?.close();
-    line.remove();
-    HUBS.delete(root);
-  }, 5000);
   hub = {
-    live,
+    // ml.js listens to the server's events in ml dev's own page, when the server has a stream.
+    live: Boolean(ctx.features.events) && ctx.settings.chrome === "full" && typeof EventSource === "function",
     on(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    // What the page just read: the jobs' step counts and the run that is running, if any.
+    // An event from the page's stream (registerEvent). The stream says hello each time it
+    // connects: after the first, what happened in the gap is asked for again.
+    emit(name, data) {
+      if (name === "hello") {
+        hellos += 1;
+        if (hellos === 1) return;
+        name = "reconnected";
+        if (!listeners.size) hub.read();
+      } else if (name !== "job-log") note(data.run);
+      for (const each of [...listeners]) {
+        try { each(name, data); } catch (error) { console.error(error); }
+      }
+    },
+    // What was just read: the jobs' step counts and the run that is running, if any.
     seed(jobs, runs) {
       for (const job of jobs) counts.set(job.name, list(job.steps).length);
-      current = runs.find((run) => run.status === "running") || null;
+      const going = jobs.map((job) => job.activeRun && { ...job.activeRun, job: job.name }).find((run) => run && run.status === "running");
+      current = runs.find((run) => run.status === "running") || (going && !runs.some((run) => run.id === going.id) ? going : null);
       draw();
+    },
+    // For the top bar's line on a page that isn't Jobs: is a job running now?
+    async read() {
+      try {
+        const api = ctx.client(ctx.signal);
+        const [jobs, runs] = await Promise.all([api.get("/jobs"), api.get("/jobs/runs?limit=20")]);
+        if (!ctx.signal.aborted) hub.seed(list(jobs.jobs), list(runs.items));
+      } catch (_) { /* the next event says */ }
     },
     note,
   };
+  ctx.signal.addEventListener("abort", () => {
+    listeners.clear();
+    line.remove();
+    HUBS.delete(root);
+  }, { once: true });
   HUBS.set(root, hub);
   return hub;
 }
@@ -346,7 +345,7 @@ async function renderJobsPage(main, view) {
   const [listing, recent] = await Promise.all([view.api.get("/jobs"), view.api.get("/jobs/runs?limit=20")]);
   if (view.stale()) return;
 
-  const hub = hubFor(view);
+  const hub = HUBS.get(view.root) || hubFor({ root: view.root, settings: view.settings, features: view.features, client: view.client, signal: view.signal });
   const state = {
     scheduler: listing.scheduler || {},
     error: (listing.jobsFile && listing.jobsFile.error) || null,
@@ -365,6 +364,13 @@ async function renderJobsPage(main, view) {
   const runHref = (id) => `${view.settings.basePath}/jobs?run=${encodeURIComponent(id)}`;
   // The job's last run, with what the list of runs knows about it.
   const lastOf = (job) => (job.lastRun ? state.runs.find((run) => run.id === job.lastRun.id) || job.lastRun : null);
+  // The job's run that is queued, waiting or running: the server names it (activeRun); the
+  // list of runs, which the events keep current, has the last word on its status.
+  const activeOf = (job) => {
+    const named = job.activeRun ? state.runs.find((run) => run.id === job.activeRun.id) || { ...job.activeRun, job: job.name } : null;
+    if (named && ACTIVE.has(named.status)) return named;
+    return state.runs.find((run) => run.job === job.name && ACTIVE.has(run.status)) || null;
+  };
   const triggerText = (run) => {
     const after = list((jobNamed(run.job) || { triggers: {} }).triggers.after);
     return { manual: "Run now", after: after.length ? `after ${after.join(", ")}` : "after" }[run.trigger] || String(run.trigger || "");
@@ -377,6 +383,8 @@ async function renderJobsPage(main, view) {
     else state.runs.unshift(run);
     const job = jobNamed(run.job);
     if (job && (!job.lastRun || job.lastRun.id <= run.id)) job.lastRun = { id: run.id, status: run.status, finishedAt: run.finishedAt || null };
+    if (job && ACTIVE.has(run.status)) job.activeRun = { id: run.id, status: run.status, startedAt: run.startedAt || null };
+    else if (job && job.activeRun && job.activeRun.id === run.id) job.activeRun = null;
     hub.note(run);
   }
 
@@ -481,7 +489,7 @@ async function renderJobsPage(main, view) {
     return el("span", { class: "jobs-next" }, [time, duration(last)].filter(Boolean).join(" · "));
   }
   function jobRow(job) {
-    const last = lastOf(job);
+    const last = activeOf(job) || lastOf(job); // while a run is going, the row is about that run
     const going = last && ACTIVE.has(last.status);
     const at = going && last.status === "running" ? stepOf(last, 0) : null;
     return el("div", { class: "jobs-row", "data-job": job.name },
@@ -705,5 +713,12 @@ async function renderJobsPage(main, view) {
 }
 
 registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature: "jobs", render: renderJobsPage });
+// The top bar's line starts with the page, whichever page that is (D24.3).
+registerMount((ctx) => {
+  if (!ctx.features.jobs) return;
+  hubFor(ctx).read();
+});
+// The job events come on the page's one stream.
+for (const name of [...JOB_EVENTS, "hello"]) registerEvent(name, (data, ctx) => HUBS.get(ctx.root)?.emit(name, data));
 
 export {};

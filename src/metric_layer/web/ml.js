@@ -28,7 +28,7 @@ import { el } from "./dom.js";
 import { listen } from "./events.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
-import { allowed, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
+import { allowed, events as registeredEvents, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
 import { href, parse } from "./router.js";
 import { createShell } from "./shell.js";
 import { createTheme } from "./theme.js";
@@ -36,7 +36,7 @@ import { createTheme } from "./theme.js";
 export {
   registerBlock, registerCell, registerDashboardBody, registerExplorerControl, registerFilterControl, registerMetricAction,
   registerMetricBadge, registerMetricSection, registerMetricsList, registerOverlay, registerPage, registerSqlTab,
-  registerUrlParam, registerMount,
+  registerUrlParam, registerMount, registerEvent,
 } from "./registry.js";
 
 const DEFAULTS = {
@@ -126,7 +126,7 @@ export function mount(root, options = {}) {
   let builtAt = null; // the build on screen: a newer one reloads everything
   let stopEvents = null; // ends ml dev's event stream
   let unmounted = false;
-  let hooks = null; // what registerMount's functions are given
+  let hooks = null; // what registerMount's and registerEvent's functions are given
   let intercept = null; // the shown page's own way to follow a change of address (full screen)
   let result = null; // {blocks, errors} once the shown page has drawn; null while it draws
   const waiting = []; // ready()'s callers
@@ -314,7 +314,7 @@ export function mount(root, options = {}) {
         again();
       },
       down: (isDown) => shell.banner("down", isDown ? unreachable : null, "warning"),
-    });
+    }, registeredEvents().map((each) => ({ name: each.name, call: (data) => each.fn(data, hooks) }))); // registerEvent
   }
 
   // Before the first build. ml dev's page waits for it; a host's says only that.

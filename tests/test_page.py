@@ -3245,7 +3245,7 @@ def test_the_persons_freshness_window_is_sent(site, opened):
     assert o.errors == []
 
 
-# ---- the mount hook (contract Part 11, D24: registerMount) ----
+# ---- the mount hook and registered events (contract Part 11, D24: registerMount, registerEvent) ----
 
 _SCRIPT = {"status": 200, "content_type": "text/javascript"}
 MOUNT_PLUGIN = """
@@ -3257,15 +3257,21 @@ registerMount((ctx) => {
 });
 registerMount(() => { throw new Error("a mount hook that throws"); });
 """
-_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length])"
+EVENT_PLUGIN = """
+import { registerEvent } from "./ml.js";
+window.events = [];
+registerEvent("dashboard-changed", (data, ctx) => window.events.push({ name: data.name, root: ctx.root.className, apiBase: ctx.settings.apiBase }));
+registerEvent("hello", () => window.events.push({ name: "hello" }));
+"""
+_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length, m.events().length])"
 
 
-def test_with_nothing_registered_the_mount_hook_changes_nothing(site, opened):
-    """No module registers a mount hook: the page draws as before, with its one stream."""
+def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, opened):
+    """No module registers a mount hook or an event: the page draws as before, with its one stream."""
     o = opened()
     o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
     page = o.dashboard(site, "growth")
-    assert page.evaluate(_REGISTERED) == [0]
+    assert page.evaluate(_REGISTERED) == [0, 0]
     assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
     assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
@@ -3289,3 +3295,18 @@ def test_a_mount_hook_runs_once_with_the_pages_ctx(site, opened):
     # a hook that throws is logged and stops nothing
     assert o.errors and all("a mount hook that throws" in error for error in o.errors), o.errors
 
+
+def test_registered_events_come_on_the_pages_one_stream(own_site, opened):
+    base, root = own_site
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./event-plugin.js";\n', **_SCRIPT))
+    o.page.route("**/assets/event-plugin.js", lambda route: route.fulfill(body=EVENT_PLUGIN, **_SCRIPT))
+    page = o.dashboard(base, "growth")
+    page.wait_for_function("() => window.events.some((event) => event.name === 'hello')", timeout=15_000)
+    file = root / "dashboards" / "growth.yml"
+    file.write_text(file.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    page.wait_for_function("() => window.events.some((event) => event.name === 'growth')", timeout=15_000)
+    assert {"name": "growth", "root": "ml", "apiBase": "/api"} in page.evaluate("window.events")
+    page.wait_for_function(DRAWN, timeout=30_000)  # the page's own handler for the same event still redraws
+    assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
+    assert o.errors == []

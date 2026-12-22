@@ -77,7 +77,7 @@
 .jobs-step.on { color: var(--accent-ink); font-weight: 500; }
 .jobs-when { font-size: 14px; line-height: 22px; color: var(--ink); }
 .jobs-when .mono { font-size: 13px; }
-.jobs-cron { padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--chip); font: 12px var(--mono); color: var(--ink-2); white-space: nowrap; }
+.jobs-cron { padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--chip); font: 12px var(--mono); color: var(--ink-2); white-space: normal; overflow-wrap: anywhere; }
 .jobs-next { font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .jobs-foot { padding: 12px 20px; border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; background: var(--jobs-quiet); font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .jobs-row:has(+ .jobs-foot) { border-bottom: none; }
