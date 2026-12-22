@@ -295,14 +295,16 @@ def query_metrics(
         raise ProjectError(f"limit must be a whole number of rows, up to {MAX_ROWS}.")
     first, last, shown, bounds = _dates(workspace, dates, start, end)
     clauses_all: list[str] = []
+    clause_notes: list[str] = []
     for name in metrics:
         try:
-            clauses = workspace.where(name, picked, request.where)
+            clauses = workspace.where(name, picked, request.where, dates=(first, last))
         except ProjectError as error:
             if len(metrics) > 1 and "can't be filtered" in str(error):
                 raise ProjectError(f"{error} Query {name} on its own, without that filter.") from error
             raise
         clauses_all += [c for c in clauses if c not in clauses_all]
+        clause_notes += [str(n) for n in getattr(clauses, "notes", ()) if str(n) not in clause_notes]
     limit = max(1, min(limit, MAX_ROWS, getattr(getattr(workspace, "limits", None), "max_rows", MAX_ROWS)))
     # Part 11 item 3 (D14.3): intervals (PD3) names the band columns to read with the metrics,
     # <metric>@low and <metric>@high, from the whole request, and adds a sentence to band_notes for a
@@ -320,7 +322,7 @@ def query_metrics(
         at = names.index(columns[0])
         for row, value in zip(rows, frame.head(limit)[columns[0]]):
             row[at] = ranges.period_key(value, grain, workspace.timezone) or row[at]
-    notes = [str(n) for n in frame.attrs.get("notes", [])]
+    notes = clause_notes + [str(n) for n in frame.attrs.get("notes", []) if str(n) not in clause_notes]
     if band:
         notes += [str(n) for n in band_notes] or [
             f"{engine.metrics[m].label} has no forecast band." for m in metrics if f"{m}@low" not in bands]

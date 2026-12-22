@@ -139,8 +139,11 @@ def test_query_metrics_time_dates_and_limits(workspace, ml_today):
 
 
 def test_filters_are_values_from_the_warehouse_never_text(workspace):
-    for value in ("{{ 7 * 7 }}", "Aurora' or '1'='1", "Nobody", "{% raw %}"):
+    for value in ("Aurora' or '1'='1", "Nobody"):
         with pytest.raises(ProjectError, match="isn't a value of brand__name"):
+            tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [value]})
+    for value in ("{{ 7 * 7 }}", "{% raw %}"):  # refused before any query (12.2.5)
+        with pytest.raises(ProjectError, match=r"Values with \{\{ or \{% can\'t be used as filters\."):
             tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [value]})
     # An entity that names a thing filters by its keys (2.4.4; G132); one that names single rows can't.
     by_entity = tools.query_metrics(workspace, "gross_adds", filters={"brand": ["Aurora"]})
@@ -162,7 +165,7 @@ def test_query_metrics_filters_by_an_entitys_keys(workspace):
     by_key = tools.query_metrics(workspace, "gross_adds", filters={"brand": [aurora]})
     by_name = tools.query_metrics(workspace, "gross_adds", filters={"brand__name": ["Aurora"]})
     assert by_key["rows"] == by_name["rows"]
-    with pytest.raises(ProjectError, match="isn't a value of brand"):
+    with pytest.raises(ProjectError, match=r"Values with \{\{ or \{% can\'t be used as filters\."):  # before any query (12.2.5)
         tools.query_metrics(workspace, "gross_adds", filters={"brand": ["{{ 7 * 7 }}"]})
 
 
@@ -523,11 +526,13 @@ def test_repo_dashboards_cant_be_changed_in_the_cloud(project, tmp_path):
 def test_the_tools_go_through_part_11s_seams(workspace, monkeypatch):
     from metric_layer import calendar, ranges
 
-    # 3: where goes to filters' request parser (refused until PD2), band to intervals (a note until PD3)
-    with pytest.raises(ProjectError, match="where in a request isn't built yet in this branch."):
+    # 3: where and operators go to filters' request parser (D13.3, PD2), band to intervals (a note until PD3)
+    tree = {"any": [{"dimension": "brand__name", "op": "in", "values": ["Aurora"]}]}
+    assert tools.query_metrics(workspace, "gross_adds", where=tree)["rows"] == tools.query_metrics(
+        workspace, "gross_adds", filters={"brand__name": ["Aurora"]})["rows"]
+    with pytest.raises(ProjectError, match="Each condition names a dimension"):
         tools.query_metrics(workspace, "gross_adds", where={"any": [{"brand__name": ["Aurora"]}]})
-    with pytest.raises(ProjectError, match="Filters with an operator, like brand__name's, aren't built yet"):
-        tools.query_metrics(workspace, "gross_adds", filters={"brand__name": {"op": "not_in", "values": ["Aurora"]}})
+    assert tools.query_metrics(workspace, "gross_adds", filters={"brand__name": {"op": "not_in", "values": ["Aurora"]}})["rows"]
     banded = tools.query_metrics(workspace, ["predicted_gross_adds", "gross_adds"], band=True)
     assert banded["notes"] == ["Predicted gross adds has no forecast band.", "Gross adds has no forecast band."]
     assert tools.query_metrics(workspace, "predicted_gross_adds")["notes"] == []

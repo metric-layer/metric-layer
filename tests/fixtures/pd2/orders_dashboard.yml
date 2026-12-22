@@ -1,0 +1,32 @@
+# PD2's dashboard fixture (tests/test_filters.py): every kind of filter in D13.2.
+version: 2
+title: Orders
+dates:
+  default: all
+filters:
+  - brand__name
+  - dimension: channel__group_name
+    exclude: true
+    default: [Display]
+  - dimension: order__amount
+    op: between
+    default: [100, null]
+  - label: Busy brands
+    metric: orders
+    by: brand
+    op: ">="
+    default: 0
+  - segment: Social or big orders
+    default: off
+    any:
+      - {dimension: channel__group_name, in: [Social]}
+      - {dimension: order__amount, op: ">=", value: 250}
+blocks:
+  - stat: orders
+  - table: [orders, order_value]
+    by: brand__name
+    where:
+      any:
+        - {dimension: channel__group_name, in: [Social, Paid Search]}
+        - {dimension: order__amount, op: ">=", value: 250}
+  - stat: gross_adds

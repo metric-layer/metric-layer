@@ -202,6 +202,9 @@ def test_keys_a_later_ml_adds_say_which_ml(monkeypatch):
             "compare works on stat blocks, not on a line.")
     monkeypatch.setattr(dashboards, "LATER_KEYS", ("compare", "band", "forecast_style: band", "target", "running",
                                                    "where", "op", "exclude", "metric", "segment", "react", "metrics"))
+    # as an ml without PD2's filter settings and block where, which register these keys (D13.2)
+    monkeypatch.setattr(dashboards, "FILTERS", {})
+    monkeypatch.setattr(dashboards, "OPTIONS", {k: v for k, v in dashboards.OPTIONS.items() if not k.endswith(":where")})
     for text, line, key in [
         ("version: 2\nblocks:\n  - line: spend\n    compare: previous_period\n", 4, "compare"),
         ("version: 2\nblocks:\n  - line: spend\n    band: true\n", 4, "band"),

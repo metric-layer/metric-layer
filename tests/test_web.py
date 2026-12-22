@@ -595,7 +595,7 @@ def test_422_for_values_and_files(project, tmp_path):
         value = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": "{{ 7 * 7 }}"}})
         assert value.status_code == 422
         assert value.json()["code"] == "invalid_value"
-        assert value.json()["error"] == "'{{ 7 * 7 }}' isn't a value of brand__name."
+        assert value.json()["error"] == "Values with {{ or {% can't be used as filters."  # before any query (12.2.5)
 
 
 def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
@@ -1360,7 +1360,8 @@ def test_values_metrics_dimensions_and_ranges(client):
     assert client.get("/api/values/a" + "_" * 60 + "%21").status_code == 404  # SEC-1: fast, whatever the name
     assert time.monotonic() - started < 2
     assert client.get("/api/values/brand__name?limit=0").status_code == 400
-    assert client.get("/api/values/brand__name?stats=true").status_code == 400
+    stats = client.get("/api/values/brand__name?stats=true")  # D13.4's statistics (PD2)
+    assert stats.status_code == 200 and stats.json()["type"] == "text"
 
     metrics = client.get("/api/metrics").json()["metrics"]
     gross = next(m for m in metrics if m["name"] == "gross_adds")
@@ -1711,8 +1712,8 @@ def test_f3_ml_query_as_of_ends_actuals_there(project, monkeypatch, capsys):
 
 def test_f4_f5_explore_refuses_what_it_cant_apply(client):
     tree = {"all": [{"dimension": "brand__name", "op": "in", "values": ["Aurora"]}]}
-    refused = client.post("/api/explore", json={"metrics": ["gross_adds"], "where": tree})
-    assert refused.status_code == 400 and "isn't built yet" in refused.json()["error"]
+    applied = client.post("/api/explore", json={"metrics": ["gross_adds"], "where": tree})
+    assert applied.status_code == 200  # D13.3: the explorer's Advanced builder sends trees (PD2)
     body = {"metrics": ["gross_adds", "predicted_gross_adds"], "filters": {"channel__group_name": ["Social"]}}
     for extra in ({}, {"orderBy": ["-gross_adds"]}):
         answer = client.post("/api/explore", json={**body, **extra})
@@ -1723,7 +1724,7 @@ def test_f4_f5_explore_refuses_what_it_cant_apply(client):
 def test_f6_operators_wait_for_the_filters_module(client, project_copy):
     picked = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": {"op": "not_in",
                                                                                               "values": ["Aurora"]}}})
-    assert picked.status_code == 400 and "aren't built yet" in picked.json()["error"]
+    assert picked.status_code == 200  # D13's operators, written by PD2's filters module
     odd = client.post("/api/dashboards/growth/blocks/0", json={"filters": {"brand__name": {"Aurora": 1}}})
     assert odd.status_code == 400
     (project_copy.dashboards / "blank.yml").write_text(
@@ -1731,8 +1732,7 @@ def test_f6_operators_wait_for_the_filters_module(client, project_copy):
         "blocks:\n  - stat: spend\n", encoding="utf-8")
     ws = Workspace.for_project(project_copy)
     listed = {d["name"]: d for d in dashboard_api.list_dashboards(ws)["dashboards"]}
-    assert listed["blank"]["error"]["line"] == 3
-    assert listed["blank"]["error"]["message"].endswith("blank: true isn't built yet in this branch.")
+    assert listed["blank"]["error"] is None  # blank: true, written by PD2's filters module (12.2.5)
 
 
 def test_f7_partial_flags_follow_the_actuals_then_the_forecast(client):

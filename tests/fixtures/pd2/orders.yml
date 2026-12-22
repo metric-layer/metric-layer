@@ -1,0 +1,34 @@
+# Orders (PD2's fixture): a number dimension (order__amount), a boolean one
+# (order__is_paid), and two links, so a filter tree can reach two semantic models.
+version: 2
+models:
+  - name: fct_orders
+    semantic_model: {enabled: true, name: orders}
+    agg_time_dimension: order_date
+    columns:
+      - name: order_id
+        entity: {type: primary, name: order}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: channel_name
+        entity: {type: foreign, name: channel}
+      - name: order_date
+        granularity: day
+        dimension: {type: time}
+      - name: amount
+        dimension: {type: categorical, label: Order amount}
+      - name: is_paid
+        dimension: {type: categorical, label: Paid}
+    metrics:
+      - name: orders
+        label: Orders
+        type: simple
+        agg: count
+        expr: order_id
+        config: {meta: {format: count}}
+      - name: order_value
+        label: Order value
+        type: simple
+        agg: sum
+        expr: amount
+        config: {meta: {format: currency}}
