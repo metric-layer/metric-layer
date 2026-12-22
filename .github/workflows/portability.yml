@@ -1,44 +1,32 @@
-# ml on Windows (contract Part 11, D19.5): the whole suite on Windows, install.ps1 in Windows
-# PowerShell 5.1 and PowerShell 7 from a fresh profile, the smoke on x64 and Arm, and a bundle built on
-# Windows served on Linux. PP-win owns this file; ci.yml covers macOS and Linux.
-# Actions are pinned by commit SHA; the comment after each pin names its release.
 name: Portability
 
+# EXPERIMENT ONLY (branch pp-win-flash): the Task Scheduler probe alone. Never merged.
 on:
-  push:
-    branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  # As in ci.yml: a new push to a pull request cancels its older run; every other run has its own group.
-  group: portability-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
-
 env:
   PINNED_UV: "0.14.0" # the same uv as ci.yml
 
 jobs:
-  windows-test:
-    # The whole suite on x64. On Arm, oscompat's tests and the Windows ones (V29: a swap under a DuckDB
-    # reader), with the x64 Python that install.ps1 picks there.
+  windows-schedule:
+    # PP-sched's ml schedule --once from Task Scheduler (docs/windows.md): does the job run, and does
+    # a window show? On x64 Windows Server and on Windows 11 (the Arm runner, a desktop Windows).
+    name: windows-schedule (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, python: "3.11", tests: "" }
-          - { os: windows-latest, python: "3.14", tests: "" }
-          - { os: windows-11-arm, python: "cpython-3.12-windows-x86_64", tests: "tests/test_oscompat.py tests/test_windows.py" }
+          - { os: windows-latest, python: "3.12" }
+          - { os: windows-11-arm, python: "cpython-3.12-windows-x86_64" }
     defaults:
       run:
         shell: pwsh
     steps:
-      # The same bytes as on Linux: Git for Windows would check text files out with CRLF.
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,173 +36,17 @@ jobs:
           version: ${{ env.PINNED_UV }}
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      # Part 11 rule 16: a text file opened without encoding="utf-8" fails. Browser, Snowflake, dist and
-      # lake_ext tests are deselected by pyproject.toml; tests marked windows run here.
-      - name: uv run pytest -q -W error::EncodingWarning ${{ matrix.tests }}
-        env:
-          PYTHONWARNDEFAULTENCODING: "1"
-        run: uv run pytest -q -W error::EncodingWarning ${{ matrix.tests }}
-
-  windows-snowflake-offline:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.PINNED_UV }}
-          python-version: "3.12"
-      - run: uv sync --locked --extra snowflake
-      - name: The snowflake extra imports on Windows
-        run: uv run --extra snowflake python -c "import snowflake.connector, dbt.adapters.snowflake"
-      - name: uv run pytest -q -m snowflake
+      - name: Where the job runs
         run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          uv run --extra snowflake pytest -q -rs -m snowflake
-          $status = $LASTEXITCODE
-          # pytest's exit code 5 means no test was collected: allowed only until P4's offline tests exist.
-          if ($status -eq 5 -and -not (Test-Path tests/test_snowflake_offline.py)) {
-            Write-Output "::notice title=windows-snowflake-offline::No offline Snowflake tests yet (P4 adds tests/test_snowflake_offline.py); the extra installs and imports."
-            exit 0
-          }
-          if ($status -eq 5) { Write-Output "::error title=windows-snowflake-offline::tests/test_snowflake_offline.py exists, but no test marked snowflake ran." }
-          exit $status
-
-  windows-smoke:
-    # install.ps1 the way a person runs it, from a fresh profile with no uv, in both PowerShells, then
-    # the four lines and the rest; on Arm (D19.5's windows-arm-smoke) with the installer's default
-    # Python, the x64 one, which Windows emulates.
-    name: ${{ matrix.os == 'windows-11-arm' && 'windows-arm-smoke' || 'windows-smoke' }} (${{ matrix.shell }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, windows-11-arm]
-        shell: [powershell, pwsh]
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      ML_TODAY: "2026-12-18" # the same sample data as bundle-crosscheck's Linux build
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: install.ps1 and the smoke in ${{ matrix.shell }}, from a fresh profile
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $shell = if ('${{ matrix.shell }}' -eq 'pwsh') { (Get-Command pwsh).Source } else { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
-          $fixtures = "$env:GITHUB_WORKSPACE\tests\fixtures\windows"
-          # install.ps1 as GitHub Pages will serve it (V30: application/octet-stream), on a free port.
-          $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-          $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
-          $server = Start-Process -PassThru -WindowStyle Hidden -FilePath $shell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'ByPass', '-File', "$fixtures\serve.ps1", $port, "$env:GITHUB_WORKSPACE\install.ps1")
-          for ($i = 0; $i -lt 150; $i++) {
-            try { [System.Net.Sockets.TcpClient]::new('127.0.0.1', $port).Close(); break } catch { Start-Sleep -Milliseconds 200 }
-          }
-          . "$fixtures\fresh.ps1" -Folder (Join-Path $env:RUNNER_TEMP 'profile') -Shell $shell
-          $env:ML_SOURCE = $env:GITHUB_WORKSPACE
-          & $shell -NoProfile -ExecutionPolicy ByPass -File "$fixtures\smoke.ps1" -Installer "http://127.0.0.1:$port/install.ps1" -Work (Join-Path $env:RUNNER_TEMP 'work')
-          $status = $LASTEXITCODE
-          Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
-          exit $status
-      - name: With no ML_SOURCE, a version PyPI doesn't have installs from GitHub
-        # D19.8: the PyPI-to-git fallback, from a fresh profile, with this very commit.
-        if: matrix.os == 'windows-latest' && matrix.shell == 'powershell'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $ErrorActionPreference = 'Continue'
-          $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          . "$env:GITHUB_WORKSPACE\tests\fixtures\windows\fresh.ps1" -Folder (Join-Path $env:RUNNER_TEMP 'profile-from-github') -Shell $shell
-          $env:ML_VERSION = '${{ github.sha }}'
-          $out = & $shell -NoProfile -ExecutionPolicy ByPass -c "Get-Content -Raw '$env:GITHUB_WORKSPACE\install.ps1' | Invoke-Expression; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; ml --version" *>&1 | Out-String
-          $status = $LASTEXITCODE
-          Write-Output $out
-          if ($status -ne 0) { Write-Output "::error title=windows-smoke::install.ps1 from GitHub failed with exit code $status."; exit 1 }
-          if ($out -notmatch "isn't on PyPI yet; installing from GitHub instead") { Write-Output '::error title=windows-smoke::The installer never fell back to GitHub.'; exit 1 }
-          if ($out -notmatch '(?m)^ml \d') { Write-Output "::error title=windows-smoke::ml --version didn't answer."; exit 1 }
-      - name: On Arm, a native Arm64 Python fails with the installer's sentence
-        if: matrix.os == 'windows-11-arm' && matrix.shell == 'pwsh'
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $ErrorActionPreference = 'Continue'
-          $shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          $fresh = Join-Path $env:RUNNER_TEMP 'profile-arm64-python'
-          . "$env:GITHUB_WORKSPACE\tests\fixtures\windows\fresh.ps1" -Folder $fresh -Shell $shell
-          $env:ML_SOURCE = $env:GITHUB_WORKSPACE
-          $env:ML_PYTHON = 'cpython-3.12-windows-aarch64'
-          $out = & $shell -NoProfile -ExecutionPolicy ByPass -c "Get-Content -Raw '$env:GITHUB_WORKSPACE\install.ps1' | Invoke-Expression" *>&1 | Out-String
-          Write-Output $out
-          $last = ($out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
-          $sentence = 'On Windows on Arm, ml needs the x64 Python, because dbt has no Arm64 build yet. Remove ML_PYTHON, or set it to cpython-3.12-windows-x86_64, and run this again.'
-          if ($last -ne $sentence) { Write-Output "::error title=windows-arm-smoke::The installer's last line was: $last"; exit 1 }
-          # uv must have failed on dbt's Arm64 gap, not on something else, such as the Python request.
-          if ($out -notmatch 'dbt-core-experimental-parser|dbt-extractor') { Write-Output "::error title=windows-arm-smoke::uv didn't fail on dbt's parser."; exit 1 }
-          if ($out -match 'At line:\d+ char:\d+|CategoryInfo') { Write-Output '::error title=windows-arm-smoke::PowerShell itself failed.'; exit 1 }
-          if (Get-ChildItem -Path $fresh -Recurse -Filter ml.exe -ErrorAction SilentlyContinue) { Write-Output '::error title=windows-arm-smoke::ml was installed anyway.'; exit 1 }
-          exit 0
+          query.exe user 2>&1 | Out-String | Write-Output
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Format-List | Out-String | Write-Output
+          "this step's session: $((Get-Process -Id $PID).SessionId)"
+          reg query "HKCU\Console\%%Startup" 2>&1 | Out-String | Write-Output
+      - name: ml schedule --once from Task Scheduler
+        run: uv run python tests/fixtures/windows/schedule_probe.py "$env:RUNNER_TEMP\schedule"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: bundle-${{ matrix.os }}-${{ matrix.shell }}
-          path: ${{ runner.temp }}/work/bundle
-          if-no-files-found: error
+          name: schedule-probe-${{ matrix.os }}
+          path: ${{ runner.temp }}/schedule/schedule-probe.json
           retention-days: 7
-
-  bundle-crosscheck:
-    # Rule 17: a bundle built on Windows means the same as one built on Linux with the same ML_TODAY.
-    needs: windows-smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    env:
-      ML_TODAY: "2026-12-18"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.PINNED_UV }}
-          python-version: "3.12"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: bundle-*
-          path: ${{ runner.temp }}/windows
-      - run: uv sync --locked
-      - name: A Linux bundle with the same ML_TODAY
-        working-directory: ${{ runner.temp }}
-        run: |
-          uv run --project "$GITHUB_WORKSPACE" ml setup demo
-          cd demo || exit 1
-          uv run --project "$GITHUB_WORKSPACE" ml build
-          uv run --project "$GITHUB_WORKSPACE" ml bundle ../linux
-      - name: Every Windows bundle reads, serves and answers as the Linux one
-        run: uv run python tests/fixtures/windows/crosscheck.py "$RUNNER_TEMP/linux" "$RUNNER_TEMP"/windows/bundle-*
-
-  encoding:
-    # Fast feedback without Windows: the whole suite with encoding warnings as errors.
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.PINNED_UV }}
-          python-version: "3.12"
-      - run: uv sync --locked
-      - name: uv run pytest -q -W error::EncodingWarning
-        env:
-          PYTHONWARNDEFAULTENCODING: "1"
-        run: uv run pytest -q -W error::EncodingWarning
