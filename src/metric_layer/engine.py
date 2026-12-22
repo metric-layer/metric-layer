@@ -37,7 +37,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from . import literals, planner
 from .dialects import compile_client, quote_alias
 from .files import ProjectError, suggestion
-from .ranges import FISCAL, GRAINS, RANK, SUBDAY, grain_label, period_start
+from .ranges import FISCAL, GRAINS, RANK, SUBDAY, fiscal_grain_refusal, fits, grain_label, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
 if TYPE_CHECKING:
@@ -613,6 +613,8 @@ class Engine:
             raise ProjectError(f"{grain_label(grain)} needs fiscal columns in the project's daily time spine. Add "
                                "{{ ml_fiscal_columns('date_day') }} to its select and the custom_granularities in "
                                "docs/calendars.md.")
+        if grain in FISCAL and self.calendar is not None and (refusal := fiscal_grain_refusal(grain, self.calendar)):
+            raise ProjectError(refusal)  # the template's spine has the columns; the calendar may not have the grain
         for metric in metrics:
             times = self.time_dimensions_of(metric)
             if name in times:
@@ -623,8 +625,9 @@ class Engine:
                 if RANK[grain] < RANK[stored]:
                     raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
                                        f"{grain.replace('_', ' ')}. Use grain: {stored}.")
-                if grain in FISCAL and stored in ("week", "month") and not _fits(stored, self.calendar):
-                    finer = "week or month" if stored == "week" else "month"
+                if grain in FISCAL and RANK[stored] > RANK["day"] and self.calendar is not None \
+                        and not fits(stored, grain, self.calendar):  # D11.6 rule 5; no calendar known: MetricFlow's
+                    finer = "week or month" if stored == "week" else stored
                     raise ProjectError(f"{label} is stored by {stored}, so it can't be shown by "
                                        f"{grain.replace('_', ' ')}. Use grain: {finer}.")
                 continue
@@ -980,21 +983,6 @@ def _mf_message(metrics: Sequence[str], error: Exception) -> str:
     return f"{named}: {message}"
 
 
-def _fits(stored: str, calendar) -> bool:
-    """D11.6 rule 5: each period of a metric stored by week or month falls inside one
-    fiscal period: monthly metrics with a year of months, weekly ones with a year of
-    weeks whose weeks start on Monday (ml's weeks)."""
-    kind = getattr(calendar, "kind", None)
-    if kind is None:  # the calendar isn't known here: MetricFlow groups what it can
-        return True
-    if stored == "month":
-        return kind == "months"
-    week_start = getattr(calendar, "week_start", None)
-    if week_start is None and getattr(calendar, "year_end", None) is not None:
-        week_start = (calendar.year_end.weekday + 1) % 7  # a year of weeks starts the day after its last weekday
-    return kind == "weeks" and week_start == 0
-
-
 def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataFrame:
     """Drops rows of periods that start after the range's last day: a week stored
     by week, shown by month, or a running total over a time spine, can put a period
@@ -1054,10 +1042,17 @@ def _fall_backs(first: date, last: date, tz) -> list[tuple[date, time]]:
     return found
 
 
-def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:
-    """A one-number part: the rows of the range's last period, without the time column."""
+def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | datetime | None) -> pd.DataFrame:
+    """A one-number part: the rows of the range's last period, without the time column.
+    By hour, minute or second `keep_on` is that period's first instant, compared on
+    UTC's clock (the two 01:00s of a fall-back night are two periods)."""
     column = part.keep_last
-    if len(frame):
+    if len(frame) and isinstance(keep_on, datetime):
+        stamps = pd.to_datetime(frame[column])
+        if stamps.dt.tz is None:  # clock time: the zone's
+            stamps = stamps.dt.tz_localize(keep_on.tzinfo, ambiguous="NaT", nonexistent="NaT")
+        frame = frame[stamps.dt.tz_convert("UTC") == pd.Timestamp(keep_on).tz_convert("UTC")]
+    elif len(frame):
         days = pd.to_datetime(frame[column]).dt.date
         frame = frame[days == keep_on]
     frame = frame.drop(columns=[column])

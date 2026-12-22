@@ -263,6 +263,7 @@ def plan(
     time: str = METRIC_TIME,
     start_at: datetime | None = None,
     end_at: datetime | None = None,
+    partial_days: bool = False,
 ) -> Plan:
     """Plans a request. `where` is either clauses for every metric, or a mapping
     from each metric to its own clauses. `time` is the time dimension the range
@@ -322,6 +323,10 @@ def plan(
         else:
             if grain in SUBDAY:  # whole days: the day filter, shared with daily metrics (D11.6 rule 7)
                 grain = "day" if not timed_finer(engine, group_by, metrics) else grain
+            elif partial_days and start is not None and end is not None:  # D11.5: a range of hours, by day
+                word = {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly",
+                        "year": "yearly"}.get(grain, f"stored by {grain.replace('_', ' ')}")
+                notes.append(f"{info.label} is {word}, so it shows whole days: {span(start, end, _today(engine))}.")
             own += day_filter(time, grain, start, end)
         one_number = info.needs_time and not timed
         # An open range's last day depends on each metric's data, so each gets its own part.
@@ -334,10 +339,14 @@ def plan(
         grain, one_number = key[0], key[1]
         if one_number:
             column = f"{time}__{grain}"
-            keep_on = period_start(end, grain) if end is not None else None
+            if grain in SUBDAY and end_at is not None:  # the range's last hour (minute, second): its instant
+                keep_on = floor(end_at, grain)
+            else:
+                keep_on = period_start(end, grain) if end is not None else None
             parts.append(Part(tuple(names), (column, *group_by), clauses_of[key], None, None,
                               keep_last=column, keep_on=keep_on, keep_grain=grain, grain=grain, reason="running"))
-            notes += [_one_number_note(engine, metric, end) for metric in names]
+            notes += [_one_number_note(engine, metric, end, keep_on if isinstance(keep_on, datetime) else None)
+                      for metric in names]
         else:
             clip = None
             if key[3] is not None:  # a running total over an open range: its rows stop with its data
@@ -434,8 +443,10 @@ def _today(engine: Engine) -> date:
     return date.today()
 
 
-def _one_number_note(engine: Engine, metric: str, end: date | None) -> str:
+def _one_number_note(engine: Engine, metric: str, end: date | None, moment: datetime | None = None) -> str:
     info = engine.metrics[metric]
     day = f"on {span(end, end, _today(engine))}" if end is not None else "on the last day of the data"
+    if moment is not None:  # by hour, minute or second: the last one's time
+        day += f" at {moment.strftime('%H:%M:%S' if moment.second else '%H:%M')}"
     what = f" ({info.time_note})" if info.time_note else ""
     return f"{info.label}: value {day}{what}."

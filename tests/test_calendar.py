@@ -776,3 +776,24 @@ def test_fiscal_grains_and_what_they_can_show():
     with pytest.raises(ProjectError, match="fiscal_month"):
         ranges.buckets(ranges.resolve("this_fiscal_quarter", TODAY, calendar=feb), "fiscal_month", TODAY,
                        calendar=feb)
+
+
+def test_fiscal_comparisons_never_reach_into_the_range_compared():
+    """The review's findings 4 and 14: to date, the earlier period is clamped to its last
+    day; a year of weeks' 53rd week compares with nothing."""
+    from metric_layer import ranges
+
+    feb, weeks = settings(MONTHS_FEB), settings(WEEKS_445)
+
+    def compared(phrase: str, how: str, cal: Calendar, today: date) -> tuple[date, date]:
+        found = ranges.compare(ranges.resolve(phrase, today, calendar=cal), how, today, calendar=cal)
+        return found.start, found.end
+
+    assert compared("this_fiscal_quarter", "previous_period", feb, date(2026, 7, 31)) == (date(2026, 2, 1),
+                                                                                          date(2026, 4, 30))
+    assert compared("this_fiscal_month", "previous_period", weeks, date(2026, 5, 2)) == (date(2026, 3, 1),
+                                                                                        date(2026, 3, 28))
+    assert compared("this_fiscal_year", "previous_period", weeks, date(2026, 1, 31)) == (date(2024, 1, 28),
+                                                                                        date(2025, 1, 25))
+    assert compared("previous_fiscal_year", "previous_year", weeks, date(2026, 2, 1)) == (date(2024, 1, 28),
+                                                                                         date(2025, 1, 25))

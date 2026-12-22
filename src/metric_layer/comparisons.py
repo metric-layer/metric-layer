@@ -53,7 +53,7 @@ comparison range (`within`), as the block's own queries are by the block's range
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Callable, NoReturn, Sequence
 
 from . import dashboard_api as api
@@ -292,16 +292,45 @@ def _pair_periods(run: api.BlockRun, result: dict, targets: list[dict], compared
         except ranges.RangeError as error:
             run.added_notes.append(str(error))
             continue
-        pairs = list(zip(own, theirs))
+        pairs = _pairs(own, theirs, grain, s.range, compared)
         for _, bucket in pairs:
             if bucket.partial or bucket.to_date:
                 partial[bucket.key] = bucket.payload()
         for place, holder in places:
             added += _fill(holder, entries, pairs, values, place, engine, grain == shown_grain, cut)
-        labels.update(ranges.labels([b.key for pair in pairs for b in pair], grain, s.calendar, run.ws.timezone))
+        labels.update(ranges.labels([b.key for b in (*own, *theirs)], grain, s.calendar, run.ws.timezone))
     if labels:
         result["labels"] = {**labels, **(result.get("labels") or {})}
     return partial, added
+
+
+def _pairs(own: list, theirs: list, grain: str, shown: ranges.DateRange, compared: ranges.DateRange) -> list:
+    """Each period with its partner: the i-th with the i-th (D12.3), except hours,
+    minutes and seconds compared whole days away on the clock (today with the same
+    hours yesterday, a year back), which meet the same time of day: after a clock
+    change the i-th hour isn't the same hour, and an hour one day hasn't (the second
+    01:00 of a fall-back night) meets nothing."""
+    days = _days_apart(shown, compared) if grain in ranges.SUBDAY else None
+    if days is None:
+        return list(zip(own, theirs))
+    by_clock: dict = {}
+    for bucket in theirs:
+        clock = bucket.start_at.replace(tzinfo=None, fold=0) + timedelta(days=days)
+        by_clock.setdefault((clock, bucket.start_at.fold), bucket)
+    found = []
+    for bucket in own:
+        partner = by_clock.get((bucket.start_at.replace(tzinfo=None, fold=0), bucket.start_at.fold))
+        if partner is not None:
+            found.append((bucket, partner))
+    return found
+
+
+def _days_apart(shown: ranges.DateRange, compared: ranges.DateRange) -> int | None:
+    """Whole days between a range and its comparison on the zone's clock, or None."""
+    if shown.start_at is None or compared.start_at is None:
+        return None
+    gap = shown.start_at.replace(tzinfo=None, fold=0) - compared.start_at.replace(tzinfo=None, fold=0)
+    return gap.days if gap.days > 0 and not gap.seconds and not gap.microseconds else None
 
 
 def _fill(holder: dict, entries: list[dict], pairs: list, values: dict, place: tuple, engine, first: bool,
@@ -340,7 +369,7 @@ def _fill(holder: dict, entries: list[dict], pairs: list, values: dict, place: t
             row[f"{entry['key']}{PREVIOUS}"] = previous
             row[f"{entry['key']}{CHANGE}"] = api._change(row.get(entry["key"]), previous, info.format)[0]
     if added:
-        rows.sort(key=lambda row: str(row.get("period")))
+        rows.sort(key=lambda row: ranges.period_order(row.get("period")))
         holder["rows"] = rows
     return added
 

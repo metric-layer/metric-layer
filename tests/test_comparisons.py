@@ -630,7 +630,8 @@ def _answer(shown, grain, today, **context) -> dict:
 
 def test_hours_compare_hour_by_hour_across_a_clock_change():
     """Today on 1 Nov 2026 in Los Angeles has two 01:00s: by 12:30 it holds 14 hours and
-    the same hours of yesterday 13, so the last hour has no partner (D12.3)."""
+    the same hours of yesterday 13. Each hour meets the same hour yesterday; the second
+    01:00 meets none (the review's finding 7: "the same hours yesterday")."""
     now = datetime(2026, 11, 1, 12, 30, tzinfo=LOS_ANGELES)
     today = now.date()
     shown = ranges.resolve("today", today, now=now)
@@ -646,9 +647,10 @@ def test_hours_compare_hour_by_hour_across_a_clock_change():
     assert len(rows) == 14 and len(theirs) == 13
     assert [row["period"][11:] for row in rows[:4]] == ["00:00:00-07:00", "01:00:00-07:00", "01:00:00-08:00",
                                                         "02:00:00-08:00"]
-    assert [row.get("@previous") for row in rows] == [b.key for b in theirs] + [None]
-    assert rows[2]["@previous"] == "2026-10-31T02:00:00-07:00"  # the second 01:00 meets yesterday's 02:00
-    assert [row["visits@previous"] for row in rows] == [10 * (i + 1) for i in range(13)] + [None]
+    keys = [b.key for b in theirs]
+    assert [row.get("@previous") for row in rows] == [*keys[:2], None, *keys[2:]]
+    assert rows[3]["@previous"] == "2026-10-31T02:00:00-07:00"  # 02:00 meets yesterday's 02:00
+    assert [row["visits@previous"] for row in rows] == [10, 20, None, *(10 * (i + 1) for i in range(2, 13))]
     assert rows[0]["visits@change"] == change(100, 10)
     assert result["compare"]["range"] == {"start": "2026-10-31", "end": "2026-10-31",
                                           "startAt": "2026-10-31T00:00:00-07:00", "endAt": "2026-10-31T12:30:00-07:00"}
@@ -702,8 +704,9 @@ def test_an_hour_comparison_through_the_page_api(hourly_project, monkeypatch, ra
                                           "startAt": "2026-10-31T00:00:00-07:00", "endAt": "2026-10-31T12:30:00-07:00"}
     partners = [row.get("@previous") for row in rows]
     assert partners[:2] == ["2026-10-31T00:00:00-07:00", "2026-10-31T01:00:00-07:00"]
-    assert partners[2] == "2026-10-31T02:00:00-07:00" and partners[-1] is None  # hour by hour; 12:00 has none
-    for row in rows[:13]:
+    assert partners[2] is None and partners[3] == "2026-10-31T02:00:00-07:00"  # the same hours; 01:00 (2nd) none
+    assert partners[-1] == "2026-10-31T12:00:00-07:00"
+    for row in [r for r in rows if r.get("@previous")]:
         start = datetime.fromisoformat(row["@previous"])
         end = min(start + timedelta(hours=1), datetime(2026, 10, 31, 12, 30, 1, tzinfo=LOS_ANGELES))
         [(value,)] = raw(hourly_project.warehouse, "select sum(visits) from main.fct_site_visits where "

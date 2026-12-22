@@ -318,10 +318,10 @@ def test_events_by_minute_and_second_equal_raw_sql(subday, subday_project, raw):
 # ---- instants and clock times, in a zone with daylight saving and a half-hour one (V27) ----
 
 CLOCK_SQL = """\
--- 5 days of hours from 31 Oct 2026 00:00 UTC (Los Angeles falls back on 1 Nov): as
--- instants, or as the zone's clock time ({kind}).
+-- 12 days of hours from 24 Oct 2026 00:00 UTC (London falls back on 25 Oct, Los
+-- Angeles on 1 Nov): as instants, or as the zone's clock time ({kind}).
 select i + 1 as visit_id, {value} as visit_at, (1 + i % 7)::integer as visits
-from range(0, 120) t(i)
+from range(0, 288) t(i)
 """
 CLOCK_YML = """\
 version: 2
@@ -356,10 +356,10 @@ SPINE_HOUR = """\
 select cast(gs as timestamp) as ts_hour
 from generate_series(timestamp '2026-01-01 00:00:00', timestamp '2027-12-31 23:00:00', interval 1 hour) as t(gs)
 """
-EPOCH = 1793404800  # 2026-10-31 00:00 UTC
+EPOCH = 1792800000  # 2026-10-24 00:00 UTC
 
 
-@pytest.fixture(scope="module", params=["America/Los_Angeles", "Asia/Kolkata"])
+@pytest.fixture(scope="module", params=["America/Los_Angeles", "Asia/Kolkata", "Europe/London"])
 def clocks(request, tmp_path_factory):
     """A project in the zone with `visits` stored as instants (timestamptz) and
     `clock_visits` as the zone's clock time (timestamp), by hour, and an hourly spine."""
@@ -545,3 +545,176 @@ def test_a_line_by_second_over_minutes_takes_its_partial_flags_from_the_range(su
     [(total,)] = raw(subday_project.warehouse, "select count(*) from main.fct_events where event_at >= "
                      "cast(? as timestamptz) and event_at < cast(? as timestamptz)", [start, end])
     assert sum(row["events"] for row in found["rows"]) == total  # agreement with the range's own instants
+
+
+# ---- daylight saving on UTC's clock (the review's findings 1, 2, 12 and 15) ----------------
+
+
+def test_fall_back_hours_are_whole_and_only_the_current_one_runs_to_date():
+    late = datetime(2026, 11, 1, 14, 30, tzinfo=LA)
+    found = ranges.buckets(ranges.resolve("today", late.date(), now=late), "hour", late.date(), now=late)
+    assert len(found) == 16 and all(b.minutes == 60 for b in found[:-1])  # two 01:00s
+    assert {b.key: b.payload() for b in found if b.partial or b.to_date} == {
+        "2026-11-01T14:00:00-08:00": {"minutes": 30, "of": 60, "toDate": True}}
+    early = datetime(2026, 11, 1, 1, 30, tzinfo=LA)  # the first 01:30, in daylight time
+    found = ranges.buckets(ranges.resolve("today", early.date(), now=early), "hour", early.date(), now=early)
+    assert [(b.key, b.payload()) for b in found] == [
+        ("2026-11-01T00:00:00-07:00", {"minutes": 60, "of": 60, "toDate": False}),
+        ("2026-11-01T01:00:00-07:00", {"minutes": 30, "of": 60, "toDate": True})]
+    spring = datetime(2026, 3, 8, 14, 30, tzinfo=LA)
+    found = ranges.buckets(ranges.resolve("today", spring.date(), now=spring), "hour", spring.date(), now=spring)
+    assert [b.key[11:13] for b in found] == ["00", "01", *(f"{h:02d}" for h in range(3, 15))]
+    assert all(b.minutes == 60 for b in found[:-1])
+
+
+def test_a_second_before_and_after_a_clock_change_is_a_second():
+    spring = datetime(2026, 3, 8, 3, 30, tzinfo=LA)
+    found = at("previous_2_hours", spring)
+    assert (found.start_at.isoformat(), found.end_at.isoformat()) == ("2026-03-08T00:00:00-08:00",
+                                                                      "2026-03-08T01:59:59-08:00")
+    early = datetime(2026, 11, 1, 0, 30, tzinfo=LA)
+    found = at("next_2_hours", early)  # the two 01:00 hours
+    assert (found.start_at.isoformat(), found.end_at.isoformat()) == ("2026-11-01T01:00:00-07:00",
+                                                                      "2026-11-01T01:59:59-08:00")
+    found = at("between_2026-11-01T01:00_2026-11-01T01:59", NOW)  # the first 01:00, as written
+    assert (found.start_at.isoformat(), found.end_at.isoformat()) == ("2026-11-01T01:00:00-07:00",
+                                                                      "2026-11-01T01:59:59-07:00")
+    found = at("on_2026-03-08T01:59", NOW)
+    assert found.end_at - found.start_at == timedelta(seconds=59)
+    santiago = ZoneInfo("America/Santiago")  # clocks move from 00:00 to 01:00 on 6 Sep 2026
+    found = at("between_2026-09-01_2026-09-05", datetime(2026, 9, 10, 12, tzinfo=santiago))
+    assert found.end_at.isoformat() == "2026-09-05T23:59:59-04:00" and ranges.instants(found) == {}
+
+
+def test_the_grain_limits_count_the_clocks_days():
+    london = datetime(2026, 11, 18, 12, tzinfo=LONDON)  # October 2026: 31 days and the fall-back hour
+    october = at("previous_month", london)
+    assert ranges.grain_allowed(october, "hour") and len(ranges.buckets(october, "hour", london.date(),
+                                                                         now=london)) == 31 * 24 + 1
+    late = datetime(2026, 11, 20, 23, 30, tzinfo=LA)
+    assert ranges.grain_allowed(at("last_31_days", late), "hour")
+    assert ranges.pinned_grain_problem("last_31_days", "hour") is None
+    assert not ranges.grain_allowed(at("last_32_days", late), "hour")
+
+
+def test_the_repeated_hour_comes_in_order_east_of_utc(clocks):
+    """The review's finding 6: London's second 01:00 is "+00:00", which sorts before
+    "+01:00" as text; the page's rows come in the instants' order."""
+    from metric_layer import dashboard_api
+    from metric_layer.dashboards import parse_dashboard
+    from metric_layer.workspace import Workspace
+
+    if clocks.zone.key != "Europe/London":
+        pytest.skip("London's clocks go back on 25 Oct")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ML_NOW", "2026-10-26T12:00")
+        workspace = Workspace.for_project(clocks.project)
+        try:
+            board = parse_dashboard("version: 2\ngrain: {default: hour, options: [hour, day]}\nblocks:\n"
+                                    "  - line: visits\n", "hours", "dashboards/hours.yml")
+            found = dashboard_api.run_block(workspace, board, board.blocks[0], {"dates": "yesterday"})
+        finally:
+            workspace.close()
+    keys = [row["period"] for row in found["rows"]]
+    assert len(keys) == 25 and keys[1:4] == ["2026-10-25T01:00:00+01:00", "2026-10-25T01:00:00+00:00",
+                                             "2026-10-25T02:00:00+00:00"]
+    assert found["labels"]["2026-10-25T01:00:00+00:00"] == "01:00 (2nd)"
+
+
+RUNNING_METRIC = """      - name: visits_to_date
+        label: Visits to date
+        type: cumulative
+        input_metric: visits
+
+"""
+
+
+@pytest.fixture(scope="module")
+def running_hours(tmp_path_factory):
+    """The template built on 15 Nov 2026 (its 28 days of visits hold the 1 Nov fall-back
+    night) with a running total of visits."""
+    from metric_layer.build import build
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+    from metric_layer.workspace import Workspace
+
+    root = create_project(tmp_path_factory.mktemp("running") / "running", zone="America/Los_Angeles")
+    visits = root / "pipeline" / "models" / "visits.yml"
+    text = visits.read_text(encoding="utf-8")
+    anchor = "  - name: metricflow_time_spine_hour"
+    assert anchor in text
+    visits.write_text(text.replace(anchor, RUNNING_METRIC + anchor), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ML_TODAY", "2026-11-15")
+        patch.delenv("ML_NOW", raising=False)
+        project = load_project(root)
+        build(project, say=lambda line: None)
+    workspace = Workspace.for_project(project)
+    yield SimpleNamespace(project=project, workspace=workspace, engine=workspace.engine())
+    workspace.close()
+
+
+def test_a_running_total_by_hour_is_one_number_at_the_last_hour(running_hours):
+    """The review's finding 3: one number for a range that runs to now is the running
+    total at its last hour, not any hour of the day."""
+    now = datetime(2026, 11, 15, 14, 30, tzinfo=LA)
+    found = ranges.resolve("today", now.date(), now=now)
+    bounds = dict(start=found.start, end=found.end, **ranges.instants(found))
+    hours = running_hours.engine.query(["visits_to_date"], ["metric_time__hour"], **bounds)
+    hours = hours.sort_values("metric_time__hour")
+    one = running_hours.engine.query(["visits_to_date"], [], **bounds)
+    assert len(one) == 1 and one["visits_to_date"].iloc[0] == hours["visits_to_date"].iloc[-1]
+    assert any("at 14:00" in note for note in one.attrs["notes"])
+
+
+def test_running_totals_by_hour_keep_both_fall_back_hours(running_hours):
+    """The review's finding 10: the template's hourly spine holds instants, so a running
+    total by hour has 25 hours on 1 Nov, and no clock-time note."""
+    late = datetime(2026, 11, 1, 23, 59, 59, tzinfo=LA)
+    found = ranges.resolve("today", late.date(), now=late)
+    frame = running_hours.engine.query(["visits_to_date"], ["metric_time__hour"], start=found.start,
+                                       end=found.end, **ranges.instants(found)).sort_values("metric_time__hour")
+    keys = [ranges.period_key(v, "hour", LA) for v in frame["metric_time__hour"]]
+    assert len(keys) == 25 and {"2026-11-01T01:00:00-07:00", "2026-11-01T01:00:00-08:00"} <= set(keys)
+    assert frame["visits_to_date"].is_monotonic_increasing
+    assert not any("clock time" in note for note in frame.attrs["notes"])
+
+
+def test_a_daily_metric_over_hours_shows_whole_days_says_so_and_compares_whole_days(project, monkeypatch):
+    """The review's finding 5 (D11.5): gross adds over last_24_hours is 17 and 18 Dec in
+    full, with the note, compared with 15 and 16 Dec, not with days that overlap."""
+    from metric_layer import dashboard_api
+    from metric_layer.dashboards import parse_dashboard
+    from metric_layer.workspace import Workspace
+
+    monkeypatch.setenv("ML_NOW", "2026-12-18T14:30")
+    workspace = Workspace.for_project(project)
+    try:
+        board = parse_dashboard("version: 2\ndates: last_24_hours\ncompare: previous_period\nblocks:\n"
+                                "  - stat: gross_adds\n", "hours", "dashboards/hours.yml")
+        found = dashboard_api.run_block(workspace, board, board.blocks[0], {})
+    finally:
+        workspace.close()
+    assert "Gross adds is daily, so it shows whole days: 17 – 18 Dec." in found["notes"]
+    assert found["compare"]["range"] == {"start": "2026-12-15", "end": "2026-12-16"}
+
+
+def test_hour_metrics_by_minute_and_fiscal_grains_without_a_calendar_say_why(project, monkeypatch):
+    """The review's findings 13 and 17: the page's note for a metric stored by hour asked
+    by minute, and fiscal grains refused where the calendar has none."""
+    from metric_layer import dashboard_api
+    from metric_layer.dashboards import parse_dashboard
+    from metric_layer.workspace import Workspace
+
+    monkeypatch.setenv("ML_NOW", "2026-12-18T14:30")
+    workspace = Workspace.for_project(project)
+    try:
+        board = parse_dashboard("version: 2\ndates: last_30_minutes\ngrain: {default: minute, options: [minute, "
+                                "hour]}\nblocks:\n  - line: visits\n", "minutes", "dashboards/minutes.yml")
+        found = dashboard_api.run_block(workspace, board, board.blocks[0], {})
+        assert "Site visits is stored by hour, so it is shown by hour." in found["notes"]
+        with pytest.raises(ProjectError, match=r"^Fiscal quarter needs a fiscal calendar\. Add calendar: "
+                                               r"fiscal_year_starts: <month> to ml\.yml\.$"):
+            workspace.engine().query(["gross_adds"], ["metric_time__fiscal_quarter"])
+    finally:
+        workspace.close()

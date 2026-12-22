@@ -3,7 +3,12 @@
 {%- set first = modules.datetime.date(2020, 1, 1) -%}
 {%- set today = modules.datetime.date.fromisoformat((var("ml_today", modules.datetime.date.today().isoformat()) | string)[:10]) -%}
 {%- set hours = ((today - first).days + 366) * 24 -%}
--- MetricFlow's hourly time spine (Part 11, D11.9): cumulative and offset metrics by
--- hour need one. Clock hours, like the daily spine's days.
-select cast({{ dbt.dateadd("hour", "generated_number - 1", "cast('2020-01-01 00:00:00' as " ~ dbt.type_timestamp() ~ ")") }} as {{ dbt.type_timestamp() }}) as ts_hour
+{%- set zone = var("ml_timezone", "UTC") | replace("'", "") -%}
+{%- set tz_type = 'timestamp_tz' if target.type == 'snowflake' else 'timestamptz' -%}
+{%- set at = dbt.dateadd("hour", "generated_number - 1", "cast('2020-01-01T00:00:00Z' as " ~ tz_type ~ ")") -%}
+-- MetricFlow's hourly time spine (Part 11, D11.9): running totals and offsets by hour
+-- need one. Its hours are instants, like fct_site_visits', so a fall-back night has
+-- both 01:00s and a spring-forward night no 02:00. On Snowflake each hour carries the
+-- project zone's offset, which Snowflake truncates by.
+select {% if target.type == 'snowflake' %}convert_timezone('{{ zone }}', {{ at }}){% else %}{{ at }}{% endif %} as ts_hour
 from ({{ dbt.generate_series(hours) }}) as series

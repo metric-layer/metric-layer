@@ -1364,6 +1364,8 @@ def _stat_compare_payload(run: BlockRun, metric: str, how: str, shown_range: _ra
                           value: object, where: dict, time: str) -> dict | None:
     engine = run.ws.engine()
     info = engine.metrics[metric]
+    if (engine.time_dimensions_of(metric).get(time) or info.base_grain) not in _ranges.SUBDAY:
+        shown_range = _ranges.days_of(shown_range)  # a range of hours shows a daily metric's whole days: compare those
     try:
         compared = _ranges.compare(shown_range, how, run.settings.today, now=run.settings.now,
                                    calendar=run.settings.calendar)
@@ -1534,7 +1536,7 @@ def _series_chart(run: BlockRun) -> dict:
                 for _, r in frame.iterrows() if len(frame) else ():
                     rows.setdefault(_period(r[column], grain, run.ws), {})[metric] = _number(r[metric])
     keys = [entry["key"] for entry in series]
-    ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted(p for p in rows if p)]
+    ordered = [{"period": period, **{k: rows[period].get(k) for k in keys}} for period in sorted((p for p in rows if p), key=_ranges.period_order)]
     max_rows = run.ws.limits.max_rows
     truncated = len(ordered) > max_rows
     partial = {}
@@ -1568,7 +1570,8 @@ def _series_chart(run: BlockRun) -> dict:
 
 
 def _grain_word(grain: str) -> str:
-    return {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly", "year": "yearly"}.get(grain, grain)
+    return {"day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly",
+            "year": "yearly"}.get(grain, f"stored by {grain}")  # "Site visits is stored by hour" (12.2.11 rule 4)
 
 
 def _top_values(run: BlockRun, metric: str, by: str, start, end, where: dict, time: str, limit: int) -> list[str]:

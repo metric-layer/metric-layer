@@ -535,17 +535,17 @@ class Workspace:
         return catalog.load(self)
 
     def today(self, as_of: date | None = None) -> date:
-        """Today for date ranges: `as_of`, else ML_TODAY, else today in the
-        workspace's zone (the project's, or the bundle's)."""
+        """Today for date ranges: `as_of`, else ML_NOW's day, else ML_TODAY, else
+        today in the workspace's zone (the project's, or the bundle's)."""
         if as_of is not None:
             return as_of
+        if os.environ.get("ML_NOW"):  # a fixed now fixes today too, as calendar.now reads it first
+            return self.now().date()
         from .project import today_override
 
         fixed = today_override(os.environ)
         if fixed is not None:
             return fixed
-        if os.environ.get("ML_NOW"):  # a fixed now fixes today too
-            return self.now().date()
         from zoneinfo import ZoneInfo
 
         from .project import computer_zone

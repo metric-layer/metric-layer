@@ -84,7 +84,7 @@ _TO_DATE = {"wtd": "week", "mtd": "month", "qtd": "quarter", "ytd": "year",
 _WORDS = {"mins": "minutes", "min": "minute", "secs": "seconds", "sec": "second", "hrs": "hours", "hr": "hour",
           "fm": "fiscal_month", "fq": "fiscal_quarter", "fy": "fiscal_year"}
 # The shortest period of each grain, in days (sub-daily grains: a day holds many).
-_LENGTH = {"second": 0, "minute": 0, "hour": 0, "day": 1, "week": 7, "month": 28, "quarter": 89, "year": 365,
+_LENGTH = {"second": 0, "minute": 0, "hour": 0, "day": 1, "week": 7, "month": 28, "quarter": 90, "year": 365,
            "fiscal_month": 28, "fiscal_quarter": 89, "fiscal_year": 364}
 _MONTHS = {"month": 1, "quarter": 3, "year": 12}
 _DAY = timedelta(days=1)
@@ -253,11 +253,11 @@ def _canonical_moment(moment: datetime, precision: str | None) -> str:
 def _count(text: str, phrase: str, unit: str | None = None) -> int:
     most = MAX_COUNTS.get(unit or "", MAX_COUNT)
     if len(text) > len(str(most)):  # never int() a huge number
-        raise RangeError(f"{phrase}: a range counts 1 to {most:,} {_unit_text(unit, 2) if unit else 'periods'}, "
-                         f"not {text[:12]}….")
+        what = _unit_text(unit, 2) if unit in SUBDAY else "periods"  # day to year: as before
+        raise RangeError(f"{phrase}: a range counts 1 to {most:,} {what}, not {text[:12]}….")
     count = int(text)
     if not 1 <= count <= most:
-        what = _unit_text(unit, 2) if unit else "periods"
+        what = _unit_text(unit, 2) if unit in SUBDAY else "periods"
         raise RangeError(f"{phrase}: a range counts 1 to {most:,} {what}, not {count}.")
     return count
 
@@ -501,7 +501,7 @@ def _day_start(day: date, zone) -> datetime:
 
 
 def _day_end(day: date, zone) -> datetime:
-    return _day_start(day + _DAY, zone) - _SECOND if day < LAST_DAY else localize(
+    return _later(_day_start(day + _DAY, zone), -1) if day < LAST_DAY else localize(
         datetime.combine(day, time(23, 59, 59)), zone)
 
 
@@ -559,8 +559,8 @@ def _range(spec: Spec, label: str, start: date | None, end: date | None, unit: s
         zone = moment.tzinfo
         start_at = _day_start(start, zone) if start is not None else None
         if end is not None:  # a range that runs to today ends now; one that ends later runs to its last day's end
-            end_at = min(_day_end(end, zone), moment) if end == today else _day_end(end, zone)
-    fiscal = _fiscal_name(start, end, calendar)
+            end_at = min(_day_end(end, zone), moment, key=_utc) if end == today else _day_end(end, zone)
+    fiscal = _fiscal_name(start, end, calendar) if unit in FISCAL else None  # fiscal ranges only (D11.8)
     return DateRange(spec.phrase, label, start, end, unit, includes, today, start_at, end_at, fiscal)
 
 
@@ -586,14 +586,14 @@ def _subday(spec: Spec, label: str, today: date, now: datetime) -> DateRange:
     elif spec.kind == "last":
         start_at, end_at = _add(current, unit, -(count - 1)), now
     elif spec.kind == "previous":
-        start_at, end_at = _add(current, unit, -count), current - _SECOND
+        start_at, end_at = _add(current, unit, -count), _later(current, -1)
     elif spec.include_current:
-        start_at, end_at = current, _add(current, unit, count) - _SECOND
+        start_at, end_at = current, _later(_add(current, unit, count), -1)
     else:
-        start_at, end_at = _add(current, unit, 1), _add(current, unit, count + 1) - _SECOND
+        start_at, end_at = _add(current, unit, 1), _later(_add(current, unit, count + 1), -1)
     start, end = start_at.date(), end_at.date()
     _check_days(label, start, end)
-    includes = start_at <= now <= end_at
+    includes = _utc(start_at) <= _utc(now) <= _utc(end_at)
     return DateRange(spec.phrase, label, start, end, unit, includes, today, start_at, end_at)
 
 
@@ -603,23 +603,35 @@ def _times(spec: Spec, label: str, today: date, now: datetime) -> DateRange:
     first = _at(spec.start_time, zone, _canonical_moment(spec.start_time, spec.precision))
     last = _at(spec.end_time, zone, _canonical_moment(spec.end_time, spec.precision))
     if spec.kind == "on":
-        start_at, end_at = first, _later(first, step) - _SECOND
+        start_at, end_at = first, _later(first, step - 1)
     elif spec.kind == "before":
-        start_at, end_at = None, first - _SECOND
+        start_at, end_at = None, _later(first, -1)
     elif spec.kind == "after":
         start_at, end_at = _later(first, step), None
     else:
-        start_at, end_at = first, _later(last, step) - _SECOND
-        if start_at > end_at:
+        start_at, end_at = first, _later(last, step - 1)
+        if _utc(start_at) > _utc(end_at):
             raise RangeError(f'"{spec.phrase}" starts after it ends. Put the earlier time first.')
     start = start_at.date() if start_at is not None else None
     end = end_at.date() if end_at is not None else None
-    includes = (start_at is None or start_at <= now) and (end_at is None or now <= end_at)
+    includes = (start_at is None or _utc(start_at) <= _utc(now)) and (end_at is None or _utc(now) <= _utc(end_at))
     return DateRange(spec.phrase, label, start, end, None, includes, today, start_at, end_at)
 
 
 def _later(moment: datetime, seconds: int) -> datetime:
     return (moment.astimezone(timezone.utc) + timedelta(seconds=seconds)).astimezone(moment.tzinfo)
+
+
+def _utc(moment: datetime) -> datetime:
+    """The instant on UTC's clock. Python compares and subtracts two times of one zone
+    on the wall clock, without daylight saving's fold: ranges compare instants here."""
+    return moment.astimezone(timezone.utc)
+
+
+def _wall_length(start_at: datetime, end_at: datetime) -> timedelta:
+    """A range's length on the zone's clock, as the grain limits count it: 31 days that
+    hold a fall-back night are 31 days, not 31 days and an hour."""
+    return end_at.replace(tzinfo=None, fold=0) - start_at.replace(tzinfo=None, fold=0) + _SECOND
 
 
 def _label(spec: Spec) -> str:
@@ -796,8 +808,8 @@ def _compare_fiscal(range: DateRange, spec: Spec, how: str, today: date, calenda
     start, end = range.start, range.end
     try:
         if how == "previous_year":
-            if calendar.kind == "weeks":
-                found = start - timedelta(days=364), end - timedelta(days=364)
+            if calendar.kind == "weeks":  # 364 days back; a 53rd week compares with nothing (D11.7)
+                found = start - timedelta(days=364), min(end - timedelta(days=364), start - _DAY)
             elif spec.kind in ("previous", "next"):
                 found = shift(start, "year", -1), shift(end + _DAY, "year", -1) - _DAY
             else:
@@ -805,7 +817,7 @@ def _compare_fiscal(range: DateRange, spec: Spec, how: str, today: date, calenda
             return _compared(range, found, "the same days last year", today, calendar)
         if spec.kind in ("last", "this"):  # to date: day for day from the earlier periods' start
             first = shift(start, unit, -count, calendar)
-            found = first, first + (end - start)
+            found = first, min(first + (end - start), start - _DAY)  # clamped to the earlier periods' last day
             label = (f"previous {count} {_unit_text(unit, count)}" if spec.kind == "last" and count > 1
                      else span(*found, today))
         else:  # whole periods
@@ -888,20 +900,23 @@ def _time_buckets(range: DateRange, grain: str, today: date, data_range, now: da
         last = range.end or (data_range[1] if data_range else None)
         end_at = _day_end(last, zone) if last is not None else None
         if end_at is not None and moment is not None and range.start is not None and range.start <= today <= last:
-            end_at = min(end_at, moment)
-    if start_at is None or end_at is None or start_at > end_at:
+            end_at = min(end_at, moment, key=_utc)
+    if start_at is None or end_at is None or _utc(start_at) > _utc(end_at):
         return []
     limit, words = GRAIN_LIMITS[grain]
-    if end_at.astimezone(timezone.utc) - start_at.astimezone(timezone.utc) + _SECOND > limit:
+    if _wall_length(start_at, end_at) > limit:
         raise RangeError(f"{grain_label(grain)} needs a range of {words} or less.")
     size = _SECONDS[grain]
     found = []
+    first, last = _utc(start_at), _utc(end_at)
+    instant = _utc(moment) if moment is not None else None
     cursor = floor(start_at, grain)
-    while cursor <= end_at:
+    while _utc(cursor) <= last:  # every comparison on UTC's clock: the two 01:00s of a fall-back night differ there
         following = _add(cursor, grain, 1)
-        to_date = moment is not None and cursor <= moment < following
-        stop = min(following, moment if to_date and moment <= end_at else end_at + _SECOND)  # to date: up to now
-        inside = (stop - max(cursor, start_at)).total_seconds()
+        begins, ends = _utc(cursor), _utc(following)
+        to_date = instant is not None and begins <= instant < ends
+        stop = min(ends, instant if to_date and instant <= last else last + _SECOND)  # to date: up to now
+        inside = (stop - max(begins, first)).total_seconds()
         if grain == "hour":
             minutes = int(inside // 60)
             bucket = Bucket(cursor.date(), 0, 60, inside < size, to_date, cursor, minutes=minutes)
@@ -938,7 +953,7 @@ def pinned_grain_problem(phrase: str | Spec, grain: str) -> str | None:
     except RangeError:
         return None  # a fiscal range: the page refuses it with the calendar's own sentence
     limit, words = GRAIN_LIMITS[grain]
-    length = found.length()
+    length = _wall_length(found.start_at, found.end_at) if found.start_at and found.end_at else found.length()
     if length is not None and length <= limit:
         return None
     return f"grain: {grain} needs a range of {words} or less; dates: {spec.phrase} is longer."
@@ -951,7 +966,7 @@ def grain_refusal(range: DateRange, grain: str) -> str | None:  # noqa: A002
     name = grain_label(grain)
     if grain in SUBDAY:
         limit, words = GRAIN_LIMITS[grain]
-        length = range.length()
+        length = _wall_length(range.start_at, range.end_at) if range.start_at and range.end_at else range.length()
         if length is None or length > limit:
             return f"{name} needs a range of {words} or less."
         return None
@@ -1056,7 +1071,23 @@ def fits(stored: str, grain: str, calendar: Any = None) -> bool:
         return kind == "weeks" and getattr(calendar, "week_start", None) == WEEK_START
     if stored == "month":
         return kind == "months" and grain != "fiscal_month"
+    if stored == "quarter":  # calendar quarters inside fiscal ones: a year from January, April, July or October
+        return kind == "months" and getattr(calendar, "start_month", 0) % 3 == 1 and grain != "fiscal_month"
+    if stored == "year":
+        return kind == "months" and getattr(calendar, "start_month", 0) == 1 and grain == "fiscal_year"
     return False
+
+
+def fiscal_grain_refusal(grain: str, calendar: Any) -> str | None:
+    """Why a fiscal grain can't be shown with this calendar (none; fiscal months in a
+    year of months), in the range grammar's words; None when it can, or for other grains."""
+    if grain not in FISCAL:
+        return None
+    try:
+        _fiscal(calendar, grain, grain_label(grain))
+    except RangeError as error:
+        return str(error)
+    return None
 
 
 def timed(found: DateRange) -> bool:
@@ -1079,8 +1110,30 @@ def instants(range: DateRange, start: date | None = None, end: date | None = Non
     ends = range.end_at is None or range.end_at.time() == time(23, 59, 59)
     if starts and ends and not timed(range):
         return {}
-    return {key: value for key, value in (("start_at", range.start_at), ("end_at", range.end_at))
-            if value is not None}
+    found = {key: value for key, value in (("start_at", range.start_at), ("end_at", range.end_at)) if value is not None}
+    if timed(range):  # hours, minutes or seconds: a daily metric shows whole days, and says so
+        found["partial_days"] = True
+    return found
+
+
+def period_order(key: object) -> tuple:
+    """How payload keys sort: hours, minutes and seconds by their instant, so the two
+    01:00s of a fall-back night come in order whatever the zone's offset; days by date."""
+    try:
+        moment = datetime.fromisoformat(str(key))
+    except ValueError:
+        return (1, str(key))
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return (0, moment)
+
+
+def days_of(found: DateRange) -> DateRange:
+    """A range of hours, minutes or seconds as the whole days it touches, which a
+    metric stored by day shows for it; any other range as it is."""
+    if found.start is None or found.end is None or not timed(found):
+        return found
+    return resolve(f"between_{found.start.isoformat()}_{found.end.isoformat()}", found.today)
 
 
 def extras(found: DateRange) -> dict:
