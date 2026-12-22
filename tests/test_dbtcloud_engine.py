@@ -162,7 +162,7 @@ def test_each_planned_request_is_one_create_query(engine, server):
     assert first["groupBy"] == [{"name": "metric_time", "grain": "MONTH"}]
     assert "{{ Dimension('currency__code') }} = 'USD'" in [w["sql"] for w in first["where"]]
     assert "{{ TimeDimension('metric_time', 'day') }} >= '2026-09-01'" in [w["sql"] for w in first["where"]]
-    assert first["limit"] == 1001 and "orderBy" not in first  # max_rows + 1, no order of dbt's
+    assert "limit" not in first and "orderBy" not in first  # ml joins every row, as the local engine does
     assert first["environmentId"] == 123456
     assert frame.attrs["notes"] == ["Spend in the chosen currency is shown in USD. Pick a currency to change it."]
 
@@ -413,3 +413,124 @@ def test_an_empty_answer_keeps_the_columns_asked_for(engine):
         engine._frame(Result(["BRAND__NAME"], [["Aurora"]]), part)
     none = engine.query(["gross_adds"], ["brand__name"], where=["{{ Dimension('brand__name') }} = 'Nope'"])
     assert list(none.columns) == ["brand__name", "gross_adds"] and len(none) == 0
+
+
+# ---- what the review found ------------------------------------------------------------------------------------------
+
+
+def test_parts_ml_joins_or_keeps_the_last_day_of_read_every_row(weekly_project, tmp_path):
+    """A running total split nine ways over months, with a small row cap: the
+    local engine reads every row of each part, and so does this one."""
+    local = Workspace.for_project(weekly_project).engine()
+    with fake.serve(weekly_project, port=fake.free_port()) as running:
+        project = fake.new_project(tmp_path / "rows")
+        fake.synced(project, running)
+        engine = DbtCloudEngine(project.target().snapshot, running.settings, ServingLimits(max_rows=100), local=True)
+        for metrics, group_by, options in (
+                (["gross_adds_7d"], ["brand__name", "channel__name"], {"start": date(2026, 9, 1), "end": date(2026, 12, 18)}),
+                (["gross_adds_mtd"], [], {"start": date(2024, 1, 1)}),
+                (["gross_adds", "gross_adds_7d"], ["brand__name", "metric_time__day"],
+                 {"start": date(2026, 10, 1), "end": date(2026, 12, 18), "order_by": ["-gross_adds"], "limit": 3})):
+            mine = engine.query(metrics, group_by, **options)
+            theirs = local.query(metrics, group_by, **options)
+            keys = [] if options.get("order_by") else list(group_by)
+            _same(mine, theirs, keys)
+        engine.close()
+
+
+def test_dimensions_two_joins_away_work_in_values_and_filters(two_hop_project, tmp_path):
+    name = "channel__channel_group__owner"
+    local = Workspace.for_project(two_hop_project)
+    with fake.serve(two_hop_project, port=fake.free_port()) as running:
+        project = fake.new_project(tmp_path / "hops")
+        fake.synced(project, running)
+        ws = fake.workspace(project, running)
+        assert ws.values(name) == local.values(name) == ["Brand team", "Performance team"]
+        assert ws.known(name, ["Brand team", "Nobody"]) == {"Brand team"}
+        clauses = ws.where("gross_adds", {name: ["Brand team"]})
+        assert clauses == local.where("gross_adds", {name: ["Brand team"]})
+        mine = ws.engine().query(["gross_adds"], [], where=clauses)
+        theirs = local.engine().query(["gross_adds"], [], where=clauses)
+        assert float(mine["gross_adds"][0]) == float(theirs["gross_adds"][0])
+        grouped = ws.engine().query(["gross_adds"], [name])
+        _same(grouped, local.engine().query(["gross_adds"], [name]), [name])
+        ws.close()
+    local.close()
+
+
+def test_last_day_runs_within_the_querys_deadline(acme, server, monkeypatch):
+    engine = DbtCloudEngine(acme.target().snapshot, server.settings, local=True)
+    seen: list = []
+    real = engine._client.run
+
+    def run(spec, deadline=None):
+        seen.append(deadline)
+        return real(spec, deadline)
+
+    monkeypatch.setattr(engine._client, "run", run)
+    engine.query(["gross_adds"], [], start=date(2026, 11, 1))
+    assert seen and None not in seen and len(set(seen)) == 1  # one deadline for the whole query
+    engine.close()
+
+
+def test_names_not_in_the_snapshot_never_reach_dbt_cloud(engine, server):
+    start = len(server.fake.log)
+    for call in (lambda: engine.values("brand__nme"), lambda: engine.known("brand__nme", ["Aurora"]),
+                 lambda: engine.values("gross_adds")):
+        with pytest.raises(ProjectError, match=r"^No dimension named "):
+            call()
+    with pytest.raises(ProjectError, match=r"Did you mean brand__name\?"):
+        engine.values("brand__nme")
+    assert server.fake.log[start:] == []
+
+
+def test_blocks_asking_at_once_share_one_values_query(acme, server):
+    import threading
+
+    engine = DbtCloudEngine(acme.target().snapshot, server.settings, local=True)
+    start = len(server.fake.log)
+    found, threads = [], [threading.Thread(target=lambda: found.append(engine.values("brand__name"))) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert len(found) == 6 and all(f == found[0] for f in found)
+    assert len(_requests(server, start)) == 1
+    engine.close()
+
+
+def test_a_one_of_default_goes_through_dbt_clouds_writer(acme, server, tmp_path):
+    import json
+
+    data = json.loads(acme.target().snapshot.read_text(encoding="utf-8"))
+    data["dialect"] = "BIGQUERY"
+    rate = next(m for m in data["metrics"] if m["name"] == "exchange_rate")
+    rate["meta"]["one_of"] = {"dimension": "currency__code", "default": "O'Brien"}
+    path = tmp_path / "sl_snapshot.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    engine = DbtCloudEngine(path, server.settings, local=True)
+    start = len(server.fake.log)
+    with pytest.raises(ProjectError, match=r"^exchange_rate is always filtered to currency__code = \"O'Brien\", which "
+                                           r"can't be sent: Values with a quote, like O'Brien, can't be filtered on "
+                                           r"BigQuery through dbt Cloud yet\.$"):
+        engine.query(["exchange_rate"], [])
+    assert server.fake.log[start:] == []
+    assert engine.query(["gross_adds"], []).shape == (1, 1)  # the others still run
+    engine.close()
+
+
+def test_values_read_as_the_local_engines_text():
+    from metric_layer.dbtcloud.engine import _text
+
+    assert [_text(v) for v in (True, False, 3.0, 1.5, "Aurora", pd.Timestamp("2026-12-01"),
+                                pd.Timestamp("2026-12-01 10:30:00"), date(2026, 12, 1))] == \
+        ["true", "false", "3", "1.5", "Aurora", "2026-12-01", "2026-12-01 10:30:00", "2026-12-01"]
+
+
+def test_numbers_sent_as_text_are_numbers(engine):
+    from metric_layer.dbtcloud.client import Result
+
+    part = engine.plan(["spend"], ["brand__name"]).parts[0]
+    frame = engine._frame(Result(["BRAND__NAME", "SPEND"], [["Bolt", "99.25"], ["Comet", "250.00"]],
+                                 {"BRAND__NAME": "string", "SPEND": "string"}), part)
+    assert frame["spend"].dtype == "float64" and list(frame["spend"]) == [99.25, 250.0]

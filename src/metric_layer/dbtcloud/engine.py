@@ -46,7 +46,6 @@ if TYPE_CHECKING:
 
 NO_METRICS = "No metrics yet. Run ml dbt-cloud sync to fetch them."
 ORDER_NOTE = "On dbt Cloud, rows with no value may come first in a descending order."
-CUT_NOTE = "dbt Cloud gave the first {rows:,} rows of a request, so this result may miss some."
 VALUES_TRUNCATED = "More than {count:,} values: type the exact value."
 LINEAGE = "lineage.json"
 
@@ -82,6 +81,7 @@ class DbtCloudEngine:
         self._entity_names = frozenset(snapshot.entities)
         self._lock = threading.Lock()
         self._values: dict[str, tuple[list[str], bool]] = {}
+        self._values_flights: dict[str, threading.Lock] = {}  # one query per dimension at a time
         self._lineage: tuple[object, dict] | None = None
         self._last_days: dict[str, date | None | bool] = {}
         self.time_dimensions: set[str] = set()
@@ -104,6 +104,14 @@ class DbtCloudEngine:
                     one_of = inherited
             self.metrics[name] = replace(self.metrics[name], needs_time=needs, time_note=note, one_of=one_of)
         self._mixed = {name: found for name in self.metrics if (found := self._mixes(name, set()))}
+        self._unwritable: dict[str, str] = {}  # metrics whose one_of default dbt Cloud's writer refuses
+        for name, info in self.metrics.items():
+            if info.one_of:
+                try:
+                    self.literal(info.one_of["default"])
+                except ProjectError as error:
+                    self._unwritable[name] = (f"{name} is always filtered to {info.one_of['dimension']} = "
+                                              f"{str(info.one_of['default'])[:40]!r}, which can't be sent: {error}")
 
     # ---- what the metrics are -------------------------------------------------------
 
@@ -236,6 +244,8 @@ class DbtCloudEngine:
             raise ProjectError(NO_METRICS)
         if name not in self.metrics:
             raise ProjectError(f"No metric named {name}.{suggestion(str(name), list(self.metrics))}")
+        if name in self.__dict__.get("_unwritable", {}):
+            raise ProjectError(self._unwritable[name])
         if name in self._mixed:
             item, dimension, default = self._mixed[name]
             raise ProjectError(
@@ -372,6 +382,9 @@ class DbtCloudEngine:
         for column in part.group_by:
             if column in frame.columns and self.is_time_column(column, part.metrics):
                 frame[column] = pd.to_datetime(frame[column], errors="coerce")
+        for column in part.metrics:  # a NUMBER can arrive as text ("1234.50"): numbers, as the local engine's
+            if column in frame.columns and not pd.api.types.is_numeric_dtype(frame[column]):
+                frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")
         ordered = [c for c in (*part.group_by, *part.metrics) if c in frame.columns]
         return frame[ordered + [c for c in frame.columns if c not in ordered]]
 
@@ -381,13 +394,10 @@ class DbtCloudEngine:
         notes: list[str] = []
         statements: list[str] = []
         ordered = single and bool(part.order_by)
-        if not single:  # ml joins, sorts and cuts the parts itself
-            result = self._client.run(self._spec(part, order=False, limit=max_rows + 1), deadline)
-            frame = self._frame(result, part)
+        if not single:  # ml joins, keeps the last day, sorts and cuts: every row, as the local engine reads them
+            result = self._client.run(self._spec(part, order=False, limit=None), deadline)
             statements.append(result.sql or "")
-            if len(frame) > max_rows:
-                notes.append(CUT_NOTE.format(rows=max_rows + 1))
-            return frame, statements, notes
+            return self._frame(result, part), statements, notes
         if ordered:  # NEW-12: sorted here when it fits, else by dbt Cloud, with a note
             result = self._client.run(self._spec(part, order=False, limit=max_rows + 1), deadline)
             statements.append(result.sql or "")
@@ -428,12 +438,12 @@ class DbtCloudEngine:
             if part.keep_last:
                 keep_on = part.keep_on
                 if keep_on is None:  # an open range: the last day of the data behind it
-                    last = self.last_day(part.metrics[0])
+                    last = self._last_day(part.metrics[0], deadline)
                     keep_on = period_start(last, part.keep_grain) if last else None
                 frame = _keep_last(frame, part, keep_on)
             elif part.clip and len(frame):  # a running total over an open range stops with its data
                 column, grain = part.clip
-                last = self.last_day(part.metrics[0])
+                last = self._last_day(part.metrics[0], deadline)
                 if last is not None and column in frame.columns:
                     frame = frame[pd.to_datetime(frame[column]).dt.date <= period_start(last, grain)]
             frames.append(frame)
@@ -483,24 +493,55 @@ class DbtCloudEngine:
 
     # ---- values (NEW-1.5, NEW-11) ----------------------------------------------------------
 
-    def _all_values(self, name: str) -> tuple[list[str], bool]:
-        """Every value of a dimension (at most values_max), sorted, and whether there
-        were more: one dimension-only query, kept for this sync."""
+    def _known_names(self) -> set[str]:
+        """Every dimension and entity a filter or a values list can name."""
+        found = self.__dict__.get("_names")
+        if found is None:  # from the snapshot itself: a metric check_metric refuses still has its names
+            found = set()
+            for metric, names in self._dimensions.items():
+                found.update(names, self._entry(metric).get("entities") or ())
+                for name in names:
+                    links = name.split("__")[:-1]
+                    found.update("__".join(links[: i + 1]) for i in range(1, len(links)))
+            self.__dict__["_names"] = found
+        return found
+
+    def _values_group(self, name: str) -> tuple[GroupBy, str]:
+        """A query with no metric names a dimension two joins away by its last hop,
+        as MetricFlow takes it (12.2.5): channel__channel_group__owner is grouped
+        as channel_group__owner and read back under its own name."""
         if not planner.is_name(name):
             raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
+        known = self._known_names()
+        if name not in known:
+            listed = sorted(n for n in known if not n.startswith(planner.METRIC_TIME))
+            raise ProjectError(f"No dimension named {name}.{suggestion(name, listed)}")
+        kind, short, path = planner.template_parts(name, self._entity_names)
+        return GroupBy(short if path else name), short if path else name
+
+    def _all_values(self, name: str) -> tuple[list[str], bool]:
+        """Every value of a dimension (at most values_max), sorted, and whether there
+        were more: one dimension-only query, kept for this sync, asked once however
+        many blocks want it at the same time."""
+        group, column = self._values_group(name)
         with self._lock:
             cached = self._values.get(name)
-        if cached is not None:
-            return cached
-        cap = int(self.settings.values_max or 10_000)
-        result = self._client.run(QuerySpec(group_by=(GroupBy(name),), limit=cap + 1))
-        frame = lower_columns(result.frame(), [name])
-        column = frame[name] if name in frame.columns else (frame.iloc[:, 0] if len(frame.columns) else [])
-        values = sorted({_text(v) for v in column if v is not None and v == v})
-        found = (values[:cap], len(values) > cap)
-        with self._lock:
-            self._values[name] = found
-        return found
+            if cached is not None:
+                return cached
+            waiting = self._values_flights.setdefault(name, threading.Lock())
+        with waiting:
+            with self._lock:
+                cached = self._values.get(name)
+            if cached is not None:
+                return cached
+            cap = int(self.settings.values_max or 10_000)
+            result = self._client.run(QuerySpec(group_by=(group,), limit=cap + 1))
+            frame = lower_columns(result.frame(), [column])
+            values = sorted({_text(v) for v in (frame[column] if column in frame.columns else []) if _present(v)})
+            found = (values[:cap], len(values) > cap)
+            with self._lock:
+                self._values[name] = found
+            return found
 
     def values(self, name: str, search: str | None = None, limit: int | None = None) -> list[str]:
         """Values of a dimension, sorted: those containing `search` (any case), at
@@ -531,10 +572,11 @@ class DbtCloudEngine:
             quoted = [self.literal(value) for value in missing]
             target = self.template(name)
             clause = f"{target} = {quoted[0]}" if len(quoted) == 1 else f"{target} in ({', '.join(quoted)})"
-            result = self._client.run(QuerySpec(group_by=(GroupBy(name),), where=(clause,), limit=len(missing) + 1))
-            frame = lower_columns(result.frame(), [name])
-            if name in frame.columns:
-                found |= {_text(v) for v in frame[name] if v is not None and v == v} & set(missing)
+            group, column = self._values_group(name)
+            result = self._client.run(QuerySpec(group_by=(group,), where=(clause,), limit=len(missing) + 1))
+            frame = lower_columns(result.frame(), [column])
+            if column in frame.columns:
+                found |= {_text(v) for v in frame[column] if _present(v)} & set(missing)
         return found
 
     def has_empty_text(self, name: str) -> bool:
@@ -655,6 +697,9 @@ class DbtCloudEngine:
         """The last day the data behind a metric reaches: for each simple metric it
         is made of, one request for its latest period with a value (metered, kept
         for this sync). A running total has values on the time spine after it."""
+        return self._last_day(metric, self._client.deadline())
+
+    def _last_day(self, metric: str, deadline: float) -> date | None:
         import pandas as pd
 
         days = []
@@ -666,7 +711,7 @@ class DbtCloudEngine:
                 spec = QuerySpec(metrics=(leaf,), group_by=(GroupBy(planner.METRIC_TIME, grain),),
                                  order_by=(OrderBy(planner.METRIC_TIME, True, grain=grain),), limit=1)
                 column = f"{planner.METRIC_TIME}__{grain.lower()}"
-                frame = lower_columns(self._client.run(spec).frame(), [column, leaf])
+                frame = lower_columns(self._client.run(spec, deadline).frame(), [column, leaf])
                 rows = frame[frame[leaf].notna()] if leaf in frame.columns else frame.iloc[0:0]
                 last = pd.to_datetime(rows[column]).max() if column in rows.columns and len(rows) else None
                 known = None if last is None or pd.isna(last) else last.date()
@@ -684,10 +729,29 @@ class DbtCloudEngine:
 
 
 def _text(value: object) -> str:
-    """A value as text, as the local engine's cast to varchar gives it: 3, not 3.0."""
+    """A value as text, as the local engine's cast to varchar gives it: 3, not 3.0;
+    true, not True; 2026-12-01 for a day, not 2026-12-01T00:00:00."""
+    import pandas as pd
+
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
+    if isinstance(value, pd.Timestamp):
+        value = value.to_pydatetime()
     if hasattr(value, "isoformat") and not isinstance(value, str):
-        return value.isoformat()
+        if hasattr(value, "hour") and (value.hour, value.minute, value.second, value.microsecond) == (0, 0, 0, 0):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ") if hasattr(value, "hour") else value.isoformat()
     return str(value)
+
+
+def _present(value: object) -> bool:
+    """Not None and not NaN or NaT."""
+    if value is None:
+        return False
+    try:
+        return not bool(value != value)
+    except (TypeError, ValueError):
+        return True
 

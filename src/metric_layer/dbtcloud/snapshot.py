@@ -69,6 +69,11 @@ def ml_grains(grains: Iterable[object]) -> list[str]:
     return [g for g in GRAINS if g in found]
 
 
+def _list(value: object) -> list:
+    """A list from dbt Cloud's answer or the file, or [] for anything else."""
+    return value if isinstance(value, list) else []
+
+
 def _text(value: object, limit: int) -> str:
     return str(value)[:limit] if isinstance(value, str) else ""
 
@@ -119,8 +124,14 @@ def _window(value: object) -> dict | None:
     return {"count": count, "granularity": grain} if count is not None and grain else None
 
 
+def _agg(value: object) -> str | None:
+    """An aggregation's name (sum, count_distinct), or None for anything else."""
+    text = str(value).lower() if isinstance(value, str) else ""
+    return text if is_name(text) and len(text) <= 40 else None
+
+
 def _grain_word(value: object) -> str | None:
-    return str(value).lower() if isinstance(value, str) and value else None
+    return str(value).lower()[:40] if isinstance(value, str) and value else None
 
 
 # ---- reading -----------------------------------------------------------------------------------------
@@ -214,9 +225,9 @@ def checked(data: object) -> dict:
         metrics.append(_checked_metric(entry, dimensions, entities))
     out = dict(data)
     out.update(metrics=metrics, dimensions=dimensions, entities=entities,
-               saved_queries=[q for q in (_checked_saved_query(q) for q in data.get("saved_queries") or [] if
+               saved_queries=[q for q in (_checked_saved_query(q) for q in _list(data.get("saved_queries")) if
                                           isinstance(q, dict)) if q is not None][:MAX_ITEMS],
-               semantic_models=[m for m in (_checked_model(m) for m in data.get("semantic_models") or [] if
+               semantic_models=[m for m in (_checked_model(m) for m in _list(data.get("semantic_models")) if
                                             isinstance(m, dict)) if m is not None][:MAX_ITEMS])
     return out
 
@@ -224,7 +235,7 @@ def checked(data: object) -> dict:
 def _checked_dimension(entry: dict) -> dict:
     kind = _upper(entry.get("type"))
     return {"label": _text(entry.get("label"), MAX_LABEL), "type": kind if kind in DIMENSION_TYPES else "CATEGORICAL",
-            "grains": [g for g in entry.get("grains") or [] if isinstance(g, str)][:len(DBT_GRAINS) + 20],
+            "grains": [g for g in _list(entry.get("grains")) if isinstance(g, str)][:len(DBT_GRAINS) + 20],
             "description": _text(entry.get("description"), MAX_DESCRIPTION)}
 
 
@@ -254,13 +265,13 @@ def _checked_metric(entry: dict, dimensions: Mapping, entities: Mapping) -> dict
         "label": _text(entry.get("label"), MAX_LABEL) or entry["name"],
         "description": _text(entry.get("description"), MAX_DESCRIPTION),
         "type": kind if kind in METRIC_TYPES else "SIMPLE",
-        "grains": [g for g in entry.get("grains") or [] if isinstance(g, str)][:len(DBT_GRAINS) + 20],
+        "grains": [g for g in _list(entry.get("grains")) if isinstance(g, str)][:len(DBT_GRAINS) + 20],
         "dimensions": _names(entry.get("dimensions"), dimensions),
         "entities": entity_names,
         "row_entities": [e for e in _names(entry.get("row_entities")) if e in entity_names],
         "semantic_models": _names(entry.get("semantic_models")),
         "filter": " and ".join(_templates(entry.get("filter"))) or None,
-        "agg": _grain_word(entry.get("agg")),
+        "agg": _agg(entry.get("agg")),
         "requires_metric_time": entry.get("requires_metric_time") is True,
         "type_params": _checked_params(params),
         "meta": meta,
@@ -268,14 +279,14 @@ def _checked_metric(entry: dict, dimensions: Mapping, entities: Mapping) -> dict
 
 
 def _checked_params(params: dict) -> dict:
-    inputs = [ref for ref in (_ref(item) for item in params.get("inputs") or []) if ref and is_name(ref["name"])]
+    inputs = [ref for ref in (_ref(item) for item in _list(params.get("inputs"))) if ref and is_name(ref["name"])]
     return {
         "numerator": params.get("numerator") if is_name(params.get("numerator")) else None,
         "denominator": params.get("denominator") if is_name(params.get("denominator")) else None,
         "expr": _text(params.get("expr"), MAX_DESCRIPTION) or None,
         "window": _window(params.get("window")),
         "grain_to_date": _grain_word(params.get("grain_to_date")),
-        "metrics": _names([m.get("name") if isinstance(m, dict) else m for m in params.get("metrics") or []]),
+        "metrics": _names([m.get("name") if isinstance(m, dict) else m for m in _list(params.get("metrics"))]),
         "measure": params.get("measure") if is_name(params.get("measure")) else None,
         "inputs": inputs,
     }
@@ -285,16 +296,16 @@ def _checked_saved_query(entry: dict) -> dict | None:
     if not is_name(entry.get("name")):
         return None
     group_by = []
-    for item in entry.get("group_by") or []:
+    for item in _list(entry.get("group_by")):
         if isinstance(item, dict) and is_name(item.get("name")):
             grain = item.get("grain")
-            group_by.append({"name": item["name"], "grain": grain.upper() if isinstance(grain, str) else None})
+            group_by.append({"name": item["name"], "grain": grain.upper()[:40] if isinstance(grain, str) else None})
     limit = _int(entry.get("limit"))
     return {"name": entry["name"], "label": _text(entry.get("label"), MAX_LABEL) or None,
             "description": _text(entry.get("description"), MAX_DESCRIPTION) or None,
             "metrics": _names(entry.get("metrics")), "group_by": group_by,
-            "where": [w for w in entry.get("where") or [] if isinstance(w, str)],
-            "order_by": [o for o in entry.get("order_by") or [] if isinstance(o, str)],
+            "where": [w for w in _list(entry.get("where")) if isinstance(w, str)],
+            "order_by": [o for o in _list(entry.get("order_by")) if isinstance(o, str)],
             "limit": limit if limit is not None and limit >= 0 else None}
 
 
@@ -311,9 +322,9 @@ def _checked_model(entry: dict) -> dict | None:
         return found
 
     measures = []
-    for item in entry.get("measures") or []:
+    for item in _list(entry.get("measures")):
         if isinstance(item, dict) and is_name(item.get("name")):
-            measures.append({"name": item["name"], "agg": _grain_word(item.get("agg")),
+            measures.append({"name": item["name"], "agg": _agg(item.get("agg")),
                              "expr": _text(item.get("expr"), MAX_DESCRIPTION) or None})
     return {"name": entry["name"], "description": _text(entry.get("description"), MAX_DESCRIPTION),
             "entities": named(entry.get("entities"), ENTITY_TYPES), "measures": measures,
@@ -350,7 +361,7 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
     dimensions: dict[str, dict] = {}
     entities: dict[str, dict] = {}
     out_metrics: list[dict] = []
-    for item in metrics:
+    for item in _list(metrics):
         if not isinstance(item, Mapping):
             continue
         name = item.get("name")
@@ -360,7 +371,7 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
         if any(m["name"] == name for m in out_metrics):
             continue
         own_dimensions, own_entities, rows = [], [], []
-        for dim in item.get("dimensions") or []:
+        for dim in _list(item.get("dimensions")):
             if not isinstance(dim, Mapping):
                 continue
             kind = _upper(dim.get("type"))
@@ -368,15 +379,15 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
             if not is_name(qualified):
                 skip("dimension", qualified, NAME_REASON)
                 continue
-            grains = [g.upper() for g in (dim.get("queryableGranularities") or dim.get("queryableTimeGranularities")
-                                          or dim.get("grains") or []) if isinstance(g, str)]
+            grains = [g.upper()[:40] for g in _list(dim.get("queryableGranularities") or dim.get("queryableTimeGranularities")
+                                                    or dim.get("grains")) if isinstance(g, str)]
             known = dimensions.setdefault(qualified, {
                 "label": _text(dim.get("label"), MAX_LABEL), "type": kind if kind in DIMENSION_TYPES else "CATEGORICAL",
                 "grains": [], "description": _text(dim.get("description"), MAX_DESCRIPTION)})
             if qualified != METRIC_TIME:  # metric_time's grains are each metric's own
                 known["grains"] = sorted(set(known["grains"]) | set(grains), key=_grain_order)
             own_dimensions.append(qualified)
-        for entity in item.get("entities") or []:
+        for entity in _list(item.get("entities")):
             if not isinstance(entity, Mapping):
                 continue
             entity_name = entity.get("name")
@@ -389,12 +400,12 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
             own_entities.append(entity_name)
             if kind == "PRIMARY":
                 rows.append(entity_name)
-        grains = [g.upper() for g in (item.get("queryableGranularities") or item.get("queryableTimeGranularities")
-                                      or []) if isinstance(g, str)]
+        grains = [g.upper()[:40] for g in _list(item.get("queryableGranularities")
+                                                or item.get("queryableTimeGranularities")) if isinstance(g, str)]
         params = item.get("typeParams") if isinstance(item.get("typeParams"), Mapping) else {}
         config = item.get("config") if isinstance(item.get("config"), Mapping) else {}
         meta = config.get("meta") if isinstance(config.get("meta"), Mapping) else {}
-        measures = [m for m in item.get("measures") or [] if isinstance(m, Mapping)]
+        measures = [m for m in _list(item.get("measures")) if isinstance(m, Mapping)]
         kind = _upper(item.get("type"))
         out_metrics.append({
             "name": name,
@@ -407,7 +418,7 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
             "row_entities": sorted(dict.fromkeys(rows)),
             "semantic_models": [],
             "filter": " and ".join(_templates(item.get("filter"))) or None,
-            "agg": _grain_word(measures[0].get("agg")) if kind == "SIMPLE" and len(measures) == 1 else None,
+            "agg": _agg(measures[0].get("agg")) if kind == "SIMPLE" and len(measures) == 1 else None,
             "requires_metric_time": item.get("requiresMetricTime") is True,
             "type_params": _params(kind, params),
             "meta": dict(meta),
@@ -415,7 +426,7 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
         })
 
     models = []
-    for model in semantic_models or []:
+    for model in _list(semantic_models):
         checked_model = _checked_model(_model_from_api(model)) if isinstance(model, Mapping) else None
         if checked_model is None:
             if isinstance(model, Mapping):
@@ -450,7 +461,7 @@ def from_api(*, host: str, environment_id: int, dialect: str, metrics: list[dict
             break
 
     out_saved = []
-    for query in saved_queries:
+    for query in _list(saved_queries):
         if not isinstance(query, Mapping):
             continue
         entry = _saved_query_from_api(query)
@@ -489,7 +500,7 @@ def _params(kind: str, params: Mapping) -> dict:
     """typeParams as the snapshot keeps them, with `inputs` holding each input
     metric with its own filter and offset (the engine's rules read them)."""
     numerator, denominator = _ref(params.get("numerator")), _ref(params.get("denominator"))
-    derived = [ref for ref in (_ref(m) for m in params.get("metrics") or []) if ref]
+    derived = [ref for ref in (_ref(m) for m in _list(params.get("metrics"))) if ref]
     cumulative = params.get("cumulativeTypeParams") if isinstance(params.get("cumulativeTypeParams"), Mapping) else {}
     window = _window(cumulative.get("window")) or _window(params.get("window"))
     to_date = _grain_word(cumulative.get("grainToDate")) or _grain_word(params.get("grainToDate"))
@@ -517,10 +528,10 @@ def _params(kind: str, params: Mapping) -> dict:
 def _model_from_api(model: Mapping) -> dict:
     """A Discovery API semantic model as the snapshot keeps it."""
     return {"name": model.get("name"), "description": model.get("description"),
-            "entities": [e for e in model.get("entities") or [] if isinstance(e, Mapping)],
+            "entities": [e for e in _list(model.get("entities")) if isinstance(e, Mapping)],
             "measures": [{"name": m.get("name"), "agg": m.get("agg"), "expr": m.get("expr")}
-                         for m in model.get("measures") or [] if isinstance(m, Mapping)],
-            "dimensions": [d for d in model.get("dimensions") or [] if isinstance(d, Mapping)]}
+                         for m in _list(model.get("measures")) if isinstance(m, Mapping)],
+            "dimensions": [d for d in _list(model.get("dimensions")) if isinstance(d, Mapping)]}
 
 
 def _saved_query_from_api(query: Mapping) -> dict | None:
@@ -530,14 +541,14 @@ def _saved_query_from_api(query: Mapping) -> dict | None:
     if not is_name(query.get("name")):
         return None
     params = query.get("queryParams") if isinstance(query.get("queryParams"), Mapping) else {}
-    metrics = [m.get("name") if isinstance(m, Mapping) else m for m in params.get("metrics") or []]
+    metrics = [m.get("name") if isinstance(m, Mapping) else m for m in _list(params.get("metrics"))]
     group_by = []
-    for item in params.get("groupBy") or []:
+    for item in _list(params.get("groupBy")):
         if isinstance(item, Mapping) and is_name(item.get("name")):
             grain = item.get("grain")
             group_by.append({"name": item["name"], "grain": grain.upper() if isinstance(grain, str) else None})
     order = []
-    for item in params.get("orderBy") or []:
+    for item in _list(params.get("orderBy")):
         if isinstance(item, str):
             order.append(item)
         elif isinstance(item, Mapping):

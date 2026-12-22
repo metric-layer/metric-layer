@@ -917,3 +917,84 @@ def test_a_warehouse_permission_error_isnt_a_refused_token(connect):
     dbt = connect([errors("permission denied for relation fct_orders")])
     refused(dbt.client.environment_info, "dbt Cloud refused the request: permission denied for relation fct_orders",
             "refused")
+
+
+@pytest.mark.parametrize("status", (500, 502, 504))
+def test_a_mutation_is_never_sent_twice_after_a_server_error(connect, status):
+    """dbt Cloud may have taken a createQuery or compileSql that answered 5xx:
+    sending it again could run, and bill, it twice."""
+    counted = []
+    settings = dataclasses.replace(SETTINGS, on_request=lambda *args: counted.append(args))
+    dbt = connect([plain(status)], settings=settings)
+    refused(lambda: dbt.client.run(SPEC), f"dbt Cloud had a problem ({status}). Try again in a minute.", "server")
+    assert len(dbt.server.requests) == 1 and dbt.time.sleeps == [] and counted == [("query", 2, False)]
+    dbt = connect([plain(status)], settings=settings)
+    refused(lambda: dbt.client.compile(SPEC), f"dbt Cloud had a problem ({status}). Try again in a minute.", "server")
+    assert len(dbt.server.requests) == 1
+
+
+@pytest.mark.parametrize("status", (429, 503))
+def test_a_mutation_dbt_cloud_didnt_take_is_sent_again(connect, status):
+    dbt = connect([plain(status), created(), done(table(ROWS))])
+    assert dbt.client.run(SPEC).rows
+    assert [d.split("(")[0] for d in dbt.server.documents] == ["mutation { createQuery", "mutation { createQuery",
+                                                               "query { query"]
+
+
+def test_a_query_stopped_at_the_deadline_still_counts(connect):
+    """ml has no cancel: dbt Cloud may finish, and bill, a query ml stopped waiting for."""
+    counted = []
+    settings = dataclasses.replace(SETTINGS, on_request=lambda *args: counted.append(args), timeout_seconds=2)
+
+    def answer(document: str) -> httpx.Response:
+        return created() if "createQuery" in document else polled("RUNNING")
+
+    dbt = connect(answer, settings=settings)
+    refused(lambda: dbt.client.run(SPEC), TOOK_LONGER.format(2), "deadline")
+    assert counted == [("query", 2, True)]
+    dbt = connect([created(), polled("FAILED", error="no")], settings=settings)
+    refused(lambda: dbt.client.run(SPEC), "dbt Cloud couldn't run this query: no", "failed")
+    assert counted[-1] == ("query", 2, False)  # a failed query isn't billed
+
+
+def test_an_answer_that_trickles_stops_at_the_deadline(connect):
+    time = Time()
+
+    def drip():
+        for _ in range(40):
+            time.now += 0.5  # half a second a byte
+            yield b" "
+
+    dbt = connect([httpx.Response(200, content=drip())], time=time,
+                  settings=dataclasses.replace(SETTINGS, timeout_seconds=2))
+    started = time.now
+    refused(lambda: dbt.client.run(SPEC), TOOK_LONGER.format(2), "deadline")
+    assert time.now - started <= 3
+
+
+def test_an_answer_over_the_cap_is_never_read_whole(connect, monkeypatch):
+    monkeypatch.setattr(client, "MAX_RESPONSE", 1000)
+    read = []
+
+    def big():
+        for _ in range(100):
+            read.append(1)
+            yield b"x" * 100
+
+    dbt = connect([httpx.Response(200, content=big())])
+    refused(dbt.client.environment_info, "dbt Cloud's answer was over 0 MB.", "refused")
+    assert len(read) <= 11
+
+
+def test_a_blank_hosts_list_allows_no_host():
+    blank = {"DBT_CLOUD_HOSTS": "  "}
+    refused(lambda: client.check_host(HOST, "https", blank), NOT_A_HOST.format(HOST), "host")
+    refused_client(SETTINGS, blank, NOT_A_HOST.format(HOST))
+
+
+def test_times_in_a_zone_are_read_as_that_zones_wall_time(connect):
+    fields = [{"name": "METRIC_TIME__DAY", "type": "datetime", "tz": "Asia/Kolkata"}, {"name": "N", "type": "integer"}]
+    rows = [{"METRIC_TIME__DAY": "2026-11-30T18:30:00.000Z", "N": 1}]
+    dbt = connect([created(), done(table(rows, fields))])
+    frame = dbt.client.run(SPEC).frame()
+    assert str(frame["METRIC_TIME__DAY"][0]) == "2026-12-01 00:00:00"

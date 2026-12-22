@@ -131,8 +131,9 @@ dbt Cloud runs metric queries only: ml can't run its own SQL there, build, or re
 dbt bills the Semantic Layer in **queried metrics**: every successful request that runs or compiles
 SQL counts at least one, and each metric it computes counts. A three-metric chart costs 3, its Show
 SQL another 3, a list of a dimension's values 1. Requests that only read metadata, like a sync, and
-failed queries cost nothing. In the cloud, each environment has a monthly cap and reuses results for
-a day unless a dashboard says otherwise.
+failed queries cost nothing. dbt Cloud has no way to cancel a query, so one ml stopped waiting for
+may still finish, and be billed; ml counts it. In the cloud, each environment has a monthly cap and
+reuses results for a day unless a dashboard says otherwise.
 
 ## Filter values through dbt Cloud
 
@@ -153,15 +154,17 @@ filtered on BigQuery through dbt Cloud yet.`).
 | Too slow | `dbt Cloud took longer than 60 s, so the query was stopped. Narrow the dates or the split.` |
 | 429, after 3 tries | `dbt Cloud is limiting requests. Try again in a minute.` |
 
-Requests time out after 60 seconds each; a 429 or 5xx is retried 3 times, waiting as `Retry-After`
-says. At most 4 requests are in flight at once.
+A whole query, every request and every wait included, stops after 60 seconds. A 429 or 5xx is
+retried 3 times, waiting as `Retry-After` says, except that a query or Show SQL is sent again only
+when dbt Cloud said it didn't take it (429 or 503), so it never runs, and is billed, twice. At most 4
+requests are in flight at once.
 
 ## Hosts and the token
 
 ml connects only over HTTPS on port 443, never follows a redirect, and refuses an IP address,
 `localhost` or an internal name as a host. When `DBT_CLOUD_HOSTS` is set (the cloud's runner sets it)
 the host must match one of its patterns, separated by spaces: by default the hosts dbt documents
-for North America, EMEA, APAC and cells. The token is sent only in the `Authorization` header and
+for North America, EMEA, APAC and cells. Set but empty, it allows no host. The token is sent only in the `Authorization` header and
 is never written to a file, a bundle, an error or a log line.
 
 ## Files

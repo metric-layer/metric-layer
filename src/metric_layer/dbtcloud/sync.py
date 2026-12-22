@@ -26,6 +26,7 @@ dbt Cloud nothing.
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import sys
 import time
@@ -286,7 +287,7 @@ def _steps(project: Project, target: Target, settings, steps: _Steps, say, env, 
         if target.snapshot.is_file():
             try:
                 old = snapshots.load(target.snapshot)
-            except ProjectError:
+            except Exception:  # noqa: BLE001 - a broken last sync is what this one replaces
                 old = None
         changes = snapshots.diff(old, data)
         from ..build import _checked_files
@@ -311,24 +312,42 @@ def _steps(project: Project, target: Target, settings, steps: _Steps, say, env, 
 
 
 def _json(value: object) -> str:
-    import json
-
     return json.dumps(value, indent=1, ensure_ascii=False) + "\n"
 
 
 def _swap(target: Target, building: Path, result: Synced) -> None:
-    """Moves the new files in, sync.json last (the dev server reloads on it). A
-    sync without lineage or a catalog removes the last one, which would describe
-    other metrics."""
+    """Moves the new files in: the snapshot first (what is served), then lineage,
+    the catalog and React dashboards, and sync.json last (the dev server reloads
+    on it). A sync without lineage, a catalog or React code removes the last one,
+    which would describe other metrics. If a move fails after the snapshot moved,
+    the error says what is new and what isn't."""
     target.folder.mkdir(parents=True, exist_ok=True)
-    for name in ("lineage.json", "catalog.json"):
-        if not (building / name).exists():
-            (target.folder / name).unlink(missing_ok=True)
-    for name in FILES:
-        source = building / name
-        if source.exists():
-            oscompat.replace(source, target.folder / name)
-    shutil.rmtree(building, ignore_errors=True)
+    moved: list[str] = []
+    try:
+        for name in (snapshots.FILE, "lineage.json", "catalog.json"):
+            source, destination = building / name, target.folder / name
+            if source.exists():
+                oscompat.replace(source, destination)
+                moved.append(name)
+            elif name != snapshots.FILE:
+                destination.unlink(missing_ok=True)
+        react, old_react = building / "react", target.folder / "react"
+        if old_react.exists():
+            shutil.rmtree(old_react)
+        if react.is_dir():
+            oscompat.replace(react, old_react)
+            moved.append("react/")
+        oscompat.replace(building / "sync.json", target.folder / "sync.json")
+    except OSError as error:
+        why = error.strerror or type(error).__name__
+        if not moved:  # the outer handler adds "Nothing was changed."
+            raise ProjectError(f"The sync couldn't move its files into place ({why}).") from None
+        failed = ProjectError(f"The new metrics are in place, but the rest of the sync couldn't be ({why}). "
+                              "Run ml dbt-cloud sync again.")
+        failed.after_swap = True
+        raise failed from None
+    finally:
+        shutil.rmtree(building, ignore_errors=True)
 
 
 def _summary(result: Synced, seconds: float) -> str:
@@ -368,8 +387,12 @@ def _check_dashboards(project: Project, engine, overview: str | None) -> tuple[l
     entries, problems = [], []
     for path in FileStore(project.dashboards).paths(strict=True):
         file = buildinfo.relative(project, path)
-        raw = overview.encode("utf-8") if overview is not None and path.name == OVERVIEW else \
-            read_dashboard_file(path, file)
+        try:
+            raw = overview.encode("utf-8") if overview is not None and path.name == OVERVIEW else \
+                read_dashboard_file(path, file)
+        except (ProjectError, OSError, ValueError) as error:  # not UTF-8, a link, a folder: said, not fatal
+            problems.append(f"{file}: {error}")
+            continue
         digest = hashlib.sha256(raw).hexdigest()
         entry = {"name": path.stem, "title": path.stem, "file": file, "sha256": digest, "kind": "blocks"}
         try:
@@ -429,7 +452,9 @@ def _overview_text(project: Project, metrics: list[str], engine) -> str | None:
              "description: The first metrics synced from dbt Cloud.", "", "dates: last_90_days", "", "blocks:"]
     for name in metrics:
         lines.append(f"  - stat: {name}")
-    lines += ["", f"  - line: {first}", f"    title: {engine.metrics[first].label} by {grain}", f"    grain: {grain}", ""]
+    label = " ".join("".join(ch if ch.isprintable() else " " for ch in engine.metrics[first].label).split())
+    title = json.dumps(f"{label} by {grain}", ensure_ascii=False)  # dbt Cloud's text: a quoted YAML string
+    lines += ["", f"  - line: {first}", f"    title: {title}", f"    grain: {grain}", ""]
     return "\n".join(lines)
 
 

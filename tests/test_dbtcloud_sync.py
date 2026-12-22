@@ -78,7 +78,7 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
     assert set(info["checked"]) == {"formats.yml"} and info["data"] is None and info["predictions"] == []
     overview = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
     assert "  - stat: exchange_rate\n  - stat: spend_converted\n  - stat: gross_adds\n" in overview
-    assert "  - line: exchange_rate\n    title: Exchange rate by week\n    grain: week\n" in overview
+    assert '  - line: exchange_rate\n    title: "Exchange rate by week"\n    grain: week\n' in overview
     [entry] = info["dashboards"]
     import hashlib
 
@@ -282,3 +282,131 @@ def test_jobs_take_ml_dbt_cloud_sync_as_a_step_and_never_ml_sync():
         steps.check("ml sync")
     effects = jobs.effects(["ml dbt-cloud sync"], "dbt_cloud")
     assert effects.build_steps == (1,)
+
+
+# ---- what the review found ------------------------------------------------------------------------------------------
+
+
+def test_dbt_clouds_labels_are_quoted_in_the_first_overview(acme, server):
+    first = server.fake.metrics()[0]
+    label = first["label"]
+    first["label"] = "Rate: per $1 # net\n    subtitle: injected"
+    try:
+        fake.synced(acme, server)
+    finally:
+        first["label"] = label
+    import yaml
+
+    text = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
+    line = data["blocks"][-1]
+    assert line == {"line": "exchange_rate", "title": "Rate: per $1 # net subtitle: injected by week", "grain": "week"}
+
+
+def test_an_unreadable_dashboard_is_a_warning(acme, server):
+    (acme.root / "dashboards" / "broken.yml").write_bytes(b"title: \xff\xfe\n")
+    result, lines = fake.synced(acme, server)
+    assert any(line.startswith("  ! dashboards/broken.yml: ") for line in lines)
+    assert lines[-2] == "  Next: ml dev"
+    assert "dashboards/broken.yml" not in {d["file"] for d in result.info["dashboards"]}
+
+
+def test_a_failed_move_says_what_changed(acme, server, monkeypatch):
+    from metric_layer import oscompat
+
+    fake.synced(acme, server)
+    target = acme.target()
+    before = _files(target)
+    real = oscompat.replace
+
+    def refusing(name: str):
+        def replace(source, destination):
+            if str(source).endswith(name):
+                raise PermissionError(13, "Permission denied")
+            return real(source, destination)
+        return replace
+
+    monkeypatch.setattr(oscompat, "replace", refusing("sl_snapshot.json"))
+    with pytest.raises(ProjectError) as error:
+        fake.synced(acme, server)
+    assert str(error.value) == ("The sync couldn't move its files into place (Permission denied).\n"
+                                "Nothing was changed.")
+    assert _files(target) == before
+    monkeypatch.setattr(oscompat, "replace", refusing("catalog.json"))
+    with pytest.raises(ProjectError) as error:
+        fake.synced(acme, server)
+    assert str(error.value) == ("The new metrics are in place, but the rest of the sync couldn't be (Permission "
+                                "denied). Run ml dbt-cloud sync again.")
+    assert not target.building.exists()
+
+
+def test_react_dashboards_move_in_with_the_sync(acme, server, monkeypatch):
+    from metric_layer import react
+
+    def compile_all(project, context):
+        (context.building / "react").mkdir(parents=True)
+        (context.building / "react" / "board.js").write_text("export default 1;\n", encoding="utf-8")
+        return "1 React dashboard"
+
+    monkeypatch.setattr(react, "compile_all", compile_all)
+    result, lines = fake.synced(acme, server)
+    assert "  ✓ 5/5  react          1 React dashboard" in lines
+    assert (acme.target().folder / "react" / "board.js").is_file()
+    monkeypatch.setattr(react, "compile_all", lambda project, context: None)
+    fake.synced(acme, server)
+    assert not (acme.target().folder / "react").exists()  # what a sync didn't make doesn't stay
+
+
+def test_a_broken_last_sync_never_blocks_the_next(acme, server):
+    fake.synced(acme, server)
+    target = acme.target()
+    target.snapshot.write_text(json.dumps({"format": 1, "metrics": 5, "dimensions": [], "entities": "x"}),
+                               encoding="utf-8")
+    result, lines = fake.synced(acme, server)
+    assert re.fullmatch(r"  Synced in \d+\.\d s\. 7 metrics\.", lines[-3])  # as a first sync
+    assert snapshots.load(target.snapshot).counts["metrics"] == 7
+
+
+ODD = [
+    ("metric grains", lambda d: d["metrics"][0].update(grains=5)),
+    ("inputs", lambda d: d["metrics"][0]["type_params"].update(inputs=5)),
+    ("input metrics", lambda d: d["metrics"][0]["type_params"].update(metrics=5)),
+    ("dimensions of a metric", lambda d: d["metrics"][0].update(dimensions=5)),
+    ("meta", lambda d: d["metrics"][0].update(meta=5)),
+    ("a dimension's grains", lambda d: next(iter(d["dimensions"].values())).update(grains=5)),
+    ("saved queries", lambda d: d.update(saved_queries=5)),
+    ("a saved query's lists", lambda d: d.update(saved_queries=[{"name": "q", "group_by": 5, "where": 5,
+                                                                   "order_by": 5}])),
+    ("semantic models", lambda d: d.update(semantic_models=[{"name": "m", "measures": 5, "entities": 5}])),
+    ("a long agg", lambda d: d["metrics"][0].update(agg="x" * 10_000)),
+]
+
+
+@pytest.mark.parametrize("change", [c[1] for c in ODD], ids=[c[0] for c in ODD])
+def test_an_odd_snapshot_is_read_without_crashing(acme, server, change, tmp_path):
+    fake.synced(acme, server)
+    data = json.loads(acme.target().snapshot.read_text(encoding="utf-8"))
+    change(data)
+    path = tmp_path / "sl_snapshot.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    from metric_layer.dbtcloud.engine import DbtCloudEngine
+
+    engine = DbtCloudEngine(path, server.settings, local=True)
+    assert engine.metrics and all(info.agg is None or len(info.agg) <= 40 for info in engine.metrics.values())
+    engine.close()
+    for broken in ({"format": 1, "metrics": 5, "dimensions": {}, "entities": {}}, [], {"format": 2}):
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        with pytest.raises(ProjectError, match="Run ml dbt-cloud sync again"):
+            snapshots.load(path)
+
+
+def test_odd_answers_from_dbt_cloud_are_skipped_not_fatal():
+    built = snapshots.from_api(
+        host="semantic-layer.cloud.getdbt.com", environment_id=1, dialect="SNOWFLAKE",
+        metrics=[{"name": "fine", "type": "SIMPLE", "dimensions": 5, "entities": 5, "measures": 5,
+                  "queryableGranularities": 5, "typeParams": {"metrics": 5, "numerator": 5}, "config": 5},
+                 5, None, {"name": None}],
+        saved_queries=5, semantic_models=[{"name": "m", "entities": 5, "measures": [5, {"name": "x", "agg": "SUM"}]}],
+        synced_at="2026-12-22T00:00:00+00:00", ml_version="0.2.0")
+    assert [m["name"] for m in built.data["metrics"]] == ["fine"]
+    assert built.data["semantic_models"][0]["measures"] == [{"name": "x", "agg": "sum", "expr": None}]

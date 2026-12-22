@@ -86,9 +86,11 @@ def allowed_patterns(env: Mapping[str, str] | None = None) -> list[re.Pattern] |
     """DBT_CLOUD_HOSTS's patterns (split on spaces, line breaks and commas outside
     braces), or None when it isn't set."""
     env = os.environ if env is None else env
-    text = (env.get("DBT_CLOUD_HOSTS") or "").strip()
-    if not text:
+    if "DBT_CLOUD_HOSTS" not in env:
         return None
+    text = str(env.get("DBT_CLOUD_HOSTS") or "").strip()
+    if not text:  # set but empty: no host, rather than every host
+        return []
     found = []
     for pattern in re.split(r"\s+|,(?![^{]*\})", text):
         if not pattern:
@@ -274,6 +276,7 @@ class Result:
     rows: list[list]
     types: dict[str, str] = field(default_factory=dict)  # column -> "datetime" | "integer" | "number" | …
     sql: str | None = None
+    zones: dict[str, str] = field(default_factory=dict)  # column -> its time zone, when dbt's schema names one
 
     def frame(self) -> pd.DataFrame:
         import pandas as pd
@@ -284,7 +287,13 @@ class Result:
                 continue
             if kind in ("datetime", "date"):
                 parsed = pd.to_datetime(frame[column], errors="coerce", utc=True)
-                frame[column] = parsed.dt.tz_convert(None)
+                zone = self.zones.get(column)
+                if zone:  # pandas writes aware times in UTC and names their zone: the wall time there
+                    try:
+                        parsed = parsed.dt.tz_convert(zone)
+                    except (ValueError, TypeError, KeyError):
+                        pass
+                frame[column] = parsed.dt.tz_localize(None)
             elif kind == "integer" and frame[column].notna().all():
                 frame[column] = frame[column].astype("int64")
             elif kind == "number":
@@ -333,9 +342,11 @@ class Client:
         return TOKEN_REFUSED_HERE if self.local else TOKEN_REFUSED
 
     def request(self, document: str, *, discovery: bool = False, deadline: float | None = None,
-                retry_network: bool = True) -> dict:
+                retry_network: bool = True, mutation: bool = False) -> dict:
         """POSTs one GraphQL document and returns its `data`. Retries 429 and 5xx
-        (and, with retry_network, a lost connection) 3 times with backoff."""
+        (and, with retry_network, a lost connection) 3 times with backoff. A
+        mutation (createQuery, compileSql) is retried only when dbt Cloud said it
+        didn't take it (429, 503), so it never runs, and is billed, twice."""
         import httpx
 
         url = self._url(discovery)
@@ -352,11 +363,11 @@ class Client:
                 timeout = max(0.1, min(timeout, left))
             status: int | None = None
             wait: float | None = None
+            if not self._semaphore.acquire(timeout=timeout):  # the workspace's other requests are slow
+                raise self.deadline_error() if deadline is not None else DbtCloudError(
+                    f"dbt Cloud didn't answer within {int(timeout)} s.", "network")
             try:
-                with self._semaphore:
-                    response = self._http.post(url, json={"query": document}, timeout=timeout,
-                                               headers={"Authorization": f"Bearer {self.settings.token}"})
-                status = response.status_code
+                status, headers, content = self._exchange(url, document, timeout, deadline)
             except httpx.TimeoutException:
                 if deadline is not None and deadline - self._clock() <= 0:
                     raise self.deadline_error() from None
@@ -374,20 +385,22 @@ class Client:
                 if status in (401, 403):
                     raise DbtCloudError(self.token_refused(), "token", status)
                 if status == 429 or status >= 500:
-                    if attempt >= RETRIES:
+                    if attempt >= RETRIES or (mutation and status not in (429, 503)):
                         if status == 429:
                             raise DbtCloudError(LIMITED, "limited", status)
                         raise DbtCloudError(f"dbt Cloud had a problem ({status}). Try again in a minute.", "server",
                                             status)
-                    wait = _retry_after(response.headers.get("Retry-After"))
+                    wait = _retry_after(headers.get("Retry-After"))
                 elif status == 404:
                     raise DbtCloudError(f"dbt Cloud has no API at {host}. Check the host: copy it from "
                                         "dbt Cloud › Account settings › Access URLs.", "refused", status)
                 else:
-                    return self._data(response)
+                    return self._data(status, content)
+            finally:
+                self._semaphore.release()
             delay = BACKOFF[min(attempt, len(BACKOFF) - 1)]
-            if wait is not None:
-                delay = min(max(wait, 0.0), MAX_RETRY_AFTER)
+            if wait is not None:  # as dbt Cloud says, within the deadline
+                delay = max(wait, 0.0) if deadline is not None else min(max(wait, 0.0), MAX_RETRY_AFTER)
             if deadline is not None and self._clock() + delay >= deadline:
                 if status == 429:
                     raise DbtCloudError(LIMITED, "limited", status)
@@ -395,27 +408,38 @@ class Client:
             self._sleep(delay)
             attempt += 1
 
-    def _data(self, response: httpx.Response) -> dict:
-        if len(response.content) > MAX_RESPONSE:
-            raise DbtCloudError(f"dbt Cloud's answer was over {MAX_RESPONSE // 1024 // 1024} MB.", "refused")
+    def _exchange(self, url: str, document: str, timeout: float, deadline: float | None) -> tuple[int, Any, bytes]:
+        """One POST: (status, headers, body). The body is read in chunks, so a slow
+        answer stops at the deadline and a large one at MAX_RESPONSE."""
+        with self._http.stream("POST", url, json={"query": document}, timeout=timeout,
+                               headers={"Authorization": f"Bearer {self.settings.token}"}) as response:
+            chunks, size = [], 0
+            for chunk in response.iter_bytes():
+                size += len(chunk)
+                if size > MAX_RESPONSE:
+                    raise DbtCloudError(f"dbt Cloud's answer was over {MAX_RESPONSE // 1024 // 1024} MB.", "refused")
+                if deadline is not None and self._clock() > deadline:
+                    raise self.deadline_error()
+                chunks.append(chunk)
+            return response.status_code, response.headers, b"".join(chunks)
+
+    def _data(self, status: int, content: bytes) -> dict:
         try:
-            body = response.json()
-        except ValueError:
-            raise DbtCloudError(f"dbt Cloud's answer couldn't be read ({response.status_code}).", "server",
-                                response.status_code) from None
+            body = json.loads(content.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise DbtCloudError(f"dbt Cloud's answer couldn't be read ({status}).", "server", status) from None
         if not isinstance(body, dict):
-            raise DbtCloudError("dbt Cloud's answer couldn't be read.", "server", response.status_code)
+            raise DbtCloudError("dbt Cloud's answer couldn't be read.", "server", status)
         errors = body.get("errors")
         if errors:
             message = _message(errors)
             if _token_problem(message):
-                raise DbtCloudError(self.token_refused(), "token", response.status_code)
+                raise DbtCloudError(self.token_refused(), "token", status)
             if _unknown_environment(message):
                 raise self.environment_error()
-            raise DbtCloudError(f"dbt Cloud refused the request: {message}", "refused", response.status_code)
-        if response.status_code >= 400:
-            raise DbtCloudError(f"dbt Cloud refused the request ({response.status_code}).", "refused",
-                                response.status_code)
+            raise DbtCloudError(f"dbt Cloud refused the request: {message}", "refused", status)
+        if status >= 400:
+            raise DbtCloudError(f"dbt Cloud refused the request ({status}).", "refused", status)
         data = body.get("data")
         return data if isinstance(data, dict) else {}
 
@@ -585,7 +609,7 @@ class Client:
         arguments = _arguments(spec.arguments(self._environment(), self.api))
         try:
             data = self.request(f"mutation {{ createQuery({arguments}) {{ queryId }} }}", deadline=deadline,
-                                retry_network=False)
+                                retry_network=False, mutation=True)
         except DbtCloudError:
             self._after("query", len(spec.metrics), False)
             raise
@@ -596,8 +620,9 @@ class Client:
             raise DbtCloudError("dbt Cloud didn't start the query.", "server")
         try:
             result = self._poll(str(query_id), deadline)
-        except DbtCloudError:
-            self._after("query", len(spec.metrics), False)
+        except DbtCloudError as error:
+            # Accepted and not FAILED: dbt Cloud may still run it, and bill it, after ml stops waiting.
+            self._after("query", len(spec.metrics), error.kind != "failed")
             raise
         self._after("query", len(spec.metrics), True)
         return result
@@ -652,7 +677,7 @@ class Client:
         arguments = _arguments(spec.arguments(self._environment(), self.api))
         try:
             data = self.request(f"mutation {{ compileSql({arguments}) {{ sql }} }}", deadline=deadline,
-                                retry_network=False)
+                                retry_network=False, mutation=True)
             found = data.get("compileSql") or {}
             sql = found.get("sql") if isinstance(found, dict) else None
             if not isinstance(sql, str):
@@ -730,11 +755,13 @@ def _table(value: object) -> Result:
     fields = ((value.get("schema") or {}).get("fields") or []) if isinstance(value.get("schema"), dict) else []
     keys = (value.get("schema") or {}).get("primaryKey") if isinstance(value.get("schema"), dict) else None
     hidden = set(keys or []) | {"index"}
-    columns, types = [], {}
+    columns, types, zones = [], {}, {}
     for item in fields:
         if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"] not in hidden:
             columns.append(item["name"])
             types[item["name"]] = str(item.get("type") or "string")
+            if isinstance(item.get("tz"), str) and item["tz"]:
+                zones[item["name"]] = item["tz"]
     data = value.get("data")
     rows = []
     for record in data if isinstance(data, list) else []:
@@ -742,7 +769,7 @@ def _table(value: object) -> Result:
             if not columns:
                 columns = [k for k in record if k not in hidden]
             rows.append([record.get(column) for column in columns])
-    return Result(columns, rows, types)
+    return Result(columns, rows, types, zones=zones)
 
 
 def lower_columns(frame, wanted: Sequence[str]):
