@@ -191,7 +191,9 @@ def list_dimensions(
 ) -> dict:
     """Lists what one metric can be split by (group_by, a block's `by`) and filtered by.
     kind is category (split and filter, like brand__name), time (split only) or entity
-    (split by its key, like brand, or filter by keys). With values: true each category dimension
+    (split by its key, like brand, or filter by keys). A category dimension's type says
+    which filter operators it takes: text (in, not_in, is_null, is_not_null), number
+    (those and between, >=, <=, >, <, =, !=) or boolean (=, !=, is_null, is_not_null). With values: true each category dimension
     (or only `dimension`) lists up to `limit` values that exist in the data, sorted, and
     truncated says whether there are more; search keeps the ones containing that text.
     grains are the time grains the metric can be shown by (query_metrics' grain)."""
@@ -199,13 +201,13 @@ def list_dimensions(
     engine.check_metric(metric)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_VALUES:
         raise ProjectError(f"limit must be a whole number from 1 to {MAX_VALUES}.")
+    from . import filters
     from .engine import listed_dimensions  # (MetricFlow loads only when the engine is used)
 
     found = listed_dimensions(engine, metric)  # a model's own dimensions too (order__amount)
     for entry in found:
-        if entry["kind"] == "category":
-            # type (text, number, boolean) comes from filters.dimension_type once PD2's seam has it (Part 11 item 5)
-            entry["type"] = None
+        if entry["kind"] == "category":  # which operators work (D13.3): one bound query each, cached per build
+            entry["type"] = filters.dimension_type(workspace, entry["name"])
     categories = [d["name"] for d in found if d["kind"] == "category"]
     if dimension is not None and dimension not in categories:
         raise ProjectError(f"{metric} has no category dimension {_short(dimension)}."

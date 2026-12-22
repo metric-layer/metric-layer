@@ -829,3 +829,14 @@ def test_a_models_own_dimensions_are_listed(orders):
     assert listed == shown
     assert {"order__amount", "order__is_paid", "brand__name", "brand"} <= set(listed)
     assert not {"order__order_date", "order", "metric_time"} & set(listed)
+
+
+def test_list_dimensions_gives_each_category_its_type(orders):
+    """D13.3: list_dimensions says each category dimension's type, so an AI knows
+    which operators work (pd2-polish)."""
+    from metric_layer import tools
+
+    found = {d["name"]: d for d in tools.list_dimensions(orders, "orders")["dimensions"]}
+    assert (found["order__amount"]["type"], found["order__is_paid"]["type"], found["brand__name"]["type"]) == (
+        "number", "boolean", "text")
+    assert "type" not in found["brand"]  # an entity's values are its keys
