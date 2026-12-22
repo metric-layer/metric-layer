@@ -76,7 +76,7 @@ command is.
 | Step | Allowed flags |
 |---|---|
 | `ml ingest [SOURCE ...]` | `--full-refresh`; `--start DATE` and `--end DATE` (a backfill of one source, ISO dates, at most 3,660 days); `--lookback DURATION` (`7d`, or `12h`; 1 hour to 90 days) |
-| `ml build` | `--select SELECTOR ...`, `--exclude SELECTOR ...`, `--test` (swap the build in only if dbt's tests pass) |
+| `ml build` | `--select SELECTOR ...`, `--exclude SELECTOR ...`, `--test`. A build already runs the tests of each model it builds (dbt build); `--test` runs every test again on the finished build, after the check, and swaps it in only if they pass (docs/dbt-steps.md) |
 | `ml test` | `--select`, `--exclude`: dbt's tests on the current build |
 | `ml freshness [SOURCE ...]` | — |
 | `ml snapshot` | `--select`, `--exclude` |

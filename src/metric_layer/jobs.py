@@ -1753,6 +1753,10 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
         where = "" if target.name == "local" else f" ({target.label})"
         say("")
         say(f"  Job {job.name} · {total} step{'s' * (total != 1)}{where}")
+        if target.type == "snowflake":  # where it reads, as whom, and where each setting came from (2.1)
+            from .targets import describe
+
+            say(f"  {describe(target, reader=True)}")
         if from_step > 1:
             say(f"  Starting at step {from_step} of {total} ({job.steps[from_step - 1]}).")
         say("")
