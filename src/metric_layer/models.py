@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from .engine import Engine
     from .warehouse import BuildContext
 
-_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+_NAME = re.compile(r"^[a-z_][a-z0-9_]*\Z")
 
 
 @dataclass(frozen=True)

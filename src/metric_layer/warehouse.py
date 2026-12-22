@@ -63,10 +63,10 @@ if TYPE_CHECKING:
 DatabaseError = duckdb.Error
 # A size DuckDB takes for memory_limit (512MB, 2G, 4GiB, 80%, -1 or none), with no quote in it.
 MEMORY = re.compile(
-    r"^([1-9]\d{0,5}(\.\d{1,3})?\s*(B|K|M|G|T|KB|MB|GB|TB|KiB|MiB|GiB|TiB)|(100|[1-9]\d?)(\.\d{1,3})?%|-1|none)$",
+    r"^([1-9]\d{0,5}(\.\d{1,3})?\s*(B|K|M|G|T|KB|MB|GB|TB|KiB|MiB|GiB|TiB)|(100|[1-9]\d?)(\.\d{1,3})?%|-1|none)\Z",
     re.IGNORECASE,
 )
-ZONE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}$")
+ZONE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}\Z")
 
 # The order matters: the time zone and limits first, then the lock. Putting the
 # time zone in the same connect config as enable_external_access=false fails,
@@ -453,8 +453,15 @@ class DuckDbBuild(BuildContext):
         building = self.warehouse_path
         for folder in (self.folder, building.parent):
             folder.mkdir(parents=True, exist_ok=True)
-        leftovers = [building, building.with_name(building.name + ".wal"), self.manifest, self.build_info, self.lineage]
-        for leftover in leftovers + [_previous(path) for path in leftovers]:
+        leftovers = [building, building.with_name(building.name + ".wal"), self.manifest, self.build_info, self.lineage,
+                     self._old_wal]
+        for kept in [_previous(path) for path in leftovers]:  # a swap that couldn't undo left the only old copy
+            if kept.exists():
+                raise ProjectError(
+                    f"{kept.as_posix()} is the only copy of a file an earlier build couldn't put back. "
+                    "Copy it back by hand (or delete it if the file in data/ is right), then build again."
+                )
+        for leftover in leftovers:
             leftover.unlink(missing_ok=True)
         if partial:
             if not (target.path.exists() and target.manifest.exists() and target.build_info.exists()):
@@ -462,12 +469,21 @@ class DuckDbBuild(BuildContext):
                     f"Nothing built yet for target {target.name}. "
                     "Run a full ml build first; --select builds part of an existing build."
                 )
+            if wal_of(target.path).exists():  # the copy would miss what the log holds
+                raise ProjectError(wal_message(project, target.path, "--select builds from a copy of the warehouse, "
+                                                                     "which would miss what that file holds. Run ml build without --select, or "))
             shutil.copy2(target.path, building)
         ensure_raw_store(target.raw_path)
 
     @property
     def warehouse_path(self) -> Path:
         return self.target.building_warehouse
+
+    @property
+    def _old_wal(self) -> Path:
+        """Where the served file's leftover .wal waits during the swap: next to the
+        new file, so moving it never crosses a disk."""
+        return self.target.building_warehouse.with_name(self.target.path.name + ".wal.old")
 
     @property
     def raw_path(self) -> Path:
@@ -496,7 +512,41 @@ class DuckDbBuild(BuildContext):
         if self.lineage.exists():
             moves.append((self.lineage, target.folder / "lineage.json"))
         moves.append((self.build_info, target.build_info))
-        swap(moves)
+        # A .wal next to the served file belongs to the file being replaced (a writer
+        # that died before a checkpoint); left there, DuckDB would replay it into the
+        # new file and refuse to open it. It goes with the old file, and comes back
+        # if the swap is undone.
+        wal, kept = wal_of(target.path), self._old_wal
+        if wal.exists():
+            try:
+                os.replace(wal, kept)
+            except OSError as error:
+                raise ProjectError(f"{wal.as_posix()} couldn't be moved aside ({error.strerror or error}). "
+                                   "Nothing was changed.") from None
+        try:
+            swap(moves)
+        except BaseException:
+            if kept.exists() and not wal.exists():
+                os.replace(kept, wal)
+            raise
+        try:
+            kept.unlink(missing_ok=True)
+        except OSError:
+            pass  # the next build deletes it
+
+
+def wal_of(path: Path) -> Path:
+    """DuckDB's write-ahead log for a database file."""
+    return path.with_name(path.name + ".wal")
+
+
+def wal_message(project: Project, path: Path, why: str) -> str:
+    try:
+        shown = path.relative_to(project.root).as_posix()
+    except ValueError:
+        shown = path.as_posix()
+    return (f"{shown}.wal is next to the warehouse: a program has it open, or one stopped while writing to it. "
+            f"{why}close that program (or delete the .wal file if nothing has the warehouse open) and try again.")
 
 
 def _previous(path: Path) -> Path:
@@ -529,15 +579,26 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
     except BaseException as error:
         if current is not None and current not in done and not current[0].exists():
             done.append(current)  # stopped after the move but before it was noted: it happened
+        stranded: list[tuple[Path, Path | None]] = []  # files that couldn't be put back, and their old copies
         for source, destination in reversed(done):
+            keep = kept.get(destination)
             try:
                 os.replace(destination, source)  # the new file back where it was made
-                if destination in kept:
-                    os.replace(kept.pop(destination), destination)  # and the old one back in place
+                if keep is not None:
+                    os.replace(keep, destination)  # and the old one back in place
+                kept.pop(destination, None)
             except OSError:
-                kept.pop(destination, None)  # its copy stays where it is, for whoever recovers it
+                stranded.append((destination, kept.pop(destination, None)))  # its copy stays, for whoever recovers it
         for keep in kept.values():  # copies of files that were never replaced
             keep.unlink(missing_ok=True)
+        if stranded:
+            what = f"{error.strerror or error}: {getattr(error, 'filename', '')}" if isinstance(error, OSError) else "stopped"
+            listed = "; ".join(f"{d.as_posix()} (its old file is kept at {k.as_posix()})" if k else d.as_posix()
+                               for d, k in stranded)
+            raise ProjectError(
+                f"The new build couldn't be put in place ({what}), and these files couldn't be put back: {listed}. "
+                "Copy each kept file back by hand; the next build leaves them alone until you do."
+            ) from None
         if isinstance(error, OSError):
             raise ProjectError(
                 f"The new build couldn't be put in place ({error.strerror or error}: {getattr(error, 'filename', '')}). "

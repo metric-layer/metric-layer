@@ -20,6 +20,8 @@ import inspect
 import json
 import os
 import re
+import stat
+import tempfile
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -27,8 +29,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
-from .files import ProjectError, suggestion
-from .planner import DIMENSION_NAME, UNSAFE, filter_clause, unsafe
+from .files import MAX_TEXT_FILE, NAME_RULE, FileError, ProjectError, safe_segment, suggestion
+from .planner import DIMENSION_NAME, LINE_BREAK_REFUSED, UNSAFE, filter_clause, has_line_break, is_name, unsafe
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_warehouse
 
 if TYPE_CHECKING:
@@ -39,10 +41,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DashboardInfo", "DashboardStore", "DashboardVersion", "FileStore", "LayeredStore", "SaveContext",
+    "read_dashboard_file",
     "ServingLimits", "VersionConflict", "Workspace", "DIMENSION_NAME", "UNSAFE", "NAME", "MAX_VALUES", "MAX_PICKS",
 ]
 
-NAME = re.compile(r"^[a-z0-9_-]+$")  # dashboard names: safe as file names and in URLs
+NAME = re.compile(r"^[a-z0-9_-]+\Z")  # dashboard names: safe as file names and in URLs
 MAX_VALUES = 200  # values listed at a time
 MAX_PICKS = 200  # values picked in one filter
 
@@ -138,6 +141,53 @@ def write_text(store: DashboardStore, name: str, text: str, context: SaveContext
     return store.write(name, text)
 
 
+def read_dashboard_file(path: Path, where: str) -> bytes:
+    """A dashboard file's bytes, checked as every reader checks them (ml build,
+    ml dev, ml mcp, bundles): a regular file, never through a link (it could point
+    anywhere), at most MAX_TEXT_FILE bytes, UTF-8 text. Its problems are FileErrors
+    on line 1, in the words the dashboard API uses, so a listing shows them."""
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as error:
+        if path.is_symlink():
+            raise FileError(where, 1, "This is a link. ml reads only regular files here, so copy the file in instead.") from None
+        if isinstance(error, IsADirectoryError):
+            raise FileError(where, 1, "This is a folder, not a file.") from None
+        raise FileError(where, 1, f"This file can't be read: {error.strerror or type(error).__name__}.") from None
+    with os.fdopen(handle, "rb") as file:
+        status = os.fstat(file.fileno())
+        if stat.S_ISDIR(status.st_mode):
+            raise FileError(where, 1, "This is a folder, not a file.")
+        if not stat.S_ISREG(status.st_mode):
+            raise FileError(where, 1, "This isn't a regular file.")
+        if status.st_size > MAX_TEXT_FILE:
+            raise FileError(where, 1, f"This file is {status.st_size:,} bytes; a dashboard can be at most "
+                                      f"{MAX_TEXT_FILE:,}. Split it into smaller dashboards.")
+        try:
+            data = file.read(MAX_TEXT_FILE + 1)
+        except OSError as error:
+            raise FileError(where, 1, f"This file can't be read: {error.strerror or type(error).__name__}.") from None
+    if len(data) > MAX_TEXT_FILE:  # it grew while being read
+        raise FileError(where, 1, f"This file is over {MAX_TEXT_FILE:,} bytes; a dashboard can be at most that. "
+                                  "Split it into smaller dashboards.")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FileError(where, 1, "This file isn't UTF-8 text. Save it as UTF-8.") from None
+    return data
+
+
+_umask_lock = threading.Lock()
+
+
+def _new_file_mode() -> int:
+    """0666 less this process's umask, as open() would give a new file."""
+    with _umask_lock:
+        mask = os.umask(0o022)
+        os.umask(mask)
+    return 0o666 & ~mask
+
+
 class FileStore(DashboardStore):
     """dashboards/*.yml: one file per dashboard, named after the dashboard."""
 
@@ -148,14 +198,33 @@ class FileStore(DashboardStore):
         self.origin = origin
         self._lock = threading.Lock()
 
-    def names(self) -> list[str]:
+    def paths(self, strict: bool = False) -> list[Path]:
+        """The dashboards as every reader sees them (ml dev, ml build, ml bundle):
+        the *.yml entries, no hidden ones (editor locks, macOS ._ files), named by
+        the one file-name rule. A folder or link named like a dashboard is listed,
+        so its problem shows (reading it says what it is). `strict` refuses a name
+        no bundle can carry instead of leaving it out (ml build)."""
         if not self.folder.is_dir():
             return []
-        return sorted(path.stem for path in self.folder.glob("*.yml") if not path.name.startswith("."))
+        found = []
+        for path in sorted(self.folder.glob("*.yml")):
+            if path.name.startswith("."):
+                continue
+            if not safe_segment(path.name):
+                if strict:
+                    raise ProjectError(f"{self.label}/{path.name!r} can't be a dashboard's file name: {NAME_RULE}")
+                continue
+            found.append(path)
+        return found
+
+    def names(self) -> list[str]:
+        return [path.stem for path in self.paths()]
 
     def read(self, name: str, version: int | None = None) -> str | None:
         # Only names already in the folder, so a name can never reach another path.
-        return (self.folder / f"{name}.yml").read_text() if name in self.names() else None
+        if name not in self.names():
+            return None
+        return read_dashboard_file(self.folder / f"{name}.yml", self.where(name)).decode("utf-8")
 
     def write(self, name: str, text: str, context: SaveContext | None = None) -> None:
         self.check_writable(name)
@@ -164,9 +233,19 @@ class FileStore(DashboardStore):
         with self._lock:
             self.folder.mkdir(parents=True, exist_ok=True)
             path = self.folder / f"{name}.yml"
-            partial = path.with_name(f".{name}.yml.saving")
-            partial.write_text(text)
-            os.replace(partial, path)  # a reader sees the old file or the new one, never half
+            # A new file of our own (O_EXCL), never a path someone planted a link at.
+            handle, partial = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.yml.", suffix=".saving")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
+                    out.write(text)
+                try:  # the file's own mode, or what a new file gets here (mkstemp makes it 0600)
+                    os.chmod(partial, path.stat().st_mode & 0o777 if path.exists() else _new_file_mode())
+                except OSError:
+                    pass
+                os.replace(partial, path)  # a reader sees the old file or the new one, never half
+            except BaseException:
+                Path(partial).unlink(missing_ok=True)
+                raise
         return None
 
     def where(self, name: str) -> str:
@@ -378,8 +457,8 @@ class Workspace:
     # ---- values and filters -----------------------------------------------------------
 
     def _values_sql(self, name: str) -> str:
-        if not DIMENSION_NAME.match(name):
-            raise ProjectError(f"{name!r} isn't a dimension name.")
+        if not is_name(name):
+            raise ProjectError(f"{str(name)[:80]!r} isn't a dimension name.")
         engine = self.engine()
         return f'select distinct cast("{name}" as varchar) as v from ({engine.compile([], [name])}) q where "{name}" is not null'
 
@@ -424,7 +503,7 @@ class Workspace:
         clauses = []
         for dimension, values in filters.items():
             usable = [d for d in engine.dimensions(metric) if d not in engine.time_dimensions]
-            if dimension not in usable or not DIMENSION_NAME.match(str(dimension)):
+            if dimension not in usable or not is_name(dimension):
                 raise ProjectError(f"{metric} can't be filtered by {dimension}.{suggestion(str(dimension), usable)}")
             values = [str(v) for v in values]
             if len(values) > MAX_PICKS:
@@ -437,6 +516,8 @@ class Workspace:
                     raise ProjectError(f"{value!r} has a backslash, which can't be used in a filter.")
                 if unsafe(value):
                     raise ProjectError(f"{value!r} holds template text ({{{{, {{% or {{#), which can't be used in a filter.")
+                if has_line_break(value):
+                    raise ProjectError(LINE_BREAK_REFUSED)
             if values:
                 clauses.append(filter_clause(dimension, values))
         return clauses

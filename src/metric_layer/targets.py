@@ -127,8 +127,8 @@ def resolve_target(project: Project, name: str | None = None, env: Mapping[str, 
         config = {"type": SNOWFLAKE}  # configured by SNOWFLAKE_* variables alone
     else:
         names = sorted({*configs, SNOWFLAKE})  # snowflake always works, configured by SNOWFLAKE_* alone
-        lead = f"{source} is {chosen}, but there's" if source == "ML_TARGET" else "There's"
-        raise ProjectError(f"{lead} no target named {chosen} in ml.yml. Targets: {', '.join(names)}.{suggestion(chosen, names)}")
+        chose = f" ML_TARGET chose {chosen}." if source == "ML_TARGET" else ""
+        raise ProjectError(f"No target named {chosen} in ml.yml. Targets: {', '.join(names)}.{suggestion(chosen, names)}{chose}")
     if not TARGET_NAME.match(chosen):
         raise ProjectError(f"{chosen} can't be a target name. Use lowercase letters, digits, _ and -.")
 
@@ -239,7 +239,9 @@ class SnowflakeSettings:
             try:
                 secrets["private_key"] = Path(key_path).expanduser().read_text()
             except OSError as error:
-                raise ProjectError(f"{prefix}PRIVATE_KEY_PATH is {key_path}, which can't be read: {error.strerror}.") from None
+                raise ProjectError(  # never echo the value: it may be the key itself, pasted into the wrong variable
+                    f"{prefix}PRIVATE_KEY_PATH can't be read ({error.strerror}). It holds a file's path; "
+                    f"put the key's text in {prefix}PRIVATE_KEY instead.") from None
         needs = {
             "key_pair": ("private_key", f"{prefix}PRIVATE_KEY_PATH (or {prefix}PRIVATE_KEY)"),
             "pat": ("token", f"{prefix}TOKEN"),

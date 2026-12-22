@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from . import __version__, buildinfo
-from .files import ProjectError
+from .files import MAX_TEXT_FILE, WAREHOUSE_FILE, ProjectError, safe_segment
 
 if TYPE_CHECKING:
     from .project import Project
@@ -47,8 +47,11 @@ DASHBOARDS = "dashboards"
 QUERIES = "queries"
 FORMATS = "formats.yml"
 LINEAGE = "lineage.json"
-_WAREHOUSE = re.compile(r"^[A-Za-z0-9_.-]+\.duckdb$")
-_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+_WAREHOUSE = WAREHOUSE_FILE
+# Size caps, checked before anything is parsed (3.6.7 verifies bundles inside a
+# request, within 2.8's 400 MB unpacked). The warehouse has the cloud's own cap.
+MAX_BUNDLE_JSON = 8 * 1024 * 1024
+MAX_METRICS_FILE = 32 * 1024 * 1024  # semantic_manifest.json, lineage.json
 # What bundle.json says, in this order; build.json supplies most of it.
 ORDER = ("format", "ml_version", "built_at", "bundled_at", "project", "timezone", "today", "git", "environment",
          "paths", "target", "warehouse", "metrics", "dashboards", "predictions", "data", "ingestion", "files")
@@ -88,8 +91,10 @@ def _made_by_ml(folder: Path) -> str | None:
     """None when the folder holds an earlier bundle and nothing else; otherwise the
     first thing that isn't one."""
     try:
-        info = json.loads((folder / FILE).read_text())
-    except (OSError, ValueError):
+        if (folder / FILE).stat().st_size > MAX_BUNDLE_JSON:
+            return FILE
+        info = json.loads((folder / FILE).read_bytes().decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
         return FILE
     if not isinstance(info, dict):
         return FILE
@@ -152,25 +157,64 @@ def _write(project: Project, folder: Path, target: Target) -> dict:
     missing = not target.manifest.exists() or (target.type == "duckdb" and not target.path.exists())
     if built is None or missing:
         raise ProjectError(f"Nothing built yet for target {target.name}. Run ml build first.")
+    if target.type == "duckdb":
+        from .warehouse import wal_message, wal_of
+
+        if wal_of(target.path).exists():  # the copy would miss what the log holds
+            raise ProjectError(wal_message(project, target.path, "A bundle would miss what that file holds, so "))
     dashboards = _built_dashboards(project, built)
 
     partial = folder.with_name(f".{folder.name}.partial")
     if partial.exists():
         shutil.rmtree(partial)
-    (partial / DASHBOARDS).mkdir(parents=True)
     copies: list[tuple[Path, str]] = [(target.manifest, MANIFEST)]
     if target.type == "duckdb":
         copies.append((target.path, target.path.name))
     copies += [(project.root / d["file"], f"{DASHBOARDS}/{Path(d['file']).name}") for d in dashboards]
-    if project.queries.is_dir():
-        copies += [(path, f"{QUERIES}/{path.name}") for path in sorted(project.queries.glob("*.sql")) if _PART.match(path.name)]
+    copies += [(path, f"{QUERIES}/{path.name}") for path in _query_files(project)]
     if project.formats_file.is_file():
         copies.append((project.formats_file, FORMATS))
+    _same_as_built(project, built, copies)
     if (target.folder / LINEAGE).is_file():
         copies.append((target.folder / LINEAGE, LINEAGE))
     checked = {f"{DASHBOARDS}/{Path(d['file']).name}": d.get("sha256") for d in dashboards}
+    checked.update({name: (built.get("checked") or {}).get(buildinfo.relative(project, source))
+                    for source, name in copies if name == FORMATS or name.startswith(f"{QUERIES}/")})
+    try:
+        return _copy(project, folder, partial, copies, checked, built, dashboards)
+    except OSError as error:  # a full disk: nothing half-written stays
+        shutil.rmtree(partial, ignore_errors=True)
+        where = f": {error.filename}" if getattr(error, "filename", None) else ""
+        raise ProjectError(f"The bundle couldn't be written ({error.strerror or error}{where}). "
+                           f"{folder.name} was left as it was.") from None
+
+
+def _same_as_built(project: Project, built: dict, copies: list[tuple[Path, str]]) -> None:
+    """formats.yml and queries/*.sql go out only as the last build saw them."""
+    seen = built.get("checked") or {}
+    here = set()
+    for source, name in copies:
+        if name != FORMATS and not name.startswith(f"{QUERIES}/"):
+            continue
+        file = buildinfo.relative(project, source)
+        here.add(file)
+        if file not in seen:
+            raise ProjectError(f"{file} isn't in the last build. Run ml build, then ml bundle.")
+        if _sha256(source) != seen[file]:
+            raise ProjectError(f"{file} changed since the last build. Run ml build, then ml bundle.")
+    for file in sorted(set(seen) - here):
+        raise ProjectError(f"{file} was deleted since the last build. Run ml build, then ml bundle.")
+
+
+def _copy(project: Project, folder: Path, partial: Path, copies, checked, built, dashboards) -> dict:
+    (partial / DASHBOARDS).mkdir(parents=True)
     files = {}
     for source, name in copies:
+        cap = _cap(name)
+        if cap is not None and source.stat().st_size > cap:
+            shutil.rmtree(partial)
+            raise ProjectError(f"{buildinfo.relative(project, source)} is {source.stat().st_size:,} bytes; "
+                               f"a bundle carries at most {cap:,} there.")
         destination = partial / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
@@ -179,7 +223,7 @@ def _write(project: Project, folder: Path, target: Target) -> dict:
             shutil.rmtree(partial)
             raise ProjectError(f"{source.relative_to(project.root)} changed while it was bundled. Run ml build, then ml bundle.")
 
-    info = {key: value for key, value in built.items() if key not in ("steps", "seconds")}
+    info = {key: value for key, value in built.items() if key not in ("steps", "seconds", "checked")}
     info.update(
         format=FORMAT,
         ml_version=__version__,
@@ -195,12 +239,23 @@ def _write(project: Project, folder: Path, target: Target) -> dict:
     return info
 
 
+def _cap(name: str) -> int | None:
+    """The most bytes a bundle's file may have, or None (the warehouse)."""
+    if name in (MANIFEST, LINEAGE):
+        return MAX_METRICS_FILE
+    if name == FORMATS or name.startswith((f"{DASHBOARDS}/", f"{QUERIES}/")):
+        return MAX_TEXT_FILE
+    return None
+
+
 def _built_dashboards(project: Project, built: dict) -> list[dict]:
     """The dashboards the build checked, as it saw them: a file changed or added
     since then would go out unchecked."""
+    from .workspace import FileStore
+
     listed = built.get("dashboards") or []
     files = {d.get("file") for d in listed}
-    for path in sorted(project.dashboards.glob("*.yml")):
+    for path in FileStore(project.dashboards).paths(strict=True):  # what the build listed, the same way
         file = buildinfo.relative(project, path)
         if file not in files:
             raise ProjectError(f"{file} isn't in the last build. Run ml build, then ml bundle.")
@@ -213,11 +268,28 @@ def _built_dashboards(project: Project, built: dict) -> list[dict]:
 
 
 def _plain(name: object) -> bool:
-    """A relative path inside the bundle: plain parts, no `..`, no links."""
+    """A relative path inside the bundle: each part one safe file name (the rule
+    the build and ml bundle use), no `..`, no links."""
     if not isinstance(name, str) or not name or "\\" in name or name.startswith("/"):
         return False
     parts = PurePosixPath(name).parts
-    return all(_PART.match(part) and part not in (".", "..") for part in parts)
+    return bool(parts) and all(safe_segment(part) for part in parts) and "/".join(parts) == name
+
+
+def _query_files(project: Project) -> list[Path]:
+    """queries/*.sql, as a bundle carries them; a name a bundle can't carry is refused, never skipped."""
+    if not project.queries.is_dir():
+        return []
+    found = []
+    for path in sorted(project.queries.glob("*.sql")):
+        if path.name.startswith(".") or not path.is_file():
+            continue
+        if not safe_segment(path.name):
+            from .files import NAME_RULE
+
+            raise ProjectError(f"queries/{path.name!r} can't go in a bundle: {NAME_RULE}")
+        found.append(path)
+    return found
 
 
 def read_bundle(folder: Path, verify: bool = False) -> dict:
@@ -228,10 +300,15 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
     path = folder / FILE
     if not path.is_file():
         raise BundleError(f"{folder} isn't a bundle: it has no {FILE}. Make one with ml bundle DIR.")
+    size = path.stat().st_size
+    if size > MAX_BUNDLE_JSON:  # before parsing: JSON takes many times its size in memory
+        raise BundleError(f"{FILE} is {size:,} bytes; it can be at most {MAX_BUNDLE_JSON:,}. Make the bundle again.")
     try:
-        info = json.loads(path.read_text())
+        info = json.loads(path.read_bytes().decode("utf-8"))
     except json.JSONDecodeError as error:
-        raise BundleError(f"{path} isn't valid JSON (line {error.lineno}). Make the bundle again.") from error
+        raise BundleError(f"{path} isn't valid JSON (line {error.lineno}). Make the bundle again.") from None
+    except (ValueError, RecursionError):  # not UTF-8, nested too deep, a number too long
+        raise BundleError(f"{path} isn't valid JSON. Make the bundle again.") from None
     if not isinstance(info, dict):
         raise BundleError(f"{path} isn't a bundle file. Make the bundle again.")
     _check_format(info)
@@ -281,6 +358,10 @@ def read_bundle(folder: Path, verify: bool = False) -> dict:
             raise BundleError(f"{FILE}: {name} is missing. Upload it again.")
         if not isinstance(facts, dict) or file.stat().st_size != facts.get("bytes"):
             raise BundleError(f"{FILE}: {name} doesn't match its size. Upload it again.")
+        cap = _cap(name)
+        if cap is not None and facts["bytes"] > cap:
+            raise BundleError(f"{FILE}: {name} is {facts['bytes']:,} bytes; a bundle carries at most {cap:,} there. "
+                              "Make the bundle again with smaller files.")
         if verify and _sha256(file) != facts.get("sha256"):
             raise BundleError(f"{FILE}: {name} doesn't match its sha256. Upload it again.")
     return info
