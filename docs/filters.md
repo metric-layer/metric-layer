@@ -57,6 +57,10 @@ A text dimension takes `in`, `not_in`, `is_null` and `is_not_null`:
 `brand__name holds text, so it takes in, not_in, is_null or is_not_null.` Whether a dimension holds
 numbers, text or true or false is read from the data once per build.
 
+In the file, `op:` is a number test, or `is_null` or `is_not_null`, which take no `default:` and
+start the filter on "blank only" or "no blanks". Picking values needs no `op:`, and leaving them out
+is `exclude: true` (`op: in` and `op: not_in` are refused, with the way to write them).
+
 ### Blank values
 
 Blank means no value, and also empty text where a dimension holds `''`. `blank: true` on a page
@@ -77,17 +81,26 @@ rows with no value:
 ### Metric conditions
 
 `Brands with Gross adds ≥ 45,000` keeps the brands whose gross adds pass **in the dates on the
-page**, with the page's other filters and segments (never another metric condition, so their order
-doesn't matter). `top` and `bottom` keep that many by the metric. ml runs one query to find the
+page**, with the page's other filters, segments, the block's `where:` and **+ Filter**'s conditions
+that apply to that metric (never another metric condition, so their order doesn't matter). `top` and `bottom` keep that many by the metric. ml runs one query to find the
 brands, then filters by them; both show in the status line. When none pass, the block says
 `No data in this range.` with `No brand has Gross adds ≥ 45,000 in this range.` More than 1,000
-passing values are refused: `More than 1,000 brands pass. Narrow it, or use top.`
+passing values are refused: `More than 1,000 brands pass. Narrow it, or use top.` A request can
+change a condition's number but not its test, and `top` and `bottom` take a count from 1 to 1,000.
 
 ### Where a condition applies
 
 A condition applies to a metric when its dimension (or a metric condition's `by`) is one of the
 metric's. A tree applies only when every condition in it does. Otherwise it is left out for that
 metric, with a note when it isn't the file's default: `Social or big orders doesn't apply to Visits.`
+
+`query_metrics`, `ml query` and the explorer refuse a tree that doesn't apply, as they refuse a filter
+that doesn't, so they never give unfiltered numbers:
+`gross_adds can't be filtered by order__amount, so the filter tree can't be used with it.`
+
+`ml build` checks segments and a block's `where:` as it checks filters: every name is one the
+dashboard's (or the block's) metrics can be filtered by, values exist, number tests have number
+dimensions, and no value holds a template delimiter.
 
 ### Limits
 
@@ -126,9 +139,14 @@ One JSON shape everywhere: a block's request, the explorer, `query_metrics` and 
 ```
 
 - `filters` means AND across dimensions; a list means `in`.
-- `where` is a tree of `any` and `all` groups. On a dashboard it carries **+ Filter**'s conditions.
+- `where` is a tree of `any` and `all` groups. On a dashboard it carries **+ Filter**'s conditions:
+  conditions on the dimensions of the dashboard's metrics, never a metric condition (those come from
+  the file), so a Viewer's **+ Filter** only narrows what the dashboard shows. In the explorer and the
+  tools it takes any tree within the limits; its metric conditions are read over the request's dates.
 - `conditions` set the file's metric conditions by their place in `filters:` (counting from 0);
   `segments` list the segments switched on.
+- A number that a float can't hold exactly (up to 15 digits before the point and 6 after) comes back
+  as its digits in a string, like `"999999999999999.999999"`, and reads the same when sent again.
 - `GET /values/{dimension}?stats=true` gives a dimension's type, lowest and highest values, and
   whether it has blank values, for the range control:
   `{"dimension": "order__amount", "label": "Order amount", "type": "number", "min": 0, "max": 299, "nulls": 0, "step": 1}`.

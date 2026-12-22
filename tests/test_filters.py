@@ -810,9 +810,12 @@ def test_summaries_say_what_blocks_apply(orders_board):
     ws = workspace(orders_board)
     try:
         first = dashboard_api.describe(ws, "orders")["blocks"][0]["summary"]
-        print("DESCRIBE", first)
+        assert first == ("Orders, all dates, where channel group isn't Display, and order amount is at least 100, "
+                         "and brands with orders of at least 0.")
         found = _block(ws, 0, segments=[4], where={"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]})
-        print("BLOCK", found["summary"])
+        assert found["summary"].startswith(first[:-1]) and ", and Social or big orders, and paid " in found["summary"]
+        table = dashboard_api.describe(ws, "orders")["blocks"][1]["summary"]
+        assert "either channel group is Social or Paid Search or order amount is at least 250" in table
     finally:
         ws.close()
 
