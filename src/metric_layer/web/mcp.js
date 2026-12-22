@@ -229,11 +229,13 @@ export function renderMcpPage(root, ctx) {
     top.replaceChildren(el("p", { class: "mcp-error", role: "alert" }, error.message));
   });
 
-  // The log follows the server's events where it streams them; otherwise it is read
-  // again every two seconds while the page is shown.
+  // The log follows the server's events where it streams them (and reads again on each
+  // hello, for the calls made while the stream was down); otherwise it is read again
+  // every two seconds while the page is shown.
   let stop = () => {};
   if (view.features && view.features.events) {
-    stop = listen(apiBase, { mcpCall: () => playground.refresh() }) || stop;
+    const again = () => playground.refresh();
+    stop = listen(apiBase, { mcpCall: again, hello: again }) || stop;
   } else {
     const timer = setInterval(() => {
       if (document.visibilityState !== "hidden") playground.refresh();

@@ -51,23 +51,28 @@ class _MemoryLog:
     """A bundle's activity log: a bundle has no project folder to write to, so its
     calls stay in memory while ml dev runs, newest first."""
 
-    def __init__(self):
+    def __init__(self, project: str):
+        self.project = project
         self.calls: deque[dict] = deque(maxlen=LOG_LIMIT)
 
     def hook(self, transport: str):
         def write(record) -> None:
             entry = log_entry(record, transport)
             self.calls.appendleft(entry)
-            _send(entry)
+            _send(entry, self.project)
 
         return write
 
 
-def _send(entry: dict) -> None:
-    """The live log's event (2.6.3 item 4): one call, as the log keeps it."""
+def _send(entry: dict, project: str) -> None:
+    """The live log's event (2.6.3 item 4): one call, as the log keeps it, to the
+    pages of the project it was made in (ml dev may serve several)."""
     from . import events
 
-    events.publish("mcp-call", entry)
+    try:
+        events.publish("mcp-call", entry, project=project)
+    except Exception:  # noqa: BLE001 - the live log never fails a call or stops the watcher
+        pass
 
 
 class _LogWatcher:
@@ -76,7 +81,7 @@ class _LogWatcher:
     every transport. It starts at the file's end, sends whole lines only (a writer
     may be mid-line), and starts again at 0 when the file is rotated or cleared."""
 
-    def __init__(self, path: Path, send=_send, interval: float | None = None):
+    def __init__(self, path: Path, send, interval: float | None = None):
         self.path, self.send = path, send
         self.interval = POLL if interval is None else interval
         self.stopped = threading.Event()
@@ -129,7 +134,7 @@ class _LogWatcher:
 def routes(ctx: Context) -> list[BaseRoute]:
     if not ctx.mcp:
         return []
-    memory = _MemoryLog() if ctx.project is None else None
+    memory = _MemoryLog(ctx.name) if ctx.project is None else None
 
     def log(transport: str):
         return memory.hook(transport) if memory is not None else activity_log(ctx.project, transport)
@@ -158,7 +163,7 @@ def routes(ctx: Context) -> list[BaseRoute]:
 async def lifespan(ctx: Context):
     watcher = None
     if ctx.mcp and ctx.watch and ctx.project is not None:  # the live log's events (2.6.3 item 4)
-        watcher = _LogWatcher(log_file(ctx.project))
+        watcher = _LogWatcher(log_file(ctx.project), lambda entry: _send(entry, ctx.name))
         watcher.start()
     try:
         server = _SERVERS.get(id(ctx))  # a second start of the same app fails loudly: its session manager ran

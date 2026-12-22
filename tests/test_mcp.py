@@ -499,7 +499,9 @@ def test_the_live_log_follows_the_file_whoever_writes_it(tmp_path):
     assert [s["tool"] for s in sent] == ["list_metrics", "query_metrics", "save_dashboard", "get_dashboard"]
 
 
-def test_ml_dev_sends_each_call_to_the_page(project_copy, monkeypatch):
+def test_ml_dev_sends_each_call_to_its_own_projects_page(project_copy, tmp_path, monkeypatch):
+    """Each call reaches the live log of the project it was made in, and only that
+    one's, when ml dev serves several (P1's publish, by project)."""
     import time
 
     from starlette.testclient import TestClient
@@ -508,19 +510,26 @@ def test_ml_dev_sends_each_call_to_the_page(project_copy, monkeypatch):
     from metric_layer.devserver import mcp as page
     from metric_layer.devserver.app import create_app
     from metric_layer.mcp_server import clear_log
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
 
     monkeypatch.setattr(page, "POLL", 0.05)
     sent = []
-    monkeypatch.setattr(events, "publish", lambda event, data, *args, **kwargs: sent.append((event, data)))
+    monkeypatch.setattr(events, "publish", lambda event, data, project=None: sent.append((event, data, project)))
+    other = load_project(create_project(tmp_path / "other"))
+    assert other.name != project_copy.name
     clear_log(project_copy)
-    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    app = create_app([Workspace.for_project(project_copy), Workspace.for_project(other)],
+                     project=[project_copy, other], port=4000)
     with TestClient(app, base_url="http://127.0.0.1:4000") as client:
-        assert client.post("/api/mcp/call", json={"tool": "list_dashboards", "arguments": {}}).status_code == 200
+        for name, tool in ((project_copy.name, "list_dashboards"), (other.name, "list_metrics")):
+            assert client.post(f"/api/p/{name}/mcp/call", json={"tool": tool, "arguments": {}}).status_code == 200
         deadline = time.monotonic() + 5
-        while not sent and time.monotonic() < deadline:
+        while len(sent) < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-    assert [(event, data["tool"], data["transport"]) for event, data in sent] == [
-        ("mcp-call", "list_dashboards", "playground")]
+    assert sorted((event, data["tool"], data["transport"], project) for event, data, project in sent) == [
+        ("mcp-call", "list_dashboards", "playground", project_copy.name),
+        ("mcp-call", "list_metrics", "playground", other.name)]
 
 
 def test_the_mcp_page_says_what_a_broken_build_or_a_bundle_can_do(project_copy, tmp_path):
