@@ -1235,7 +1235,7 @@ _registered()
 def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, dates: tuple | None,
                  changed: frozenset = frozenset(), template: Callable | None = None,
                  literal: Callable | None = None, *, only: set | None = None, block_where: Mapping | None = None,
-                 query: Callable | None = None, memo: dict | None = None) -> Clauses:
+                 query: Callable | None = None, memo: dict | None = None, block=None) -> Clauses:
     """All of a block's filter clauses for one metric on a dashboard: the page
     filters as `request.filters` picks them (the caller resolves each filter's file
     default and the person's picks, op, exclude and blank included; All is no
@@ -1245,7 +1245,12 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
     metric condition's own query keeps the dimension filters, segments, block where
     and + Filter conditions that apply to its metric, never another metric
     condition, so their order never matters (D13.5). `memo` keeps each condition's
-    passing values for one block run (its rows and totals queries)."""
+    passing values for one block run (its rows and totals queries). With `block`,
+    its `filters:` (a scope of the page's) and `where:` stand for `only` and `block_where`."""
+    if block is not None:
+        scope = getattr(block, "filters", None)
+        only = set(scope) if scope is not None else None
+        block_where = (getattr(block, "extra", None) or {}).get("where")
     engine = ws.engine()
     template = template or engine.template
     literal = literal or engine.literal
@@ -1324,13 +1329,12 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
     return clauses
 
 
-def summary_tree(dashboard, request: FilterRequest | None = None, block_where: Mapping | None = None, *,
-                 ws: Workspace | None = None, metrics: Sequence[str] = ()) -> dict | None:
+def summary_tree(ws: Workspace, dashboard, block, request: FilterRequest | None = None) -> dict | None:
     """What a block's summary says beside its page filters: the segments switched
     on, the metric conditions with their values, the block's where and + Filter's
     conditions, as one `all` tree in the request form (a segment as {"segment",
-    "label"}), for summary.block_summary. With `ws` and `metrics`, only what
-    applies to one of the metrics, as the block applies it."""
+    "label"}), for summary.block_summary; only what applies to one of the block's
+    metrics, as the block applies it."""
     request = request or FilterRequest()
     switched = set(request.segments) if request.segments is not None else None
     found = []
@@ -1345,11 +1349,90 @@ def summary_tree(dashboard, request: FilterRequest | None = None, block_where: M
             node = MetricLeaf(extra["metric"], extra["by"], extra["op"],
                               number(asked[0] if asked else extra.get("value"), extra["metric"]))
             found.append((node, request_form(node)))
-    for given in (block_where, request.where):
+    for given in ((getattr(block, "extra", None) or {}).get("where"), request.where):
         if given:
             node = tree(given)
             found.append((node, request_form(node)))
-    if ws is not None and metrics:
-        known = [m for m in metrics if m in ws.engine().metrics]
-        found = [(node, form) for node, form in found if any(applies(ws, m, node) for m in known)]
+    known = [m for m in getattr(block, "metrics", None) or () if m in ws.engine().metrics]
+    found = [(node, form) for node, form in found if any(applies(ws, m, node) for m in known)]
     return {"all": [form for _, form in found]} if found else None
+
+
+# ---- what the page's API asks of this module (dashboard_api; D13.2, D13.3, D13.6) -------------------
+
+
+def default_picks(specs: Mapping, scope: Sequence[str] | None = None) -> dict:
+    """Each page filter's file default as a request picks it (D13.2): a list for
+    in, else the operator form of op, exclude and blank; nothing for a filter
+    without one, a metric condition or a segment. With `scope` (a block's
+    filters:), only those filters."""
+    found = {}
+    for dimension, spec in specs.items():
+        if "#" in str(dimension) or (scope is not None and dimension not in scope):
+            continue
+        node = page_leaf(spec)
+        if node is not None:
+            found[dimension] = _filter_form(node)
+    return found
+
+
+def describe_entry(ws: Workspace, spec) -> dict:
+    """describe.filters[] for a metric condition or a segment (D13.6), which list
+    no values: its settings, and for a metric condition the page's words for it."""
+    engine = ws.engine()
+    extra = dict(_extra(spec))
+    label = spec.label
+    if extra.get("metric"):
+        if label is None:
+            label = describe_condition(ws, MetricLeaf(extra["metric"], extra["by"], extra["op"],
+                                                      number(extra["value"], extra["metric"])))
+        extra["byLabel"] = engine.dimension_label(extra["by"])
+        metric = engine.metrics.get(extra["metric"])
+        extra["metricLabel"] = metric.label if metric is not None else extra["metric"]
+    return {"dimension": spec.dimension, "label": label or extra.get("segment"), **extra}
+
+
+def plain_kind(ws: Workspace, spec, kind: str) -> str:
+    """A plain page filter's control: `boolean` (yes or no) for a category
+    dimension that holds true or false, else the kind it has (D13.6)."""
+    if kind == "category" and not _extra(spec) and dimension_type(ws, spec.dimension) == "boolean":
+        return "boolean"
+    return kind
+
+
+def number_facts(ws: Workspace, spec) -> dict:
+    """A number filter's lowest and highest values and step (D13.6): the range control's hints."""
+    if _extra(spec).get("kind") != "number":
+        return {}
+    found = stats(ws, spec.dimension)
+    return {"min": found["min"], "max": found["max"], "step": found["step"]}
+
+
+def plus_filter(ws: Workspace, dashboard) -> list[dict]:
+    """+ Filter's describe entry (D13.1): what any of the dashboard's metrics can be
+    filtered by. Viewers have it, since it needs only view (U107)."""
+    engine = ws.engine()
+    options: dict[str, dict] = {}
+    for metric in dashboard_metrics(dashboard):
+        if metric not in engine.metrics:
+            continue
+        rows = engine.row_entities(metric)
+        for name in engine.dimensions(metric):
+            if name not in engine.time_dimensions and not name.startswith("metric_time"):
+                options.setdefault(name, {"dimension": name, "label": engine.dimension_label(name), "kind": "category"})
+        for name in engine.entities(metric):
+            if name not in rows:
+                options.setdefault(name, {"dimension": name, "label": f"{engine.dimension_label(name)} key",
+                                          "kind": "entity"})
+    return [{"kind": "builder", "dimension": "+filter", "label": "+ Filter",
+             "options": sorted(options.values(), key=lambda option: option["dimension"])}]
+
+
+def tool_clauses(ws: Workspace, metric: str, filters: Mapping | None, where: Mapping | None, dates: tuple,
+                 notes: list) -> list[str]:
+    """Workspace.where for a tool's request (the explorer, ml query): a tree's
+    metric conditions read over the request's dates (D13.5), their notes added to
+    `notes` for the caller to show."""
+    found = ws.where(metric, filters, where, dates=dates)
+    notes.extend(note for note in getattr(found, "notes", ()) if note not in notes)
+    return list(found)
