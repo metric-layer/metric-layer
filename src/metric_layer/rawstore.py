@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Iterator, Mapping
 
 import duckdb
 
+from . import oscompat
 from .files import ProjectError
 
 if TYPE_CHECKING:
@@ -127,7 +128,7 @@ def transaction(project: Project, target: Target) -> Iterator[Path | None]:
         if _wal(copy).exists():
             raise ProjectError(f"{copy.name} still has a write-ahead log after a checkpoint; the copy wasn't swapped in.")
         try:
-            os.replace(copy, live)
+            oscompat.replace(copy, live)
         except OSError as error:
             raise ProjectError(
                 f"The new raw store couldn't be put in place ({error.strerror or error}: {live.name}). "

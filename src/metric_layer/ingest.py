@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Sequence
 
 import yaml
 
+from . import oscompat
 from .files import ProjectError, UsageError, suggestion
 
 if TYPE_CHECKING:
@@ -348,16 +349,16 @@ def child_env(project: Project, base: dict[str, str] | None = None) -> dict[str,
     """The child's environment (2.2's safeguards 4 and 5): telemetry off, dlt's
     working files under data/dlt, the project's .dlt/ folder for settings and
     secrets, and UTF-8 text. Everything else, SOURCES__* included, passes through."""
+    from .oscompat import child_env as os_child_env
+
     env = dict(os.environ if base is None else base)
     env.update({
         "RUNTIME__DLTHUB_TELEMETRY": "false",
         "DLT_DATA_DIR": (project.data / "dlt").as_posix(),
         "DLT_PROJECT_DIR": project.root.as_posix(),
-        "PYTHONUTF8": "1",
-        "PYTHONIOENCODING": "utf-8",
     })
     env.setdefault("RUNTIME__LOG_LEVEL", "WARNING")
-    return env
+    return os_child_env(env)  # UTF-8 text (rule 16), no IANA TZ on Windows (rule 19)
 
 
 def child_command(project: Project, target: Target, *arguments: str) -> list[str]:
@@ -393,7 +394,7 @@ def _run_child(
     process = subprocess.Popen(
         child_command(project, target, *arguments), cwd=str(project.root), env=child_env(project),
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", **_new_process_group(),
+        text=True, encoding="utf-8", errors="replace", **oscompat.popen_kwargs(),
     )
     reader = threading.Thread(target=tails.collect, args=(process.stderr,), daemon=True)
     reader.start()
@@ -488,45 +489,29 @@ class _Tails:
         return list(self.lines.get(source) or self.lines[None])
 
 
-def _new_process_group() -> dict:
-    """The child gets its own process group, so stopping it stops what it started."""
-    return {"start_new_session": True} if os.name == "posix" else {}
-
-
 def _stop(process: subprocess.Popen, grace: float = 10) -> None:
-    """Stops the child and everything it started: politely, then for good. A second
-    Ctrl+C meanwhile can't cut this short and leave the child running."""
+    """Stops the child and everything it started (its process group): politely, then
+    for good. Another Ctrl+C, SIGTERM or SIGHUP meanwhile can't cut this short and
+    leave the child running."""
     if process.poll() is not None:
         return
-    previous = None
+    saved = {}
     if threading.current_thread() is threading.main_thread():
-        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                saved[number] = signal.signal(number, signal.SIG_IGN)
     try:
         try:
             process.stdin.close()  # the lifeline
         except (OSError, ValueError):
             pass
-        _signal_group(process, signal.SIGTERM)
-        try:
-            process.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            pass
+        oscompat.terminate_tree(process, grace)
     finally:
         if process.poll() is None:
-            _signal_group(process, getattr(signal, "SIGKILL", signal.SIGTERM))
-            process.wait()
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
-
-
-def _signal_group(process: subprocess.Popen, number: int) -> None:
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, number)
-        else:
-            process.terminate()
-    except (ProcessLookupError, PermissionError):
-        pass
+            oscompat.terminate_tree(process, 0)
+        for number, handler in saved.items():
+            signal.signal(number, handler)
 
 
 def _parse(line: str) -> dict | None:
