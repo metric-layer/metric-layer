@@ -526,7 +526,7 @@ async function explore(area, view, metric) {
     }) : null;
     result.append(...[notes(found.notes),
       el("div", { class: "card-foot" },
-        el("span", { class: "status" }, `${plural(count, "row")} · ${Math.round(ms)} ms`, found.truncated ? [" · ", el("strong", {}, `Showing the first ${plural(count, "row")}`)] : null),
+        el("span", { class: "status" }, `${plural(count, "row")} · ${Math.round(typeof found.ms === "number" ? found.ms : ms)} ms`, found.truncated ? [" · ", el("strong", {}, `Showing the first ${plural(count, "row")}`)] : null),
         aside ? el("span", { class: "card-aside" }, aside) : null,
         tools ? el("span", { class: "card-tools" }, tools) : null)].filter(Boolean));
   }

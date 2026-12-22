@@ -30,6 +30,10 @@ import { dateControl } from "./controls/dates.js";
 import { filterControl } from "./controls/filters.js";
 import { compareMenu, grainLabel, grainSwitch } from "./controls/switches.js";
 
+// A freshness window the server takes ("6h", "1d", "1mo"): short letters and digits only, at most
+// 20 characters; anything else is not sent.
+const freshness = (value) => (typeof value === "string" && value.length <= 20 && /^[0-9A-Za-z]+$/.test(value) ? value : null);
+
 // Controls for filter kinds other than category and entity (numbers, booleans,
 // segments): kind -> render(ctx, {filter, page, change}) -> Node | null. Other
 // modules add theirs with registerFilterControl (registry.js), which fills this map.
@@ -131,7 +135,13 @@ function request(page) {
   if (Object.keys(filters).length) body.filters = filters;
   const version = whole(state.version);
   if (version !== null) body.version = version;
-  if (page.fresh) body.refresh = true; // the Refresh button: skip any kept result
+  // The Refresh button skips any kept result; otherwise the person's freshness window (the
+  // link's refresh=, else the host's mount option) is sent for the server's cache (12.4.8).
+  if (page.fresh) body.refresh = true;
+  else {
+    const window = freshness(state.refresh) || freshness((page.settings || {}).refresh);
+    if (window) body.refresh = window;
+  }
   // What registered controls add (number and metric filters, segments, a builder's where).
   for (const each of urlParams()) {
     const value = (state.extra || {})[each.prefix];
@@ -189,7 +199,7 @@ function viewLine(page) {
 function controlsRow(page) {
   if (page.settings.print) return viewLine(page);
   const { info, state, range } = page;
-  const ctx = { api: page.client(page.signal), signal: page.signal };
+  const ctx = { api: page.client(page.signal), signal: page.signal, valuesRefresh: freshness((page.settings || {}).valuesRefresh) };
   const row = el("div", { class: "controls" });
   const project = page.project || {};
   const grain = info.grain || {};

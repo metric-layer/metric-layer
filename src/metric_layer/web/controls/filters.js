@@ -111,7 +111,7 @@ function openPicker(ctx, button, { filter, pick, onApply }) {
 
   function load() {
     const call = ++asked;
-    const query = `limit=${MAX_PICKS}${search ? `&search=${encodeURIComponent(search)}` : ""}`;
+    const query = `limit=${MAX_PICKS}${search ? `&search=${encodeURIComponent(search)}` : ""}${ctx.valuesRefresh ? `&refresh=${encodeURIComponent(ctx.valuesRefresh)}` : ""}`;
     ctx.api.get(`/values/${encodeURIComponent(filter.dimension)}?${query}`).then((found) => {
       if (call !== asked || !pop.isOpen()) return;
       shown = Array.isArray(found.values) ? found.values.map(String) : [];

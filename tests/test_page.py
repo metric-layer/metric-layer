@@ -3151,3 +3151,23 @@ def test_the_explorer_names_a_picked_currency(site, opened):
     cells = [cell for cell in page.locator(".explore-result table td").all_inner_texts() if cell.strip() not in ("", "–")]
     assert cells and all(cell.startswith("€") for cell in cells), cells[:5]
     assert o.errors == []
+
+
+def test_the_persons_freshness_window_is_sent(site, opened):
+    """The link's refresh= window goes with every block request (12.4.8); a window the server
+    can't take is not sent; the Refresh button still sends true."""
+    o = opened()
+    page = o.page
+    bodies = []
+    page.on("request", lambda request: bodies.append(request.post_data_json)
+            if request.method == "POST" and "/blocks/" in request.url else None)
+    page.goto(f"{site}/dashboards/growth?refresh=6h")
+    page.wait_for_function(DRAWN, timeout=30_000)
+    settle(page)
+    assert bodies and all(body.get("refresh") == "6h" for body in bodies), bodies[:3]
+    bodies.clear()
+    page.goto(f"{site}/dashboards/growth?refresh=%3Cb%3E")
+    page.wait_for_function(DRAWN, timeout=30_000)
+    settle(page)
+    assert bodies and all("refresh" not in body for body in bodies), bodies[:3]
+    assert o.errors == []
