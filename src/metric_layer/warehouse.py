@@ -916,6 +916,8 @@ def swap(moves: list[tuple[Path, Path]]) -> None:
                 f"The new build couldn't be put in place ({what}), and these files couldn't be put back: {listed}. "
                 "Copy each kept file back by hand; the next build leaves them alone until you do."
             ) from None
+        if isinstance(error, oscompat.FileInUseError):  # Windows: D19.4's sentence names the file and the fix
+            raise ProjectError(f"{error} Everything was put back as it was.") from None
         if isinstance(error, OSError):
             raise ProjectError(
                 f"The new build couldn't be put in place ({error.strerror or error}: {getattr(error, 'filename', '')}). "

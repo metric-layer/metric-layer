@@ -228,7 +228,7 @@ def _stopped_by_signals() -> Iterator[None]:
 
     saved = {}
     if threading.current_thread() is threading.main_thread():
-        for name in ("SIGTERM", "SIGHUP"):
+        for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):  # SIGBREAK: oscompat.terminate_tree's Ctrl+Break on Windows
             number = getattr(signal, name, None)
             if number is not None:
                 saved[number] = signal.signal(number, stop)
@@ -497,7 +497,7 @@ def _stop(process: subprocess.Popen, grace: float = 10) -> None:
         return
     saved = {}
     if threading.current_thread() is threading.main_thread():
-        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
             number = getattr(signal, name, None)
             if number is not None:
                 saved[number] = signal.signal(number, signal.SIG_IGN)

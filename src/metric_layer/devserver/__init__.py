@@ -229,7 +229,8 @@ def _end_on_signal(server) -> dict:
     def end(sig, frame):
         _exit_now(128 + ((server and server.stop_signal) or int(sig)))
 
-    return {sig: signal.signal(sig, end) for sig in (signal.SIGINT, signal.SIGTERM)}
+    stops = (signal.SIGINT, signal.SIGTERM) + ((signal.SIGBREAK,) if hasattr(signal, "SIGBREAK") else ())  # Ctrl+Break: Windows
+    return {sig: signal.signal(sig, end) for sig in stops}
 
 
 def _put_back(handlers: dict) -> None:

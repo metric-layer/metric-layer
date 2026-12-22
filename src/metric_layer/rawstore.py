@@ -129,6 +129,8 @@ def transaction(project: Project, target: Target) -> Iterator[Path | None]:
             raise ProjectError(f"{copy.name} still has a write-ahead log after a checkpoint; the copy wasn't swapped in.")
         try:
             oscompat.replace(copy, live)
+        except oscompat.FileInUseError as error:  # Windows: D19.4's sentence names the file and the fix
+            raise ProjectError(f"{error} Nothing was changed.") from None
         except OSError as error:
             raise ProjectError(
                 f"The new raw store couldn't be put in place ({error.strerror or error}: {live.name}). "

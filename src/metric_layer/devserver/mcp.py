@@ -179,9 +179,13 @@ def _json(body: dict) -> Response:
 def _ml_path() -> str | None:
     """The ml this server runs as (Claude Desktop needs a full path), else the one on PATH."""
     started = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
-    if started is not None and started.name == "ml" and started.exists():
+    if started is not None and started.stem in ("ml", "metric-layer") and started.suffix in ("", ".exe") \
+            and started.exists():  # ml.exe on Windows (U60 adds metric-layer)
         return str(started.absolute())
-    return shutil.which("ml")
+    from .. import oscompat
+
+    beside = oscompat.executable("ml")  # the ml next to this Python: never MASM's ml.exe (D19.4)
+    return str(beside) if beside.is_file() else shutil.which("ml")
 
 
 def _platform() -> str:

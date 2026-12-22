@@ -309,6 +309,12 @@ def main(argv: list[str] | None = None) -> int:
         return getattr(error, "exit_code", 1)
     except KeyboardInterrupt:
         return 130
+    except OSError as error:  # Windows' 260-character limit, said as docs/windows.md says it (D19.4)
+        message = oscompat.path_too_long(error)
+        if message is None:
+            raise
+        print(f"\n  {message}\n", file=sys.stderr)
+        return 1
     return 0
 
 
