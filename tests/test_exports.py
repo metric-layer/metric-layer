@@ -3,7 +3,14 @@ the build step, ml export, GET /exports and the CSV download."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
+
+# D30.3's example entry, as build.json records it
+KPIS = {"name": "kpis_weekly", "saved_query": "kpis_by_week", "as": "table", "schema": "exports",
+        "relation": "exports.kpis_weekly", "rows": 65,
+        "columns": ["metric_time__week", "brand__name", "gross_adds", "spend", "cpa"],
+        "dates": {"phrase": "last_13_weeks", "start": "2026-09-21", "end": "2026-12-18"}}
 
 
 def test_a_route_function_may_answer_with_a_response_of_its_own():
@@ -35,3 +42,21 @@ def test_a_route_function_may_answer_with_a_response_of_its_own():
         assert got.text == "a,b\nkpis,2\n"
         got = client.get("/j/kpis")
         assert got.json() == {"name": "kpis"} and got.headers["cache-control"] == "no-store"
+
+
+def test_the_exports_view_is_on_when_the_build_has_exports(project_copy):
+    """dashboard_api.project_info's features.exports (D30.3): on when build.json lists
+    exports, unless the server says no (in the cloud, a role that may not explore). ml
+    dev's own features are fixed when it starts; the build changes under it."""
+    from metric_layer import dashboard_api
+    from metric_layer.workspace import Workspace
+
+    file = project_copy.target().build_info
+    info = json.loads(file.read_text(encoding="utf-8"))
+    for exports, offered, expected in [
+        ([], {"events": True}, {"changeColors": True, "events": True}),
+        ([KPIS], {"events": True}, {"changeColors": True, "events": True, "exports": True}),
+        ([KPIS], {"exports": False}, {"changeColors": True, "exports": False}),
+    ]:
+        file.write_text(json.dumps({**info, "exports": exports}), encoding="utf-8")
+        assert dashboard_api.project_info(Workspace.for_project(project_copy), offered)["features"] == expected
