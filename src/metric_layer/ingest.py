@@ -187,6 +187,7 @@ def run(args: argparse.Namespace) -> None:
             raise UsageError(f"ml ingest {flag} isn't built yet in this branch.")
     project = find_project()
     target = project.target(args.target)
+    _pick(project, find_sources(project), args.sources)  # a missing folder or source says so before the heading
     try:
         with project_lock(project, "ml ingest"):
             print(f"\n  Ingesting into {_where(project, target)} ({target.label})\n")

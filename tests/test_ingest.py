@@ -439,13 +439,13 @@ def test_ml_ingest_fails_fast_while_another_process_holds_the_lock(project_copy,
          "    print('held', flush=True)\n"
          "    time.sleep(60)\n",
          str(project_copy.root)],
-        stdout=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, text=True, encoding="utf-8",
     )
     try:
         assert holder.stdout.readline().strip() == "held"
         started = time.monotonic()
         done = subprocess.run([sys.executable, "-m", "metric_layer", "ingest"], cwd=project_copy.root,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert time.monotonic() - started < 20
     finally:
         holder.kill()
@@ -607,7 +607,7 @@ def test_plain_dbt_works_from_the_pipeline_folder(project_copy):
     done = subprocess.run(
         [str(dbt), "compile", "--select", "fct_exchange_rates", "--profiles-dir", ".", "--target-path", "target-plain",
          "--vars", '{"ml_today": "2026-12-18"}'],
-        cwd=project_copy.pipeline, env=env, capture_output=True, text=True, timeout=120,
+        cwd=project_copy.pipeline, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     compiled = next((project_copy.pipeline / "target-plain").rglob("fct_exchange_rates.sql")).read_text(encoding="utf-8")
@@ -653,3 +653,49 @@ def test_a_profile_without_the_raw_attach_is_refused(project_copy):
         "          read_only: true",
         "Nothing was changed.",
     ]
+
+
+# ---- the currencies dashboard and the ECB's attribution --------------------------------------------
+
+ATTRIBUTION = (
+    "Exchange rates: European Central Bank reference rates via Frankfurter (frankfurter.dev), "
+    "rebased to US dollars by ml. Weekends and holidays use the previous business day."
+)
+TEMPLATE = Path(ingest.__file__).parent / "template"
+V2 = Path(__file__).parent / "fixtures" / "dashboards" / "currencies_v2.yml"
+
+
+def flat(text: str) -> str:
+    """Text with comment and quote marks gone and whitespace collapsed, to find a sentence
+    that wraps across lines."""
+    return " ".join(text.replace("#", " ").replace(">", " ").split())
+
+
+def test_the_ecb_attribution_is_where_the_terms_ask():
+    """2.2: the source file's docstring, the dashboard (its footnote; in version 1 its
+    header comment) and the docs. The template README is P5-rest's."""
+    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", TEMPLATE / "dashboards" / "currencies.yml",
+                 Path(__file__).parents[1] / "docs" / "ingestion.md"):
+        assert ATTRIBUTION in flat(path.read_text(encoding="utf-8")), path
+
+
+@pytest.mark.skip(reason="Version 2 dashboards arrive with P1-api; branch p3-v2 puts this text in the template "
+                         "and drops this skip.")
+def test_the_version_2_currencies_dashboard(project):
+    """2.2's currencies.yml, exactly: a required one-currency filter that opens on EUR, the
+    ECB's attribution in a footnote, and every metric and dimension real."""
+    from metric_layer.dashboards import check_dashboard, parse_dashboard
+    from metric_layer.engine import Engine
+    from metric_layer.workspace import Workspace
+
+    text = V2.read_text(encoding="utf-8")
+    raw = yaml.safe_load(text)
+    assert raw["version"] == 2 and raw["filters"][0] == {
+        "dimension": "currency__code", "label": "Currency", "select": "one", "default": "EUR"}
+    assert " ".join(raw["blocks"][-1]["footnote"].split()) == ATTRIBUTION
+    dashboard = parse_dashboard(text, "currencies", "dashboards/currencies.yml")
+    workspace = Workspace.for_project(project)
+    try:
+        check_dashboard(dashboard, Engine(project.manifest, project.warehouse), workspace=workspace)
+    finally:
+        workspace.close()
