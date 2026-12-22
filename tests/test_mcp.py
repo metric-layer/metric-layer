@@ -213,6 +213,8 @@ def test_ml_dev_serves_mcp_over_http_for_this_machine_only(project_copy, free_po
 def test_the_mcp_pages_routes(project_copy):
     from starlette.testclient import TestClient
 
+    from metric_layer import tools as tools_module
+
     from metric_layer.devserver.app import create_app
     from metric_layer.mcp_server import clear_log
     from metric_layer.tools import REGISTRY
@@ -227,6 +229,12 @@ def test_the_mcp_pages_routes(project_copy):
         assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in listed["tools"])
         connect = listed["connect"]
         assert connect["httpUrl"] == "http://localhost:4000/mcp" and connect["projectPath"] == str(project_copy.root)
+        # the page's status line and Claude Code card (2.6.3 items 1 and 2)
+        status = listed["status"]
+        assert status["built"] is True and status["builtAt"] and status["dashboards"] == len(
+            Workspace.for_project(project_copy).store.names())
+        assert status["metrics"] == len(tools_module.list_metrics(Workspace.for_project(project_copy), limit=1000)["metrics"])
+        assert connect["mcpJson"] is (project_copy.root / ".mcp.json").exists() and connect["bundle"] is False
         assert connect["desktopConfig"] == {"mcpServers": {"ml": {"command": connect["mlPath"],
                                                                   "args": ["mcp", "--project", str(project_copy.root)]}}}
         call = client.post("/api/mcp/call", json={"tool": "query_metrics",
@@ -454,3 +462,95 @@ def test_numbers_json_cant_hold_never_break_the_log(project_copy):
     assert entries[0]["arguments"] == {"limit": "Infinity"}
     assert entries[1]["arguments"] == {"metrics": ["spend"], "limit": "inf", "x": ["nan"]}
     json.dumps(entries, allow_nan=False)  # what the page's JSON response needs
+
+
+def test_the_live_log_follows_the_file_whoever_writes_it(tmp_path):
+    """2.6.3 item 4: ml mcp in another process only writes mcp.jsonl, so ml dev
+    follows the file and sends each new call to the page as an mcp-call event."""
+    import os
+
+    from metric_layer.devserver import mcp as page
+
+    path = tmp_path / "logs" / "mcp.jsonl"
+    path.parent.mkdir()
+    path.write_text('{"tool": "old"}\n', encoding="utf-8")
+    sent = []
+    watcher = page._LogWatcher(path, sent.append)
+    watcher.check()
+    assert sent == []  # it starts at the end: earlier calls are the log's, not news
+
+    def append(text):
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(text)
+
+    append('{"tool": "list_metrics"}\n{"tool": "query_')
+    watcher.check()
+    assert sent == [{"tool": "list_metrics"}]  # a line still being written waits for its end
+    append('metrics"}\nnot json\n[1]\n')
+    watcher.check()
+    assert sent == [{"tool": "list_metrics"}, {"tool": "query_metrics"}]
+    os.replace(path, path.with_name("mcp.jsonl.1"))  # rotated at 1 MB
+    watcher.check()
+    path.write_text('{"tool": "save_dashboard"}\n', encoding="utf-8")
+    watcher.check()
+    path.unlink()  # cleared
+    watcher.check()
+    path.write_text('{"tool": "get_dashboard"}\n', encoding="utf-8")
+    watcher.check()
+    assert [s["tool"] for s in sent] == ["list_metrics", "query_metrics", "save_dashboard", "get_dashboard"]
+
+
+def test_ml_dev_sends_each_call_to_its_own_projects_page(project_copy, tmp_path, monkeypatch):
+    """Each call reaches the live log of the project it was made in, and only that
+    one's, when ml dev serves several (P1's publish, by project)."""
+    import time
+
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver import events
+    from metric_layer.devserver import mcp as page
+    from metric_layer.devserver.app import create_app
+    from metric_layer.mcp_server import clear_log
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+
+    monkeypatch.setattr(page, "POLL", 0.05)
+    sent = []
+    monkeypatch.setattr(events, "publish", lambda event, data, project=None: sent.append((event, data, project)))
+    other = load_project(create_project(tmp_path / "other"))
+    assert other.name != project_copy.name
+    clear_log(project_copy)
+    app = create_app([Workspace.for_project(project_copy), Workspace.for_project(other)],
+                     project=[project_copy, other], port=4000)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        for name, tool in ((project_copy.name, "list_dashboards"), (other.name, "list_metrics")):
+            assert client.post(f"/api/p/{name}/mcp/call", json={"tool": tool, "arguments": {}}).status_code == 200
+        deadline = time.monotonic() + 5
+        while len(sent) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert sorted((event, data["tool"], data["transport"], project) for event, data, project in sent) == [
+        ("mcp-call", "list_dashboards", "playground", project_copy.name),
+        ("mcp-call", "list_metrics", "playground", other.name)]
+
+
+def test_the_mcp_page_says_what_a_broken_build_or_a_bundle_can_do(project_copy, tmp_path):
+    """A manifest cut short reads as not built, never a 500; a bundle has no folder
+    for ml mcp, so the page offers HTTP only."""
+    from starlette.testclient import TestClient
+
+    from metric_layer.bundle import write_bundle
+    from metric_layer.devserver.app import create_app
+
+    write_bundle(project_copy, tmp_path / "bundle")
+    manifest = project_copy.manifest
+    manifest.write_text(manifest.read_text(encoding="utf-8")[:500], encoding="utf-8")
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000, watch=False)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client:
+        answer = client.get("/api/mcp/tools")
+        assert answer.status_code == 200 and answer.json()["status"]["built"] is False
+        assert answer.json()["status"]["metrics"] is None and len(answer.json()["tools"]) >= 6
+    bundle = create_app(Workspace.for_bundle(tmp_path / "bundle"), port=4000, watch=False)
+    with TestClient(bundle, base_url="http://127.0.0.1:4000") as client:
+        connect = client.get("/api/mcp/tools").json()["connect"]
+    assert connect["bundle"] is True and connect["projectPath"] is None and connect["desktopConfig"] is None
+    assert connect["mcpJson"] is None and connect["httpUrl"] == "http://localhost:4000/mcp"
