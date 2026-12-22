@@ -1,0 +1,71 @@
+# Changelog
+
+What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
+a release that reaches PyPI also gets a GitHub release, whose notes are its section here.
+
+## 0.2.0
+
+The first release on PyPI. Install it with `uv tool install metric-layer`, or with the installer:
+`curl -LsSf https://metric-layer.github.io/install.sh | sh` on macOS and Linux,
+`powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"` on Windows.
+
+### Added
+
+- **Ingestion with dlt** (`ml ingest`): each file in `ingestion/` is a source that loads data from
+  an API or another system into a raw store your dbt models read, so `ml build` stays offline. A
+  source's settings file adds a history floor, a lookback, a schema rule, freshness and checks that
+  run before new data replaces the old; `--start` and `--end` backfill a range, and `--dev` tries a
+  source without touching the raw store. On DuckDB a run is all or nothing; on Snowflake, each source.
+  ([ingestion](https://github.com/metric-layer/metric-layer/blob/main/docs/ingestion.md))
+- **Jobs**: `jobs.yml` lists what to run and when. `ml run JOB` runs one step by step, retrying a
+  failed step if the job asks (`--from-step` starts later, `--events` writes each step as JSON), and
+  `ml jobs` shows each job's triggers and next runs.
+  ([jobs](https://github.com/metric-layer/metric-layer/blob/main/docs/jobs.md))
+- **Schedules on your computer**: `ml dev --schedule` and `ml schedule` run `jobs.yml`'s schedules,
+  and the page's Jobs view shows each run with its live log.
+  ([schedules](https://github.com/metric-layer/metric-layer/blob/main/docs/schedules.md))
+- **The rest of dbt**: `ml test`, `ml build --test`, `ml build --select/--exclude`, `ml freshness`,
+  `ml snapshot`, `ml dbt` and dbt packages, each keeping a build all or nothing; `ml bundle` packs
+  the last build without rebuilding, and `ml bundle --restore` makes a bundle the current build.
+  ([dbt steps](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt-steps.md))
+- **Targets and Snowflake**: the same project builds into and serves from another DuckDB file or a
+  Snowflake schema (`--target`, `ml targets`), all or nothing, signing in as a builder that writes
+  and a reader that only selects (the `snowflake` extra).
+  ([Snowflake](https://github.com/metric-layer/metric-layer/blob/main/docs/snowflake.md),
+  [targets](https://github.com/metric-layer/metric-layer/blob/main/docs/targets.md))
+- **Parts in other repositories**: `ml.yml` can point at a dbt project, or any other part of a
+  project, kept in a repository of its own; `ml sync` fetches it.
+  ([parts](https://github.com/metric-layer/metric-layer/blob/main/docs/parts.md))
+- **The dashboard page in `ml dev`**: a new page for dashboards, with filters that exclude values,
+  take number ranges, keep or drop blanks, keep only what passes a metric condition, or switch on a
+  named group of conditions. `ml query` takes the same filters (`--filter`, `--where`), and
+  `--dates`, `--as-of`, `--order`, `--format`, `--output` and `--plan`.
+  ([dashboards](https://github.com/metric-layer/metric-layer/blob/main/docs/dashboards.md),
+  [filters](https://github.com/metric-layer/metric-layer/blob/main/docs/filters.md))
+- **The metric catalog**: search, featured metrics, categories and models, on the Metrics and
+  Models pages, in `ml metrics` (`--search`, `--tag`, `--featured`, `--category`, `--kind`) and in
+  the AI tools.
+  ([catalog](https://github.com/metric-layer/metric-layer/blob/main/docs/catalog.md))
+- **MCP while `ml dev` runs**: `ml dev` also serves the AI tools at `http://localhost:4000/mcp`, and
+  its MCP page shows what to add to Claude, with your paths, and a live log of every call.
+  ([MCP](https://github.com/metric-layer/metric-layer/blob/main/docs/mcp.md))
+- **`ml format`**: every YAML file ml reads in one style, comments kept.
+  ([format](https://github.com/metric-layer/metric-layer/blob/main/docs/format.md))
+- **Windows**: ml runs natively on Windows 10 and 11.
+  ([Windows](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md))
+- **Installers**: `install.sh` (macOS and Linux) and `install.ps1` (Windows) install uv if needed,
+  then ml from PyPI; a version PyPI doesn't have yet comes from GitHub, with a line saying so, and
+  `ML_FROM=git` always installs from GitHub. On Windows shells (Git Bash, MSYS2, Cygwin),
+  `install.sh` gives the PowerShell line.
+
+## 0.2.0rc1
+
+The release candidate of 0.2.0, published to TestPyPI only, to try the release before PyPI. It
+holds the changes listed under 0.2.0.
+
+## 0.1.0
+
+The first version, as a tag on GitHub only: `ml setup` with sample data, `ml build` (the dbt
+pipeline, predictions and checks, swapped in only when everything passes, and `--bundle`),
+`ml query`, `ml dev` with dashboards from YAML files, `@model`, and `ml mcp` with six tools for AI
+clients.
