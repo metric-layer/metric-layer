@@ -54,10 +54,10 @@ has one job, `build: {steps: [ml build], on_push: true}`.
 |---|---|---|---|
 | `version` | `1` | required | |
 | `jobs` | mapping | required | Job names start with a lowercase letter and use lowercase letters, digits, `_` and `-`, at most 40 characters. |
-| `title` | text | the name | Shown in the cloud. |
+| `title` | text | the name | Shown in the cloud. One line. |
 | `steps` | list of text | required | 1 to 10 ml commands (below). |
 | `schedule` | cron text, or a list of them | none | Five fields, in quotes. At most 20 per job; a job runs at most once every 15 minutes. |
-| `timezone` | IANA name | `UTC` | The schedule's zone. Only with `schedule`. |
+| `timezone` | IANA name | `UTC` | The schedule's zone, spelled exactly (`Europe/London`). Only with `schedule`. |
 | `on_push` | true or false | false | Run when the environment's branch gets a push. |
 | `after` | a job name | none | Run when that job succeeds in the same environment, at the same commit. |
 | `environments` | list of names | all | The cloud environments the job runs in. |
@@ -78,8 +78,13 @@ command is.
 | `ml build` | `--select SELECTOR ...`, `--exclude SELECTOR ...` |
 
 `--target` is refused (the target comes from the environment), and so is `--bundle` (the
-cloud bundles each build itself). ml stores each step written out in full:
-`ml ingest --full-refresh exchange_rates` becomes `ml ingest exchange_rates --full-refresh`.
+cloud bundles each build itself). Write flags in full: `--select`, not `--sel`, so a flag a
+later ml adds can't make your file ambiguous. Source names are the file names in
+`ingestion/`: a lowercase letter, then lowercase letters, digits and `_`, at most 40
+characters. A step is at most 4,000 characters and 100 words, on one line.
+
+ml stores each step in one form: `ml ingest --full-refresh exchange_rates` becomes
+`ml ingest exchange_rates --full-refresh`.
 
 ### Building part of the pipeline
 
@@ -115,14 +120,16 @@ alone: it lists the jobs that run after it, which the cloud would start next.
 Five fields: minute (0 to 59), hour (0 to 23), day of the month (1 to 31), month (1 to
 12 or `JAN` to `DEC`) and day of the week (0 to 7 or `SUN` to `SAT`; 0 and 7 are Sunday).
 Each field takes `*`, a value, a range (`1-5`), a list (`1,15`) and steps (`*/15`,
-`0-30/10`, `5/10`). Put the text in quotes: YAML reads a value starting with `*` as
+`0-30/10`, `5/10`). An open range of weekdays stops at Saturday, so `1/2` is Monday,
+Wednesday and Friday. Put the text in quotes: YAML reads a value starting with `*` as
 something else.
 
 When both day fields name days (neither starts with `*`), a day matches when either does:
 `0 9 1 * 1` runs on the 1st of each month and on every Monday. When either starts with
 `*`, a day must match both.
 
-A schedule runs at most once every 15 minutes, and so do a job's schedules together.
+A schedule runs at most once every 15 minutes, and so do a job's schedules together. Two
+texts that mean the same times (`*/15` and `0-59/15`) are one schedule.
 
 ### Daylight saving
 
@@ -136,6 +143,10 @@ this:
   BST on 25 October 2026, not again at 01:30 GMT. A schedule that runs more often follows
   elapsed time, so `*/15 * * * *` runs every 15 minutes through both passes of the
   repeated hour.
+
+On the two days a year the clocks change, these rules can put two runs closer than 15
+minutes: `0,55 1 * * *` in New York runs at 01:55 EDT and again at 01:00 EST, five minutes
+later, on 1 November 2026.
 
 `ml jobs` and the cloud compute fire times with the same code, so they always agree.
 

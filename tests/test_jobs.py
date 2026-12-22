@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import json
 import random
-import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -280,10 +280,11 @@ STEPS = [
     ("ml ingest", "ml ingest"),
     ("ml ingest exchange_rates --full-refresh", "ml ingest exchange_rates --full-refresh"),
     ("ml ingest --full-refresh exchange_rates other", "ml ingest exchange_rates other --full-refresh"),
-    ("ml ingest --full", "ml ingest --full-refresh"),  # argparse's abbreviations, as on the command line
     ("ml build --select +fct_spend_fx", "ml build --select +fct_spend_fx"),
     ("ml build --select=a --select b c --exclude tag:slow", "ml build --select a b c --exclude tag:slow"),
-    ("ml build --sel fct_a,fct_b", "ml build --select fct_a,fct_b"),
+    ("ml build --select fct_a,fct_b", "ml build --select fct_a,fct_b"),
+    ("ml ingest -- exchange_rates", "ml ingest exchange_rates"),
+    ("ml\u00a0build\t--select\u2009a", "ml build --select a"),  # tabs and other spaces are spaces
     ("ml build --exclude path:models/fx", "ml build --exclude path:models/fx"),
     ("ml build --select 'fct_*'", "ml build --select 'fct_*'"),
     ("ml build --select @fct_a", "ml build --select @fct_a"),
@@ -301,6 +302,20 @@ REFUSED_STEPS = [
     ("ml build --target=prod", "The target comes from the environment; leave out --target."),
     ("ml ingest --targ prod", "The target comes from the environment; leave out --target."),
     ("ml build --target", "The target comes from the environment; leave out --target."),
+    ("ml build --sel fct_a", "Write flags in full in steps: --select, not --sel. A shorter form could mean another flag in a later ml."),
+    ("ml ingest --full", "Write flags in full in steps: --full-refresh, not --full."),
+    ("ml ingest rates -- --full-refresh", '"--full-refresh" isn\'t a source name. Sources are the files in ingestion/'),
+    ("ml ingest -- -x", '"-x" isn\'t a source name.'),
+    ("ml ingest Rates", '"Rates" isn\'t a source name.'),
+    ("ml ingest " + "a" * 41, '"' + "a" * 41 + '" isn\'t a source name.'),
+    ("ml ingest exchange_rates \u2014full-refresh", 'Flags start with two hyphens, like --select; "\u2014full-refresh" starts with a long dash.'),
+    ("ml build \u2013select x", 'Flags start with two hyphens, like --select; "\u2013select" starts with a long dash.'),
+    ("ml bu\x00ild", 'Steps can\'t hold control characters or invisible marks; "ml bu\\u0000ild" has U+0000.'),
+    ("ml build \x1b[2J", "Steps can't hold control characters or invisible marks;"),
+    ("ml ingest \u202eetar", "Steps can't hold control characters or invisible marks;"),
+    ("ml ingest \ud800", "Steps can't hold control characters or invisible marks;"),
+    ("ml ingest " + "--f " * 25000, "A step can be at most 4,000 characters long; this one has 100,010."),
+    ("ml build --select " + " ".join("m" for _ in range(100)), "A step can have at most 100 words; this one has 103."),
     ("ml build --bundle out", "The cloud bundles each build itself; leave out --bundle."),
     ("ml dev", "ml dev can't be a step. Steps are ml ingest or ml build."),
     ("ml query gross_adds", "ml query can't be a step. Steps are ml ingest or ml build."),
@@ -1074,5 +1089,152 @@ def test_the_cloud_can_parse_and_schedule_without_loading_the_engine():
         "heavy = [m for m in ('metricflow', 'duckdb', 'pandas', 'dbt', 'starlette', 'mcp') if m in sys.modules]\n"
         "assert not heavy, heavy\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, done.stderr
+
+
+# ---- what the adversarial review found ----------------------------------------------------------
+
+
+def test_a_normalised_step_reads_back_the_same():
+    """The cloud stores parse_jobs' normalised steps and replays them with --job-file
+    (3.6.1, 3.7.3): every accepted step must normalise to text that parses to the
+    same command."""
+    words = ["ml", "ingest", "build", "--", "--full-refresh", "--select", "--exclude", "exchange_rates", "rates",
+             "-x", "+fct", "tag:slow", "fct_*", "a,b", "'a b'", "--select=fct", "--x", "-1", "path:models/fx"]
+    rng = random.Random(1218)
+    steps = jobs._Steps()
+    accepted = 0
+    for _ in range(4000):
+        text = " ".join(["ml", rng.choice(["ingest", "build"])] + [rng.choice(words) for _ in range(rng.randint(0, 5))])
+        try:
+            normal, args = steps.check(text)
+        except ValueError:
+            continue
+        accepted += 1
+        again, args_again = steps.check(normal)
+        assert again == normal and vars(args_again) == vars(args), text
+    assert accepted > 500
+
+
+def test_titles_refuse_control_characters_and_invisible_marks():
+    for title in ('"Daily\\0refresh"', '"Daily \\e[2J"', '"Daily \\u202e"', '"Daily \\ud800"'):
+        error = error_of(f"version: 1\njobs:\n  daily:\n    title: {title}\n    steps: [ml build]\n")
+        assert error.line == 4 and error.message.startswith("title can't hold control characters or invisible marks")
+    with pytest.raises(FileError, match="title can't hold control characters"):
+        parse_job_file('{"name": "daily", "title": "a\\u0000b", "steps": ["ml build"]}')
+    with pytest.raises(FileError, match=r'"ml ingest \\ud800" has U\+D800'):
+        parse_job_file('{"name": "daily", "steps": ["ml ingest \\ud800"]}')
+
+
+def test_messages_show_hidden_characters_escaped():
+    error = error_of("version: 1\njobs:\n  a:\n    steps: [ml build]\n    after: \"b\\e[2J\"\n")
+    assert error.message.startswith("after names b\\u001b[2J, but there's no such job.")
+    error = error_of("version: 1\njobs:\n  a:\n    steps: [ml build]\n    environments: [\"prod\\0\"]\n")
+    assert error.message.startswith("prod\\u0000 isn't an environment name.")
+
+
+def test_a_step_stopped_by_another_kind_of_exception_still_closes_the_events(unbuilt, monkeypatch):
+    import asyncio
+
+    write_jobs(unbuilt, EXAMPLE)
+    monkeypatch.setattr(jobs, "_run_step", FakeSteps({"ml build": 1}, error=asyncio.CancelledError()))
+    with pytest.raises(asyncio.CancelledError):
+        run_ml("build", "--events", "e.jsonl")
+    events = events_of(unbuilt / "e.jsonl")
+    assert [e["event"] for e in events] == ["job_started", "step_started", "step_finished", "job_finished"]
+    assert events[2]["ok"] is False and events[2]["error"].startswith("CancelledError") and events[3]["failed_step"] == 1
+
+
+@pytest.mark.parametrize("code, words", [(None, "The step exited early."), (3, "The step exited early (exit code 3)."),
+                                         ("no data", "The step exited early: no data")])
+def test_sys_exit_in_a_step_is_a_failed_step(unbuilt, monkeypatch, capsys, code, words):
+    write_jobs(unbuilt, EXAMPLE)
+    monkeypatch.setattr(jobs, "_run_step", FakeSteps({"ml build": 1}, error=SystemExit(code)))
+    assert run_ml("build") == 1
+    assert f"  ✗ Step 1/1 (ml build) failed.\n    {words}\n" in capsys.readouterr().out
+
+
+MORE_MISTAKES = [
+    # an alias in a list that isn't a schedule keeps YAML's own message
+    ("version: 1\njobs:\n  a:\n    steps:\n      - *build_step\n", 5, "YAML anchors and aliases (& and *) aren't allowed."),
+    ("version: 1\njobs:\n  a:\n    environments:\n    - *prod\n    steps: [ml build]\n", 5, "YAML anchors and aliases"),
+    # a list of schedules written on one line
+    ("version: 1\njobs:\n  a:\n    steps: [ml build]\n    schedule: ['0 6 * * *', */30 * * * *]\n", 5,
+     "A schedule that starts with * needs quotes"),
+    # a list item under schedule: at the same indentation
+    ("version: 1\njobs:\n  a:\n    steps: [ml build]\n    schedule:\n    - */30 * * * *\n", 6,
+     "A schedule that starts with * needs quotes"),
+    # YAML splits a flow list at each comma
+    ("version: 1\njobs:\n  a:\n    steps: [ml ingest, ml build --select fct_a,fct_b]\n", 4,
+     'Steps run ml commands only, like "ml build". Shell commands such as "fct_b" aren\'t allowed. YAML splits [ ] lists'),
+    ("version: 1\njobs:\n  2026-01-01:\n    steps: [ml build]\n", 3, "2026-01-01 isn't a job name: YAML reads it as a date."),
+    ("version: 1\njobs:\n  a:\n    steps: [ml build]\n    schedule: \"0 6 * * *\"\n    timezone:\n", 6,
+     "timezone is a time zone name, like timezone: Europe/London."),
+    ("version: 1\njobs:\n  a:\n    steps: [ml build]\n    schedule: \"0 6 * * *\"\n    timezone: europe/london\n", 6,
+     "Unknown time zone europe/london. Did you mean Europe/London?"),
+    ("version: 1\njobs:\n  a:\n    steps: [ml build]\n    schedule: \"0 6 * * *\"\n    timezone: utc\n", 6,
+     "Unknown time zone utc."),
+]
+
+
+@pytest.mark.parametrize("text, line, message", MORE_MISTAKES, ids=[m[:40] for _, _, m in MORE_MISTAKES])
+def test_more_mistakes_say_the_right_thing(text, line, message):
+    error = error_of(text)
+    assert (error.line, error.message[: len(message)]) == (line, message)
+
+
+def test_zone_names_must_be_spelled_exactly():
+    assert jobs.is_zone_name("Europe/London") and jobs.is_zone_name("UTC")
+    assert not jobs.is_zone_name("europe/london") and not jobs.is_zone_name("utc") and not jobs.is_zone_name("../x")
+    with pytest.raises(ValueError, match="Unknown time zone europe/london."):
+        next_runs(job("0 6 * * *", "europe/london"), at("2026-12-18T00:00:00+00:00"))
+
+
+def test_open_weekday_ranges_stop_at_saturday():
+    def weekdays(text: str) -> list[str]:
+        runs = next_runs(job(text), at("2026-12-20T00:00:00+00:00"), 4)  # from Sunday
+        return [run.strftime("%a") for run in runs]
+
+    assert weekdays("0 9 * * 1/2") == ["Mon", "Wed", "Fri", "Mon"]
+    assert weekdays("0 9 * * */2") == ["Sun", "Tue", "Thu", "Sat"]
+    assert weekdays("0 9 * * 6/1") == ["Sat", "Sat", "Sat", "Sat"]
+    assert weekdays("0 9 * * 5-7") == ["Sun", "Fri", "Sat", "Sun"]  # an explicit 7 is still Sunday
+
+
+def test_the_same_schedule_written_twice_is_followed_once():
+    same = job(("*/15 * * * *", "0-59/15 * * * *", "*/15 0-23 * * *", "0,15,30,45 * * * *"))
+    runs = due(same, at("2026-12-18T00:00:00+00:00"), at("2026-12-18T01:00:00+00:00"))
+    assert runs == [at(f"2026-12-18T00:{m:02d}:00+00:00") for m in (15, 30, 45)] + [at("2026-12-18T01:00:00+00:00")]
+    assert jobs._cron("*/15 * * * *").key == jobs._cron("0-59/15 * * * *").key
+
+
+def seconds(function) -> float:
+    started = time.perf_counter()
+    function()
+    return time.perf_counter() - started
+
+
+def test_hostile_files_parse_and_schedule_quickly():
+    """The cloud parses untrusted jobs.yml text (up to 100 KB) on every push and calls
+    next_runs and due on every tick. These were 6 to 9 s each before the review."""
+    chain = "version: 1\njobs:\n  a0: {steps: [ml build]}\n" + "".join(
+        f"  a{k}: {{steps: [ml build], after: a{k - 1}}}\n" for k in range(1, 2432))
+    assert len(chain) > 100_000 and seconds(lambda: parse_jobs(chain)) < 5
+    variants = [f"{a} {b} {c}" for a in ["*", "1-31", "*/1", "1-31/1"] + [f"1-{k},{k + 1}-31" for k in range(1, 30)]
+                for b in ["*", "1-12", "jan-dec"] for c in ["*", "0-6", "1-7", "*/1"]]
+    lines, k = ["version: 1", "jobs:"], 0
+    while (k + 1) * 20 <= len(variants):
+        block = [f"  j{k}:", "    steps: [ml build]", "    schedule:"] + [
+            f'      - "0,40 0,23 {d}"' for d in variants[k * 20:(k + 1) * 20]]
+        if len("\n".join(lines + block)) > 100 * 1024:
+            break
+        lines, k = lines + block, k + 1
+    text = "\n".join(lines) + "\n"
+    jobs._cron.cache_clear()
+    parsed = {}
+    assert seconds(lambda: parsed.update(parse_jobs(text).jobs)) < 5
+    now = at("2026-12-22T00:00:05+00:00")
+    assert seconds(lambda: [(due(j, now - timedelta(minutes=2), now), next_runs(j, now)) for j in parsed.values()]) < 5
+    long_step = "version: 1\njobs:\n  a:\n    steps: [\"ml ingest " + "--f " * 25000 + "\"]\n"
+    assert seconds(lambda: pytest.raises(FileError, parse_jobs, long_step)) < 2

@@ -37,7 +37,6 @@ import argparse
 import difflib
 import heapq
 import json
-import os
 import re
 import shlex
 import sys
@@ -112,6 +111,31 @@ REFUSED_FLAGS = {
 }
 SHELL_OPERATORS = frozenset({"&&", "||", "|", "|&", ";", ";;", "&", ">", ">>", "<", "<<", "<<<", "&>", ">&", "2>", "2>>", "2>&1"})
 NOTHING_CHANGED = "Nothing was changed."
+MAX_STEP_CHARACTERS = 4_000  # 40 selectors of 100 characters fit; argparse slows down on far longer lines
+MAX_STEP_WORDS = 100
+# 2.2's source names (the files in ingestion/); a step never passes anything else to ml ingest.
+SOURCE_NAME = re.compile(r"^[a-z][a-z0-9_]*\Z")
+MAX_SOURCE_NAME = 40
+DASHES = frozenset("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d")  # look like "-", aren't
+_HIDDEN = ("Cc", "Cf", "Cs")  # control characters, invisible formatting (bidi, zero-width), lone surrogates
+
+
+def _unsafe(text: str) -> str | None:
+    """The first character text shown to people mustn't hold, as U+XXXX, or None."""
+    import unicodedata
+
+    for ch in text:
+        if ch != "\t" and unicodedata.category(ch) in _HIDDEN:
+            return f"U+{ord(ch):04X}"
+    return None
+
+
+def _shown(value: object) -> str:
+    """A value for a message, with control and invisible characters written as \\uXXXX."""
+    import unicodedata
+
+    return "".join(f"\\u{ord(ch):04x}" if unicodedata.category(ch) in (*_HIDDEN, "Zl", "Zp") else ch
+                   for ch in str(value))
 
 
 # ---- what jobs.yml holds ---------------------------------------------------------------------
@@ -175,12 +199,33 @@ _MACROS = {
     "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *", "@weekly": "0 0 * * 0",
     "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@hourly": "0 * * * *",
 }
-_DAYS_IN_MONTH = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)  # February: in leap years
+_DAYS_IN_MONTH = (31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)  # February: 29 in leap years
 _NUMBER = re.compile(r"[0-9]{1,2}\Z")
 _STEP = re.compile(r"[0-9]{1,4}\Z")
-# 28 years hold every calendar: each start weekday, leap and not (no century year inside).
-_WINDOW = (date(2001, 1, 1), date(2029, 1, 1))
 _SEARCH_YEARS = 60  # a schedule that runs at all runs again within this many years
+_EVERY_WEEKDAY = frozenset(range(7))
+_NO_WEEKDAY: frozenset[int] = frozenset()
+
+
+@lru_cache(maxsize=1)
+def _dates() -> tuple[tuple[int, int], ...]:
+    """Every (month, day) of a calendar, 29 February included. Over the years each
+    of them falls on every weekday, so a schedule runs on some date exactly when it
+    runs on some (month, day, weekday)."""
+    return tuple((month, day) for month in range(1, 13) for day in range(1, _DAYS_IN_MONTH[month - 1] + 1))
+
+
+@lru_cache(maxsize=1)
+def _next_dates() -> tuple[tuple[tuple[int, int], tuple[int, int]], ...]:
+    """Every (date, the next date): 28 February is followed by the 29th or by 1 March."""
+    pairs = []
+    for month, day in _dates():
+        last = _DAYS_IN_MONTH[month - 1]
+        if day < last:
+            pairs.append(((month, day), (month, day + 1)))
+        if day == last or (month == 2 and day == 28):
+            pairs.append(((month, day), (month % 12 + 1, 1)))
+    return tuple(pairs)
 
 
 class _Cron:
@@ -203,32 +248,27 @@ class _Cron:
         # Cron's day rule: when either day field starts with *, a day must match both;
         # when neither does, either one is enough.
         self.both_days = fields[2].startswith("*") or fields[4].startswith("*")
-        if self.both_days and not any(day <= _DAYS_IN_MONTH[month - 1] for month in self.months for day in self.doms):
+        # What makes two texts the same schedule ("*/15" and "0-59/15").
+        self.key = (self.minutes, self.hours, self.doms, self.months, self.dows, self.both_days)
+        if not any(self.weekdays(month, day) for month, day in _dates()):
             raise _CronError("no month it names has that day, so it never runs")
         self._gap: int | None = None
-        self._days: int | None = None
+
+    def weekdays(self, month: int, day: int) -> frozenset[int]:
+        """The weekdays (0 is Sunday) on which it runs when the date is (month, day)."""
+        if month not in self.months:
+            return _NO_WEEKDAY
+        if day in self.doms:
+            return self.dows if self.both_days else _EVERY_WEEKDAY
+        return _NO_WEEKDAY if self.both_days else self.dows
 
     def day_matches(self, day: date) -> bool:
-        if day.month not in self.months:
-            return False
-        dom, dow = day.day in self.doms, day.isoweekday() % 7 in self.dows
-        return (dom and dow) if self.both_days else (dom or dow)
+        return day.isoweekday() % 7 in self.weekdays(day.month, day.day)
 
     @property
     def times(self) -> list[int]:
         """The minutes of the day it runs at, in order."""
         return [hour * 60 + minute for hour in self.hours for minute in self.minutes]
-
-    def days(self) -> int:
-        """A bit per day of _WINDOW, the first day the lowest: 1 where it runs."""
-        if self._days is None:
-            flags = []
-            day, end = _WINDOW
-            while day < end:
-                flags.append("1" if self.day_matches(day) else "0")
-                day += timedelta(days=1)
-            self._days = int("".join(reversed(flags)), 2)
-        return self._days
 
     def shortest_gap(self) -> int:
         """The fewest minutes between two runs, on the wall clock. Exact below an
@@ -238,7 +278,7 @@ class _Cron:
             gaps = [b - a for a, b in zip(times, times[1:])]
             best = min(gaps) if gaps else 1440
             overnight = 1440 - times[-1] + times[0]  # a day's last run to the next day's first
-            if overnight < min(best, HOURLY) and _has_consecutive_days(self.days(), self.days()):
+            if overnight < min(best, HOURLY) and _runs_next_day(self, self):
                 best = overnight
             self._gap = best
         return self._gap
@@ -250,7 +290,7 @@ class _Cron:
         if len(gaps) > 1:
             return False
         overnight = 1440 - times[-1] + times[0]
-        return not gaps or (overnight in gaps and self.days() == _all_days())
+        return not gaps or (overnight in gaps and _runs_every_day(self))
 
     def next_after(self, moment: datetime) -> datetime | None:
         """The first wall-clock time after `moment` (naive) that the schedule names."""
@@ -287,6 +327,9 @@ class _Cron:
 
 def _field(text: str, spec: tuple) -> set[int]:
     name, low, high, names, first, allowed = spec
+    # An open range of weekdays (*, */2, 1/2) stops at Saturday: 7 is Sunday again, so
+    # "1/2" means Monday, Wednesday and Friday, as other crons read it.
+    open_high = 6 if name == "day of the week" else high
     values: set[int] = set()
     for part in text.split(","):
         span, slash, step_text = part.partition("/")
@@ -297,7 +340,7 @@ def _field(text: str, spec: tuple) -> set[int]:
         else:
             step = 1
         if span == "*":
-            start, end = low, high
+            start, end = low, open_high
         elif "-" in span:
             left, _, right = span.partition("-")
             start, end = _value(left, spec), _value(right, spec)
@@ -305,7 +348,7 @@ def _field(text: str, spec: tuple) -> set[int]:
                 raise _CronError(f"the {name} range {span} goes backwards; write it from the lower value")
         else:
             start = _value(span, spec)
-            end = high if slash else start
+            end = max(open_high, start) if slash else start
         values.update(range(start, end + 1, step))
     if name == "day of the week":
         values = {0 if day == 7 else day for day in values}
@@ -331,18 +374,25 @@ def _month_days(year: int, month: int) -> int:
     return _DAYS_IN_MONTH[month - 1]
 
 
-@lru_cache(maxsize=1)
-def _all_days() -> int:
-    count = (_WINDOW[1] - _WINDOW[0]).days
-    return (1 << count) - 1
+def _shifted(weekdays: frozenset[int]) -> frozenset[int]:
+    return frozenset((day + 1) % 7 for day in weekdays)
 
 
-def _has_consecutive_days(first: int, second: int) -> bool:
-    """True when some day of `first` is followed the next day by a day of `second`."""
-    return bool(first & (second >> 1))
+def _runs_same_day(first: _Cron, second: _Cron) -> bool:
+    """True when some date has runs of both schedules."""
+    return any(first.weekdays(month, day) & second.weekdays(month, day) for month, day in _dates())
 
 
-@lru_cache(maxsize=1024)
+def _runs_next_day(first: _Cron, second: _Cron) -> bool:
+    """True when some date has a run of `first` and the next date a run of `second`."""
+    return any(_shifted(first.weekdays(*today)) & second.weekdays(*tomorrow) for today, tomorrow in _next_dates())
+
+
+def _runs_every_day(cron: _Cron) -> bool:
+    return all(cron.weekdays(month, day) == _EVERY_WEEKDAY for month, day in _dates())
+
+
+@lru_cache(maxsize=4096)
 def _cron(text: str) -> _Cron:
     return _Cron(text)
 
@@ -378,11 +428,11 @@ def _closest(first: _Cron, second: _Cron) -> int | None:
             if a != b:
                 near.append(abs(a - b))
     best = None
-    if near and first.days() & second.days():
+    if near and _runs_same_day(first, second):
         best = min(near)
     for early, late in ((first, second), (second, first)):
         overnight = 1440 - early.times[-1] + late.times[0]
-        if overnight < MIN_MINUTES and _has_consecutive_days(early.days(), late.days()):
+        if overnight < MIN_MINUTES and _runs_next_day(early, late):
             best = overnight if best is None else min(best, overnight)
     return best
 
@@ -394,13 +444,29 @@ _UTC = timezone.utc
 _MARGIN = timedelta(hours=26)
 
 
+@lru_cache(maxsize=1)
+def _zone_names() -> frozenset[str]:
+    import warnings
+    from zoneinfo import available_timezones
+
+    with warnings.catch_warnings():  # Python 3.12's zoneinfo reads tzdata's list without an encoding
+        warnings.simplefilter("ignore", EncodingWarning)
+        return frozenset(available_timezones())
+
+
+def is_zone_name(name: object) -> bool:
+    """An IANA zone name, spelled exactly: macOS finds europe/london on its
+    case-insensitive disk, and the cloud's Linux doesn't."""
+    from .project import is_zone
+
+    return isinstance(name, str) and is_zone(name) and name in _zone_names()
+
+
 def _zone(name: str):
     from zoneinfo import ZoneInfo
 
-    from .project import is_zone
-
-    if not is_zone(name):
-        raise ValueError(f"Unknown time zone {name}.")
+    if not is_zone_name(name):
+        raise ValueError(f"Unknown time zone {_shown(name)}.")
     return ZoneInfo(name)
 
 
@@ -467,11 +533,11 @@ def _schedule_times(text: str, zone, after: datetime) -> Iterator[datetime]:
 
 
 def _fire_times(job: Job, after: datetime) -> Iterator[datetime]:
-    """Every schedule's moments after `after`, merged, once each, as aware UTC."""
-    for text in job.schedules:
-        check_schedule(text)
+    """Every schedule's moments after `after`, merged, once each, as aware UTC.
+    Texts that are the same schedule ("*/15" and "0-59/15") are followed once."""
+    texts = {_cron(check_schedule(text)).key: check_schedule(text) for text in job.schedules}
     zone = _zone(job.timezone or "UTC")
-    streams = [_schedule_times(" ".join(text.split()), zone, after) for text in job.schedules]
+    streams = [_schedule_times(text, zone, after) for text in texts.values()]
     last = None
     for moment in heapq.merge(*streams):
         if moment != last:
@@ -560,17 +626,28 @@ class _Steps:
         """(the normalised step, its arguments), or ValueError with the fix."""
         if not isinstance(text, str) or not text.strip():
             raise ValueError('A step is an ml command, like "ml build".')
-        shown = " ".join(text.split())
+        if len(text) > MAX_STEP_CHARACTERS:  # before shlex and argparse, which slow down on huge input
+            raise ValueError(f"A step can be at most {MAX_STEP_CHARACTERS:,} characters long; this one has {len(text):,}.")
         if any(ch in LINE_BREAKS for ch in text.strip()):
-            raise ValueError(f'A step is one ml command on one line, like "ml build"; "{shown}" isn\'t.')
+            raise ValueError(f'A step is one ml command on one line, like "ml build"; "{_shown(" ".join(text.split()))}" isn\'t.')
+        bad = _unsafe(text)
+        if bad:
+            raise ValueError(f'Steps can\'t hold control characters or invisible marks; "{_shown(text.strip())}" has {bad}.')
+        text = "".join(" " if ch.isspace() else ch for ch in text)  # tabs and non-breaking spaces are spaces
+        shown = " ".join(text.split())
         try:
             tokens = shlex.split(text)
         except ValueError as error:
             raise ValueError(f'"{shown}" can\'t be read as a command ({str(error).lower()}).') from None
+        if len(tokens) > MAX_STEP_WORDS:
+            raise ValueError(f"A step can have at most {MAX_STEP_WORDS} words; this one has {len(tokens)}.")
         if not tokens or tokens[0] != "ml" or any(token in SHELL_OPERATORS for token in tokens):
             raise ValueError(
                 f'Steps run ml commands only, like "ml build". Shell commands such as "{shown}" aren\'t allowed.'
             )
+        dashed = next((token for token in tokens[1:] if token[:1] in DASHES), None)
+        if dashed is not None:
+            raise ValueError(f'Flags start with two hyphens, like --select; "{dashed}" starts with a long dash.')
         root, commands = self.parsers()
         command = tokens[1] if len(tokens) > 1 else ""
         if command not in STEP_COMMANDS:
@@ -583,11 +660,26 @@ class _Steps:
             raise ValueError(f'Unknown step "{shown}". {STEPS_ARE}{hint}')
         sub = commands[command]
         flags = [option for action in sub._actions for option in action.option_strings if option.startswith("--")]
-        for token in tokens[2:]:  # --target and --bundle are refused with their fix, with or without a value
+        for token in tokens[2:]:
+            if token == "--":
+                break
+            if not token.startswith("--"):
+                continue
             name = token.split("=", 1)[0]
             matches = [name] if name in flags else [flag for flag in flags if flag.startswith(name)]
-            if token.startswith("--") and len(matches) == 1 and matches[0][2:].replace("-", "_") in REFUSED_FLAGS:
-                raise ValueError(REFUSED_FLAGS[matches[0][2:].replace("-", "_")])
+            refused = [flag[2:].replace("-", "_") for flag in matches if flag[2:].replace("-", "_") in REFUSED_FLAGS]
+            if len(matches) == 1 and refused:  # --target and --bundle get their fix, with or without a value
+                raise ValueError(REFUSED_FLAGS[refused[0]])
+            if name in flags:
+                continue
+            if matches == ["--help"]:
+                raise ValueError(f"ml {command} in a step takes {STEP_TAKES[command]}; leave out --help.")
+            # argparse takes --sel for --select; files keep full names, so a later flag can't make them ambiguous
+            if len(matches) == 1:
+                raise ValueError(f"Write flags in full in steps: {matches[0]}, not {name}. A shorter form could "
+                                 "mean another flag in a later ml.")
+            if matches:
+                raise ValueError(f"Write flags in full in steps: {name} could be {' or '.join(matches)}.")
         try:
             args = root.parse_args(tokens[1:])
         except _ArgumentError as error:
@@ -611,8 +703,16 @@ class _Steps:
             words += ["--select", *args.select] if args.select else []
             words += ["--exclude", *args.exclude] if args.exclude else []
         else:
+            for source in args.sources:
+                if not SOURCE_NAME.match(source) or len(source) > MAX_SOURCE_NAME:
+                    raise ValueError(f'"{source}" isn\'t a source name. Sources are the files in ingestion/: a '
+                                     f"lowercase letter, then lowercase letters, digits and _, at most {MAX_SOURCE_NAME} "
+                                     "characters.")
             words = ["ml", "ingest", *args.sources] + (["--full-refresh"] if args.full_refresh else [])
-        return shlex.join(words), args
+        normal = shlex.join(words)
+        if vars(root.parse_args(shlex.split(normal)[1:])) != vars(args):  # what the cloud stores must read back the same
+            raise ValueError(f'"{shown}" can\'t be kept as written. Write it as one ml command with its flags in full.')
+        return normal, args
 
     @staticmethod
     def _explain(command: str, sub: argparse.ArgumentParser, tokens: list[str], shown: str, message: str) -> str:
@@ -745,7 +845,9 @@ def parse_jobs(text: str | None, file: str = FILE) -> JobsFile:
         raw = raw_names[index] if index < len(raw_names) else str(name)
         line = _key_line(raw_jobs, raw)
         if not isinstance(name, str):
-            kind = "true or false" if isinstance(name, bool) else "nothing" if name is None else "a number"
+            kind = ("true or false" if isinstance(name, bool) else "nothing" if name is None
+                    else "a date" if isinstance(name, date) else "a number" if isinstance(name, (int, float))
+                    else "something other than text")
             raise FileError(file, line, f'{raw} isn\'t a job name: YAML reads it as {kind}. Put it in quotes, like "{raw}":, or rename it.')
         if not JOB_NAME.match(name):
             fixed = re.sub(r"[^a-z0-9_-]+", "_", name.strip().lower()).strip("_-")
@@ -787,17 +889,36 @@ def _quote_hint(error: FileError, text: str) -> FileError:
     if error.message not in (ALIASES_REFUSED, "This isn't valid YAML."):
         return error
     lines = text.splitlines()
-    here = lines[error.line - 1].strip() if 0 < error.line <= len(lines) else ""
-    if here.startswith("schedule"):
-        value = here.partition(":")[2]
-    elif here.startswith("-"):  # an item of a schedule list (steps and environments never start with *)
-        value = here[1:]
+    if not 0 < error.line <= len(lines):
+        return error
+    here = lines[error.line - 1]
+    stripped = here.strip()
+    if stripped.startswith("schedule"):
+        value = stripped.partition(":")[2]
+    elif stripped.startswith("-") and _parent_key(lines, error.line - 1) == "schedule":
+        value = stripped[1:]
     else:
         return error
-    if value.lstrip("[ ").startswith("*"):
+    if re.match(r"\s*\*", value) or re.search(r"(^|[\[,])\s*\*", value):
         return FileError(error.file, error.line, 'A schedule that starts with * needs quotes, like schedule: "*/30 * * * *". '
                                                  "Without them YAML reads * as an alias.")
     return error
+
+
+def _parent_key(lines: list[str], index: int) -> str | None:
+    """The key a list item on lines[index] belongs to: the nearest line above it
+    that is less indented, or as indented and holds a key (YAML lets a list sit
+    under its key without more indentation)."""
+    indent = len(lines[index]) - len(lines[index].lstrip())
+    for line in reversed(lines[:index]):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        depth = len(line) - len(line.lstrip())
+        key = re.match(r"([A-Za-z_][\w-]*)\s*:", stripped)
+        if depth < indent or (depth == indent and key and not stripped.startswith("-")):
+            return key.group(1) if key else None
+    return None
 
 
 def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _Steps) -> Job:
@@ -820,6 +941,8 @@ def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _S
         if key == "title":
             if not isinstance(value, str) or not value.strip() or any(ch in LINE_BREAKS for ch in value):
                 fail(key, "title is text on one line, like title: Daily refresh.")
+            if _unsafe(value):
+                fail(key, f"title can't hold control characters or invisible marks; it has {_unsafe(value)}.")
             title = value.strip()
         elif key == "steps":
             if not isinstance(value, list):
@@ -833,27 +956,37 @@ def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _S
                 try:
                     step_texts.append(steps.check(step)[0])
                 except ValueError as error:
-                    raise FileError(file, nodes.line(*path, "steps", index, default=at(key)), str(error)) from None
+                    message = str(error)
+                    listed = nodes.find(*path, "steps")
+                    if index and message.startswith("Steps run ml commands only") and getattr(listed, "flow_style", False):
+                        message += (" YAML splits [ ] lists at each comma: put a step with a comma in quotes, like "
+                                    '"ml build --select fct_a,fct_b".')
+                    raise FileError(file, nodes.line(*path, "steps", index, default=at(key)), message) from None
         elif key == "schedule":
             listed = value if isinstance(value, list) else [value]
             if isinstance(value, list) and not value:
                 fail(key, 'schedule: [] names no times. Add one, like schedule: "30 15 * * 1-5", or remove schedule:.')
             if len(listed) > MAX_SCHEDULES:
                 fail(key, f"A job can have at most {MAX_SCHEDULES} schedules.")
-            for index, text in enumerate(listed):
-                where = nodes.line(*path, "schedule", index, default=at(key)) if isinstance(value, list) else at(key)
-                if not isinstance(text, str):
-                    raise FileError(file, where, 'schedule is cron text in quotes, like schedule: "30 15 * * 1-5", '
-                                                 "or a list of them.")
-                try:
-                    schedules.append((check_schedule(text), where))
-                except ValueError as error:
-                    raise FileError(file, where, str(error)) from None
-        elif key == "timezone":
-            from .project import is_zone, zone_suggestion
 
-            if not isinstance(value, str) or not is_zone(value):
-                fail(key, f"Unknown time zone {value}.{zone_suggestion(str(value))}")
+            def where(index: int, listed_: bool = isinstance(value, list)) -> int:
+                return nodes.line(*path, "schedule", index, default=at("schedule")) if listed_ else at("schedule")
+
+            for index, text in enumerate(listed):
+                if not isinstance(text, str):
+                    raise FileError(file, where(index), 'schedule is cron text in quotes, like schedule: '
+                                                        '"30 15 * * 1-5", or a list of them.')
+                try:
+                    schedules.append((check_schedule(text), index, where))
+                except ValueError as error:
+                    raise FileError(file, where(index), _shown(error)) from None
+        elif key == "timezone":
+            from .project import zone_suggestion
+
+            if not isinstance(value, str) or not value.strip():
+                fail(key, "timezone is a time zone name, like timezone: Europe/London.")
+            if not is_zone_name(value):
+                fail(key, f"Unknown time zone {_shown(value)}.{zone_suggestion(value)}")
             zone = value
         elif key == "on_push":
             if not isinstance(value, bool):
@@ -870,8 +1003,8 @@ def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _S
             for index, environment in enumerate(value):
                 if not isinstance(environment, str) or not ENVIRONMENT_NAME.match(environment):
                     raise FileError(file, nodes.line(*path, "environments", index, default=at(key)),
-                                    f"{environment} isn't an environment name. Environment names use lowercase "
-                                    "letters, digits and -, like production.")
+                                    f"{_shown(environment)} isn't an environment name. Environment names use "
+                                    "lowercase letters, digits and -, like production.")
             environments = tuple(value)
         elif key == "retries":
             if isinstance(value, bool) or not isinstance(value, int) or not RETRIES[0] <= value <= RETRIES[1]:
@@ -886,13 +1019,13 @@ def _job(name: str, spec: object, line: int, file: str, nodes: _Nodes, steps: _S
         raise FileError(file, line, f"{name} has no steps. Add steps:, like steps: [ml build].")
     if "timezone" in spec and not schedules:
         fail("timezone", "timezone only applies to a schedule. Add schedule:, or remove timezone.")
-    for index, (text, where) in enumerate(schedules):
-        for other, _ in schedules[:index]:
+    for position, (text, index, where) in enumerate(schedules):
+        for other, _, _ in schedules[:position]:
             minutes = _closest(_cron(other), _cron(text))
             if minutes is not None:
-                raise FileError(file, where, f'"{other}" and "{text}" run {minutes} minutes apart. '
-                                             f"A job's schedules can run at most once every {MIN_MINUTES} minutes.")
-    return Job(name=name, title=title, steps=tuple(step_texts), schedules=tuple(text for text, _ in schedules),
+                raise FileError(file, where(index), f'"{other}" and "{text}" run {minutes} minutes apart. '
+                                                    f"A job's schedules can run at most once every {MIN_MINUTES} minutes.")
+    return Job(name=name, title=title, steps=tuple(step_texts), schedules=tuple(text for text, _, _ in schedules),
                timezone=zone, on_push=on_push, after=after, environments=environments, retries=retries,
                timeout_minutes=timeout, line=line)
 
@@ -903,17 +1036,20 @@ def _check_after(jobs: dict[str, Job], raw_jobs: dict, file: str) -> None:
 
     for job in jobs.values():
         if job.after is not None and job.after not in jobs:
-            raise FileError(file, after_line(job),
-                            f"after names {job.after}, but there's no such job.{suggestion(job.after, list(jobs))}")
+            raise FileError(file, after_line(job), f"after names {_shown(job.after)}, but there's no such job."
+                                                   f"{suggestion(job.after, list(jobs))}")
     order = {name: index for index, name in enumerate(jobs)}
-    for job in jobs.values():
-        chain, current = [job.name], job.after
-        while current is not None and current not in chain:
-            chain.append(current)
+    done: set[str] = set()
+    for start in jobs:  # each job is walked once: a chain stops at a job already checked
+        path: dict[str, int] = {}
+        current: str | None = start
+        while current is not None and current not in done and current not in path:
+            path[current] = len(path)
             current = jobs[current].after
-        if current is None:
+        done.update(path)
+        if current is None or current not in path:
             continue
-        loop = chain[chain.index(current):]
+        loop = list(path)[path[current]:]
         first = min(loop, key=order.__getitem__)
         loop = loop[loop.index(first):] + loop[: loop.index(first)]
         if len(loop) == 1:
@@ -995,13 +1131,15 @@ def parse_job_file(text: str, file: str = "job.json") -> Job:
     if "name" not in data:
         raise FileError(file, 1, 'A job file needs "name", the job\'s name.')
     if not isinstance(name, str) or not JOB_NAME.match(name):
-        fail("name", f"{json.dumps(name)} isn't a job name. Job names start with a lowercase letter and use "
+        fail("name", f"{_shown(json.dumps(name))} isn't a job name. Job names start with a lowercase letter and use "
                      "lowercase letters, digits, _ and -, at most 40 characters.")
     title = data.get("title")
     if title is None:
         title = name
     elif not isinstance(title, str) or not title.strip() or any(ch in LINE_BREAKS for ch in title):
         fail("title", "title is text on one line, like \"title\": \"Daily refresh\".")
+    elif _unsafe(title):
+        fail("title", f"title can't hold control characters or invisible marks; it has {_unsafe(title)}.")
     if "steps" not in data:
         raise FileError(file, 1, 'A job file needs "steps", like "steps": ["ml build"].')
     raw_steps = data["steps"]
@@ -1117,7 +1255,7 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
             say(f"  Starting at step {from_step} of {total} ({job.steps[from_step - 1]}).")
         say("")
         events.write("job_started", job=job.name, steps=list(job.steps), from_step=from_step)
-        failed, stopped, crash, said_unchanged = None, None, None, False
+        failed, crash, said_unchanged = None, None, False
         for index in range(from_step, total + 1):
             command = job.steps[index - 1]
             attempts = job.retries + 1
@@ -1140,9 +1278,18 @@ def _run(project: Project, job: Job, target: Target, events: _Events, from_step:
                 except ProjectError as caught:
                     error = caught
                 except SystemExit as caught:  # code in the project called sys.exit()
-                    error = ProjectError(f"The step exited early (exit code {caught.code}).")
+                    code = caught.code
+                    error = ProjectError("The step exited early." if code is None else
+                                         f"The step exited early (exit code {code})." if isinstance(code, int) else
+                                         f"The step exited early: {code}")
                 except Exception as caught:  # a bug in ml: reported, then raised with its traceback
                     error, crash = caught, caught
+                except BaseException as caught:  # asyncio.CancelledError and the like: report, then stop
+                    events.write("step_finished", index=index, command=command, attempt=attempt, ok=False,
+                                 seconds=_seconds(time.monotonic() - began), error=f"{type(caught).__name__}: {caught}")
+                    events.write("job_finished", job=job.name, ok=False, failed_step=index,
+                                 seconds=_seconds(time.monotonic() - started))
+                    raise
                 seconds = _seconds(time.monotonic() - began)
                 if error is None:
                     events.write("step_finished", index=index, command=command, attempt=attempt, ok=True,
@@ -1274,26 +1421,11 @@ LABEL = 13  # the width of "next runs    "
 
 
 def now(project: Project) -> datetime:
-    """Now, for `ml jobs`: ML_NOW (a wall-clock time in the project's zone), else
-    noon of ML_TODAY, else the clock, so tests see fixed next runs."""
-    from zoneinfo import ZoneInfo
+    """Now, for `ml jobs`: ML_NOW, else noon of ML_TODAY, else the clock, in the
+    project's zone (calendar.now), so tests see fixed next runs."""
+    from .calendar import now as calendar_now
 
-    from .project import today_override
-
-    zone = ZoneInfo(project.zone())
-    fixed = os.environ.get("ML_NOW")
-    if fixed:
-        try:
-            moment = datetime.fromisoformat(fixed)
-        except ValueError:
-            moment = None
-        if moment is None or moment.tzinfo is not None or len(fixed) not in (16, 19) or fixed[10] != "T":
-            raise ProjectError(f"ML_NOW must be a time like 2026-12-18T14:30 or 2026-12-18T14:30:15, not {fixed!r}.")
-        return moment.replace(tzinfo=zone)
-    today = today_override(os.environ)
-    if today is not None:
-        return datetime(today.year, today.month, today.day, 12, 0, tzinfo=zone)
-    return datetime.now(zone)
+    return calendar_now(project.zone())
 
 
 def _when(moment: datetime, zone_name: str, this_year: int) -> str:
