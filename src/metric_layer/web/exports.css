@@ -1,0 +1,81 @@
+/* The Exports page (contract Part 11, D30; boards P11-Exports and P11-ExportsStates).
+   exports.js adds this sheet to the page's shadow root the first time the page is drawn.
+   Colours are ml.css's tokens; the notices' tints and the kind pill's, which ml.css has no
+   tokens for, are set here for both themes. */
+
+.ml {
+  --exports-warn: #8a5a12; --exports-warn-bg: #fbf3e4; --exports-warn-line: #ebd3a0;
+  --exports-bad-bg: #fdecec; --exports-bad-line: #f3c4c4; --exports-kind-bg: #f1f2f4;
+}
+.ml[data-theme="dark"] {
+  --exports-warn: #e5b65a; --exports-warn-bg: #33280f; --exports-warn-line: #5c4a1c;
+  --exports-bad-bg: #3a1a1c; --exports-bad-line: #5c2a2e; --exports-kind-bg: #232830;
+}
+@media (prefers-color-scheme: dark) {
+  .ml[data-theme="system"] {
+    --exports-warn: #e5b65a; --exports-warn-bg: #33280f; --exports-warn-line: #5c4a1c;
+    --exports-bad-bg: #3a1a1c; --exports-bad-line: #5c2a2e; --exports-kind-bg: #232830;
+  }
+}
+
+/* ---- the page ---- */
+.exports { display: flex; flex-direction: column; gap: 20px; }
+.exports-head { align-items: flex-end; margin-bottom: 0; gap: 12px 24px; }
+.exports-head h1 { margin-top: 0; }
+.exports-head .description { max-width: none; color: var(--ink-2); line-height: 1.5; }
+.exports-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.exports .mono { font-size: 0.93em; }
+.exports-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.exports-quiet { color: var(--muted); }
+
+/* ---- the exports, and the cards beside them: one column on a phone ---- */
+.exports-body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.exports-list { flex: 3 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.exports-side { flex: 2 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.exports-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 18px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.exports-card h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+
+.exports-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
+.exports-titles { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.exports-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.exports-kind { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--exports-kind-bg); color: var(--ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.exports-relation { font: 13px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.exports-description { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; }
+.exports-act { display: flex; align-items: center; gap: 8px; }
+.exports-download { text-decoration: none; cursor: pointer; }
+.exports-download[aria-busy] { opacity: 0.6; }
+.exports-download[hidden] { display: none; }
+.exports-act:has(> [hidden]:only-child) { display: none; }
+
+.exports-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 12px 20px; padding-top: 14px; border-top: 1px solid var(--hair); }
+.exports-fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.exports-value { font-size: 14px; line-height: 21px; color: var(--ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.exports-columns { display: flex; flex-direction: column; gap: 6px; }
+.exports-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.exports-chip { max-width: 100%; padding: 2px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--chip); font: 12px/1.45 var(--mono); color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* ---- a download that will be cut, an export that left the build, a failed question ---- */
+.exports-slot:empty { display: none; }
+.exports-notice { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: 10px; font-size: 13.5px; line-height: 20px; color: var(--ink); }
+.exports-notice > svg { flex: none; margin-top: 2px; }
+.exports-notice.warn { border: 1px solid var(--exports-warn-line); background: var(--exports-warn-bg); }
+.exports-notice.warn > svg { color: var(--exports-warn); }
+.exports-notice.bad { gap: 10px; padding: 12px 14px; border: 1px solid var(--exports-bad-line); background: var(--exports-bad-bg); }
+.exports-notice.bad > svg { color: var(--bad); }
+.exports-notice-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.exports-notice.bad .exports-notice-text { font-size: 14px; line-height: 21px; }
+.exports-notice-where { font: 500 12.5px/20px var(--mono); }
+
+/* ---- the cards beside the list ---- */
+.exports-note { gap: 10px; }
+.exports-note p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+.exports-pre { margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); font: 12.5px/20px var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- a build without exports ---- */
+.exports-none { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px dashed var(--control-line); border-radius: 10px; font-size: 14px; color: var(--ink-2); }
+.exports-none-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+
+@media (max-width: 640px) {
+  .exports { gap: 16px; }
+  .exports-body { gap: 16px; }
+}
