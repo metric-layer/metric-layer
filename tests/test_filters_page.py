@@ -669,6 +669,9 @@ def test_plus_filter_links_are_checked_like_any_request(site, opened):
          "Values with {{ or {% can't be used as filters. The link's added filters were left out"),
         ({"all": [{"dimension": "order__amount", "op": ">=", "values": ["1e9"]}]}, f"{NOT_A_NUMBER} The link's added filters were left out"),
         ({"all": [{"dimension": "fact", "op": "in", "values": ["1"]}]}, "fact can't be filtered here. The link's added filters were left out"),
+        ({"all": [{"metric": "orders", "by": "brand", "op": ">=", "values": [5]}]},  # a dashboard's come from its file
+         "+ Filter adds conditions on dimensions. A metric condition comes from the dashboard's file. "
+         "The link's added filters were left out"),
     ]:
         o.dashboard(site, f"?w={w(tree)}")
         assert said in toasts(page), said
@@ -682,6 +685,15 @@ def test_plus_filter_links_are_checked_like_any_request(site, opened):
     o.dashboard(site, f"?w={w(good)}")
     assert tree_of(page) == good and all(body.get("where") == good for body in latest(o))
     assert page.locator(".plus-filter > .added-control").inner_text() == "Either brand is Aurora or order amount is at most 50"
+    # a condition beside a link's three-level group would make four levels: said, and not added
+    three = {"any": [{"all": [{"any": [leaf, {"dimension": "order__amount", "op": ">=", "values": [5]}]}]}, leaf]}
+    o.dashboard(site, f"?w={w(three)}")
+    assert tree_of(page) == three
+    page.locator(".control-plus .trigger").click()
+    page.locator(".dim-pop .dim-option[data-name=order__is_paid]").click()
+    page.get_by_role("option", name="Yes").click()
+    settle(page)
+    assert "Groups can be three levels deep." in toasts(page) and tree_of(page) == three
     # no + Filter on the page (today's describe): w stays as it came, and isn't sent
     bare = opened().wired(extra=False)
     bare.dashboard(site, f"?w={w(good)}")

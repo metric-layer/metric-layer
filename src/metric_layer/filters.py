@@ -52,6 +52,7 @@ MAX_PASSING = 1000  # values passing a metric condition
 NUMBER_TEXT = re.compile(r"-?\d{1,15}(?:\.\d{1,6})?\Z")
 BLANK_ONLY = 'Use op: is_null for "blank only".'
 NO_DATES = "A metric condition needs the dates it is read over, and this request doesn't give them yet."
+PLUS_FILTER_METRIC = "+ Filter adds conditions on dimensions. A metric condition comes from the dashboard's file."
 
 
 class _Shape(ProjectError):
@@ -338,7 +339,18 @@ def _json_value(value: object) -> object:
     return value
 
 
-def _json_number(value: Decimal) -> int | float:
+def _json_number(value: Decimal) -> int | float | str:
+    """A number for JSON: an int, or a float that reads back as the same number;
+    else its digits as text, which number() reads back exactly (15 digits and 6
+    after the point can be more than a float holds)."""
+    if value == value.to_integral_value():
+        return int(value)
+    found = float(value)
+    return found if Decimal(repr(found)) == value else _write_number(value)
+
+
+def _numeric(value: Decimal) -> int | float:
+    """A number to bind in SQL: an int or a float."""
     return int(value) if value == value.to_integral_value() else float(value)
 
 
@@ -426,6 +438,8 @@ def parse_request(body: Mapping | None, dashboard=None) -> FilterRequest:
         raise BadRequest(str(error)) from None
     if dashboard is not None:
         _check_indexes(found, dashboard)
+        if found.where and any(isinstance(each, MetricLeaf) for each in leaves(tree(found.where))):
+            raise BadRequest(PLUS_FILTER_METRIC)
     return found
 
 
@@ -437,6 +451,11 @@ def _check_indexes(found: FilterRequest, dashboard) -> None:
         at = item["filter"]
         if not 0 <= at < len(specs) or not _extra(specs[at]).get("metric"):
             raise BadRequest(f"{dashboard.name} has no metric condition at filter {at}.")
+        extra = _extra(specs[at])
+        try:  # a count from 1 to 1,000 for top and bottom, a number for the others: as in the file
+            metric_leaf({"metric": extra["metric"], "by": extra["by"], "op": extra["op"], "values": item["values"]})
+        except ProjectError as error:
+            raise BadRequest(str(error)) from None
     for at in found.segments or ():
         if not 0 <= at < len(specs) or not _extra(specs[at]).get("segment"):
             raise BadRequest(f"{dashboard.name} has no segment at filter {at}.")
@@ -485,6 +504,7 @@ class _Writer:
     # the dimension filters (and segments) a metric condition's own query keeps, for its metric
     base: Callable[[str], Sequence[str]] = lambda metric: ()
     notes: list = field(default_factory=list)
+    memo: dict | None = None  # a block run's passing values, by condition, dates and base
 
     def leaf(self, found: Leaf) -> str | None:
         name = found.dimension
@@ -549,8 +569,18 @@ class _Writer:
 
     def metric_leaf(self, found: MetricLeaf) -> str:
         """D13.5: the `by` values whose metric passes in these dates, with the
-        dimension filters that apply, written as an in on `by`."""
-        values, note = passing(self.ws, found, self.dates, self.base(found.metric), self.literal, self.query)
+        dimension filters that apply, written as an in on `by`. A block run reads
+        each condition once (memo), for its rows and totals queries alike."""
+        if self.dates is None:
+            raise ProjectError(NO_DATES)
+        base = tuple(self.base(found.metric))
+        key = (found.metric, found.by, found.op, found.value, tuple(self.dates), base)
+        if self.memo is not None and key in self.memo:
+            values, note = self.memo[key]
+        else:
+            values, note = passing(self.ws, found, self.dates, base, self.literal, self.query)
+            if self.memo is not None:
+                self.memo[key] = (values, note)
         if note:
             self.notes.append(note)
         x = self.template(found.by)
@@ -584,9 +614,11 @@ def where_clauses(
     """Filter clauses for one metric. Each name under `filters` must be a
     dimension or entity the metric can be filtered by (filter_names), and each text
     value one the warehouse holds, so no text from outside reaches MetricFlow's
-    templates unchecked. `where` (a tree) applies only when every name in it is one
-    of the metric's; otherwise it is left out, with a note. A metric condition in
-    the tree is read over `dates` ((start, end), either None for open)."""
+    templates unchecked. Every name in `where` (a tree) must be one of the metric's
+    too, so a tool never gives unfiltered numbers for a tree it couldn't use (a
+    dashboard skips such a tree with a note instead: page_clauses). A metric
+    condition in the tree is read over `dates` ((start, end), either None for open);
+    its notes come back on the clauses."""
     engine = ws.engine()
     writer = _Writer(ws, metric, template or engine.template, literal or engine.literal, dates)
     usable, rows = filter_names(ws, metric)
@@ -612,12 +644,14 @@ def where_clauses(
     if where:
         found = tree(where) if not isinstance(where, (Tree, Leaf, MetricLeaf)) else where
         _check_names(ws, found, rows)
-        if applies(ws, metric, found):
-            written = writer.node(found)
-            if written is not None:
-                clauses.append(written)
-        else:
-            writer.notes.append(f"The filter tree doesn't apply to {engine.metrics[metric].label}.")
+        for each in leaves(found):
+            name = each.by if isinstance(each, MetricLeaf) else each.dimension
+            if name not in usable:
+                raise ProjectError(f"{metric} can't be filtered by {name}, so the filter tree can't be used with it."
+                                   f"{suggestion(name, usable)}")
+        written = writer.node(found)
+        if written is not None:
+            clauses.append(written)
     return Clauses(clauses, writer.notes)
 
 
@@ -658,6 +692,8 @@ def passing(ws: Workspace, found: MetricLeaf, dates: tuple | None, base: Sequenc
     label = _plural(engine.dimension_label(found.by))
     if found.op in ("top", "bottom"):
         count = int(found.value)
+        if found.value != count or not 1 <= count <= MAX_PASSING:
+            raise ProjectError(f"{found.op} takes a count from 1 to {MAX_PASSING:,}, like 10.")
         ordered = frame.sort_values(found.metric, ascending=found.op == "bottom", na_position="last", kind="stable")
         chosen = [str(v) for v in ordered[column].head(count)]
     else:
@@ -718,8 +754,21 @@ def _singular(label: str) -> str:
 
 # ---- types, blanks and statistics (D13.4; 12.2.5) -----------------------------------------------
 
-_TYPES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # engine -> {name: type}
-_EMPTY: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # engine -> {name: holds ''}
+_TYPES: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # engine -> (data stamp, {name: type})
+_EMPTY: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # engine -> (data stamp, {name: holds ''})
+
+
+def _cache(store: weakref.WeakKeyDictionary, ws: Workspace) -> dict:
+    """One build's answers, kept with its engine and dropped when the data served
+    changes: a build that changes only data keeps the engine."""
+    engine = ws.engine()
+    stamp_of = getattr(ws, "_data_stamp", None)
+    stamp = stamp_of() if callable(stamp_of) else None
+    held = store.get(engine)
+    if held is None or held[0] != stamp:
+        held = (stamp, {})
+        store[engine] = held
+    return held[1]
 
 
 def _column(ws: Workspace, name: str) -> tuple[str, str]:
@@ -738,7 +787,7 @@ def dimension_type(ws: Workspace, name: str) -> str:
     compiled values query, cached per build. An engine with its own answer (dbt
     Cloud) gives it; one without bound queries says text."""
     engine = ws.engine()
-    cache = _TYPES.setdefault(engine, {})
+    cache = _cache(_TYPES, ws)
     if name in cache:
         return cache[name]
     own = getattr(engine, "dimension_type", None)
@@ -777,7 +826,7 @@ def has_empty_text(ws: Workspace, name: str) -> bool:
     """Whether a text dimension holds '' (12.2.5, Q-EC10): one bound query, cached
     per build. Then blank also means empty text for it."""
     engine = ws.engine()
-    cache = _EMPTY.setdefault(engine, {})
+    cache = _cache(_EMPTY, ws)
     if name in cache:
         return cache[name]
     own = getattr(engine, "has_empty_text", None)
@@ -863,8 +912,8 @@ def sql_params(filters: Mapping, dimension: str) -> dict:
             high = found.values[0]
         elif found.op == "=":
             low = high = found.values[0]
-    return {"filter_min": None if low is None else _json_number(low),
-            "filter_max": None if high is None else _json_number(high)}
+    return {"filter_min": None if low is None else _numeric(low),
+            "filter_max": None if high is None else _numeric(high)}
 
 
 # ---- ml query --filter (D13.3; 12.2.5) -----------------------------------------------------------
@@ -911,10 +960,10 @@ def page_leaf(spec) -> Leaf | None:
     extra = _extra(spec)
     op = extra.get("op")
     default = list(getattr(spec, "default", ()) or ())
-    if extra.get("exclude"):
-        return Leaf(spec.dimension, "not_in", tuple(default), bool(getattr(spec, "blank", False))) if default else None
     if op in ("is_null", "is_not_null"):
         return Leaf(spec.dimension, op)
+    if extra.get("exclude"):
+        return Leaf(spec.dimension, "not_in", tuple(default), bool(getattr(spec, "blank", False))) if default else None
     if op in NUMBER_OPS:
         raw = list(extra.get("default", default))
         if op == "between":
@@ -933,18 +982,27 @@ def _parse_op(entry: Mapping, file: str) -> dict:
     op = entry.get("op")
     if op not in OPS:
         raise DashboardError(file, line, f"op is one of: {', '.join(OPS)}.")
-    found = {"op": op, "kind": "number" if op in NUMBER_OPS else "category"}
-    if op in NUMBER_OPS:
-        found["ops"] = list(NUMBER_OPS)
-        default = entry.get("default")
+    if op == "in":
+        raise DashboardError(file, line, "A filter picks values without op: leave op: in out.")
+    if op == "not_in":
+        raise DashboardError(file, line, "Write op: not_in as exclude: true, with the values to leave out under default.")
+    default = entry.get("default")
+    if op in ("is_null", "is_not_null"):
         if default is not None:
-            raw = default if isinstance(default, list) else [default]
-            where = entry.get("__lines__", {}).get("default", line)
-            try:
-                checked = _leaf(str(entry.get("dimension")), op, raw, False)
-            except ProjectError as error:
-                raise DashboardError(file, where, str(error)) from None
-            found["default"] = [_json_value(v) for v in checked.values]
+            kept = "with no value" if op == "is_null" else "that have a value"
+            raise DashboardError(file, entry.get("__lines__", {}).get("default", line),
+                                 f"op: {op} keeps the rows {kept}, so it takes no default.")
+        # describe's words for the page's pick: "blank only" (in, blank) or "no blanks" (not_in, blank)
+        return {"op": op, "kind": "category", "blank": True, "exclude": op == "is_not_null"}
+    found = {"op": op, "kind": "number", "ops": list(NUMBER_OPS)}
+    if default is not None:
+        raw = default if isinstance(default, list) else [default]
+        where = entry.get("__lines__", {}).get("default", line)
+        try:
+            checked = _leaf(str(entry.get("dimension")), op, raw, False)
+        except ProjectError as error:
+            raise DashboardError(file, where, str(error)) from None
+        found["default"] = [_json_value(v) for v in checked.values]
     return found
 
 
@@ -1003,32 +1061,126 @@ def _check_op(spec, engine, dashboard, workspace) -> None:
     the check has the warehouse (ml build)."""
     from .dashboards import DashboardError
 
-    op = _extra(spec).get("op")
-    if workspace is None or op not in NUMBER_OPS:
-        return
+    extra = _extra(spec)
+    op = extra.get("op")
+    if workspace is None or op not in NUMBER_OPS or extra.get("metric") or "#" in str(spec.dimension):
+        return  # a metric condition's op is about its metric (_check_metric)
     kind = dimension_type(workspace, spec.dimension)
     if kind != "number":
-        raise DashboardError(dashboard.file, spec.line, f"{spec.dimension} holds text, so it takes in, not_in, "
-                                                        f"is_null or is_not_null.")
+        raise DashboardError(dashboard.file, spec.line, _TEXT_OPS.format(name=spec.dimension, holds=_holds(kind)))
+
+
+_TEXT_OPS = "{name} holds {holds}, so it takes in, not_in, is_null or is_not_null."
+
+
+def _holds(kind: str) -> str:
+    return "true or false" if kind == "boolean" else "text"
+
+
+def _usable(engine, metrics: Sequence[str]) -> set[str]:
+    """What any of these metrics can be filtered by (filter_names, from the engine)."""
+    found: set[str] = set()
+    for metric in metrics:
+        if metric in engine.metrics:
+            rows = engine.row_entities(metric)
+            found |= {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
+            found |= {e for e in engine.entities(metric) if e not in rows}
+    return found
+
+
+def _metric_problem(engine, metric: object, by: object) -> str | None:
+    """What's wrong with a metric condition's metric and by, in a sentence."""
+    if metric not in engine.metrics:
+        return f"No metric named {metric}.{suggestion(str(metric), list(engine.metrics))}"
+    rows = engine.row_entities(metric)
+    if by in rows:
+        return ROW_ENTITY.format(name=by)
+    if by in engine.time_dimensions or str(by).startswith("metric_time"):
+        return f"{by} is a date. Use `dates:` for the date range instead."
+    usable = _usable(engine, [str(metric)])
+    if by not in usable:
+        return f"{metric} can't be split by {by}, so a metric condition can't keep it.{suggestion(str(by), sorted(usable))}"
+    return None
 
 
 def _check_metric(spec, engine, dashboard, workspace) -> None:
     from .dashboards import DashboardError
 
     extra = _extra(spec)
-    metric, by = extra.get("metric"), extra.get("by")
-    if metric not in engine.metrics:
-        raise DashboardError(dashboard.file, spec.line, f"No metric named {metric}.{suggestion(str(metric), list(engine.metrics))}")
-    rows = engine.row_entities(metric)
-    usable = {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
-    usable |= {e for e in engine.entities(metric) if e not in rows}
-    if by in rows:
-        raise DashboardError(dashboard.file, spec.line, ROW_ENTITY.format(name=by))
-    if by in engine.time_dimensions or str(by).startswith("metric_time"):
-        raise DashboardError(dashboard.file, spec.line, f"{by} is a date. Use `dates:` for the date range instead.")
-    if by not in usable:
-        raise DashboardError(dashboard.file, spec.line, f"{metric} can't be split by {by}, so a metric condition "
-                                                        f"can't keep it.{suggestion(str(by), sorted(usable))}")
+    problem = _metric_problem(engine, extra.get("metric"), extra.get("by"))
+    if problem:
+        raise DashboardError(dashboard.file, spec.line, problem)
+
+
+def _check_tree(node, metrics: Sequence[str], engine, workspace, fail: Callable[[str], None], where: str) -> None:
+    """A file's condition tree (a segment, a block's where), checked as ml build
+    checks a page filter: each name is one the metrics here can be filtered by; a
+    metric condition names a metric and a by it can keep; no text value holds a
+    template delimiter (rule 22); and with the warehouse (ml build's check), number
+    operators have number dimensions and picked values exist."""
+    usable = _usable(engine, metrics)
+    for each in leaves(node):
+        name = each.by if isinstance(each, MetricLeaf) else each.dimension
+        if name not in usable:
+            fail(f"No metric {where} can be filtered by {name}.{suggestion(name, sorted(usable))}")
+        if isinstance(each, MetricLeaf):
+            problem = _metric_problem(engine, each.metric, each.by)
+            if problem:
+                fail(problem)
+            continue
+        texts = [value for value in each.values if isinstance(value, str)]
+        for value in texts:
+            try:
+                engine.literal(value)
+            except ProjectError as error:
+                fail(str(error))
+        if workspace is None:
+            continue
+        kind = dimension_type(workspace, name)
+        if each.op in NUMBER_OPS and kind != "number" and not (kind == "boolean" and each.op in ("=", "!=")):
+            fail(_TEXT_OPS.format(name=name, holds=_holds(kind)))
+        if texts and kind == "text":
+            found = workspace.known(name, texts)
+            for value in texts:
+                if value not in found:
+                    fail(f"{value} isn't a value of {name}.{suggestion(value, workspace.values(name))}")
+
+
+def _check_segment(spec, engine, dashboard, workspace) -> None:
+    """A segment's conditions are about the dashboard's metrics (D13.2), checked with the line."""
+    from .dashboards import DashboardError
+
+    given = _extra(spec).get("where")
+    if not given:
+        return
+
+    def fail(message: str) -> None:
+        raise DashboardError(dashboard.file, spec.line, message)
+
+    _check_tree(tree(given), dashboard_metrics(dashboard), engine, workspace, fail, "on this dashboard")
+
+
+def dashboard_metrics(dashboard) -> list[str]:
+    """The metrics a dashboard shows (describe's list): what + Filter and segments are about."""
+    return list(dict.fromkeys(m for block in getattr(dashboard, "blocks", None) or ()
+                              for m in [*(getattr(block, "metrics", None) or ()), getattr(block, "sublabel", None)]
+                              if isinstance(m, str) and m))
+
+
+def check_plus_filter(ws: Workspace, dashboard, node) -> None:
+    """+ Filter's conditions on a dashboard (D13.1; D13.3): conditions on the
+    dimensions of the dashboard's metrics, never a metric condition (those come
+    from the file), so a Viewer's + Filter only narrows what the dashboard shows."""
+    from .dashboard_api import BadRequest
+
+    engine = ws.engine()
+    usable = _usable(engine, dashboard_metrics(dashboard))
+    for each in leaves(node):
+        if isinstance(each, MetricLeaf):
+            raise BadRequest(PLUS_FILTER_METRIC)
+        if each.dimension not in usable:
+            raise BadRequest(f"No metric on this dashboard can be filtered by {each.dimension}."
+                             f"{suggestion(each.dimension, sorted(usable))}")
 
 
 def _parse_where(value: object, item: Mapping, file: str) -> dict:
@@ -1045,24 +1197,18 @@ def _parse_where(value: object, item: Mapping, file: str) -> dict:
 
 
 def _check_where(block, engine, dashboard) -> None:
-    """Every name in a block's where is a dimension or entity of one of its metrics."""
+    """A block's where: every name is a dimension or entity of one of its metrics,
+    and every value can be written (a block option's check has no warehouse)."""
     from .dashboards import DashboardError
 
-    found = tree((getattr(block, "extra", None) or {}).get("where") or {"all": []}) \
-        if (getattr(block, "extra", None) or {}).get("where") else None
-    if found is None:
+    given = (getattr(block, "extra", None) or {}).get("where")
+    if not given:
         return
-    usable: set[str] = set()
-    for metric in getattr(block, "metrics", ()):
-        if metric in engine.metrics:
-            rows = engine.row_entities(metric)
-            usable |= {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
-            usable |= {e for e in engine.entities(metric) if e not in rows}
-    for each in leaves(found):
-        name = each.by if isinstance(each, MetricLeaf) else each.dimension
-        if name not in usable:
-            raise DashboardError(dashboard.file, block.line, f"No metric of this block can be filtered by {name}."
-                                                             f"{suggestion(name, sorted(usable))}")
+
+    def fail(message: str) -> None:
+        raise DashboardError(dashboard.file, block.line, message)
+
+    _check_tree(tree(given), list(getattr(block, "metrics", None) or ()), engine, None, fail, "of this block")
 
 
 def _registered() -> None:
@@ -1074,7 +1220,7 @@ def _registered() -> None:
     register("op", _parse_op, _check_op)
     register("exclude", _parse_exclude)
     register("metric", _parse_metric, _check_metric)
-    register("segment", _parse_segment)
+    register("segment", _parse_segment, _check_segment)
     option = getattr(dashboards, "register_option", None)
     if option is not None:  # where: on blocks that show metrics (D13.2)
         option([kind for kind in dashboards.BLOCK_TYPES if kind != "footnote"], "where", _parse_where, _check_where)
@@ -1089,19 +1235,23 @@ _registered()
 def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, dates: tuple | None,
                  changed: frozenset = frozenset(), template: Callable | None = None,
                  literal: Callable | None = None, *, only: set | None = None, block_where: Mapping | None = None,
-                 query: Callable | None = None) -> Clauses:
+                 query: Callable | None = None, memo: dict | None = None) -> Clauses:
     """All of a block's filter clauses for one metric on a dashboard: the page
-    filters (the request's picks, else each filter's file default, with op,
-    exclude and blank), the segments switched on, the metric conditions over the
-    block's dates and + Filter's tree. A condition that doesn't apply to the metric
-    is skipped, with a note when it isn't the file's default (2.4.4). A metric
-    condition's own query keeps the page filters and segments that apply to its
-    metric, never another metric condition, so their order never matters (D13.5)."""
+    filters as `request.filters` picks them (the caller resolves each filter's file
+    default and the person's picks, op, exclude and blank included; All is no
+    pick), the segments switched on, the metric conditions over the block's dates,
+    the block's where and + Filter's tree. A condition that doesn't apply to the
+    metric is skipped, with a note when it isn't the file's default (2.4.4). A
+    metric condition's own query keeps the dimension filters, segments, block where
+    and + Filter conditions that apply to its metric, never another metric
+    condition, so their order never matters (D13.5). `memo` keeps each condition's
+    passing values for one block run (its rows and totals queries)."""
     engine = ws.engine()
     template = template or engine.template
     literal = literal or engine.literal
     label = engine.metrics[metric].label
     specs = list(getattr(dashboard, "filter_specs", None) or [])
+    memo = {} if memo is None else memo
     picks: dict = {}
     names: dict = {}
     segments_on = []
@@ -1123,21 +1273,29 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
             conditions.append((spec.label or describe_condition(ws, node), node, bool(asked)))
             continue
         given = request.filters.get(spec.dimension)
-        found = leaf(spec.dimension, given) if given is not None else page_leaf(spec)
-        if found is not None:
-            picks[spec.dimension] = _filter_form(found)
-            names[spec.dimension] = spec.label or engine.dimension_label(spec.dimension)
+        if given is None:
+            continue  # All
+        picks[spec.dimension] = _filter_form(leaf(spec.dimension, given))
+        names[spec.dimension] = spec.label or engine.dimension_label(spec.dimension)
+    fixed = []  # the block's where, and + Filter's conditions
+    if block_where:
+        fixed.append(("This block's where", tree(block_where), False))
+    if request.where:
+        plus = tree(request.where)
+        check_plus_filter(ws, dashboard, plus)
+        fixed.append(("+ Filter", plus, True))
 
     def writer(other: str) -> _Writer:
-        return _Writer(ws, other, template, literal, dates, query=query, base=dimension_clauses)
+        return _Writer(ws, other, template, literal, dates, query=query, base=dimension_clauses, memo=memo)
 
     def dimension_clauses(other: str) -> list[str]:
-        """The page filters and the segments that apply to `other`: what a metric
-        condition's own query keeps."""
+        """What a metric condition's own query keeps for its metric `other`: the page
+        filters, segments, block where and + Filter conditions that apply to it,
+        none holding a metric condition (D13.5)."""
         own = set(filter_names(ws, other)[0])
         found = list(where_clauses(ws, other, {d: v for d, v in picks.items() if d in own}, template=template,
                                    literal=literal))
-        for _, node, _ in segments_on:
+        for _, node, _ in [*segments_on, *fixed]:
             if applies(ws, other, node) and not any(isinstance(n, MetricLeaf) for n in leaves(node)):
                 clause = _Writer(ws, other, template, literal, dates).node(node)
                 if clause is not None and clause not in found:
@@ -1151,12 +1309,7 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
             notes.append(f"{names[dimension]} doesn't apply to {label}.")
     clauses = Clauses(where_clauses(ws, metric, {d: v for d, v in picks.items() if d in usable},
                                     template=template, literal=literal))
-    trees = list(segments_on) + list(conditions)
-    if block_where:
-        trees.append(("This block's where", tree(block_where), False))
-    if request.where:
-        trees.append(("+ Filter", tree(request.where), True))
-    for name, node, asked in trees:
+    for name, node, asked in [*segments_on, *conditions, *fixed]:
         _check_names(ws, node, engine.row_entities(metric))
         if not applies(ws, metric, node):
             if asked:
@@ -1164,8 +1317,39 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
             continue
         found = writer(metric)
         clause = found.node(node)
-        notes += found.notes
+        notes += [note for note in found.notes if note not in notes]
         if clause is not None and clause not in clauses:
             clauses.append(clause)
     clauses.notes = notes
     return clauses
+
+
+def summary_tree(dashboard, request: FilterRequest | None = None, block_where: Mapping | None = None, *,
+                 ws: Workspace | None = None, metrics: Sequence[str] = ()) -> dict | None:
+    """What a block's summary says beside its page filters: the segments switched
+    on, the metric conditions with their values, the block's where and + Filter's
+    conditions, as one `all` tree in the request form (a segment as {"segment",
+    "label"}), for summary.block_summary. With `ws` and `metrics`, only what
+    applies to one of the metrics, as the block applies it."""
+    request = request or FilterRequest()
+    switched = set(request.segments) if request.segments is not None else None
+    found = []
+    for at, spec in enumerate(getattr(dashboard, "filter_specs", None) or []):
+        extra = _extra(spec)
+        if extra.get("segment"):
+            on = (at in switched) if switched is not None else extra.get("default") == "on"
+            if on:
+                found.append((tree(extra["where"]), {"segment": extra["segment"], "label": spec.label or extra["segment"]}))
+        elif extra.get("metric"):
+            asked = [c["values"][0] for c in request.conditions if c["filter"] == at]
+            node = MetricLeaf(extra["metric"], extra["by"], extra["op"],
+                              number(asked[0] if asked else extra.get("value"), extra["metric"]))
+            found.append((node, request_form(node)))
+    for given in (block_where, request.where):
+        if given:
+            node = tree(given)
+            found.append((node, request_form(node)))
+    if ws is not None and metrics:
+        known = [m for m in metrics if m in ws.engine().metrics]
+        found = [(node, form) for node, form in found if any(applies(ws, m, node) for m in known)]
+    return {"all": [form for _, form in found]} if found else None

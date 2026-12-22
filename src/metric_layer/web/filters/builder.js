@@ -44,6 +44,8 @@ export const NO_DIMENSION = "Pick a dimension, or remove this condition.";
 export const NO_NUMBER = "Type a number, or remove this condition.";
 export const LONG_LINK = "These conditions don't fit in the link, which holds 2 KB of them. Remove one, or pick fewer values.";
 export const SHAPE = "The link's added filters couldn't be read.";
+// The server's sentence (filters.PLUS_FILTER_METRIC): a dashboard's metric conditions come from its file.
+export const ONLY_DIMENSIONS = "+ Filter adds conditions on dimensions. A metric condition comes from the dashboard's file.";
 
 const NAME = /^[a-z_][a-z0-9_]*$/; // planner.DIMENSION_NAME
 const JINJA = /\{\{|\{%|\{#|\}\}|%\}|#\}/; // a value holding one can't be a filter (Part 12, 12.2.5)
@@ -78,8 +80,9 @@ export const levels = (node) => (isGroup(node) ? 1 + Math.max(0, ...itemsOf(node
 // A tree a link or a tool gave, checked as the server checks it (filters.tree), in its
 // request form: groups at most 3 deep, 20 conditions, 200 values in one condition,
 // numbers the server can read, no value holding a template delimiter. `names`, when
-// given, are the dimensions the page can filter. Throws an Error with the sentence.
-export function checkTree(given, { names = null } = {}) {
+// given, are the dimensions the page can filter; `metrics: false` (a dashboard's
+// + Filter) refuses metric conditions. Throws an Error with the sentence.
+export function checkTree(given, { names = null, metrics = true } = {}) {
   let count = 0;
   const walk = (node, depth) => {
     if (!node || typeof node !== "object" || Array.isArray(node)) fail(SHAPE);
@@ -93,6 +96,7 @@ export function checkTree(given, { names = null } = {}) {
     }
     count += 1;
     if (count > LIMITS.conditions) fail(FULL);
+    if (has(node, "metric") && !metrics) fail(ONLY_DIMENSIONS);
     return has(node, "metric") ? metricCondition(node) : condition(node, names);
   };
   const found = walk(given, 1);
@@ -420,6 +424,10 @@ export function plusFilter(ctx, { metrics, tree, labels, onChange, say }) {
     const found = !next.length ? null : next.length === 1 && isGroup(next[0]) ? next[0] : { all: next };
     if (found && countConditions(found) > LIMITS.conditions) {
       say(FULL);
+      return false;
+    }
+    if (found && levels(found) > LIMITS.depth) { // a condition beside a link's three-level group
+      say(DEEP);
       return false;
     }
     if (!fitsLink(found)) {

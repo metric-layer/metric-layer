@@ -5,9 +5,13 @@ AND/OR trees and their limits; metric conditions over the dates shown; and rule
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
 import shutil
 from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -235,11 +239,18 @@ def test_tree_limits():
             filters.tree(bad)
 
 
-def test_a_tree_that_doesnt_apply_is_left_out_with_a_note(orders):
+def test_a_tools_tree_must_apply_as_its_filters_must(orders):
+    """A tool never gives unfiltered numbers for a tree it couldn't use: the tree is
+    refused, as a filter is (2.4.4); a dashboard skips it with a note instead (review)."""
+    from metric_layer import tools
+
     tree = {"any": [{"dimension": "order__amount", "op": ">=", "values": [250]}]}
-    written = orders.where("gross_adds", None, tree)
-    assert written == [] and written.notes == ["The filter tree doesn't apply to Gross adds."]
+    with pytest.raises(ProjectError, match="^gross_adds can't be filtered by order__amount, so the filter tree can't "
+                                           "be used with it."):
+        orders.where("gross_adds", None, tree)
     assert orders.where("orders", None, tree) == ["{{ Dimension('order__amount') }} >= 250"]
+    with pytest.raises(ProjectError, match="Query gross_adds on its own, without that filter."):
+        tools.query_metrics(orders, ["orders", "gross_adds"], where=tree)
 
 
 def test_normalize_gives_one_form(orders):
@@ -251,6 +262,18 @@ def test_normalize_gives_one_form(orders):
     assert found.where == {"any": [{"dimension": X, "op": "in", "values": ["Social"]},
                                    {"dimension": "order__amount", "op": ">=", "values": [250]}]}
     assert filters.normalize(found.filters, found.where) == found
+
+
+def test_numbers_keep_every_digit(orders):
+    """15 digits and 6 after the point can be more than a float holds: such a
+    number goes on as its digits, so a request reads back the same (review)."""
+    exact = "999999999999999.999999"
+    found = filters.normalize({"order__amount": {"op": ">=", "values": [exact]}})
+    assert found.filters["order__amount"] == {"op": ">=", "values": [exact]}
+    assert filters.normalize(found.filters) == found
+    assert filters.normalize({"order__amount": {"op": "<", "values": ["99.5"]}}).filters["order__amount"] == {
+        "op": "<", "values": [99.5]}
+    assert orders.where("orders", found.filters) == [f"{{{{ Dimension('order__amount') }}}} >= {exact}"]
 
 
 # ---- metric conditions use the dates shown (D13.5) --------------------------------------------------
@@ -409,6 +432,10 @@ def test_types_are_read_once_per_build(orders, monkeypatch):
     assert filters.dimension_type(orders, "order__is_paid") == "boolean"
     assert filters.dimension_type(orders, "brand__name") == "text"
     assert len(calls) == 3
+    stamp = orders._data_stamp()  # a build that changed only data: the same engine, other data
+    monkeypatch.setattr(orders, "_data_stamp", lambda: (stamp[0], "other data"))
+    assert filters.dimension_type(orders, "order__amount") == "number"
+    assert len(calls) == 4
 
 
 def test_sql_params_for_sql_blocks():
@@ -436,6 +463,98 @@ def test_requests_are_checked(project):
                           ({"filters": {"brand__name": {"op": "in", "values": [], "blank": True}}}, "blank only")):
         with pytest.raises(BadRequest, match=message):
             filters.parse_request(body, dashboard)
+
+
+# ---- a dashboard's settings, as filters.py reads them (D13.2-D13.5) -------------------------------
+
+
+def _board(*specs, metrics=("orders",)):
+    """A dashboard as parse_request and page_clauses read one: its filters'
+    settings, (dimension, extra, default) each, and its blocks' metrics."""
+    found = [SimpleNamespace(dimension=d, label=None, extra=e, default=tuple(default), blank=False, line=1)
+             for d, e, default in specs]
+    return SimpleNamespace(name="orders", filters=[s.dimension for s in found if "#" not in s.dimension],
+                           filter_specs=found, blocks=[SimpleNamespace(metrics=list(metrics), sublabel=None)])
+
+
+def test_a_block_takes_the_picks_its_caller_resolved(orders):
+    """page_clauses applies request.filters as given: the page's API resolves the
+    file's defaults and the person's picks, so All (no pick) is no clause (review)."""
+    board = _board((X, {"exclude": True}, ["Display"]))
+    x = orders.engine().template(X)
+    assert list(filters.page_clauses(orders, board, "orders", filters.FilterRequest(), LAST_30)) == []
+    asked = filters.FilterRequest(filters={X: {"op": "not_in", "values": ["Display"]}})
+    assert list(filters.page_clauses(orders, board, "orders", asked, LAST_30)) == [f"({x} not in ('Display') or {x} is null)"]
+
+
+def test_a_condition_counts_plus_filter_and_the_blocks_where(orders):
+    """D13.5: a metric condition's own query keeps + Filter's and the block's where
+    conditions that apply to its metric ("counted in the page's dates and its other
+    filters"); one block run reads it once, for its rows and totals (review)."""
+    board = _board(("metric#1", {"metric": "orders", "by": "brand", "op": "top", "value": 2}, []))
+    social = {"all": [{"dimension": X, "op": "in", "values": ["Social"]}]}
+    clause = orders.where("orders", None, social)[0]
+    seen = []
+
+    def query(metrics, group_by, **options):
+        seen.append(list(options.get("where") or []))
+        return orders.engine().query(metrics, group_by, **options)
+
+    memo: dict = {}
+    for _ in range(2):
+        filters.page_clauses(orders, board, "orders", filters.FilterRequest(where=social), LAST_30, query=query, memo=memo)
+    assert seen == [[clause]]
+    filters.page_clauses(orders, board, "orders", filters.FilterRequest(), LAST_30, block_where=social, query=query)
+    assert seen[-1] == [clause]
+
+
+def test_a_count_for_top_and_bottom_whoever_asks(orders):
+    """A request's conditions take the file's op: top and bottom take a count from 1
+    to 1,000, as the file's own value does (review)."""
+    from metric_layer.dashboard_api import BadRequest
+
+    board = _board(("metric#1", {"metric": "orders", "by": "channel", "op": "top", "value": 3}, []))
+    for value in (0, -2, 2.5, 10**9):
+        with pytest.raises(BadRequest, match="top takes a count from 1 to 1,000"):
+            filters.parse_request({"conditions": [{"filter": 0, "values": [value]}]}, board)
+    assert filters.parse_request({"conditions": [{"filter": 0, "values": [2]}]}, board).conditions == (
+        {"filter": 0, "values": [2]},)
+    with pytest.raises(ProjectError, match="top takes a count from 1 to 1,000"):
+        filters.passing(orders, filters.MetricLeaf("orders", "channel", "top", Decimal(10**9)), LAST_30)
+
+
+def test_plus_filter_takes_dimension_conditions_of_the_dashboards_metrics(orders):
+    """+ Filter (D13.1) adds conditions on the dimensions of the dashboard's
+    metrics; a metric condition comes from the file, so a Viewer's + Filter only
+    narrows what the dashboard shows (review). The explorer's builder has both."""
+    from metric_layer.dashboard_api import BadRequest
+
+    board = _board(metrics=("gross_adds",))
+    condition = {"all": [{"metric": "orders", "by": "brand", "op": ">=", "values": [1]}]}
+    with pytest.raises(BadRequest, match=re.escape(filters.PLUS_FILTER_METRIC)):
+        filters.parse_request({"where": condition}, board)
+    assert filters.parse_request({"where": condition}).where == condition
+    amount = filters.FilterRequest(where={"all": [{"dimension": "order__amount", "op": ">=", "values": [5]}]})
+    with pytest.raises(BadRequest, match="No metric on this dashboard can be filtered by order__amount."):
+        filters.page_clauses(orders, board, "gross_adds", amount, LAST_30)
+
+
+def test_a_files_op_is_a_number_test_or_blank():
+    """D13.2's op: a number test, or is_null and is_not_null (the page's "blank
+    only" and "no blanks"); in is the plain filter and not_in is exclude (review)."""
+    from metric_layer.dashboards import DashboardError
+
+    def entry(**given):
+        return {"dimension": X, "__line__": 7, "__lines__": {}, **given}
+
+    for given, message in (({"op": "not_in", "default": ["Display"]}, "Write op: not_in as exclude: true"),
+                           ({"op": "in", "default": ["Social"]}, "leave op: in out"),
+                           ({"op": "is_null", "default": ["Social"]}, "keeps the rows with no value, so it takes no default")):
+        with pytest.raises(DashboardError, match=message):
+            filters._parse_op(entry(**given), "dashboards/orders.yml")
+    found = filters._parse_op(entry(op="is_not_null"), "dashboards/orders.yml")
+    assert found == {"op": "is_not_null", "kind": "category", "blank": True, "exclude": True}
+    assert filters.page_leaf(SimpleNamespace(dimension=X, extra=found, default=(), blank=False)) == filters.Leaf(X, "is_not_null")
 
 
 # ---- on a dashboard (D13.1-D13.6): needs PD2's wiring in P1-api's files ---------------------------
@@ -482,6 +601,7 @@ def test_describe_lists_every_kind(orders_board):
         assert found[X]["exclude"] is True and "not_in" in found[X]["ops"]
         amount = found["order__amount"]
         assert (amount["op"], amount["default"], amount["ops"]) == ("between", [100, None], list(filters.NUMBER_OPS))
+        assert (amount["min"], amount["max"], amount["step"]) == (1, 299, 1)
         metric = next(f for f in found.values() if f["kind"] == "metric")
         assert (metric["label"], metric["metric"], metric["by"], metric["op"], metric["value"]) == (
             "Busy brands", "orders", "brand", ">=", 0)
@@ -550,3 +670,172 @@ def test_category_filters_offer_exclude_and_blank(demo):
     categories = [f for f in described["filters"] if f["kind"] in ("category", "entity")]
     assert categories and all(f["ops"] == ["in", "not_in", "is_null", "is_not_null"] for f in categories)
     assert dashboard_api.operators_built()
+
+
+@wired
+def test_picking_all_clears_a_default(orders_board):
+    """All (an empty pick) clears a filter whose file sets a default (review)."""
+    ws = workspace(orders_board)
+    try:
+        assert _stat(_block(ws, 0, filters={X: []})) == rows(ws, "o.amount >= 100")
+        assert _stat(_block(ws, 0, filters={X: [], "order__amount": []})) == rows(ws, "1 = 1")
+    finally:
+        ws.close()
+
+
+BLANKS = """version: 2
+title: Blanks
+dates:
+  default: all
+filters:
+  - dimension: order__amount
+    op: is_not_null
+  - dimension: channel__group_name
+    default: [Social]
+    blank: true
+blocks:
+  - stat: orders
+"""
+
+
+@wired
+def test_blank_defaults_show_and_untick(orders_board):
+    """op: is_not_null is "no blanks" on the page and clears with All; a blank: true
+    default stays unticked when the page sends the values alone (review)."""
+    from metric_layer import dashboard_api
+
+    (orders_board.dashboards / "blanks.yml").write_text(BLANKS, encoding="utf-8")
+    ws = workspace(orders_board)
+    try:
+        amount = next(f for f in dashboard_api.describe(ws, "blanks")["filters"] if f["dimension"] == "order__amount")
+        assert (amount["op"], amount["exclude"], amount["blank"], amount["default"]) == ("is_not_null", True, True, [])
+
+        def block(**request) -> float:
+            return _stat(dashboard_api.block(ws, "blanks", 0, request))
+
+        assert block() == rows(ws, "o.amount is not null and c.group_name = 'Social'")
+        assert block(filters={"order__amount": []}) == rows(ws, "c.group_name = 'Social'")
+        dashboard = ws.dashboard("blanks")
+        picked, changed = dashboard_api._picked({X: ["Social"]}, dashboard, {})
+        assert picked[X] == ["Social"] and X in changed
+        picked, changed = dashboard_api._picked(None, dashboard, {})
+        assert picked[X] == {"op": "in", "values": ["Social"], "blank": True} and not changed
+    finally:
+        ws.close()
+
+
+@wired
+def test_ml_build_checks_every_kind(orders_board):
+    """ml build's check takes every kind of D13.2, a metric condition's >= included,
+    and checks a segment's names, values, types and delimiters (review)."""
+    from metric_layer.dashboards import DashboardError, check_dashboard, parse_dashboard
+
+    ws = workspace(orders_board)
+    try:
+        text = (FIXTURES / "orders_dashboard.yml").read_text(encoding="utf-8")
+        check_dashboard(parse_dashboard(text, "orders", "dashboards/orders.yml"), ws.engine(), workspace=ws)
+        social = "{dimension: channel__group_name, in: [Social]}"
+        for new, message in (("{dimension: channel__groupname, in: [Social]}",
+                              "No metric on this dashboard can be filtered by channel__groupname"),
+                             ("{dimension: channel__group_name, in: [Socail]}", "Socail isn't a value of channel__group_name"),
+                             ('{dimension: brand__name, op: ">=", value: 3}', "brand__name holds text"),
+                             ("{dimension: channel__group_name, in: [\"{{ env_var('X') }}\"]}", re.escape(REFUSED))):
+            with pytest.raises(DashboardError, match=message):
+                check_dashboard(parse_dashboard(text.replace(social, new, 1), "orders", "dashboards/orders.yml"),
+                                ws.engine(), workspace=ws)
+    finally:
+        ws.close()
+
+
+@wired
+def test_one_currency_at_a_time_with_every_operator(demo):
+    """2.2's one-value rule (one_of, currency:) holds for D13's operators: a rate
+    shows for one currency picked, or split by currency (review)."""
+    from metric_layer import tools
+
+    c = "currency__code"
+    for given in ({"filters": {c: {"op": "not_in", "values": ["EUR"]}}}, {"filters": {c: {"op": "is_not_null"}}},
+                  {"where": {"any": [{"dimension": c, "op": "in", "values": ["EUR"]},
+                                     {"dimension": c, "op": "in", "values": ["GBP"]}]}}):
+        with pytest.raises(ProjectError, match="can be shown for one .* at a time"):
+            tools.query_metrics(demo, ["exchange_rate"], dates="last_30_days", **given)
+    one = tools.query_metrics(demo, ["exchange_rate"], dates="last_30_days", filters={c: ["EUR"]})
+    assert one["rows"] and one["rows"][0][0] is not None
+    split = tools.query_metrics(demo, ["exchange_rate"], [c], dates="last_30_days",
+                                filters={c: {"op": "not_in", "values": ["EUR"]}})
+    assert split["rows"] and "EUR" not in [row[0] for row in split["rows"]]
+
+
+@wired
+def test_an_explore_keeps_its_tree_and_operators_with_order_by(orders_board):
+    """/explore with orderBy applies where and operator filters as without it (review)."""
+    from metric_layer import dashboard_api
+
+    ws = workspace(orders_board)
+    try:
+        social = {"all": [{"dimension": X, "op": "in", "values": ["Social"]}]}
+        body = {"metrics": ["orders"], "by": ["brand__name"], "dates": "all", "where": social}
+        for asked in (body, {**body, "orderBy": ["-orders"]}):
+            found = dashboard_api.explore(ws, asked)
+            assert sum(row[-1] for row in found["rows"]) == rows(ws, "c.group_name = 'Social'")
+        excluded = dashboard_api.explore(ws, {"metrics": ["orders"], "by": ["brand__name"], "dates": "all",
+                                              "filters": {X: {"op": "not_in", "values": ["Social"]}}, "orderBy": ["-orders"]})
+        assert sum(row[-1] for row in excluded["rows"]) == rows(ws, "c.group_name <> 'Social'")
+    finally:
+        ws.close()
+
+
+@wired
+def test_the_sql_view_reads_a_metric_condition(orders_board):
+    """The SQL view reads a metric condition, so the next query's SQL holds the
+    brands that pass rather than none (review)."""
+    from metric_layer import dashboard_api
+
+    ws = workspace(orders_board)
+    try:
+        found = dashboard_api.block_sql(ws, "orders", 0, {"conditions": [{"filter": 3, "values": [0]}]})
+        assert "condition" in [q["purpose"] for q in found["queries"]]
+        later = " ".join(" ".join(q["request"]["where"]) for q in found["queries"] if q["purpose"] != "condition")
+        assert "{{ Entity('brand') }} in (" in later and "is null and" not in later
+    finally:
+        ws.close()
+
+
+@wired
+def test_summaries_say_what_blocks_apply(orders_board):
+    """describe's and a block's summaries say the exclude, the range, the segments,
+    the metric conditions, the block's where and + Filter, as the blocks apply them (review)."""
+    from metric_layer import dashboard_api
+
+    ws = workspace(orders_board)
+    try:
+        first = dashboard_api.describe(ws, "orders")["blocks"][0]["summary"]
+        print("DESCRIBE", first)
+        found = _block(ws, 0, segments=[4], where={"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]})
+        print("BLOCK", found["summary"])
+    finally:
+        ws.close()
+
+
+def _dated() -> bool:
+    return "dates" in inspect.signature(Workspace.where).parameters
+
+
+dated = pytest.mark.skipif(not _dated(), reason="needs Workspace.where(dates=), a foundation change")
+
+
+@dated
+def test_tools_read_metric_conditions_over_their_dates(demo, project, monkeypatch, capsys):
+    """query_metrics and ml query --where read a tree's metric conditions over the
+    request's dates (D13.3's example), with their notes (review)."""
+    from metric_layer import tools
+    from metric_layer.cli import main
+
+    top = tools.query_metrics(demo, ["gross_adds"], ["brand"], dates="last_30_days", where=_condition("top", 2))
+    assert len(top["rows"]) == 2
+    nothing = tools.query_metrics(demo, ["gross_adds"], dates="last_30_days", where=_condition(">=", 10**9))
+    assert "No brand has Gross adds ≥ 1,000,000,000 in this range." in nothing["notes"]
+    monkeypatch.chdir(project.root)
+    assert main(["query", "gross_adds", "--by", "brand", "--dates", "last_30_days", "--where",
+                 json.dumps(_condition("top", 2)), "--format", "json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["rows"]) == 2

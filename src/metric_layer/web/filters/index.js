@@ -393,7 +393,7 @@ registerUrlParam("w", (entries, info) => {
   const builder = builderOf(info);
   const names = builder && Array.isArray(builder.options) && builder.options.length ? new Set(builder.options.map((option) => option.dimension)) : null;
   try {
-    return { tree: checkTree(decodeTree(text), { names }), raw: [] };
+    return { tree: checkTree(decodeTree(text), { names, metrics: !onDashboard(info) }), raw: [] };
   } catch (error) {
     note(info, error.message === SHAPE ? "The link's added filters couldn't be read; they were left out" : `${error.message} The link's added filters were left out`);
     return null;
