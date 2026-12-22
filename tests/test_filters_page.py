@@ -13,7 +13,9 @@ filter narrow the blocks, and the Metrics page's Advanced builder sends `where` 
 POST /explore. Metric conditions, segments, + Filter's entry and a number filter's
 default reach describe.filters[] only with PD2's dashboard wiring in P1-api's files
 (dashboards.py, dashboard_api.py), so these tests add them to the describe payload
-themselves; their end-to-end checks are skipped until that wiring lands.
+themselves. With that wiring, `ml dev` also serves tests/fixtures/pd2/orders_dashboard.yml
+(every kind of D13.2), and the end-to-end checks read the blocks' requests and the
+server's answers there; without it they are skipped.
 
 With ML_PD2_SHOTS set to a folder, each test saves screenshots of its control there.
 """
@@ -40,6 +42,16 @@ pytestmark = pytest.mark.browser
 FIXTURES = Path(__file__).parent / "fixtures" / "pd2"
 DASHBOARD = "orders_filters"
 WIRING = "needs PD2's dashboard wiring in P1-api's files"
+EVERY = "orders"  # orders_dashboard.yml: brand 0, channel group 1 (exclude Display), amount 2 (>= 100), metric 3, segment 4
+
+
+def _wired() -> bool:
+    from metric_layer import dashboard_api
+
+    return hasattr(dashboard_api, "_builder")
+
+
+wired = pytest.mark.skipif(not _wired(), reason=WIRING)
 SHOTS = Path(os.environ["ML_PD2_SHOTS"]) if os.environ.get("ML_PD2_SHOTS") else None
 WIDTHS = [1280, 390]
 NOT_A_NUMBER = "Type a number with digits only, like 1000 or 99.5."
@@ -117,6 +129,8 @@ def site(tmp_path_factory):
     for name in ("fct_orders.sql", "orders.yml"):
         shutil.copy(FIXTURES / name, root / "pipeline" / "models" / name)
     shutil.copy(FIXTURES / f"{DASHBOARD}.yml", root / "dashboards" / f"{DASHBOARD}.yml")
+    if _wired():  # every kind of D13.2 builds and reaches describe only with the wiring
+        shutil.copy(FIXTURES / "orders_dashboard.yml", root / "dashboards" / f"{EVERY}.yml")
     lines: list[str] = []
     build(load_project(root), say=lines.append)
     assert any("dashboards valid" in line for line in lines), lines
@@ -183,6 +197,25 @@ class Opened:
         self.page.wait_for_function(DRAWN, timeout=30_000)
         self.page.wait_for_timeout(150)
         return self.page
+
+    def answered(self, base: str, query: str = "", index: int = 0) -> tuple[dict, dict]:
+        """orders_dashboard.yml opened with a link: block `index`'s request, as the page
+        sent it, and the server's answer."""
+        def wanted(response) -> bool:
+            return response.request.method == "POST" and response.url.endswith(f"/api/dashboards/{EVERY}/blocks/{index}")
+
+        with self.page.expect_response(wanted, timeout=30_000) as info:
+            self.page.goto(f"{base}/dashboards/{EVERY}{query}")
+        self.page.wait_for_function(DRAWN, timeout=30_000)
+        self.page.wait_for_timeout(150)
+        return info.value.request.post_data_json or {}, info.value.json()
+
+    def served(self, body: dict, index: int = 0) -> dict:
+        """The server's answer to a block request this test writes itself."""
+        return self.page.evaluate("""async ([path, body]) => {
+          const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+          return response.json();
+        }""", [f"/api/dashboards/{EVERY}/blocks/{index}", body])
 
     def close(self):
         self.context.close()
@@ -415,12 +448,18 @@ def test_a_number_default_from_the_file_is_the_starting_range(site, opened):
     assert o.errors == []
 
 
-@pytest.mark.skip(reason=WIRING)
+@wired
 def test_a_number_default_narrows_the_blocks_end_to_end(site, opened):
-    """With the wiring, a file's default range applies when the link has none."""
+    """With the wiring, a file's default range applies when the link has none, and All clears it."""
     o = opened()
-    page = o.dashboard(site)
-    assert page.locator(".control-number[data-dimension=order__amount] .trigger").inner_text() == "at least 100"
+    body, answer = o.answered(site)
+    button = o.page.locator(".control-number[data-dimension=order__amount] .trigger")
+    assert button.inner_text() == "at least 100"
+    every = o.served({"filters": {"order__amount": []}})["value"]
+    assert answer["value"] == o.served({})["value"] < every
+    body, answer = o.answered(site, "?f.order__amount=")
+    assert button.inner_text() == "All" and answer["value"] == every
+    assert o.errors == []
 
 
 # ---- yes-or-no filters --------------------------------------------------------------------------
@@ -515,9 +554,17 @@ def test_a_metric_condition_reads_as_a_sentence_and_changes_its_number(site, ope
     assert o.errors == []
 
 
-@pytest.mark.skip(reason=WIRING)
+@wired
 def test_a_metric_condition_keeps_the_brands_that_pass_end_to_end(site, opened):
     """With the wiring, m.<index> narrows the blocks to the brands that pass in the page's dates (D13.5)."""
+    o = opened()
+    body, answer = o.answered(site, "?m.3=1000000")
+    assert body["conditions"] == [{"filter": 3, "values": [1000000]}]
+    assert not answer["value"] and "No brand has Orders ≥ 1,000,000 in this range." in answer["notes"]
+    assert "condition" in [q.get("purpose") for q in answer["queries"]]
+    body, answer = o.answered(site, "?m.3=0")  # every brand passes
+    assert answer["value"] == o.served({})["value"]
+    assert o.errors == []
 
 
 # ---- segments ----------------------------------------------------------------------------------
@@ -565,9 +612,16 @@ def test_a_segment_is_a_switch_with_what_is_inside(site, opened, width):
     assert o.errors == []
 
 
-@pytest.mark.skip(reason=WIRING)
+@wired
 def test_a_segment_narrows_the_blocks_end_to_end(site, opened):
     """With the wiring, s.<index>=1 keeps the rows where any of the segment's conditions holds."""
+    o = opened()
+    body, answer = o.answered(site, "?s.4=1")
+    assert body["segments"] == [4]
+    assert answer["value"] == o.served({"segments": [4]})["value"] < o.served({})["value"]
+    switch = o.page.locator(".control-segment").get_by_role("switch")
+    assert switch.get_attribute("aria-checked") == "true"
+    assert o.errors == []
 
 
 # ---- + Filter ----------------------------------------------------------------------------------
@@ -727,9 +781,16 @@ def test_plus_filter_is_there_for_a_viewer(site, opened):
     assert o.errors == []
 
 
-@pytest.mark.skip(reason=WIRING)
+@wired
 def test_plus_filter_narrows_the_blocks_end_to_end(site, opened):
     """With the wiring, a block applies the request's where (+ Filter's conditions, joined by "and")."""
+    o = opened()
+    paid = {"all": [{"dimension": "order__is_paid", "op": "=", "values": [True]}]}
+    body, answer = o.answered(site, f"?w={w(paid)}")
+    assert body["where"] == paid
+    assert answer["value"] == o.served({"where": paid})["value"] < o.served({})["value"]
+    assert o.page.locator(".plus-filter > .added-control").count() == 1
+    assert o.errors == []
 
 
 # ---- the Metrics page's Advanced builder (end to end) -------------------------------------------

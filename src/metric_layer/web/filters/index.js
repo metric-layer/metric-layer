@@ -161,39 +161,32 @@ const STYLE = `
 }
 `;
 
-const STYLED = new WeakSet(); // roots that have the style
-
+// The style goes in the page's own wrapper (div.ml), which unmount() removes with
+// everything in it, so nothing of this folder's stays behind; a wrapper drawn again
+// (mount() on the same element) gets it again.
+// (A shadow root is no element, so `:scope` matches nothing in it: its children are read instead.)
 function attach(root) {
-  if (!root || STYLED.has(root) || typeof root.querySelector !== "function") return;
-  if (root.querySelector(":scope > style[data-ml-filters]")) {
-    STYLED.add(root);
-    return;
-  }
+  if (!root || !root.children) return;
+  const home = root instanceof Document ? root.head : [...root.children].find((node) => node.classList.contains("ml")) || root;
+  if ([...home.children].some((node) => node.matches("style[data-ml-filters]"))) return;
   const style = document.createElement("style");
   style.setAttribute("data-ml-filters", "");
   style.textContent = STYLE;
-  (root instanceof Document ? root.head : root).append(style);
-  STYLED.add(root);
+  home.prepend(style);
 }
 
 // Puts the style in the root a control is drawn into: the dashboard's (page.main is in
-// it already), else the node's own once it is placed. A root that is emptied and drawn
-// again (mount() on the same element) gets it again.
+// it already), else the node's own once it is placed.
 function placeStyle(node, main) {
   const now = main && main.isConnected ? main.getRootNode() : null;
   if (now && now !== main) {
-    if (!now.querySelector(":scope > style[data-ml-filters]")) STYLED.delete(now);
     attach(now);
     return;
   }
   queueMicrotask(() => {
     const root = node && node.isConnected ? node.getRootNode() : null;
-    if (root && root !== node) {
-      if (!root.querySelector(":scope > style[data-ml-filters]")) STYLED.delete(root);
-      attach(root);
-    } else {
-      requestAnimationFrame(() => node && node.isConnected && attach(node.getRootNode()));
-    }
+    if (root && root !== node) attach(root);
+    else requestAnimationFrame(() => node && node.isConnected && attach(node.getRootNode()));
   });
 }
 
