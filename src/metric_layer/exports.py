@@ -189,25 +189,57 @@ def relation(spec: ExportSpec, target: Target) -> str:
 
 
 NAME_RULE = "Use lowercase letters, digits and _, starting with a letter or _, at most 63 characters."
+# Schemas ml keeps its own tables in (D23's names): predictions and @model output, snapshots, and
+# ingestion's raw data. An export's `schema:` may not name one, nor carry __ml, the mark of
+# ml's copies (<S>__ML_B…, __ML_DEV, __ML_PREV).
+OWN_SCHEMAS = ("predictions", "snapshots", "raw")
+OWN_MARK = "__ml"
+
+
+def usable_schema(schema: str | None) -> bool:
+    """Whether an export may name this `schema:` (None: the target's own). PP-swap's
+    prepare plans a copy only for these."""
+    if schema is None:
+        return True
+    lower = schema.lower()
+    return (bool(NAME.fullmatch(schema)) and lower not in OWN_SCHEMAS and not lower.startswith("raw_")
+            and OWN_MARK not in lower)
 
 
 def problems(found: list[ExportSpec], dbt_manifest: dict | None, target: Target) -> list[ProjectError]:
     """What D30.2 refuses before anything is written, each at its file and line: names
-    and aliases, ml_dates that isn't a range, two exports writing one relation, and an
-    export writing a relation that a dbt model, seed or snapshot already uses."""
+    and aliases (one name per export; no word Snowflake reserves for a table, so a
+    project that builds locally builds there too), a schema ml keeps its own tables in,
+    ml_dates that isn't a range, two exports writing one relation, and an export writing
+    a relation that a dbt model, seed, snapshot or source in the warehouse already uses."""
     from . import ranges
+    from .warehouse import _RESERVED
 
     errors: list[ProjectError] = []
     taken = _dbt_relations(dbt_manifest, target)
     writes: dict[tuple[str, str], ExportSpec] = {}
+    named: dict[str, ExportSpec] = {}
     for spec in found:
         bad = len(errors)
         if not NAME.fullmatch(spec.name):
             errors.append(_error(spec, "name", f"{spec.name or '(empty)'} can't be an export's name. {NAME_RULE}"))
+        elif spec.name in named:  # the name is its key: the download's path, build.json, ml export NAME
+            other = named[spec.name]
+            errors.append(_error(spec, "name", f"{spec.name} is already the name of an export of "
+                                               f"{other.saved_query}. Give this one another name."))
+        named.setdefault(spec.name, spec)
         if not NAME.fullmatch(spec.alias):
             errors.append(_error(spec, "alias", f"{spec.alias} can't be an export's alias. {NAME_RULE}"))
+        elif spec.alias.upper() in _RESERVED or OWN_MARK in spec.alias.lower():
+            why = "Snowflake reserves the word" if spec.alias.upper() in _RESERVED else "ml names its own tables with __ml"
+            errors.append(_error(spec, "alias", f"{spec.alias} can't name an export's table: {why}. "
+                                                "Give it another alias."))
         if spec.schema is not None and not NAME.fullmatch(spec.schema):
             errors.append(_error(spec, "schema", f"{spec.schema} can't be an export's schema. {NAME_RULE}"))
+        elif not usable_schema(spec.schema):
+            errors.append(_error(spec, "schema", f"{spec.schema} can't be an export's schema: ml keeps its own "
+                                                 f"tables in {final_schema(spec, target)}. Use another schema, like "
+                                                 "exports."))
         if spec.dates is not None:
             try:
                 ranges.parse(spec.dates)
@@ -239,8 +271,9 @@ def _error(spec: ExportSpec, key: str, message: str) -> ProjectError:
 
 def _dbt_relations(dbt_manifest: dict | None, target: Target) -> dict[tuple[str, str], tuple[str, str]]:
     """(schema, name) in lower case -> (kind, node name) for each relation dbt's models,
-    seeds and snapshots write. An all-or-nothing Snowflake build's manifest names its
-    copies; each counts as the final schema it stands for."""
+    seeds and snapshots write, and each source in the warehouse's own database (a
+    DuckDB project's raw data lives in another file). An all-or-nothing Snowflake
+    build's manifest names its copies; each counts as the final schema it stands for."""
     names = None
     if target.type == "snowflake":
         from .targets import schema_names
@@ -249,18 +282,25 @@ def _dbt_relations(dbt_manifest: dict | None, target: Target) -> dict[tuple[str,
             names = schema_names(target)
         except ProjectError:
             names = None
+        database = str(target.settings.get("database") or "")
+    else:
+        database = target.path.stem if target.path is not None else ""
     found: dict[tuple[str, str], tuple[str, str]] = {}
-    for node in _mapping(_mapping(dbt_manifest).get("nodes")).values():
-        if not isinstance(node, dict) or node.get("resource_type") not in ("model", "seed", "snapshot"):
-            continue
-        if _mapping(node.get("config")).get("materialized") == "ephemeral":
-            continue
-        schema, name = node.get("schema"), node.get("alias") or node.get("name")
+    nodes = [n for n in _mapping(_mapping(dbt_manifest).get("nodes")).values() if isinstance(n, dict)
+             and n.get("resource_type") in ("model", "seed", "snapshot")
+             and _mapping(n.get("config")).get("materialized") != "ephemeral"]
+    sources = [n for n in _mapping(_mapping(dbt_manifest).get("sources")).values() if isinstance(n, dict)
+               and not (database and isinstance(n.get("database"), str) and n["database"].lower() != database.lower())]
+    for node in nodes + sources:
+        kind = str(node.get("resource_type") or "source")
+        schema = node.get("schema")
+        name = node.get("identifier") or node.get("name") if kind == "source" else node.get("alias") or node.get("name")
         if not isinstance(schema, str) or not isinstance(name, str):
             continue
         if names is not None:
             schema = names.final(schema)
-        found.setdefault((schema.lower(), name.lower()), (str(node["resource_type"]), str(node.get("name") or name)))
+        owner = f"{node.get('source_name')}.{node.get('name')}" if kind == "source" else str(node.get("name") or name)
+        found.setdefault((schema.lower(), name.lower()), (kind, owner))
     return found
 
 
@@ -271,7 +311,9 @@ def _dbt_relations(dbt_manifest: dict | None, target: Target) -> dict[tuple[str,
 class _Planned:
     """One export, planned before anything is written: its request, its dates, how
     many requests it runs as, and the one statement that makes it in the warehouse
-    (None when ml joins the parts itself)."""
+    (None when ml joins the parts itself). `probe` is that statement over this
+    build's data (a view on an all-or-nothing Snowflake build names the final
+    schemas instead); `order` is engine.query's column order."""
 
     spec: ExportSpec
     metrics: list[str]
@@ -280,6 +322,8 @@ class _Planned:
     dates: dict | None
     parts: int
     sql: str | None
+    probe: str | None = None
+    order: tuple[str, ...] = ()
 
 
 def run_for_build(project: Project, target: Target, ctx: BuildContext, engine: Any, say: Callable[[str], None]) -> str | None:
@@ -337,17 +381,19 @@ def _plan(spec: ExportSpec, query: dict, engine: Any, views: Any, today: date, m
         start, end = found.start, found.end
         dates = {"phrase": spec.dates, "start": _iso(start), "end": _iso(end)}
     metrics, group_by, options = _request(query, start, end)
-    sql = None
+    sql = probe = None
     try:
         plan = engine.plan(metrics, group_by, **options)
         if not plan.merged:  # one MetricFlow request: written inside the warehouse, no rows through Python
-            compiler = views if views is not None and spec.export_as == "view" else engine
-            sql = _as_served(compiler.compile(metrics, group_by, **options), plan)
+            sql = probe = _as_served(engine.compile(metrics, group_by, **options), plan)
+            if views is not None and spec.export_as == "view":
+                sql = _as_served(views.compile(metrics, group_by, **options), plan)
     except ProjectError as error:
         raise _error(spec, "name", f"{spec.name}: {error}") from None
     if sql is None and spec.export_as == "view":
         raise _error(spec, "export_as", _split_message(spec, plan))
-    return _Planned(spec, metrics, group_by, options, dates, len(plan.parts), sql)
+    return _Planned(spec, metrics, group_by, options, dates, len(plan.parts), sql, probe,
+                    (*plan.group_by, *plan.metrics))
 
 
 def _iso(day: date | None) -> str | None:
@@ -458,16 +504,27 @@ def _write(ctx: BuildContext, target: Target, item: _Planned, engine: Any) -> di
     final, table = final_schema(spec, target), final_table(spec, target)
     try:
         if item.sql is not None:
-            where = _place(ctx, target, final, table)
-            grants = " copy grants" if target.type == "snowflake" else ""
-            _wrote(ctx, lambda: _execute(ctx, target, f"create or replace {spec.export_as} {where}{grants} as\n{item.sql}"))
+            database, schema = _location(ctx, target, final)
+            where = ".".join(_ident(target, part) for part in (database, schema, table) if part)
             warehouse = ctx.warehouse()
+            # MetricFlow's columns, put in engine.query's order (group-by columns, then metrics),
+            # read from this build's data: a view's final names may not hold this build yet.
+            found = [str(c) for c in warehouse.query(f"select * from (\n{item.probe}\n) probe limit 0").columns]
+            columns, sql = _in_order(item.sql, item.order, found)
+            grants = " copy grants" if target.type == "snowflake" else ""
+
+            def write() -> None:
+                _make_room(ctx, target, database, schema, table, spec.export_as)
+                _execute(ctx, target, f"create or replace {spec.export_as} {where}{grants} as\n{sql}")
+
+            _wrote(ctx, write)
             rows = None if spec.export_as == "view" else int(warehouse.query(f"select count(*) as n from {where}").iloc[0, 0])
-            columns = [str(c) for c in warehouse.query(f"select * from {where} limit 0").columns]
         else:  # ml joins the parts: a frame, written like a prediction (2.9)
             frame = engine.query(item.metrics, item.group_by, **item.options)
             if len(frame) > MAX_JOINED_ROWS:
                 raise _error(spec, "name", _too_big(spec, len(frame), item.parts))
+            database, schema = _location(ctx, target, final)
+            _wrote(ctx, lambda: _make_room(ctx, target, database, schema, table, "table"))
             ctx.write_table(final, table, frame)
             rows, columns = len(frame), [str(c) for c in frame.columns]
     except DatabaseError as error:
@@ -478,22 +535,59 @@ def _write(ctx: BuildContext, target: Target, item: _Planned, engine: Any) -> di
             "label": spec.label, "description": spec.description}
 
 
-def _place(ctx: BuildContext, target: Target, final: str, table: str) -> str:
-    """Where this run writes the export, qualified: DuckDB's schema in the build's
-    file; on Snowflake the schema's copy in an all-or-nothing build (made if no earlier
-    step planned it), else the schema itself."""
+def _location(ctx: BuildContext, target: Target, final: str) -> tuple[str | None, str]:
+    """Where this run writes an export of the schema `final`, made if missing:
+    (None, the schema) in DuckDB's building file; on Snowflake (database, the schema's
+    copy) in an all-or-nothing build (made if no earlier step planned it), else
+    (database, the schema itself)."""
     if target.type == "snowflake":
         schema = ctx.schema_for(final)
         database = str(ctx.settings.database).upper()
         if not getattr(ctx, "atomic", False):  # in place: the schema may not be there yet
             _execute(ctx, target, f"create schema if not exists {database}.{schema}")
-        return f"{database}.{schema}.{table}"
+        return database, schema
     _execute(ctx, target, f"create schema if not exists {_quoted(final)}")
-    return f"{_quoted(final)}.{_quoted(table)}"
+    return None, final
+
+
+def _ident(target: Target, name: str) -> str:
+    """DuckDB's names quoted; Snowflake's upper case and checked (NAME, OWN_SCHEMAS)."""
+    return name if target.type == "snowflake" else _quoted(name)
 
 
 def _quoted(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
+
+
+def _make_room(ctx: BuildContext, target: Target, database: str | None, schema: str, table: str, kind: str) -> None:
+    """Neither DuckDB nor Snowflake replaces a view with a table, or a table with a
+    view: an export that changed export_as drops what the last build made first, as
+    dbt's materializations do. In an all-or-nothing build that is the copy."""
+    if target.type == "snowflake":
+        sql = f"select table_type from {database}.information_schema.tables where table_schema = ? and table_name = ?"
+    else:
+        sql = ("select table_type from information_schema.tables where table_catalog = current_database() "
+               "and table_schema = ? and table_name = ?")
+    found = ctx.warehouse().query(sql, [schema, table])
+    kinds = {str(value).upper() for value in found.iloc[:, 0]} if len(found) else set()
+    where = ".".join(_ident(target, part) for part in (database, schema, table) if part)
+    if kind == "table" and "VIEW" in kinds:
+        _execute(ctx, target, f"drop view {where}")
+    elif kind == "view" and "BASE TABLE" in kinds:
+        _execute(ctx, target, f"drop table {where}")
+
+
+def _in_order(sql: str, order: tuple[str, ...], found: list[str]) -> tuple[list[str], str]:
+    """The columns in engine.query's order (the group-by columns, then the metrics, then
+    any other MetricFlow added) and the statement that selects them so."""
+    from .planner import is_name
+
+    lower = {column.lower(): column for column in found}
+    wanted = [lower[name.lower()] for name in order if name.lower() in lower]
+    columns = wanted + [column for column in found if column not in wanted]
+    if columns == found or not all(is_name(column) for column in columns):
+        return found, sql
+    return columns, f"select {', '.join(columns)} from (\n{sql}\n) in_order"
 
 
 def _execute(ctx: BuildContext, target: Target, statement: str) -> None:
@@ -581,12 +675,17 @@ def export(project: Project, target: Target, names: list[str], say: Callable[[st
             entry = _write(ctx, target, item, engine)
             written.append(entry)
             say(_result_line(entry, width, time.monotonic() - started, today))
-        _record(target, ctx, [spec.name for spec in found], written)
+        info = _recorded_info(target, [spec.name for spec in found], written)
+        if target.type == "duckdb":  # waits in the copy's folder for the swap
+            _stage(ctx, target, info)
     except BaseException as error:
         _drop(ctx, target)
         if isinstance(error, ProjectError):
             error.args = (f"{error}\n{_what_changed(target, written)}",)
         raise
+    # The swap says itself what moved and what was put back (as ml build's does), so nothing
+    # is added to its message and nothing it put back is deleted.
+    _finish(ctx, target, info)
     say(f"\n  Done. {_plural(len(written), 'export')} written.")
     return written
 
@@ -640,21 +739,32 @@ def _result_line(entry: dict, width: int, seconds: float, today: date) -> str:
     return f"  ✓ {entry['name']:<{width}}  " + " · ".join(parts)
 
 
-def _record(target: Target, ctx: BuildContext, order: list[str], written: list[dict]) -> None:
-    """build.json's exports with this run's entries in place. DuckDB: with the copy,
-    which finish() swaps in (the warehouse, the metrics and build.json; the build's
-    other files stay as they are). Snowflake: build.json replaced on its own."""
-    import shutil
-
-    from . import buildinfo, oscompat
-
+def _recorded_info(target: Target, order: list[str], written: list[dict]) -> dict:
+    """build.json with this run's entries in place of the build's, in the build's order."""
     info = _read_json(target.build_info) or {}
     entries = {e["name"]: e for e in info.get("exports") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)}
     entries.update({entry["name"]: entry for entry in written})
     info["exports"] = [entries[n] for n in order if n in entries] + [e for n, e in entries.items() if n not in order]
+    return info
+
+
+def _stage(ctx: BuildContext, target: Target, info: dict) -> None:
+    """DuckDB: build.json and the metrics wait next to the copy, for finish() to swap in
+    with the warehouse (the build's other files stay as they are)."""
+    import shutil
+
+    from . import buildinfo
+
+    buildinfo.write(ctx.build_info, info)
+    shutil.copy2(target.manifest, ctx.manifest)
+
+
+def _finish(ctx: BuildContext, target: Target, info: dict) -> None:
+    """DuckDB: the copy swapped in. Snowflake: the exports were replaced in place, so
+    only build.json changes, replaced on its own."""
+    from . import buildinfo, oscompat
+
     if target.type == "duckdb":
-        buildinfo.write(ctx.build_info, info)
-        shutil.copy2(target.manifest, ctx.manifest)
         ctx.finish()
         return
     ctx.close()
@@ -750,9 +860,10 @@ def stream_csv(ws, name: str, limits: Limits | None = None) -> Iterator[bytes]:
     reaches the SQL: `select * from "<schema>"."<table>"`, with quoted, checked
     names, read through the served warehouse's stream() in chunks of 10,000 rows. At
     most limits.rows rows and limits.bytes bytes within limits.seconds; then the
-    last line says the file was cut. A name the build doesn't list raises NotFound
-    here, before any row; the rows come as the result is read, and the download is
-    logged when it ends."""
+    last line says the file was cut. A name the build doesn't list raises NotFound,
+    and a warehouse that can't read the relation a ProjectError, here: the first
+    chunk is read before this returns. The rest come as the iterator is read, and
+    the download is logged when it ends."""
     from .dashboard_api import NotFound, clip
 
     limits = limits or Limits.from_env()
@@ -770,17 +881,65 @@ def stream_csv(ws, name: str, limits: Limits | None = None) -> Iterator[bytes]:
     if warehouse is None:
         raise ProjectError(f"{name} can't be downloaded here: this project reads no warehouse.")
     sql = "select * from " + ".".join(_quoted(part) for part in parts)
-    return _csv(ws, warehouse, sql, entry, limits)
+    chunks = _Chunks(ws, warehouse, sql, entry, limits)
+    chunks.start()
+    return chunks
 
 
-def _csv(ws, warehouse, sql: str, entry: dict, limits: Limits) -> Iterator[bytes]:
+class _Chunks:
+    """A download's CSV, chunk by chunk. start() reads the first chunk before the
+    answer goes out (the query, the sign-in and the first rows), so a failure there is
+    an error answer, not a 200 with an empty file. A HEAD request reads no more and
+    isn't logged as a download; any other end is (2.4.10, D30.3)."""
+
+    def __init__(self, ws, warehouse, sql: str, entry: dict, limits: Limits):
+        self.state: dict = {"head": False}
+        self._chunks = _csv(ws, warehouse, sql, entry, limits, self.state)
+        self._first: bytes | None = None
+        self._entry = entry
+
+    def start(self) -> None:
+        from .warehouse import DatabaseError
+
+        try:
+            self._first = next(self._chunks)
+        except StopIteration:
+            self._first = b""
+        except DatabaseError as error:
+            first = next((line.strip() for line in str(error).splitlines() if line.strip()), type(error).__name__)
+            raise ProjectError(f"{self._entry['name']} can't be read from the warehouse ({first[:200]}). "
+                               "Build again.") from None
+
+    def __iter__(self) -> Iterator[bytes]:
+        return self
+
+    def __next__(self) -> bytes:
+        if self._first is not None:
+            first, self._first = self._first, None
+            if first:
+                return first
+        return next(self._chunks)
+
+    def head(self) -> None:
+        """A HEAD request: its answer has no body, so the read stops here, unlogged."""
+        self.state["head"] = True
+        self.close()
+
+    def close(self) -> None:
+        self._chunks.close()
+
+
+def _csv(ws, warehouse, sql: str, entry: dict, limits: Limits, state: dict) -> Iterator[bytes]:
+    import time
+
     from .warehouse import ServingLimits
 
     rows = sent = 0
     header, cut, failed = True, None, None
+    began = time.monotonic()
+    frames = warehouse.stream(sql, (), BATCH_ROWS, ServingLimits(timeout_seconds=limits.seconds, max_rows=limits.rows))
     try:
-        for frame in warehouse.stream(sql, (), BATCH_ROWS, ServingLimits(timeout_seconds=limits.seconds,
-                                                                          max_rows=limits.rows)):
+        for frame in frames:
             data = _text(frame, header)
             if sent + len(data) > limits.bytes:  # whole rows up to the budget, then the cut line
                 count = _rows_within(frame, header, limits.bytes - sent)
@@ -794,18 +953,25 @@ def _csv(ws, warehouse, sql: str, entry: dict, limits: Limits) -> Iterator[bytes
             header = False
             yield data
             cut = frame.attrs.get("truncated") or cut
+            if not cut and time.monotonic() - began > limits.seconds:  # a warehouse that only times the query
+                cut = "time"
+                break
         if cut:
-            yield _cut_line(cut, entry, limits)
+            yield _cut_line(cut, entry, limits, time.monotonic() - began)
     except BaseException as error:  # the client went away, or the read failed
         failed = type(error).__name__
         raise
     finally:
-        # Every download is logged (2.4.10, D30.3); the cloud's handler adds the tenant,
-        # the environment and the user or key.
-        LOG.info("export downloaded: %s, %s rows, %s bytes%s", entry["name"], rows, sent,
-                 f", cut ({cut})" if cut else (f", stopped ({failed})" if failed else ""),
-                 extra={"export": entry["name"], "relation": entry.get("relation"), "rows": rows, "bytes": sent,
-                        "cut": cut, "stopped": failed, "project": getattr(ws, "name", "")})
+        close = getattr(frames, "close", None)
+        if close is not None:
+            close()  # the warehouse's cursor and session go now, not when the generator is collected
+        if not state.get("head"):
+            # Every download is logged (2.4.10, D30.3); the cloud's handler adds the tenant,
+            # the environment and the user or key.
+            LOG.info("export downloaded: %s, %s rows, %s bytes%s", entry["name"], rows, sent,
+                     f", cut ({cut})" if cut else (f", stopped ({failed})" if failed else ""),
+                     extra={"export": entry["name"], "relation": entry.get("relation"), "rows": rows, "bytes": sent,
+                            "cut": cut, "stopped": failed, "project": getattr(ws, "name", "")})
 
 
 def _text(frame: Any, header: bool) -> bytes:
@@ -843,25 +1009,40 @@ def _rows_within(frame: Any, header: bool, budget: int) -> int:
     return low
 
 
-def _cut_line(cut: str, entry: dict, limits: Limits) -> bytes:
+def _cut_line(cut: str, entry: dict, limits: Limits, seconds: float) -> bytes:
     """The file's last line when a limit stopped it, one quoted field."""
-    if cut == "rows":
-        limit = f"{limits.rows:,} rows"
-    elif cut == "bytes":
-        limit = f"{limits.bytes / 1024 / 1024:,.0f} MB" if limits.bytes >= 1024 * 1024 else f"{limits.bytes:,} bytes"
+    where = entry.get("relation") or entry["name"]
+    if cut == "time":  # the warehouse's own query timeout may come first, so the time it took is said
+        took = f"{seconds / 60:.0f} minutes" if seconds >= 90 else f"{max(1, round(seconds))} seconds"
+        text = f"Cut here: this download ran out of time after {took}. Read {where} in the warehouse for the whole table."
     else:
-        limit = f"{limits.seconds // 60} minutes" if limits.seconds % 60 == 0 else f"{limits.seconds} seconds"
-    text = (f"Cut here: a download stops at {limit}. Read {entry.get('relation') or entry['name']} in the warehouse "
-            "for the whole table.")
+        if cut == "rows":
+            limit = f"{limits.rows:,} rows"
+        elif limits.bytes >= 1024 * 1024:
+            limit = f"{limits.bytes / 1024 / 1024:,.0f} MB"
+        else:
+            limit = f"{limits.bytes:,} bytes"
+        text = f"Cut here: a download stops at {limit}. Read {where} in the warehouse for the whole table."
     return ('"' + text.replace('"', '""') + '"\n').encode("utf-8")
 
 
 def download(ws, name: str):
-    """GET /exports/{name}.csv's route: the CSV, streamed, as an attachment."""
+    """GET /exports/{name}.csv's route: the CSV, streamed, as an attachment. A name the
+    build doesn't list (404) or a warehouse that can't read it (422) is an error
+    answer, before any row."""
     from starlette.responses import StreamingResponse
 
-    chunks = stream_csv(ws, name)  # NotFound before any row, as a 404
-    return StreamingResponse(chunks, media_type="text/csv; charset=utf-8", headers={
+    class Download(StreamingResponse):
+        async def __call__(self, scope, receive, send) -> None:
+            if scope.get("method") == "HEAD":  # Starlette serves GET's routes for HEAD too
+                chunks.head()
+                await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+                return
+            await super().__call__(scope, receive, send)
+
+    chunks = stream_csv(ws, name)
+    return Download(chunks, media_type="text/csv; charset=utf-8", headers={
         "Content-Disposition": f'attachment; filename="{name}.csv"', "Cache-Control": "no-store"})
 
 

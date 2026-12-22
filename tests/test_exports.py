@@ -631,3 +631,183 @@ def test_download_limits_come_from_the_cloud_settings():
                             "EXPORT_DOWNLOAD_SECONDS": "60"}) == Limits(5000, 1_048_576, 60)
     with pytest.raises(ProjectError, match=r"^EXPORT_DOWNLOAD_SECONDS must be a whole number above 0, not '0'\.$"):
         Limits.from_env({"EXPORT_DOWNLOAD_SECONDS": "0"})
+
+
+# ---- what the review found (PP-export's review, 22 Dec) ---------------------------------------------
+
+
+def test_exports_keep_out_of_mls_own_schemas_and_names(project_copy, tmp_path, monkeypatch):
+    """An export may not write where ml keeps its own tables (predictions and @model
+    output, snapshots, ingestion's raw data, __ml copies), take a table name Snowflake
+    reserves, overwrite a source in the warehouse, or share its name with another export."""
+    from metric_layer.exports import problems, specs, usable_schema
+
+    def refused(change, target=None) -> list[str]:
+        semantic, dbt = json.loads(json.dumps(SEMANTIC)), json.loads(json.dumps(DBT))
+        change(semantic, dbt)
+        return [e.message if isinstance(e, FileError) else str(e)
+                for e in problems(specs(semantic, dbt, project=project_copy), dbt, target or project_copy.target())]
+
+    (project_copy.pipeline / "models" / "exports.yml").write_text(EXPORTS_YML, encoding="utf-8")
+
+    def schema(value):
+        def change(semantic, dbt):
+            dbt["saved_queries"]["saved_query.pipeline.kpis_by_week"]["exports"][0]["unrendered_config"]["schema"] = value
+        return change
+
+    assert refused(schema("predictions")) == [
+        "predictions can't be an export's schema: ml keeps its own tables in predictions. Use another schema, like exports."]
+    snowflake = _snowflake(tmp_path, monkeypatch)
+    assert refused(schema("raw_exchange_rates"), snowflake) == [
+        "raw_exchange_rates can't be an export's schema: ml keeps its own tables in ML_PROD_RAW_EXCHANGE_RATES. Use "
+        "another schema, like exports."]
+    for value in ("snapshots", "raw", "kpis__ml_dev"):
+        assert len(refused(schema(value))) == 1 and not usable_schema(value)
+    assert usable_schema("exports") and usable_schema(None) and usable_schema("rawish")
+
+    def alias(value):
+        def change(semantic, dbt):
+            semantic["saved_queries"][1]["exports"][0]["config"]["alias"] = value
+        return change
+
+    assert refused(alias("order")) == ["order can't name an export's table: Snowflake reserves the word. Give it "
+                                       "another alias."]
+    assert refused(alias("spend__ml_new")) == ["spend__ml_new can't name an export's table: ml names its own tables "
+                                               "with __ml. Give it another alias."]
+
+    def twice(semantic, dbt):
+        semantic["saved_queries"][1]["exports"][0]["name"] = "kpis_weekly"
+        dbt["saved_queries"]["saved_query.pipeline.spend_by_channel"]["exports"][0]["name"] = "kpis_weekly"
+    assert refused(twice) == ["kpis_weekly is already the name of an export of kpis_by_week. Give this one another name."]
+
+    def source(semantic, dbt):
+        dbt["sources"] = {
+            "source.pipeline.loaded.channels": {"resource_type": "source", "source_name": "loaded", "name": "channels",
+                                                "identifier": "spend_channels", "schema": "main", "database": "warehouse"},
+            "source.pipeline.raw.rates": {"resource_type": "source", "source_name": "raw", "name": "rates",
+                                          "schema": "main", "database": "raw", "identifier": "spend_view"}}
+    assert refused(source) == ["spend_channels would write main.spend_channels, which the source loaded.channels "
+                               "already uses. Give it another alias."]  # raw.duckdb's own tables are another file
+
+
+def _served_specs(project, change) -> None:
+    """The current build's manifests, changed as `change(semantic, dbt)` says, as if built so."""
+    target = project.target()
+    semantic = json.loads(target.manifest.read_text(encoding="utf-8"))
+    dbt = json.loads(target.dbt_manifest.read_text(encoding="utf-8"))
+    change(next(q for q in semantic["saved_queries"] if q["name"] == "kpis_by_week"),
+           next(n for n in dbt["saved_queries"].values() if n["name"] == "kpis_by_week"))
+    target.manifest.write_text(json.dumps(semantic), encoding="utf-8")
+    target.dbt_manifest.write_text(json.dumps(dbt), encoding="utf-8")
+
+
+def _kind(project, schema: str, table: str) -> str:
+    import duckdb
+
+    with duckdb.connect(str(project.target().path), read_only=True) as connection:
+        return connection.execute("select table_type from information_schema.tables where table_schema = ? and "
+                                  "table_name = ?", [schema, table]).fetchone()[0]
+
+
+def test_an_export_changes_from_table_to_view_and_back(project_copy):
+    """Neither warehouse replaces a table with a view: what the last build made goes first."""
+    from metric_layer import exports
+
+    def as_view(query, node):
+        query["exports"][0]["config"]["export_as"] = "view"
+        node["exports"][0]["unrendered_config"]["export_as"] = "view"
+
+    def as_table(query, node):
+        query["exports"][0]["config"]["export_as"] = "table"
+        node["exports"][0]["unrendered_config"]["export_as"] = "table"
+
+    target = project_copy.target()
+    assert _kind(project_copy, "exports", "kpis_weekly") == "BASE TABLE"
+    _served_specs(project_copy, as_view)
+    [entry] = exports.export(project_copy, target, [], lambda line: None)
+    assert (entry["as"], entry["rows"], _kind(project_copy, "exports", "kpis_weekly")) == ("view", None, "VIEW")
+    assert len(_table(project_copy, "exports.kpis_weekly")) == 65
+    _served_specs(project_copy, as_table)
+    [entry] = exports.export(project_copy, target, [], lambda line: None)
+    assert (entry["rows"], _kind(project_copy, "exports", "kpis_weekly")) == (65, "BASE TABLE")
+
+
+def test_a_table_has_the_engines_column_order(project_copy):
+    """engine.query puts the group-by columns first, as asked, then the metrics; a
+    table written inside the warehouse does too, whatever order MetricFlow's SQL has."""
+    from metric_layer import exports
+
+    def brand_first(query, node):
+        query["query_params"]["group_by"] = ["Dimension('brand__name')", "TimeDimension('metric_time', 'week')"]
+        query["query_params"]["metrics"] = ["spend", "gross_adds"]
+
+    _served_specs(project_copy, brand_first)
+    [entry] = exports.export(project_copy, project_copy.target(), [], lambda line: None)
+    columns = ["brand__name", "metric_time__week", "spend", "gross_adds"]
+    assert entry["columns"] == columns and list(_table(project_copy, "exports.kpis_weekly").columns) == columns
+
+
+def test_a_download_that_cant_start_is_an_error_and_head_reads_nothing(project_copy, caplog):
+    """The first chunk is read before the answer, so a table the warehouse doesn't have
+    is a 422 with a sentence, not a 200 with an empty file. HEAD answers the headers
+    without reading the export, and isn't logged as a download."""
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver.app import create_app
+    from metric_layer.workspace import Workspace
+
+    info = _served(project_copy)
+    info["exports"].append({**KPIS, "name": "gone", "relation": "exports.gone"})
+    project_copy.target().build_info.write_text(json.dumps(info), encoding="utf-8")
+    app = create_app(Workspace.for_project(project_copy), project=project_copy, port=4000)
+    with TestClient(app, base_url="http://127.0.0.1:4000") as client, caplog.at_level("INFO", "metric_layer.exports"):
+        gone = client.get("/api/exports/gone.csv")
+        assert gone.status_code == 422 and gone.json()["error"].startswith("gone can't be read from the warehouse (")
+        head = client.head("/api/exports/kpis_weekly.csv")
+        assert head.status_code == 200 and head.content == b""
+        assert head.headers["content-disposition"] == 'attachment; filename="kpis_weekly.csv"'
+        assert [r.export for r in caplog.records if r.name == "metric_layer.exports"] == ["gone"]  # a failed start
+
+
+def test_a_download_stops_at_its_time_limit_between_chunks():
+    """Snowflake's stream() times only the query; the download keeps its own clock."""
+    import time as clock
+
+    import pandas as pd
+
+    from metric_layer.exports import Limits, stream_csv
+
+    class Slow:
+        closed = False
+
+        def stream(self, sql, params, batch_rows, limits):
+            try:
+                for start in range(0, 50, 10):
+                    clock.sleep(0.3)
+                    yield pd.DataFrame({"n": range(start, start + 10)})
+            finally:
+                Slow.closed = True
+
+    ws = SimpleNamespace(name="demo", warehouse=Slow(), build_info=lambda: {"exports": [
+        {**KPIS, "name": "slow", "relation": "exports.slow"}]})
+    text = b"".join(stream_csv(ws, "slow", Limits(seconds=1))).decode("utf-8")
+    lines = text.splitlines()
+    assert 21 <= len(lines) <= 42 and lines[-1].startswith('"Cut here: this download ran out of time after ')
+    assert Slow.closed  # the warehouse's stream goes at once
+
+
+def test_a_failed_swap_in_ml_export_says_only_what_the_swap_said(project_copy, monkeypatch):
+    """ml build's rule (its `swapping`): once the copy is being swapped in, the swap's
+    message says what moved and what went back; nothing is added, nothing deleted."""
+    from metric_layer import exports
+    from metric_layer.warehouse import DuckDbBuild
+
+    def swap_failed(self):
+        raise ProjectError("data/warehouse.duckdb couldn't be replaced. Everything was put back as it was.")
+
+    monkeypatch.setattr(DuckDbBuild, "finish", swap_failed)
+    target = project_copy.target()
+    with pytest.raises(ProjectError) as raised:
+        exports.export(project_copy, target, [], lambda line: None)
+    assert str(raised.value) == "data/warehouse.duckdb couldn't be replaced. Everything was put back as it was."
+    assert target.building_warehouse.exists()  # left for the swap's own account, and the next build

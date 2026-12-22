@@ -58,14 +58,18 @@ Projects without exports keep their three steps.
 ## Rules
 
 - **Names.** Export names and aliases use lowercase letters, digits and `_`, start with a letter
-  or `_`, and have at most 63 characters (so does `schema`).
+  or `_`, and have at most 63 characters (so does `schema`). Each export has a name of its own,
+  across all saved queries: it is the download's file name and what `ml export` takes. A table's
+  name (the alias) can't be a word Snowflake reserves, like `order` or `values`, so a project
+  that builds locally also builds there.
 - **Where they land.** Without `schema`, in the target's own schema: `main` on DuckDB, `<SCHEMA>`
   on Snowflake. With `schema: exports`: DuckDB writes the schema `exports`; Snowflake writes
   `<SCHEMA>_EXPORTS`, like dbt's custom schemas, so a prod build and your dev build never
-  overwrite each other's exports. (dbt Cloud writes `exports` as given.)
+  overwrite each other's exports. (dbt Cloud writes `exports` as given.) ml keeps its own tables
+  in `predictions`, `snapshots`, `raw` and `raw_<source>`, so an export can't name those.
 - **One relation each.** Two exports can't write the same table, and an export can't write a
-  table a dbt model, seed or snapshot already uses. Either stops the build at the export's
-  `alias:` line:
+  table that a dbt model, seed, snapshot or source in the warehouse already uses. Either stops the
+  build at the export's `alias:` line:
 
   ```
   ✗ 4/4  exports
@@ -92,8 +96,9 @@ Projects without exports keep their three steps.
   ```
 
 - **Views.** A view keeps MetricFlow's SQL with the final schema names, so it still reads the
-  right tables after a Snowflake swap. A saved query that needs ml to join or cut its rows can't
-  be a view, and the build says so at `export_as:`:
+  right tables after a Snowflake swap, and changing `export_as` replaces what the last build
+  made. A saved query that needs ml to join or cut its rows can't be a view, and the build says
+  so at `export_as:`:
 
   ```
     kpis_by_week mixes daily and weekly metrics, so it can't be a view. Use export_as: table.
@@ -147,7 +152,8 @@ $ curl -O http://localhost:4000/api/exports/kpis_weekly.csv
 ```
 
 A download reads the table the build wrote (`select *`, on the same read-only connection as
-the dashboards), so only names the build lists can be downloaded. Commas, quotes and line breaks
+the dashboards), so only names the build lists can be downloaded. Columns come in the engine's
+order: the `group_by` columns as listed, then the metrics. Commas, quotes and line breaks
 in a value are quoted, blanks are empty, and days are written as `2026-12-18`. A download stops
 at 1,000,000 rows, 100 MB or 5 minutes, whichever comes first, and then its last line says it
 was cut; read the whole table from the warehouse instead. The variables
