@@ -44,9 +44,9 @@ jobs:
       - ml build --select tag:slow
 ```
 
-`ml setup` writes a `jobs.yml` with two jobs: `daily` (`ml ingest`, then `ml build`, on
-weekday afternoons) and `build` (`ml build` on every push). A project without `jobs.yml`
-has one job, `build: {steps: [ml build], on_push: true}`.
+`ml setup` writes a `jobs.yml` with three jobs: `daily` (`ml ingest`, then `ml build`, on
+weekday afternoons), `build` (`ml build` on every push) and `ci` (`ml build` on each pull
+request). A project without `jobs.yml` has one job, `build: {steps: [ml build], on_push: true}`.
 
 ## Settings
 
@@ -59,6 +59,7 @@ has one job, `build: {steps: [ml build], on_push: true}`.
 | `schedule` | cron text, or a list of them | none | Five fields, in quotes. At most 20 per job; a job runs at most once every 15 minutes. |
 | `timezone` | IANA name | `UTC` | The schedule's zone, spelled exactly (`Europe/London`). Only with `schedule`. |
 | `on_push` | true or false | false | Run when the environment's branch gets a push. |
+| `on_pull_request` | true or false | false | Run in the cloud's pull-request environments, at the pull request's head (below). |
 | `after` | a job name | none | Run when that job succeeds in the same environment, at the same commit. |
 | `environments` | list of names | all | The cloud environments the job runs in. |
 | `retries` | 0 to 3 | 0 | A failed step runs again, up to this many times. |
@@ -74,14 +75,40 @@ command is.
 
 | Step | Allowed flags |
 |---|---|
-| `ml ingest [SOURCE ...]` | `--full-refresh` |
-| `ml build` | `--select SELECTOR ...`, `--exclude SELECTOR ...` |
+| `ml ingest [SOURCE ...]` | `--full-refresh`; `--start DATE` and `--end DATE` (a backfill of one source, ISO dates, at most 3,660 days); `--lookback DURATION` (`7d`, or `12h`; 1 hour to 90 days) |
+| `ml build` | `--select SELECTOR ...`, `--exclude SELECTOR ...`, `--test` (swap the build in only if dbt's tests pass) |
+| `ml test` | `--select`, `--exclude`: dbt's tests on the current build |
+| `ml freshness [SOURCE ...]` | — |
+| `ml snapshot` | `--select`, `--exclude` |
+| `ml export [NAME ...]` | — |
+| `ml dbt run-operation MACRO` | `--args JSON` (a JSON object of at most 4 KB) |
+| `ml dbt compile`, `ml dbt ls` | `--select`, `--exclude` |
+| `ml dbt docs generate`, `ml dbt parse`, `ml dbt debug` | — |
+| `ml dbt-cloud sync` | `--timeout SECONDS` (1 to 3,600; default 900), `--no-lineage` |
 
-`--target` is refused (the target comes from the environment), and so is `--bundle` (the
-cloud bundles each build itself). Write flags in full: `--select`, not `--sel`, so a flag a
-later ml adds can't make your file ambiguous. Source names are the file names in
-`ingestion/`: a lowercase letter, then lowercase letters, digits and `_`, at most 40
-characters. A step is at most 4,000 characters and 100 words, on one line.
+Refused, each with its fix:
+
+| Step | Why |
+|---|---|
+| `--target` | The target comes from the environment; leave out --target. |
+| `--bundle`, `ml bundle` | The cloud bundles each build itself. |
+| `ml bundle --restore` | The runner restores builds itself. |
+| `ml ingest --dev` (and `--keep`) | --dev is for trying a source on your computer. |
+| `ml sync` | The cloud reads ml.lock; run ml sync on your computer and commit ml.lock. |
+| `ml run` | A step can't run another job; give the second job `after:`. |
+| `ml dbt run`, `build`, `seed` | Use ml build: it builds into a copy and swaps it in, so a failure changes nothing. |
+| `ml dbt snapshot`, `test`, `source freshness` | Use ml snapshot, ml test, ml freshness. |
+| `ml dbt deps` | ml build runs dbt deps itself when packages change. |
+| `ml dbt retry` | Use ml run --from-step, or Rerun from step in the cloud. |
+| `ml dbt show` | Use ml query, or the Metrics page's SQL view. |
+| `ml dbt clone`, `init`, `clean` | Not available through ml. |
+
+Write flags in full: `--select`, not `--sel`, so a flag a later ml adds can't make your
+file ambiguous. Source names are the file names in `ingestion/`: a lowercase letter, then
+lowercase letters, digits and `_`, at most 40 characters. Export names follow dbt's saved
+queries (`^[a-z_][a-z0-9_]{0,62}$`). A step is at most 5,000 characters and 100 words, on one
+line. Put a step in quotes when it holds `: ` or a comma in a `[ ]` list, as YAML would read
+those itself: `- "ml dbt run-operation grant --args '{\"role\": \"BI\"}'"`.
 
 ml stores each step in one form: `ml ingest --full-refresh exchange_rates` becomes
 `ml ingest exchange_rates --full-refresh`.
@@ -109,6 +136,12 @@ Nothing built yet for target local. Run a full ml build first; --select builds p
 - **After another job**: `after: daily` runs the job when `daily` succeeds in the same
   environment, at the same commit. It may be combined with `schedule` and `on_push`.
   Chains can't loop back on themselves.
+- **On a pull request**, with `on_pull_request: true`: the cloud builds each pull request
+  into a temporary environment, at the pull request's head, and runs only these jobs there
+  (no schedules, no push jobs). `environments:` names the environment the pull request
+  targets, so `[production]` covers Production's pull requests. An `after` chain runs there
+  when both jobs have `on_pull_request`. When no job has it, the cloud runs
+  `pull_request: {steps: [ml build]}`, so then no job of yours may be called `pull_request`.
 - **By hand**: Run now in the cloud, or `ml run` here. A job with no trigger runs only
   this way.
 
@@ -222,18 +255,33 @@ runner to follow:
 ```json
 {"event": "job_started", "job": "daily", "steps": ["ml ingest", "ml build"], "from_step": 1, "at": "2026-12-18T15:30:02+00:00"}
 {"event": "step_started", "index": 1, "command": "ml ingest", "attempt": 1, "at": "2026-12-18T15:30:02+00:00"}
-{"event": "step_finished", "index": 1, "command": "ml ingest", "attempt": 1, "ok": true, "seconds": 1.4, "at": "2026-12-18T15:30:04+00:00"}
+{"event": "step_finished", "index": 1, "command": "ml ingest", "attempt": 1, "ok": true, "seconds": 1.4, "warnings": ["rates: 0 new rows (min_new_rows 1)"], "at": "2026-12-18T15:30:04+00:00"}
 {"event": "step_started", "index": 2, "command": "ml build", "attempt": 1, "at": "2026-12-18T15:30:04+00:00"}
-{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "error": "pipeline/models/fct_spend_fx.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
+{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "warnings": [], "error": "pipeline/models/fct_spend_fx.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
 {"event": "job_finished", "job": "daily", "ok": false, "failed_step": 2, "seconds": 4.6, "at": "2026-12-18T15:30:07+00:00"}
 ```
 
 Step indexes count from 1, as everywhere. `steps` in `job_started` lists every step of the
 job, and `from_step` says where this run began. Each attempt of a step has its own
 `step_started` and `step_finished`: a failed attempt that will be tried again is followed
-by a `step_started` with the next `attempt`. `failed_step` is `null` when the job passed.
-Times are UTC. When another command holds the project, `ml run` exits 1 before writing
-any event.
+by a `step_started` with the next `attempt`. `step_finished` always carries `warnings`, a
+list (a source check that warned, a stale source). `failed_step` is `null` when the job
+passed. Times are UTC. When another command holds the project, `ml run` exits 1 before
+writing any event.
+
+A long step may also report progress, which the cloud shows live (`ml dbt-cloud sync`
+writes one per page it fetches):
+
+```json
+{"event": "step_progress", "step": 1, "message": "metrics: page 2 of 3", "done": 400, "total": 642, "at": "…"}
+```
+
+A step's own code reports both through `metric_layer.jobs.progress(message, done=None,
+total=None)` and `metric_layer.jobs.warn(text)`; outside `ml run --events` they do nothing.
+
+On a `dbt_cloud` target, a job with any step but `ml dbt-cloud sync` is refused before it
+starts: `dbt_cloud reads metrics from dbt Cloud, which builds your project. Run ml dbt-cloud
+sync to fetch its metrics.`
 
 ## `ml jobs`
 
@@ -262,9 +310,9 @@ $ ml jobs
   Schedules and pushes run in the cloud. Run a job here with ml run JOB.
 ```
 
-Next runs are shown in the job's own time zone. `ml jobs --json` prints the parsed file
+Triggers are `push`, `pull request`, `schedule …` and `after …`; next runs are shown in the job's own time zone. `ml jobs --json` prints the parsed file
 (`{"file", "implicit", "jobs": [{"name", "title", "steps", "schedules", "timezone",
-"on_push", "after", "environments", "retries", "timeout_minutes", "line"}]}`).
+"on_push", "after", "environments", "retries", "timeout_minutes", "line", "on_pull_request"}]}`).
 
 The cloud doesn't read a `jobs.yml` larger than 100 KB; `ml jobs` and `ml run` still do,
 and say so.
@@ -282,7 +330,7 @@ Unknown setting shedule. Did you mean schedule?
 | Mistake | Message |
 |---|---|
 | `- dbt run` | `Steps run ml commands only, like "ml build". Shell commands such as "dbt run" aren't allowed.` |
-| `- ml buld` | `Unknown step "ml buld". Steps are ml ingest or ml build. Did you mean ml build?` |
+| `- ml buld` | `Unknown step "ml buld". Steps are ml ingest, build, test, freshness, snapshot, export, dbt or dbt-cloud sync. Did you mean ml build?` |
 | `- ml build --target prod` | `The target comes from the environment; leave out --target.` |
 | `schedule: "30 25 * * *"` | `"30 25 * * *" isn't a valid schedule: the hour must be 0 to 23.` |
 | `schedule: "*/5 * * * *"` | `"*/5 * * * *" runs every 5 minutes. A schedule can run at most once every 15 minutes.` |
@@ -304,6 +352,26 @@ parsed = jobs.parse_jobs(text)              # None: the implicit job; FileError 
 for job in jobs.jobs_for(parsed, "production"):
     jobs.next_runs(job, after=now, count=2)  # aware datetimes in UTC
     jobs.due(job, since, until)              # fire times after since, up to and including until
-jobs.downstream(parsed, "daily")            # jobs whose after is daily
+jobs.jobs_for_pull_request(parsed, "production")  # a pull request into production: its jobs, or the implicit one
+jobs.downstream(parsed, "daily")            # jobs whose after is daily; pull_request=True: the chain in a
+                                            # pull-request environment; environment="production": only its jobs
 jobs.parse_job_file(text)                   # one job as JSON, for ml run --job-file
+jobs.effects(job.steps, "duckdb", from_step=1)    # JobEffects(build_steps, raw_steps, needs_build)
+jobs.next_fire(["0 9 * * 1"], "Europe/London", now, count=2)   # reports: the same arithmetic
+jobs.due_fires(["0 9 * * 1"], "Europe/London", since, until)
+jobs.step_command("ml build --select a")    # "build --select": what a step runs
 ```
+
+`effects` says what a job's steps (from `from_step` on) change and need, so the runner
+restores and publishes without reading the steps itself (D29.7):
+
+| Step | Needs the current build (DuckDB) | (Snowflake) | Changes |
+|---|---|---|---|
+| `ml build` (full), `ml ingest`, `ml freshness`, `ml dbt ls`, `parse`, `debug`, `run-operation` | no | no | a full build: the build; `ml ingest`: the raw store |
+| `ml build --select` or `--exclude` | yes | no | the build |
+| `ml test`, `ml dbt compile`, `ml dbt docs generate` | yes | no | nothing |
+| `ml snapshot` | yes | no | the raw store (DuckDB) |
+| `ml export` | yes | yes | the build |
+| `ml dbt-cloud sync` | no | no | the build (what a dbt Cloud environment serves) |
+
+A full `ml build` earlier in the job removes the need for the current build.

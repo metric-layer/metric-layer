@@ -10,3 +10,7 @@ jobs:
   build:
     steps: [ml build]
     on_push: true
+  ci:
+    title: Pull-request check
+    steps: [ml build]
+    on_pull_request: true           # the cloud builds each pull request into a temporary environment
