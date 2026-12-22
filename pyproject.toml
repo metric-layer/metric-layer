@@ -20,6 +20,7 @@ dependencies = [
     "tzdata",
     "ruamel.yaml>=0.19.1,<0.20",
     "httpx>=0.27,<1",
+    "tzlocal>=5.2; sys_platform == 'win32'",  # this computer's zone from the registry (D19.3)
 ]
 
 [project.optional-dependencies]
