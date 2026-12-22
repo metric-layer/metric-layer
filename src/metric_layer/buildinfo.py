@@ -84,8 +84,10 @@ def warehouse_info(target: Target) -> dict:
         return {"type": "dbt_cloud", "host": settings.get("host"), "environment_id": settings.get("environment_id"),
                 "dialect": None}
     settings = target.settings
+    # target.schema: the schema the build wrote, with D22.7's user suffix when it applies
+    # (settings["schema"] stays as ml.yml writes it), so a bundle names what its reader serves.
     return {"type": target.type, "account": settings.get("account"), "database": settings.get("database"),
-            "schema": settings.get("schema"), "predictions_schema": target.predictions_schema}
+            "schema": target.schema, "predictions_schema": target.predictions_schema}
 
 
 def collect(

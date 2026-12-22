@@ -47,6 +47,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -945,12 +946,17 @@ def ensure_raw_store(path: Path | None) -> None:
     duckdb.connect(str(path)).close()
 
 
-def begin_build(project: Project, target: Target, *, today: date, timezone: str, partial: bool = False) -> BuildContext:
+def begin_build(project: Project, target: Target, *, today: date, timezone: str, partial: bool = False,
+                atomic: bool | None = None) -> BuildContext:
+    """The context one build (or one command that runs dbt) writes through. `atomic`
+    (Snowflake): None for the target's setting; False for commands that run dbt in
+    place rather than build, such as ml test and ml dbt (D29), which mustn't copy
+    and swap the schemas."""
     if target.type == "duckdb":
         return DuckDbBuild(project, target, today=today, timezone=timezone, partial=partial)
     if target.type == "snowflake":
         require_snowflake(build=True)
-        return SnowflakeBuild(project, target, today=today, timezone=timezone, partial=partial)
+        return SnowflakeBuild(project, target, today=today, timezone=timezone, partial=partial, atomic=atomic)
     raise ProjectError(f"Building {target.type} targets isn't built yet in this branch.")
 
 
@@ -1594,6 +1600,15 @@ class SnowflakeWarehouse(Warehouse):
                 f"path), or CREATE SCHEMA on {str(database).upper()}; docs/snowflake.md has the grants."
             ) from None
 
+    def statements(self) -> _Statements:
+        """snowswap's connection (D23.4): runs DDL and SHOW statements one at a time on
+        this pool's sessions and returns their rows as dicts. A session lost while a
+        statement ran raises snowswap.Uncertain, so the swap checks what happened
+        before it runs one again."""
+        if self.read_only:
+            raise ProjectError("This warehouse is open read-only.")
+        return _Statements(self)
+
     def close(self) -> None:
         with self._cond:
             idle, self._idle = self._idle, []
@@ -1609,6 +1624,44 @@ class SnowflakeWarehouse(Warehouse):
                 _close_quietly(connection)
         except Exception:
             pass
+
+
+class _Statements:
+    """One statement per call on a SnowflakeWarehouse's pool (snowswap's `conn`)."""
+
+    def __init__(self, warehouse: SnowflakeWarehouse):
+        self.warehouse = warehouse
+        self.log: list[str] = []  # every statement, in order
+
+    def execute(self, sql: str) -> list[dict]:
+        from .snowswap import Uncertain
+
+        self.log.append(sql)
+        warehouse = self.warehouse
+        try:
+            with warehouse._connection() as connection:
+                cursor = connection.cursor()
+                try:
+                    cursor.execute(sql)
+                    names = [str(column[0]).lower() for column in (getattr(cursor, "description", None) or [])]
+                    rows = cursor.fetchall() if names else []
+                finally:
+                    _close_quietly(cursor)
+            return [dict(zip(names, row)) for row in rows]
+        except ProjectError:
+            raise
+        except Exception as error:
+            if _session_gone(error):
+                warehouse._forget_idle()  # the idle sessions likely went with it
+                raise Uncertain(_message(error)) from None
+            if _is_timeout(error) or _is_cancelled(error) or _errno(error) in _WAREHOUSE_ERRNOS:
+                warehouse._raise(error, None)  # a timeout, a cancel, no warehouse: said as such
+            errors = _connector_errors()
+            if errors is not None and isinstance(error, errors.Error):
+                # A refusal, a missing privilege (3001) included: snowswap tells it from a lost session
+                # (a SHOW it may skip, a statement whose failure it says plainly).
+                raise SnowflakeQueryError(_message(error)) from None
+            raise
 
 
 class _StagingFailed(Exception):
@@ -1746,31 +1799,53 @@ def store_with_write_pandas(connection, database: str, schema: str, table: str, 
 
 
 class SnowflakeBuild(BuildContext):
-    """Builds a Snowflake target in place (contract 2.9).
+    """Builds a Snowflake target (contract 2.9; all or nothing by Part 11's D23).
 
-    dbt builds each model in the target's schema; each prediction replaces its table
-    in <SCHEMA>_PREDICTIONS all at once; finish() moves the built metrics, lineage.json
-    and build.json into data/targets/<name>/. There is no new file and no swap of the
-    data, so a failed build can leave some new tables next to old ones (documented;
-    all-or-nothing builds are D23's, which changes only this class's insides: the
-    seams begin_build, dbt_env(), final_manifest() and finish()). A partial build
-    (--select, --exclude) builds the selected models in place too, so it needs no
-    earlier build on this machine (2.3; a cloud run starts from a fresh checkout).
+    All or nothing (`atomic`, the default): before the first dbt command that reads
+    or writes data, the build checks the warehouse (snowswap.preflight) and copies
+    each schema it writes (<S>__ML_B<ID>, <S>__ML_B<ID>_PREDICTIONS, ...: zero-copy
+    clones, or empty ones on a first build); dbt (SNOWFLAKE_SCHEMA), the
+    predictions (write_table) and the check step's sessions then use the copies.
+    finish() swaps them in, the main schema last, then moves the built metrics
+    (naming the final schemas: final_manifest), lineage.json, dbt's manifest,
+    catalog.json, the compiled dashboards and build.json into data/targets/<name>/.
+    A failure before the swap drops the copies (changes(), which build.py calls
+    after a failure): nothing changed.
 
-    It signs in as the builder (SNOWFLAKE_*, never the reader), checked before
-    anything runs, so a missing variable is one message up front."""
+    In place (`atomic: false`, 2.9): dbt builds each model in the target's schema
+    and each prediction replaces its table in <SCHEMA>_PREDICTIONS, so a failed
+    build can leave some new tables next to old ones, and says so (changes()).
+
+    Either way a partial build (--select, --exclude) needs no earlier build on this
+    machine (2.3; a cloud run starts from a fresh checkout): the copies, like the
+    schemas built in place, hold the current tables. It signs in as the builder
+    (SNOWFLAKE_*, never the reader), checked before anything runs, so a missing
+    variable is one message up front. Commands that run dbt in place outside a
+    build (ml test, ml dbt; D29) pass atomic=False."""
 
     def __init__(self, project: Project, target: Target, *, today: date, timezone: str, partial: bool = False,
-                 settings: SnowflakeSettings | None = None, connect=None):
+                 settings: SnowflakeSettings | None = None, connect=None, atomic: bool | None = None, say=None):
         super().__init__(project, target, today=today, timezone=timezone, partial=partial)
-        from .targets import builder_settings
+        from . import snowswap
+        from .targets import builder_settings, schema_names
 
         self.settings = settings if settings is not None else builder_settings(target)
+        self.atomic = bool(self.settings.atomic if atomic is None else atomic)
+        self.say = say or _say
         self.wrote = False  # dbt or a prediction replaced a table in place (dbt.run_dbt and write_table say so)
         self.maybe_wrote = False  # dbt or a write started on a table and stopped: it may have replaced it
+        self.names = schema_names(self.settings) if self.atomic else None
+        self.build_id = snowswap.new_id()
+        self.plan: snowswap.SwapPlan | None = None  # the (final, copy) pairs, once the copies exist
+        self.state = "building"  # then preparing, prepared, swapping, swapped; or stopped or interrupted
         self._connect = connect
         self._warehouse: SnowflakeWarehouse | None = None
         self._serving: SnowflakeWarehouse | None = None
+        self._ddl: SnowflakeWarehouse | None = None
+        self._preparing = False
+        self._touched = False  # the copies were being made: a failure has some to drop
+        self._ending: str | None = None  # what a stop during the swap left, for build.py's last line
+        self._abandoned: str | None = None
         self.folder.mkdir(parents=True, exist_ok=True)
         leftovers = [self.manifest, self.build_info, self.lineage, self.dbt_manifest, self.catalog, self.react]
         for kept in [_previous(path) for path in leftovers]:  # a swap that couldn't undo left the only old copy
@@ -1781,10 +1856,51 @@ class SnowflakeBuild(BuildContext):
                 )
         for leftover in leftovers:
             _remove(leftover)
+        if self.atomic:  # dbt's --vars: the override of ref (D23.3 step 3) and the final schema's name
+            self.vars = {"ml_atomic": True, "ml_schema": self.names.main}
+        else:
+            snowswap.remove_ref_macro(project)
+
+    @property
+    def build_schema(self) -> str:
+        """The schema dbt builds into: the main schema's copy in an atomic build."""
+        if self.atomic:
+            return self.names.build(self.build_id)
+        return str(self.settings.schema)
+
+    def schema_for(self, schema: str) -> str:
+        """Where this build writes the tables of `schema` (a final name, such as
+        target.predictions_schema or an export's, D30): its copy in an atomic build,
+        made now if no earlier step planned it; else `schema` itself."""
+        if not self.atomic:
+            return schema
+        from . import snowswap
+
+        if self.plan is None:
+            self._prepare()
+        final = str(schema).upper()
+        if self.plan.build_of(final) is None:
+            problems = snowswap.preflight(self._statements(), self.settings, None, schemas=[final])
+            if problems:
+                raise ProjectError(snowswap.refusal(self._where(), problems))
+            self._touched = True
+            self.plan = snowswap.add_schema(self._statements(), self.plan, final, role=self.settings.role)
+        return self.plan.build_of(final)
 
     def changes(self) -> str | None:
-        """What a failed build already changed (2.9, rule 10), or None before anything
-        was written: build.py ends with this instead of "Nothing was changed."."""
+        """What a failed build left, in a sentence, or None when its error says it
+        (build.py ends with this instead of "Nothing was changed."; it calls this
+        only after a failure). An atomic build that failed before its swap drops its
+        copies here (D23.3 step 8)."""
+        if self.atomic:
+            if self.state in ("building", "preparing", "prepared"):
+                return self.abandon()
+            if self.state in ("interrupted", "done"):  # stopped in the swap, or after it while tidying up
+                return self._ending
+            if self.state == "swapped":
+                return (f"The new build's data is already in {self._where()} (its schemas were swapped in), but its "
+                        "metrics weren't put in place, so ml dev serves the last build's metrics on it. Build again.")
+            return None  # stopped half-way: the swap's message says what moved and how to undo it
         where = f"{self.settings.database}.{self.settings.schema}".upper()
         if self.wrote:
             return (f"Some tables in {where} were already rebuilt; ml dev still serves the last build's metrics. "
@@ -1794,20 +1910,120 @@ class SnowflakeBuild(BuildContext):
                     "metrics. Fix the problem and build again.")
         return None
 
+    def abandon(self) -> str:
+        """Step 8: drops this build's copies, unless ML_KEEP_FAILED_BUILD is set, and
+        says what still serves. Safe to call twice."""
+        if self._abandoned is not None:
+            return self._abandoned
+        from . import snowswap
+
+        served = _served_since(self.target.build_info, self.timezone)
+        text = (f"Nothing was changed: {self._where()} still serves the build from {served}." if served
+                else f"Nothing was changed in {self._where()}.")
+        if self._touched:
+            database, main = self.names.database, self.names.main
+            try:
+                statements = self._statements()
+                if _truthy(os.environ.get("ML_KEEP_FAILED_BUILD")):
+                    kept = snowswap.list_build(statements, database, main, self.build_id)
+                    if kept:
+                        text += (f" The failed build is kept in {snowswap.listed(kept)} for a look "
+                                 "(ML_KEEP_FAILED_BUILD); a later build drops it after a day.")
+                else:
+                    snowswap.discard_build(statements, database, main, self.build_id)
+            except Exception as error:  # noqa: BLE001 - the copies are this build's; the next one drops them
+                text += (f" Its copies ({self.names.build(self.build_id)}…) couldn't be dropped "
+                         f"({snowswap.first_line(error)}); a later build drops them after a day.")
+            finally:
+                self.close()
+        self._abandoned = text
+        return text
+
+    def before_dbt(self, args: Sequence[str]) -> None:
+        """dbt.run_dbt calls this before each dbt command: an atomic build makes its
+        copies before the first command that reads or writes data (after hook 2 wrote
+        the generated models, and after dbt deps)."""
+        from . import snowswap
+
+        if not self.atomic or self.plan is not None or self._preparing:
+            return
+        command = next((str(a) for a in args if not str(a).startswith("-")), "")
+        if command not in snowswap.NO_PREPARE:
+            self._prepare()
+
+    def _prepare(self) -> None:
+        """Steps 0 to 3 of D23.3: the ref override, dbt parse with the copy's schema,
+        the preflight, the plan, the copies."""
+        from . import exports, snowswap
+        from .dbt import run_dbt
+
+        project, where = self.project, self._where()
+        self._preparing = True
+        try:
+            own = snowswap.own_ref_macros(project)
+            if own:
+                raise ProjectError(snowswap.refusal(where, [
+                    f"{path} defines a ref macro, and all-or-nothing builds need that name for theirs (D23). "
+                    f"Rename yours, or {snowswap.OFF}." for path in own]))
+            snowswap.write_ref_macro(project)
+            run_dbt(self, ["parse"])
+            manifest = _read_json_file(project.dbt_target / "manifest.json")
+            semantic = _read_json_file(project.dbt_manifest)
+            folder = snowswap.pipeline_folder(project)
+            also = [self.names.custom(spec.schema) for spec in exports.specs(semantic) if getattr(spec, "schema", None)]
+            plan = snowswap.plan(self.settings, self.build_id, manifest, also=also)
+            statements = self._statements()
+            problems = snowswap.ref_override_problems(manifest, folder)
+            problems += snowswap.preflight(statements, self.settings, manifest, schemas=[f for f, _ in plan.schemas],
+                                           folder=folder, build_id=self.build_id)
+            if problems:
+                raise ProjectError(snowswap.refusal(where, problems))
+            self.state = "preparing"
+            self._touched = True
+            snowswap.prepare(statements, plan, self.say, role=self.settings.role)
+            self.plan = plan
+            self.state = "prepared"
+        finally:
+            self._preparing = False
+
+    def _where(self) -> str:
+        if self.names is not None:
+            return f"{self.names.database}.{self.names.main}"
+        return f"{self.settings.database}.{self.settings.schema}".upper()
+
+    def _statements(self):
+        if self._ddl is None:
+            self._ddl = SnowflakeWarehouse(self.settings, timezone=self.timezone, read_only=False, connect=self._connect)
+        return self._ddl.statements()
+
+    def _session_settings(self) -> SnowflakeSettings:
+        """The settings sessions sign in with: in an atomic build, with the copy as the
+        current schema, so SQL that names a table without its schema reads the build."""
+        if self.atomic and self.plan is not None:
+            return replace(self.settings, schema=self.build_schema)
+        return self.settings
+
     def dbt_env(self, env: dict[str, str]) -> dict[str, str]:
         """dbt's environment for this build (dbt.dbt_env calls it last): the builder's
-        settings as SNOWFLAKE_*, its secrets as DBT_ENV_SECRET_*, no other secret."""
+        settings as SNOWFLAKE_* (SNOWFLAKE_SCHEMA is the copy's in an atomic build), its
+        secrets as DBT_ENV_SECRET_*, no other secret."""
         from . import snowflake
 
-        return snowflake.dbt_env(self.settings, env)
+        settings = replace(self.settings, schema=self.build_schema) if self.atomic else self.settings
+        return snowflake.dbt_env(settings, env)
 
     def final_manifest(self, manifest: dict) -> dict:
-        """The built metrics as served: the same, since the build wrote in place."""
+        """The built metrics as served: an atomic build's name the final schemas
+        (D23.3 step 7); an in-place build's are served as built."""
+        if self.atomic and self.plan is not None:
+            from . import snowswap
+
+            return snowswap.rewrite_manifest(manifest, self.plan)
         return manifest
 
     def warehouse(self) -> SnowflakeWarehouse:
         if self._warehouse is None:
-            self._warehouse = SnowflakeWarehouse(self.settings, timezone=self.timezone, read_only=False,
+            self._warehouse = SnowflakeWarehouse(self._session_settings(), timezone=self.timezone, read_only=False,
                                                  connect=self._connect)
         return self._warehouse
 
@@ -1815,27 +2031,60 @@ class SnowflakeBuild(BuildContext):
         """The check step's connection: one SELECT per call, as serving runs. It is
         the builder's identity, which only a build (customer code already) uses."""
         if self._serving is None:
-            self._serving = SnowflakeWarehouse(self.settings, timezone=self.timezone, locked=True,
+            self._serving = SnowflakeWarehouse(self._session_settings(), timezone=self.timezone, locked=True,
                                                connect=self._connect)
         return self._serving
 
     def write_table(self, schema: str, name: str, frame: pd.DataFrame) -> None:
+        schema = self.schema_for(schema)  # an atomic build writes into its copy
         self.maybe_wrote = True  # the replace is atomic, but a failure after it (dropping the staging table) is possible
         self.warehouse().write_table(schema, name, frame)
         self.wrote = True
 
     def close(self) -> None:
-        for warehouse in (self._warehouse, self._serving):
+        for warehouse in (self._warehouse, self._serving, self._ddl):
             if warehouse is not None:
                 warehouse.close()
-        self._warehouse = self._serving = None
+        self._warehouse = self._serving = self._ddl = None
 
     def finish(self) -> None:
-        """No data moves: dbt and the predictions wrote in place. The built metrics,
+        """An atomic build swaps its copies in first (D23.3 steps 5 and 6; dbt's manifest
+        kept with the build names the final schemas too). Then the built metrics,
         lineage.json, dbt's manifest, catalog.json and the compiled React dashboards
         (when the build made them) and build.json move into the target's folder, as
         DuckDbBuild moves them, each put back if one fails."""
         self.close()
+        finished = True
+        if self.atomic:
+            from . import snowswap
+
+            if self.plan is None:
+                raise ProjectError("This build made no copy of its schemas, so there is nothing to swap in. Build again.")
+            folder = snowswap.pipeline_folder(self.project)
+            problems = snowswap.views_naming_copies(_read_json_file(self.dbt_manifest), self.plan, folder)
+            if problems:  # before the swap: nothing moved, the copies go
+                raise ProjectError(snowswap.refusal(self._where(), problems, "can't be swapped in"))
+            snowswap.rewrite_manifest_file(self.dbt_manifest, self.plan)
+            statements = self._statements()
+            self.state = "swapping"
+            started = time.monotonic()
+            try:
+                moved = snowswap.swap_in(statements, self.plan, self.say)
+            except snowswap.SwapStopped:
+                self.state = "stopped"  # its message says what moved and how to undo it; the copies stay
+                raise
+            except BaseException as error:
+                if getattr(error, "swap_nothing_moved", False):
+                    self.state = "prepared"  # nothing moved, for certain: the copies go, as after any failure
+                else:  # a stop with what moved said through `say`, or one nothing could tell: the copies stay
+                    self.state = "interrupted"
+                    self._ending = getattr(error, "swap_ending", None) or (
+                        f"The swap stopped and what moved couldn't be told, so the build's copies stay. Compare the "
+                        f"schemas of {self._where()} (show schemas), then build again.")
+                raise
+            self.state = "swapped"
+            finished = snowswap.keep_or_drop(statements, self.plan, moved, self.say, time.monotonic() - started)
+            self.close()
         target = self.target
         moves = [(self.manifest, target.manifest)]
         if self.lineage.exists():
@@ -1848,3 +2097,45 @@ class SnowflakeBuild(BuildContext):
             moves.append((self.react, target.folder / "react"))
         moves.append((self.build_info, target.build_info))
         swap(moves)
+        if self.atomic:
+            self.state = "done"
+            if not finished:  # Ctrl+C while tidying up: the new build is whole, and now served
+                self._ending = ("The new build is in place; it was stopped while keeping the previous one, so some of "
+                                "what it replaced keeps its copy's name until a later build drops it.")
+                raise KeyboardInterrupt
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)  # the jobs runner reads stdout and stderr through pipes: keep their order
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_json_file(path: Path) -> dict:
+    import json
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _served_since(path: Path, zone: str) -> str | None:
+    """When the build that serves was made, for "still serves the build from 18 Dec,
+    11:40" (D23.1), in the project's zone; None without one."""
+    info = _read_json_file(path)
+    try:
+        built = datetime.fromisoformat(str(info["built_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if built.tzinfo is not None:
+        try:
+            from zoneinfo import ZoneInfo
+
+            built = built.astimezone(ZoneInfo(zone))
+        except Exception:  # noqa: BLE001 - a zone this machine doesn't know: its own clock's
+            pass
+    return f"{built.day} {built:%b}, {built:%H:%M}"

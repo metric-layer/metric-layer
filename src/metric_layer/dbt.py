@@ -209,7 +209,12 @@ def _write_snowflake_profile(project: Project, target: Target, settings: Snowfla
 def run_dbt(context: BuildContext, args: list[str]) -> Counter:
     """Runs one dbt command and returns how many models, seeds and tests ran. A
     build that writes in place (Snowflake: `context.wrote`) learns whether dbt
-    replaced any table, even when the command failed."""
+    replaced any table, even when the command failed. The build's `before_dbt`
+    runs first (an atomic Snowflake build makes its copies before the first
+    command that reads data, D23)."""
+    prepare = getattr(context, "before_dbt", None)
+    if callable(prepare):
+        prepare(args)
     project = context.project
     command = [str(dbt_executable()), *args, *state_args(context, args), *dbt_args(context)]
     results_file = project.dbt_target / "run_results.json"

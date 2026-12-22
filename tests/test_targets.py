@@ -134,17 +134,21 @@ def test_the_line_says_where_each_setting_came_from(tmp_path):
     env = {"SNOWFLAKE_SCHEMA": "ML_PROD"}
     target = project.target("prod", env=env)
     assert describe(target, env=env) == (
-        "Target prod · ANALYTICS.ML_PROD as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)")
+        "Target prod · ANALYTICS.ML_PROD as ML_BUILD_SVC, all or nothing (schema from SNOWFLAKE_SCHEMA, the rest "
+        "from ml.yml)")
     plain = project.target("prod", env={})
-    assert describe(plain, env={}) == "Target prod · ANALYTICS.ML_PROD as ML_BUILD_SVC (all from ml.yml)"
+    assert describe(plain, env={}) == "Target prod · ANALYTICS.ML_PROD as ML_BUILD_SVC, all or nothing (all from ml.yml)"
     variables = project.target("snowflake", env=PLACEHOLDERS)
     assert describe(variables, env=PLACEHOLDERS) == (
-        "Target snowflake · ANALYTICS.ML_DEV as ML_BUILD_SVC (all from SNOWFLAKE_* variables)")
+        "Target snowflake · ANALYTICS.ML_DEV as ML_BUILD_SVC, all or nothing (all from SNOWFLAKE_* variables)")
     env = {**{k: v for k, v in PLACEHOLDERS.items() if k != "SNOWFLAKE_ACCOUNT"}, **READER}
     mixed = project.target("prod", env=env)
     assert describe(mixed, reader=True, env=env) == (
         "Target prod · ANALYTICS.ML_DEV as ML_READ_SVC (account from ml.yml, the rest from variables)")
-    assert describe(mixed, env=env).endswith("as ML_BUILD_SVC (account from ml.yml, the rest from variables)")
+    assert describe(mixed, env=env).endswith("as ML_BUILD_SVC, all or nothing (account from ml.yml, the rest from "
+                                             "variables)")
+    off = {**env, "SNOWFLAKE_ATOMIC": "false"}
+    assert ", in place (atomic: false) (" in describe(project.target("prod", env=off), env=off)
     assert describe(project.target("ci", env={}), env={}) == "Target ci · duckdb"
 
 
@@ -238,6 +242,44 @@ def test_a_bundle_for_another_schema_is_refused(tmp_path):
         open_bundle_warehouse(bundle_info("ML_PROD"), tmp_path, credentials=other_account)
 
 
+def test_build_json_records_the_schema_a_suffixed_build_used(tmp_path, clean_env):
+    """D22.7 and build.json: a schema_suffix: user build records the schema it built
+    (ML_DEV_FRANK, not ml.yml's ML_DEV), so its bundle passes check_target with the
+    reader that serves that schema; with no suffix the record is what it always was."""
+    from datetime import date
+
+    from metric_layer import buildinfo
+    from metric_layer.bundle import check_target
+
+    for name, value in {**PLACEHOLDERS, **READER}.items():
+        clean_env.setenv(name, value)
+    clean_env.delenv("SNOWFLAKE_SCHEMA")
+    clean_env.setenv("ML_USER", "frank")
+    (tmp_path / "dev").mkdir()
+    project = project_with(tmp_path / "dev", YML.replace("    schema: ML_PROD\n", "    schema: ML_DEV\n    schema_suffix: user\n"))
+    target = project.target("prod")
+    assert target.settings["schema"] == "ML_DEV"  # as ml.yml writes it
+    info = buildinfo.collect(project, target, today=date(2026, 12, 18), timezone="UTC", metrics=[], dashboards=[],
+                             predictions=[], data=None, ingestion=[], steps=[], seconds=1.0)
+    assert info["warehouse"] == {"type": "snowflake", "account": "placeholder-0000", "database": "ANALYTICS",
+                                 "schema": "ML_DEV_FRANK", "predictions_schema": "ML_DEV_FRANK_PREDICTIONS"}
+    reader = reader_settings(target)
+    assert reader.schema == "ML_DEV_FRANK"
+    check_target(info, reader)  # the bundle names the schema its reader serves: no error
+    with pytest.raises(BundleError, match=r"^This build was made for ANALYTICS.ML_DEV_FRANK; this environment serves "
+                                          r"ANALYTICS.ML_DEV.$"):
+        check_target(info, SnowflakeSettings("placeholder-0000", "R", "ML_READER", "ML_WH", "ANALYTICS", "ML_DEV",
+                                             authenticator="pat", token="r"))
+    # No suffix: the same value as before this change (settings["schema"]), from ml.yml or SNOWFLAKE_SCHEMA.
+    (tmp_path / "plain").mkdir()
+    plain = project_with(tmp_path / "plain")
+    for env, schema in (({}, "ML_PROD"), ({"SNOWFLAKE_SCHEMA": "ML_PR_12"}, "ML_PR_12")):
+        target = plain.target("prod", env=env)
+        assert buildinfo.warehouse_info(target)["schema"] == target.settings["schema"] == schema
+    clean_env.setenv("SNOWFLAKE_SCHEMA", "ML_CI")  # any SNOWFLAKE_SCHEMA turns the suffix off: recorded as set
+    assert buildinfo.warehouse_info(project.target("prod"))["schema"] == "ML_CI"
+
+
 # ---- per-environment schemas -------------------------------------------------------------------------
 
 
@@ -301,7 +343,7 @@ def test_ml_targets_with_placeholder_variables(tmp_path, clean_env, capsys):
     words = [line.split() for line in prod.splitlines()]
     assert ["predictions", "ANALYTICS.ML_DEV_PREDICTIONS"] in words
     assert "reader ML_READ_SVC as ML_READER · pat · token set SNOWFLAKE_READER_*" in [" ".join(w) for w in words]
-    assert "Target prod · ANALYTICS.ML_DEV as ML_BUILD_SVC (all from SNOWFLAKE_* variables)" in prod
+    assert "Target prod · ANALYTICS.ML_DEV as ML_BUILD_SVC, all or nothing (all from SNOWFLAKE_* variables)" in prod
     for secret in ("builder-token-value", "reader-token-value"):
         assert secret not in out and secret not in err
     assert out.rstrip().splitlines()[-1] == "  Build one with ml build --target NAME. Secrets show only as set or missing."
@@ -359,7 +401,7 @@ def test_ml_targets_lists_the_default_even_when_it_cant_be_used(tmp_path, clean_
     code, out, _ = run_targets(tmp_path, clean_env, capsys)
     snowflake_entry = out.split("  ✗ snowflake · snowflake  (default)")[1].split("\n\n")[0]
     assert "Snowflake needs SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER" in snowflake_entry
-    assert "Target snowflake · <database>.<schema> as <user> (nothing set yet)" in snowflake_entry
+    assert "Target snowflake · <database>.<schema> as <user>, all or nothing (nothing set yet)" in snowflake_entry
 
 
 def test_ml_targets_shows_session_overrides_and_never_a_key(tmp_path, clean_env, capsys):
@@ -435,27 +477,27 @@ def test_the_line_names_what_isnt_set_yet(tmp_path):
     project = project_with(tmp_path, "name: demo\n")
     env = {"SNOWFLAKE_ACCOUNT": "acme", "SNOWFLAKE_SCHEMA": "ML_DEV"}
     assert describe(project.target("snowflake", env=env), env=env) == (
-        "Target snowflake · <database>.ML_DEV as <user> "
+        "Target snowflake · <database>.ML_DEV as <user>, all or nothing "
         "(from SNOWFLAKE_* variables; user, role, warehouse and database not set yet)")
 
 
-def test_ml_targets_never_promises_all_or_nothing_builds_before_they_exist(tmp_path, clean_env, capsys):
-    """D23's atomic and keep_previous default to true, but until all-or-nothing builds
-    ship, a Snowflake build writes in place, and ml targets says so."""
-    from metric_layer import snowswap
-
+def test_ml_targets_says_how_builds_write(tmp_path, clean_env, capsys):
+    """D23's atomic and keep_previous default to true: builds copy, then swap in, and
+    keep what they replaced. SNOWFLAKE_ATOMIC turns it off, and ml targets says so."""
     project_with(tmp_path)
     for name, value in PLACEHOLDERS.items():
         clean_env.setenv(name, value)
     code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "prod")
-    rows = {line.split()[0]: line for line in out.splitlines() if line.startswith("      ") and line.split()}
-    if getattr(snowswap, "STUB", None):
-        assert "true (not built yet: builds write in place)" in rows["atomic"]
-        assert "true (not built yet: builds write in place)" in rows["keep_previous"]
+    rows = {line.split()[0]: line.split()[1:] for line in out.splitlines() if line.startswith("      ") and line.split()}
+    assert rows["atomic"] == ["true", "(builds", "copy,", "then", "swap", "in)", "default"]
+    assert rows["keep_previous"] == ["true", "(keeps", "<schema>__ML_PREV)", "default"]
+    assert "not built yet" not in out
     clean_env.setenv("SNOWFLAKE_ATOMIC", "false")
     code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "prod")
-    atomic = next(line for line in out.splitlines() if line.split()[:1] == ["atomic"])
-    assert atomic.split()[1:] == ["false", "SNOWFLAKE_ATOMIC"]
+    rows = {line.split()[0]: line.split()[1:] for line in out.splitlines() if line.startswith("      ") and line.split()}
+    assert rows["atomic"] == ["false", "(builds", "write", "in", "place)", "SNOWFLAKE_ATOMIC"]
+    assert rows["keep_previous"] == ["true", "(only", "with", "atomic)", "default"]
+    assert ", in place (atomic: false) (" in out
 
 
 def test_ml_targets_shows_dbt_cloud_targets(tmp_path, clean_env, capsys):
@@ -490,8 +532,8 @@ def test_workload_identity_in_the_line_and_the_listing(tmp_path, clean_env, caps
            "SNOWFLAKE_DATABASE": "ANALYTICS", "SNOWFLAKE_SCHEMA": "ML_DEV",
            "SNOWFLAKE_AUTHENTICATOR": "workload_identity", "SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER": "GCP"}
     target = project.target("snowflake", env=env)
-    assert describe(target, env=env) == ("Target snowflake · ANALYTICS.ML_DEV as the GCP workload identity "
-                                         "(all from SNOWFLAKE_* variables)")
+    assert describe(target, env=env) == ("Target snowflake · ANALYTICS.ML_DEV as the GCP workload identity, all or "
+                                         "nothing (all from SNOWFLAKE_* variables)")
     reader_env = {**env, "SNOWFLAKE_READER_ROLE": "ML_READER"}
     reader = reader_settings(project.target("snowflake", env=reader_env), reader_env)
     assert (reader.workload_identity_provider, reader.role) == ("GCP", "ML_READER")

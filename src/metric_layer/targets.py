@@ -30,7 +30,7 @@ import os
 import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Callable, Iterable, Literal, Mapping
 
 from .files import ProjectError, items, plain, suggestion
 from .project import AUTHENTICATORS, HOST_MESSAGE, HOST_NAME, MAX_ENVIRONMENT_ID, NAMED_TARGETS, SNOWFLAKE_NAME, TARGET_NAME
@@ -129,11 +129,193 @@ class Target:
             return str(database).upper(), raw_schema(self, source, reading=reading)
         return "raw", source
 
+    @property
+    def schema(self) -> str | None:
+        """Snowflake: the schema builds write and serving reads: `schema` (SNOWFLAKE_SCHEMA
+        or ml.yml's), plus _<USER> with D22.7's `schema_suffix: user` while the schema
+        comes from ml.yml. `settings["schema"]` stays as written, as D22.7's other
+        readers (ingest.raw_schema) expect."""
+        return effective_schema(self)
+
     def _schema(self) -> str:
-        schema = self.settings.get("schema")
+        schema = self.schema
         if not schema:
             raise ProjectError(f"Target {self.name} has no schema. Set SNOWFLAKE_SCHEMA, or schema: under the target in ml.yml.")
         return str(schema)
+
+
+# ---- Snowflake schema names (D22.7, D23, D27.3, D29.4, D30.2; track PP-swap) -------------
+
+BUILD_MARK = "__ML_B"  # <S>__ML_B<ID> and <S>__ML_B<ID>_<SUFFIX>: an all-or-nothing build's copies (D23)
+PREVIOUS_MARK = "__ML_PREV"  # <X>__ML_PREV: what the last all-or-nothing build replaced (D23)
+INGEST_MARK = "__ML_I"  # <S>_RAW_<SOURCE>__ML_I<ID>: an all-or-nothing ingest's copy (D22.7)
+DEV_MARK = "__ML_DEV"  # <S>_RAW_<SOURCE>__ML_DEV: ml ingest --dev's schema (D22.6)
+STAGING_MARK = "_STAGING"  # dlt's staging dataset next to each dataset it loads
+SNOWFLAKE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,254}\Z")  # 3.5.3: a name that needs no quotes
+_ID = re.compile(r"^[0-9A-F]{8}\Z")
+
+
+def user_suffix(env: Mapping[str, str]) -> str:
+    """D22.7's _<USER> for `schema_suffix: user`: ML_USER if set, else the computer's
+    login, upper case, other characters as _, at most 32."""
+    try:
+        import getpass
+
+        name = env.get("ML_USER") or getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        name = "user"
+    return re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9]", "_", str(name))).strip("_").upper()[:32].strip("_") or "USER"
+
+
+def effective_schema(target: Target, env: Mapping[str, str] | None = None) -> str | None:
+    """A Snowflake target's schema with D22.7's user suffix when it applies: `schema_suffix:
+    user` in ml.yml and the schema from ml.yml (any SNOWFLAKE_SCHEMA turns it off)."""
+    schema = target.settings.get("schema")
+    if not schema or target.type != SNOWFLAKE:
+        return str(schema) if schema else None
+    if target.settings.get("schema_suffix") == "user" and target.origins.get("schema") == "ml.yml":
+        return f"{schema}_{user_suffix(os.environ if env is None else env)}"
+    return str(schema)
+
+
+@dataclass(frozen=True)
+class SchemaNames:
+    """Every Snowflake schema one target's builds, ingests and previews create, named
+    in one place (D23, with D22.7's raw and dev schemas, D29.4's snapshots and D30.2's
+    exports). Each name is upper case and needs no quotes: the names reach SQL as they
+    are, after IDENTIFIER's check."""
+
+    database: str
+    main: str  # <S>: what dbt builds into, with D22.7's user suffix when it applies
+
+    def custom(self, name: str) -> str:
+        """<S>_<NAME>: one of dbt's custom schemas (dbt's default generate_schema_name),
+        or the schema of an export with `schema: name` (D30.2)."""
+        return _checked_name(f"{self.main}_{name}")
+
+    @property
+    def predictions(self) -> str:
+        return self.custom("PREDICTIONS")
+
+    @property
+    def snapshots(self) -> str:
+        return self.custom("SNAPSHOTS")
+
+    @property
+    def exports(self) -> str:
+        """The schema of exports that say `schema: exports` (D30.3's example)."""
+        return self.custom("EXPORTS")
+
+    def raw(self, source: str) -> str:
+        """<S>_RAW_<SOURCE>: where ml ingest keeps a source's tables (2.2)."""
+        return self.custom(f"RAW_{source}")
+
+    def dev(self, source: str) -> str:
+        return _checked_name(self.raw(source) + DEV_MARK)
+
+    def previous(self, schema: str) -> str:
+        return _checked_name(f"{schema}{PREVIOUS_MARK}")
+
+    def build(self, build_id: str, schema: str | None = None) -> str:
+        """An all-or-nothing build's copy of `schema` (default: the main one):
+        <S>__ML_B<ID>, and <S>__ML_B<ID>_<SUFFIX> for <S>_<SUFFIX>, so dbt's custom
+        schemas, which it names after target.schema, land in the copies too."""
+        build_id = _checked_id(build_id)
+        schema = _checked_name(schema or self.main)
+        if schema == self.main:
+            return f"{self.main}{BUILD_MARK}{build_id}"
+        if not schema.startswith(self.main + "_"):
+            raise ProjectError(f"{schema} isn't one of {self.main}'s schemas, so an all-or-nothing build can't copy it.")
+        return _checked_name(f"{self.main}{BUILD_MARK}{build_id}{schema[len(self.main):]}")
+
+    def final(self, name: str) -> str:
+        """The schema a build's copy stands for (the name itself when it isn't one)."""
+        found = self._build_name().match(str(name).upper())
+        return self.main + (found.group(2) or "") if found else str(name).upper()
+
+    def build_id_of(self, name: str) -> str | None:
+        """The build a copy belongs to, or None when `name` isn't one of this target's copies."""
+        found = self._build_name().match(str(name).upper())
+        return found.group(1) if found else None
+
+    def ingest_copy(self, source: str, copy_id: str) -> str:
+        return _checked_name(f"{self.raw(source)}{INGEST_MARK}{_checked_id(copy_id)}")
+
+    def ingest_id_of(self, source: str, name: str) -> str | None:
+        """The ingest a copy of the source's raw schema (or its dlt staging) belongs to."""
+        raw = re.escape(self.raw(source))
+        found = re.match(rf"^{raw}{INGEST_MARK}([0-9A-F]{{8}})(?:{STAGING_MARK})?\Z", str(name).upper())
+        return found.group(1) if found else None
+
+    def every(self, *, custom: Iterable[str] = (), sources: Iterable[str] = (),
+              build_ids: Iterable[str] = ()) -> list[str]:
+        """Every name a build, an ingest or a preview of this target may create (D27.3:
+        what a pull-request preview reports, so the cloud drops exactly these): the main
+        schema, predictions, exports and snapshots, the custom schemas given, each raw
+        schema with its --dev schema and dlt's staging ones, each swapped schema's
+        __ML_PREV, and the copies of the builds given."""
+        swapped = [self.main, self.predictions, self.exports, *(self.custom(c) for c in custom)]
+        raws = [self.raw(s) for s in sources]
+        names = [*swapped, self.snapshots, *raws, *(self.raw(s) + STAGING_MARK for s in sources),
+                 *(self.dev(s) for s in sources), *(self.dev(s) + STAGING_MARK for s in sources),
+                 *(self.previous(s) for s in swapped)]
+        for build_id in build_ids:
+            names += [self.build(build_id, s) for s in swapped]
+        return list(dict.fromkeys(_checked_name(n) for n in names))
+
+    def _build_name(self) -> re.Pattern:
+        return re.compile(rf"^{re.escape(self.main)}{BUILD_MARK}([0-9A-F]{{8}})(_[A-Z0-9_$]+)?\Z")
+
+
+def schema_names(settings: Mapping[str, object] | SnowflakeSettings | Target,
+                 environment: Mapping[str, str] | None = None) -> SchemaNames:
+    """The one function that names a Snowflake target's schemas (D23, used by D22.7,
+    D29.4, D30.2 and the cloud's preview clean-up, D27.3).
+
+    `settings` is a Target (its schema with D22.7's user suffix: Target.schema),
+    SnowflakeSettings (as resolved: builder_settings and reader_settings apply the
+    suffix), or a target's ml.yml entry, whose `schema_suffix: user` applies unless
+    SNOWFLAKE_SCHEMA is set in `environment` (the variables; default os.environ)."""
+    if isinstance(settings, Target):
+        database, schema = settings.settings.get("database"), effective_schema(settings, environment)
+        if not database or not schema:
+            raise ProjectError("Snowflake needs a database and a schema: set SNOWFLAKE_DATABASE and SNOWFLAKE_SCHEMA, "
+                               "or database: and schema: under the target in ml.yml.")
+        return SchemaNames(_checked_name(str(database)), _checked_name(str(schema)))
+    if isinstance(settings, SnowflakeSettings):
+        database, schema = settings.database, settings.schema
+    else:
+        env = os.environ if environment is None else environment
+        database = env.get("SNOWFLAKE_DATABASE") or settings.get("database")
+        schema = env.get("SNOWFLAKE_SCHEMA") or settings.get("schema")
+        if schema and not env.get("SNOWFLAKE_SCHEMA") and settings.get("schema_suffix") == "user":
+            schema = f"{schema}_{user_suffix(env)}"
+    if not database or not schema:
+        raise ProjectError("Snowflake needs a database and a schema: set SNOWFLAKE_DATABASE and SNOWFLAKE_SCHEMA, "
+                           "or database: and schema: under the target in ml.yml.")
+    return SchemaNames(_checked_name(str(database)), _checked_name(str(schema)))
+
+
+def pull_request_schema(schema: str, number: int) -> str:
+    """A pull request's preview schema in its base's database (D27.3): <SCHEMA>_PR_<n>."""
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        raise ProjectError(f"A pull request's number is a whole number above 0, not {number!r}.")
+    return _checked_name(f"{schema}_PR_{number}")
+
+
+def _checked_name(name: str) -> str:
+    """A schema or database name, upper case, that needs no quotes (3.5.3)."""
+    if not isinstance(name, str) or not SNOWFLAKE_IDENTIFIER.match(name):
+        raise ProjectError(f"{str(name)[:80]!r} isn't a Snowflake name ml can use: letters, digits, _ and $, "
+                           "starting with a letter or _, at most 255 characters.")
+    return name.upper()
+
+
+def _checked_id(build_id: str) -> str:
+    text = str(build_id).upper()
+    if not _ID.match(text):
+        raise ProjectError(f"{str(build_id)[:20]!r} isn't a build id: 8 hexadecimal characters.")
+    return text
 
 
 def choose(project: Project, name: str | None, env: Mapping[str, str]) -> tuple[str, str]:
@@ -468,7 +650,15 @@ def dbt_cloud_settings(target: Target, env: Mapping[str, str] | None = None) -> 
 def builder_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
     """The identity builds use: always SNOWFLAKE_*."""
     env = os.environ if env is None else env
-    return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
+    return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=_base(target, env))
+
+
+def _base(target: Target, env: Mapping[str, str]) -> dict:
+    """The target's settings under its variables: ml.yml's schema with D22.7's suffix."""
+    base = dict(target.settings)
+    if base.get("schema"):
+        base["schema"] = effective_schema(target, env)
+    return base
 
 
 def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
@@ -479,8 +669,8 @@ def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> Sno
     reader see the same "today"; SNOWFLAKE_READER_TIMEZONE wins for the reader."""
     env = os.environ if env is None else env
     if not has_reader_variables(env):
-        return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
-    base = dict(target.settings)
+        return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=_base(target, env))
+    base = _base(target, env)
     for name in ("timezone", "query_tag", "workload_identity_provider"):
         if env.get(f"SNOWFLAKE_{name.upper()}"):
             base[name] = env[f"SNOWFLAKE_{name.upper()}"]
@@ -523,6 +713,8 @@ def describe(target: Target, reader: bool = False, env: Mapping[str, str] | None
     if target.type != SNOWFLAKE:
         return f"Target {target.label}"
     settings, origins = dict(target.settings), dict(target.origins)
+    if settings.get("schema"):
+        settings["schema"] = effective_schema(target, env)
     if reader and has_reader_variables(env):
         for key in (*IDENTITY, "authenticator"):
             variable = f"SNOWFLAKE_READER_{key.upper()}"
@@ -537,7 +729,9 @@ def describe(target: Target, reader: bool = False, env: Mapping[str, str] | None
         who = f"the {provider.upper()} workload identity" if settings.get("authenticator") == "workload_identity" and provider \
             else "<user>"
     wif = settings.get("authenticator") == "workload_identity"
-    return f"Target {target.name} · {database}.{schema} as {who} ({_origins_text(origins, wif)})"
+    # Builds and ingests: whether they copy and swap (D23) or write in place.
+    mode = "" if reader else (", all or nothing" if settings.get("atomic", True) else ", in place (atomic: false)")
+    return f"Target {target.name} · {database}.{schema} as {who}{mode} ({_origins_text(origins, wif)})"
 
 
 def _origins_text(origins: Mapping[str, str], workload_identity: bool = False) -> str:
@@ -632,12 +826,24 @@ def target_entry(project: Project, name: str, env: Mapping[str, str] | None = No
     if target.type == SNOWFLAKE:
         entry["settings"] = {key: {"value": value, "from": target.origins.get(key)}
                              for key, value in target.settings.items()}
-        from . import snowswap
-
-        if getattr(snowswap, "STUB", None):  # D23 is a later track: say so rather than promise it
-            for key in ("atomic", "keep_previous"):
-                if entry["settings"].get(key, {}).get("value") is True:
-                    entry["settings"][key]["note"] = "not built yet: builds write in place"
+        schema = entry["settings"].get("schema")
+        if schema and target.settings.get("schema_suffix") == "user":  # D22.7
+            if target.origins.get("schema") == "ml.yml":
+                schema.update(value=effective_schema(target, env), **{"from": f"ml.yml {target.settings['schema']} + "
+                                                                              "your user name"})
+            else:
+                entry["settings"]["schema_suffix"]["note"] = f"off: {target.origins.get('schema')} is set"
+        raw_from = entry["settings"].get("raw_from")
+        if raw_from and target.origins.get("schema") != "ml.yml":
+            raw_from["note"] = f"off: {target.origins.get('schema') or 'SNOWFLAKE_SCHEMA'} is set"
+        atomic = entry["settings"].get("atomic", {}).get("value", True)
+        for key, note in (("atomic", ("builds copy, then swap in", "builds write in place")),
+                          ("keep_previous", ("keeps <schema>__ML_PREV", "drops the replaced schemas"))):
+            item = entry["settings"].get(key)
+            if item is not None:
+                item["note"] = note[0] if item.get("value") else note[1]
+                if key == "keep_previous" and not atomic:
+                    item["note"] = "only with atomic"
         # What the sessions use besides: shown, so an override is never silent (2.1).
         if env.get("SNOWFLAKE_TIMEZONE"):
             entry["settings"]["timezone"] = {"value": env["SNOWFLAKE_TIMEZONE"], "from": "SNOWFLAKE_TIMEZONE"}
