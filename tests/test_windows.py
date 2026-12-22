@@ -112,6 +112,18 @@ def test_replace_says_which_file_another_program_holds(tmp_path, monkeypatch):
     assert live.read_text(encoding="utf-8") == "new"
 
 
+def test_a_read_only_file_is_replaced_as_on_posix(tmp_path):
+    """FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE: a read-only dashboard (as some checkouts leave
+    them) is replaced at once, not refused for 3 s and blamed on another program."""
+    new, live = tmp_path / "new", tmp_path / "growth.yml"
+    new.write_text("new", encoding="utf-8")
+    live.write_text("old", encoding="utf-8")
+    os.chmod(live, 0o444)  # FILE_ATTRIBUTE_READONLY
+    began = time.monotonic()
+    oscompat.replace(new, live)
+    assert time.monotonic() - began < 1 and live.read_text(encoding="utf-8") == "new"
+
+
 def test_the_posix_rename_replaces_files_and_moves_folders(tmp_path):
     (tmp_path / "a").write_text("a", encoding="utf-8")
     (tmp_path / "b").write_text("b", encoding="utf-8")

@@ -18,6 +18,7 @@ import ntpath
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -231,10 +232,58 @@ def path_too_long(error: BaseException) -> str | None:
 
 
 def open_no_follow(path: Path | str) -> int:
-    """A file descriptor for reading `path`, never through a link where the OS can
-    refuse one (O_NOFOLLOW: ELOOP); binary on Windows. Callers still check
-    is_symlink() for systems without the flag."""
-    return os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    """A file descriptor for reading `path`, never through a link: OSError ELOOP for
+    one, as O_NOFOLLOW gives on POSIX. Windows has no such flag, so a link or a
+    junction is refused by lstat, and the file opened must be the one lstat saw (a
+    link put in its place meanwhile is refused too); a folder raises IsADirectoryError
+    there, as on POSIX. Binary on Windows."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    if not WINDOWS:
+        return os.open(path, flags)
+    before = os.lstat(path)
+    if stat.S_ISLNK(before.st_mode) or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError(errno.ELOOP, "This is a link", os.fspath(path))
+    if stat.S_ISDIR(before.st_mode):
+        raise IsADirectoryError(errno.EISDIR, "Is a directory", os.fspath(path))
+    handle = os.open(path, flags)
+    after = os.fstat(handle)
+    if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
+        os.close(handle)
+        raise OSError(errno.ELOOP, "This is a link", os.fspath(path))
+    return handle
+
+
+_WAIT_TIMEOUT, _SYNCHRONIZE_QUERY = 0x102, 0x00100000 | 0x1000  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+
+
+def running(pid: int) -> bool:
+    """Whether a process with this pid is running. POSIX: os.kill(pid, 0). Windows:
+    OpenProcess and a wait of zero; never os.kill(pid, 0), which there is Ctrl+C sent
+    to every process in the console, the caller's included."""
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(_SYNCHRONIZE_QUERY, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == _ACCESS_DENIED  # there, but not ours to open
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == _WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 _umask_lock = threading.Lock()
