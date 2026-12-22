@@ -204,3 +204,13 @@ def test_number_filters_need_a_type_dbt_cloud_doesnt_report(ws, server, given):
     with pytest.raises(ProjectError, match=r"^Number filters need the dimension's type"):
         ws.where("gross_adds", None, {"all": [{"dimension": "brand__name", **given}]})
     assert [e for e in server.fake.log[start:] if e["operation"] == "createQuery"] == []
+
+
+def test_ml_query_plan_is_refused_before_anything_is_sent(cli, capsys):
+    start = len(cli.fake.log)
+    assert main(["query", "cpa", "--by", "brand__name", "--plan"]) == 1
+    assert capsys.readouterr().err.strip() == ("The query plan isn't available for dbt Cloud environments: dbt Cloud "
+                                               "plans queries on its side. Show SQL has the SQL.")
+    assert cli.fake.log[start:] == []  # no compileSql, nothing billed
+    assert main(["query", "cpa", "--by", "brand__name", "--sql"]) == 0  # Show SQL works
+    assert "select" in capsys.readouterr().out.lower()
