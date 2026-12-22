@@ -1836,9 +1836,14 @@ def values(ws: Workspace, dimension: str, search: str | None = None, limit: int 
         raise BadRequest("search is at most 200 characters.")
     wanted = limit or _max_values()
     found = _reading(ws, lambda: ws.values(dimension, search or None, wanted))
-    return {"dimension": dimension, "label": engine.dimension_label(dimension), "values": found,
-            "truncated": len(found) >= wanted, "blank": _reading(ws, lambda: _has_blank(ws, engine, dimension)),
-            "usable": {v: False for v in found if not _usable(v)}}
+    answer = {"dimension": dimension, "label": engine.dimension_label(dimension), "values": found,
+              "truncated": len(found) >= wanted, "blank": _reading(ws, lambda: _has_blank(ws, engine, dimension)),
+              "usable": {v: False for v in found if not _usable(v)}}
+    more = getattr(engine, "values_note", None)  # an engine that fetches at most so many values (dbt Cloud's)
+    note = _reading(ws, lambda: more(dimension)) if callable(more) else None
+    if note:  # "More than 10,000 values: type the exact value." (Part 12, NEW-1.5)
+        answer["more"] = note
+    return answer
 
 
 def _usable(value: str) -> bool:

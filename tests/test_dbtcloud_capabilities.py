@@ -214,3 +214,71 @@ def test_ml_query_plan_is_refused_before_anything_is_sent(cli, capsys):
     assert cli.fake.log[start:] == []  # no compileSql, nothing billed
     assert main(["query", "cpa", "--by", "brand__name", "--sql"]) == 0  # Show SQL works
     assert "select" in capsys.readouterr().out.lower()
+
+
+def test_the_values_route_says_when_dbt_cloud_has_more_values(acme, server):
+    import dataclasses
+
+    from metric_layer import dashboard_api
+
+    ws = fake.workspace(acme, server, dataclasses.replace(server.settings, values_max=2))
+    found = dashboard_api.values(ws, "brand__name")
+    assert found["values"] == ["Aurora", "Bolt"] and found["more"] == "More than 2 values: type the exact value."
+    assert "more" not in dashboard_api.values(fake.workspace(acme, server), "brand__name")  # all of them: no note
+    ws.close()
+
+
+@pytest.mark.browser
+def test_the_filter_popover_says_to_type_the_exact_value(browser, server, acme, tmp_path):
+    """NEW-1.5: past values_max values the popover says so, and an exact value typed in
+    its search box can be picked; ml checks it with one exact-match query."""
+    import dataclasses
+    import threading
+    import time
+
+    import uvicorn
+    from test_page import Opened, query, settle
+
+    from metric_layer.devserver.app import create_app
+
+    board = acme.root / "dashboards" / "brands.yml"
+    board.write_text("version: 2\ntitle: Brands\nfilters:\n  - brand__name\nblocks:\n  - stat: gross_adds\n"
+                     "  - table: [gross_adds]\n    by: brand__name\n", encoding="utf-8")
+    ws = fake.workspace(acme, server, dataclasses.replace(server.settings, values_max=2))
+    port = fake.free_port()
+    app = create_app(ws, project=acme, port=port, target=acme.target())
+    running = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False,
+                                            lifespan="on"))
+    thread = threading.Thread(target=running.run, daemon=True)
+    thread.start()
+    opened = Opened(browser)
+    try:
+        started = time.monotonic()
+        while not running.started:
+            assert time.monotonic() - started < 20, "ml dev didn't start"
+            time.sleep(0.05)
+        page = opened.dashboard(f"http://127.0.0.1:{port}", "brands")
+        trigger = page.locator(".control-filter[data-dimension=brand__name] .trigger")
+        with page.expect_response("**/api/values/brand__name*"):
+            trigger.click()
+        pop = page.locator(".filter-pop")
+        pop.locator(".more-note").wait_for()
+        assert pop.locator(".more-note").inner_text() == "More than 2 values: type the exact value."
+        assert pop.locator(".pick[data-value]").evaluate_all("(nodes) => nodes.map((n) => n.dataset.value)") == \
+            ["Aurora", "Bolt"]
+        with page.expect_response("**/api/values/brand__name*"):
+            pop.locator("input[type=search]").fill("Ember")
+        pop.locator(".pick[data-value=Ember]").wait_for()
+        pop.locator(".pick[data-value=Ember] input").check()
+        pop.get_by_role("button", name="Apply").click()
+        settle(page)
+        assert query(page) == "?f.brand__name=Ember"
+        rows = page.locator(".card").nth(1).locator("tbody tr")
+        assert rows.count() == 1 and rows.first.inner_text().startswith("Ember")
+        assert opened.errors == []
+    finally:
+        opened.close()
+        running.should_exit = True
+        thread.join(10)
+        ws.close()
+        board.unlink()

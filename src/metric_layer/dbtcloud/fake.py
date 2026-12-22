@@ -754,9 +754,10 @@ def synced(project: Project, server: Server, **options: Any):
         client.close()
 
 
-def workspace(project: Project, server: Server):
+def workspace(project: Project, server: Server, settings: DbtCloudSettings | None = None):
     """The project's workspace on the fake: what Workspace.for_project builds when
-    DBT_CLOUD_* point at it."""
+    DBT_CLOUD_* point at it. `settings` replaces the fake's own (a smaller
+    values_max, say)."""
     from ..workspace import FileStore, Workspace
 
     target = project.target()
@@ -765,7 +766,8 @@ def workspace(project: Project, server: Server):
     except ValueError:
         label = project.dashboards.as_posix()
     found = Workspace(target.snapshot, None, FileStore(project.dashboards, label), project.name,
-                      timezone=project.zone(), kind="dbt_cloud", credentials=server.settings, calendar=project.calendar)
+                      timezone=project.zone(), kind="dbt_cloud", credentials=settings or server.settings,
+                      calendar=project.calendar)
     found._build_info_file = target.folder / "sync.json"
     return found
 
