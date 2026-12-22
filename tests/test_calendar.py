@@ -566,6 +566,18 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, mon
     try:
         quarters = engine.query(["gross_adds"], ["metric_time__fiscal_quarter"])
         months = engine.query(["gross_adds"], ["metric_time__fiscal_month"])
+        # D11.11: agreement at fiscal grains, a stat (one number) against its buckets, and a ratio's total
+        from metric_layer import ranges
+
+        engine.calendar = project.calendar
+        found = ranges.resolve("this_fiscal_quarter", TODAY, calendar=project.calendar)
+        asked = ["gross_adds", "spend", "cpa"]
+        stat = engine.query(asked, [], start=found.start, end=found.end)
+        by_month = engine.query(asked, ["metric_time__fiscal_month"], start=found.start, end=found.end)
+        assert len(by_month) == 2  # P10 and P11 FY27
+        assert stat["gross_adds"].iloc[0] == by_month["gross_adds"].sum()
+        assert stat["spend"].iloc[0] == by_month["spend"].sum()
+        assert stat["cpa"].iloc[0] == pytest.approx(stat["spend"].iloc[0] / stat["gross_adds"].iloc[0])
     finally:
         engine.close()
     found = sorted(d.date() if isinstance(d, datetime) else d for d in quarters["metric_time__fiscal_quarter"])
@@ -797,3 +809,31 @@ def test_fiscal_comparisons_never_reach_into_the_range_compared():
                                                                                         date(2025, 1, 25))
     assert compared("previous_fiscal_year", "previous_year", weeks, date(2026, 2, 1)) == (date(2024, 1, 28),
                                                                                          date(2025, 1, 25))
+
+
+def test_a_weekly_metric_by_fiscal_quarter_and_a_daily_one_by_hour_are_refused(weekly_project, project):
+    """D11.11's refusals: rule 5 for a metric stored by week in a year of months, and a
+    file asking a daily metric by hour, on the block's line."""
+    from metric_layer.dashboards import DashboardError, check_dashboard, parse_dashboard
+    from metric_layer.engine import Engine
+
+    engine = Engine(weekly_project.manifest, weekly_project.warehouse)
+    try:
+        engine.calendar = settings(MONTHS_FEB)
+        with pytest.raises(ProjectError, match=r"is stored by week, so it can't be shown by fiscal quarter\. "
+                                               r"Use grain: week or month\.$"):
+            engine.check_dimension("metric_time__fiscal_quarter", ["predicted_gross_adds_weekly"])
+        engine.calendar = settings(CALENDARS["weeks_544_new_year"])  # weeks from Monday: they fit
+        engine.check_dimension("metric_time__fiscal_quarter", ["predicted_gross_adds_weekly"])
+    finally:
+        engine.close()
+    board = parse_dashboard("version: 2\nblocks:\n  - line: gross_adds\n    grain: hour\n", "hours",
+                            "dashboards/hours.yml")
+    engine = Engine(project.manifest, project.warehouse)
+    try:
+        with pytest.raises(DashboardError) as raised:
+            check_dashboard(board, engine)
+    finally:
+        engine.close()
+    assert (raised.value.line, raised.value.message) == (
+        3, "Gross adds is stored by day, so it can't be shown by hour. Use grain: day.")
