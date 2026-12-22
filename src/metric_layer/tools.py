@@ -300,6 +300,7 @@ def query_metrics(
     first, last, shown, bounds = _dates(workspace, dates, start, end)
     clauses_all: list[str] = []
     clause_notes: list[str] = []
+    nothing = False  # a metric condition let no value through (D13.5)
     for name in metrics:
         try:
             clauses = workspace.where(name, picked, request.where, dates=(first, last))
@@ -309,6 +310,7 @@ def query_metrics(
             raise
         clauses_all += [c for c in clauses if c not in clauses_all]
         clause_notes += [str(n) for n in getattr(clauses, "notes", ()) if str(n) not in clause_notes]
+        nothing = nothing or getattr(clauses, "nothing", False)
     limit = max(1, min(limit, MAX_ROWS, getattr(getattr(workspace, "limits", None), "max_rows", MAX_ROWS)))
     # Part 11 item 3 (D14.3): intervals (PD3) names the band columns to read with the metrics,
     # <metric>@low and <metric>@high, from the whole request, and adds a sentence to band_notes for a
@@ -318,8 +320,11 @@ def query_metrics(
                                                      filters=picked, start=first, end=last, notes=band_notes)
              ] if band else []
     read = metrics + [c for c in bands if c not in metrics]
-    frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns, limit=limit + 1,
-                         **bounds)
+    if nothing:  # every metric shares these clauses, so no row passes: no query (D13.5)
+        frame = pd.DataFrame(columns=[*columns, *read])
+    else:
+        frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns,
+                             limit=limit + 1, **bounds)
     truncated = len(frame) > limit
     names, rows = _json_rows(frame.head(limit))
     if grain is not None and columns and columns[0] in names:  # hours keep their zone's offset (Part 11, D11.5)

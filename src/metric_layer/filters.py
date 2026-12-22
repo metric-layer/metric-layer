@@ -105,11 +105,13 @@ class Tree:
 
 class Clauses(list):
     """Filter clauses, with the notes their writing gave (a tree that doesn't apply,
-    values left out of a metric condition)."""
+    values left out of a metric condition), and `nothing`: a metric condition let no
+    value through, so a query with these clauses keeps no row and ml skips it (D13.5)."""
 
-    def __init__(self, items: Sequence[str] = (), notes: Sequence[str] = ()):
+    def __init__(self, items: Sequence[str] = (), notes: Sequence[str] = (), nothing: bool = False):
         super().__init__(items)
         self.notes = list(notes)
+        self.nothing = nothing
 
 
 # ---- reading values -------------------------------------------------------------------------
@@ -505,6 +507,7 @@ class _Writer:
     base: Callable[[str], Sequence[str]] = lambda metric: ()
     notes: list = field(default_factory=list)
     memo: dict | None = None  # a block run's passing values, by condition, dates and base
+    empty: set = field(default_factory=set)  # the metric conditions no value passed
 
     def leaf(self, found: Leaf) -> str | None:
         name = found.dimension
@@ -581,6 +584,8 @@ class _Writer:
             values, note = passing(self.ws, found, self.dates, base, self.literal, self.query)
             if self.memo is not None:
                 self.memo[key] = (values, note)
+        if not values:
+            self.empty.add(found)
         if note:
             self.notes.append(note)
         x = self.template(found.by)
@@ -652,7 +657,28 @@ def where_clauses(
         written = writer.node(found)
         if written is not None:
             clauses.append(written)
+        return Clauses(clauses, writer.notes, _never(found, writer.empty))
     return Clauses(clauses, writer.notes)
+
+
+def _never(node, empty: set) -> bool:
+    """Whether a written node keeps no row: a metric condition no value passed, or
+    a group one decides (all: any of its parts; any: every part)."""
+    if isinstance(node, MetricLeaf):
+        return node in empty
+    if isinstance(node, Tree):
+        parts = [_never(item, empty) for item in node.items]
+        return any(parts) if node.kind == "all" else all(parts)
+    return False
+
+
+def nothing_passes(where, metrics: Sequence[str]) -> bool:
+    """Whether a query's where keeps no row for every one of its metrics, because a
+    metric condition let no value through (D13.5): then ml skips the query. `where`
+    is one metric's clauses or a dict of each metric's, as the engine takes them."""
+    if isinstance(where, Mapping):
+        return bool(metrics) and all(getattr(where.get(m), "nothing", False) for m in metrics)
+    return bool(getattr(where, "nothing", False))
 
 
 def _check_names(ws: Workspace, node, rows: set[str]) -> None:
@@ -1325,6 +1351,7 @@ def page_clauses(ws: Workspace, dashboard, metric: str, request: FilterRequest, 
         notes += [note for note in found.notes if note not in notes]
         if clause is not None and clause not in clauses:
             clauses.append(clause)
+        clauses.nothing = clauses.nothing or _never(node, found.empty)
     clauses.notes = notes
     return clauses
 
@@ -1435,4 +1462,4 @@ def tool_clauses(ws: Workspace, metric: str, filters: Mapping | None, where: Map
     `notes` for the caller to show."""
     found = ws.where(metric, filters, where, dates=dates)
     notes.extend(note for note in getattr(found, "notes", ()) if note not in notes)
-    return list(found)
+    return found  # with its nothing flag (nothing_passes)

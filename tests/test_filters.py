@@ -626,7 +626,7 @@ def test_a_metric_condition_on_a_dashboard(orders_board):
         nothing = _block(ws, 0, conditions=[{"filter": 3, "values": [10**6]}])
         assert _stat(nothing) == 0
         assert "No brand has Orders ≥ 1,000,000 in this range." in nothing["notes"]
-        assert any(query.get("purpose") == "condition" for query in nothing.get("queries", []))
+        assert {query.get("purpose") for query in nothing["queries"]} == {"condition"}  # the second query is skipped
         every = _block(ws, 0, conditions=[{"filter": 3, "values": [0]}])
         assert _stat(every) == rows(ws, BASE)
         top = _block(ws, 1, conditions=[{"filter": 3, "values": [10]}])
@@ -840,3 +840,27 @@ def test_list_dimensions_gives_each_category_its_type(orders):
     assert (found["order__amount"]["type"], found["order__is_paid"]["type"], found["brand__name"]["type"]) == (
         "number", "boolean", "text")
     assert "type" not in found["brand"]  # an entity's values are its keys
+
+
+def test_no_second_query_when_no_value_passes(demo, project, monkeypatch, capsys):
+    """D13.5: when no value passes a metric condition, ml skips the second query;
+    query_metrics, the explorer and ml query give no rows, with the note (pd2-polish)."""
+    from metric_layer import dashboard_api, tools
+    from metric_layer.cli import main
+
+    engine = demo.engine()
+    real = engine.query
+    asked = []
+    monkeypatch.setattr(engine, "query", lambda metrics, *args, **kwargs: asked.append(metrics) or real(metrics, *args, **kwargs))
+    none = _condition(">=", 10**9)
+    note = "No brand has Gross adds ≥ 1,000,000,000 in this range."
+    found = tools.query_metrics(demo, ["gross_adds"], dates="last_30_days", where=none)
+    assert found["rows"] == [] and note in found["notes"] and len(asked) == 1  # the condition's own query
+    del asked[:]
+    explored = dashboard_api.explore(demo, {"metrics": ["gross_adds"], "by": ["brand__name"], "dates": "last_30_days",
+                                            "where": none, "orderBy": ["-gross_adds"]})
+    assert explored["rows"] == [] and note in explored["notes"] and len(asked) == 1
+    monkeypatch.chdir(project.root)
+    assert main(["query", "gross_adds", "--dates", "last_30_days", "--where", json.dumps(none), "--format", "json"]) == 0
+    printed = capsys.readouterr().out
+    assert json.loads(printed)["rows"] == [] and note in printed
