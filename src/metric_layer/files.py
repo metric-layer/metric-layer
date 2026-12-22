@@ -79,8 +79,21 @@ class FileError(ProjectError):
     """
 
     def __init__(self, file: str, line: int, message: str):
+        file = _part_name(file)
         super().__init__(f"{file}, line {line}\n{message}")
         self.file, self.line, self.message = file, line, message
+
+
+def _part_name(file: str) -> str:
+    """A file inside a part from another repository, named by that repository
+    (D21.5: acme/analytics-dbt:dbt/models/fct_orders.sql, never its folder under
+    data/parts/); any other file as it is."""
+    if "parts" not in str(file):  # most files: no import
+        return file
+    from . import parts
+
+    name = getattr(parts, "display_name", None)  # PP-parts'; F0-seams-11's stub has none
+    return name(file) if name else file
 
 
 class Refused(yaml.YAMLError):

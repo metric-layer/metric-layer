@@ -418,7 +418,7 @@ def _check(project: Project, context: BuildContext, engine=None, dbt_manifest: d
         metrics.append({"name": name, "label": info.label, "format": info.format, "predicted": info.predicted})
     dashboards = []
     for path in FileStore(project.dashboards).paths(strict=True):  # the files ml dev and bundles see
-        file = buildinfo.relative(project, path)
+        file = _shown(project, path)
         raw = read_dashboard_file(path, file)  # read once: what is checked is what build.json's hash names
         dashboard = parse_dashboard(raw.decode("utf-8"), path.stem, file)
         check_dashboard(dashboard, engine, workspace=workspace)
@@ -454,8 +454,18 @@ def _metric_file(project: Project, dbt_manifest: dict | None, name: str) -> str:
     """The YAML file a metric is defined in, from dbt's manifest."""
     for node in ((dbt_manifest or {}).get("metrics") or {}).values():
         if isinstance(node, dict) and node.get("name") == name and node.get("original_file_path"):
-            return buildinfo.relative(project, project.pipeline / str(node["original_file_path"]))
-    return buildinfo.relative(project, project.pipeline)
+            return _shown(project, project.pipeline / str(node["original_file_path"]))
+    return _shown(project, project.pipeline)
+
+
+def _shown(project: Project, path: Path) -> str:
+    """A path for a message: a file in a part from another repository by that
+    repository (D21.5), any other relative to the project."""
+    if project.parts:
+        from . import parts
+
+        return parts.display(path, project)
+    return buildinfo.relative(project, path)
 
 
 def _first_line(error: BaseException) -> str:

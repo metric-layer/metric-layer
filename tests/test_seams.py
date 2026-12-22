@@ -1375,6 +1375,53 @@ def test_dashboards_from_a_part_are_named_by_their_repository(project_copy, tmp_
     assert "growth.yml" in [d["file"] for d in read_bundle(tmp_path / "bundle", verify=True)["dashboards"]]
 
 
+def test_files_in_parts_are_named_by_their_repository_in_messages(project_copy, tmp_path, monkeypatch):
+    """parts-seams (D21.5, D21.4): FileError and build's messages name a file in a
+    part from another repository by that repository, and a part from a local folder
+    makes build.json's git dirty. How a file is named is PP-parts'; a stand-in names
+    them here, so this holds before and after PP-parts merges."""
+    import shutil
+    from dataclasses import replace as changed
+    from datetime import date
+    from types import SimpleNamespace
+
+    from metric_layer import build as build_module
+    from metric_layer import buildinfo, parts
+
+    monkeypatch.setattr(parts, "display_name", lambda file: file.replace("data/parts/pipeline/9f8e7d6/", "acme/dbt:"),
+                        raising=False)
+    error = FileError("data/parts/pipeline/9f8e7d6/dbt/models/x.yml", 3, "No metric named x.")
+    assert (error.file, str(error)) == ("acme/dbt:dbt/models/x.yml", "acme/dbt:dbt/models/x.yml, line 3\nNo metric named x.")
+    assert FileError("dashboards/growth.yml", 2, "m").file == "dashboards/growth.yml"
+
+    named = []
+    monkeypatch.setattr(parts, "display", lambda path, project: named.append(Path(path)) or f"acme/repo:{Path(path).name}")
+    manifest = {"metrics": {"metric.demo.gross_adds": {"name": "gross_adds", "original_file_path": "models/metrics.yml"}}}
+    pipeline = parts.ResolvedPart(part="pipeline", folder=project_copy.pipeline, repo="acme/dbt", sha="0" * 40, local=None)
+    assert build_module._metric_file(changed(project_copy, parts={"pipeline": pipeline}), manifest, "gross_adds") == \
+        "acme/repo:metrics.yml"
+    assert named == [project_copy.pipeline / "models" / "metrics.yml"]
+    assert build_module._metric_file(project_copy, manifest, "gross_adds") == "pipeline/models/metrics.yml"
+
+    checkout = tmp_path / "parts" / "dashboards" / "9f8e7d6"
+    shutil.copytree(project_copy.dashboards, checkout / "boards")
+    (checkout / "boards" / "broken.yml").write_text("version: 1\ntitle: Broken\nblocks:\n  - stat: nope\n",
+                                                   encoding="utf-8")
+    boards = parts.ResolvedPart(part="dashboards", folder=checkout / "boards", repo="acme/dash", sha="9f8e7d6", local=None)
+    with pytest.raises(ProjectError, match=r"acme/repo:broken\.yml"):
+        build_module.build(changed(project_copy, dashboards=checkout / "boards", parts={"dashboards": boards}),
+                           say=lambda line: None)
+
+    target = SimpleNamespace(name="local", type="duckdb", label="local", path=Path("warehouse.duckdb"))
+
+    def git_of(found: list[dict]) -> dict:
+        return buildinfo.collect(project_copy, target, today=date(2026, 12, 18), timezone="UTC", metrics=[], dashboards=[],
+                                 predictions=[], data=None, ingestion=[], steps=[], seconds=1.0, env={}, parts=found)["git"]
+
+    assert git_of([{"part": "pipeline", "local": True}])["dirty"] is True
+    assert git_of([{"part": "pipeline", "local": False}]) == buildinfo.git_info(project_copy.root, {})
+
+
 def test_literals_refuse_every_line_break():
     """c4316fd (review A): the one writer refuses each character str.splitlines() splits on."""
     from metric_layer import files

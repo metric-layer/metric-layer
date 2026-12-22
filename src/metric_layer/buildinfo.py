@@ -132,6 +132,8 @@ def collect(
     }
     if parts:
         info["parts"] = parts
+        if any(part.get("local") for part in parts):  # ML_PART_<PART>: files git doesn't have (D21.4)
+            info["git"]["dirty"] = True
     if exports:
         info["exports"] = exports
     return info
