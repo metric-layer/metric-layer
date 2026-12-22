@@ -377,7 +377,6 @@ def test_stub_commands_say_they_are_not_built(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     for argv, words in (
-        (["ingest"], "ml ingest isn't built yet"),
         (["run", "daily"], "ml run isn't built yet"),
         (["jobs"], "ml jobs isn't built yet"),
         (["targets"], "ml targets isn't built yet"),

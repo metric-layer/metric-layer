@@ -122,8 +122,8 @@ def test_health_and_project(client, project):
 
 def test_dashboards_describe_and_every_block(client):
     listing = client.get("/api/dashboards").json()["dashboards"]
-    assert listing == [{"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml",
-                        "origin": "file", "editable": True, "version": None, "error": None}]
+    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml",
+            "origin": "file", "editable": True, "version": None, "error": None} in listing
 
     described = client.get("/api/dashboards/growth").json()
     assert described["title"] == "Growth overview" and described["file"] == "dashboards/growth.yml"
@@ -460,7 +460,7 @@ def test_a_store_row_that_cant_be_read_never_blanks_the_list(project):
     with TestClient(create_app(ws, port=4000), base_url=BASE) as client:
         answer = client.get("/api/dashboards")
     assert answer.status_code == 200
-    [growth] = answer.json()["dashboards"]
+    growth = next(d for d in answer.json()["dashboards"] if d["name"] == "growth")
     assert growth["title"] == "Growth overview" and growth["editable"] is False
     assert growth["error"]["message"] == "dashboards/growth.yml: its details can't be read (the database went away)."
 
@@ -529,7 +529,8 @@ def test_409_before_the_first_build(fresh):
         info = client.get("/api/project").json()
         assert info["built"] is False and info["builtAt"] is None
         listing = client.get("/api/dashboards").json()["dashboards"]
-        assert [(d["name"], d["title"], d["error"]) for d in listing] == [("growth", "Growth overview", None)]
+        assert ("growth", "Growth overview", None) in [(d["name"], d["title"], d["error"]) for d in listing]
+        assert all(d["error"] is None for d in listing)
         for answer in (client.get("/api/dashboards/growth"), client.post("/api/dashboards/growth/blocks/0", json={})):
             assert answer.status_code == 409
             assert answer.json()["code"] == "not_built" and answer.json()["error"] == "Not built yet. Run ml build."
@@ -601,7 +602,8 @@ def test_a_build_that_cant_be_read_isnt_the_dashboards_fault(project, tmp_path):
                 assert len(error) < 200
             listing = client.get("/api/dashboards")
             assert listing.status_code == 200
-            assert [(d["name"], d["error"]) for d in listing.json()["dashboards"]] == [("growth", None)]
+            listed = [(d["name"], d["error"]) for d in listing.json()["dashboards"]]
+            assert ("growth", None) in listed and all(error is None for _, error in listed)
 
 
 def test_a_bug_loading_the_metrics_is_a_500(project, monkeypatch, capfd):

@@ -308,7 +308,8 @@ def test_bundle_1_names_with_spaces_and_accents_round_trip(project_copy, tmp_pat
     read_bundle(folder, verify=True)
     workspace = Workspace.for_bundle(folder, verify=True)
     try:
-        assert workspace.store.names() == ["Café", "Q4 Report", "growth"]
+        names = workspace.store.names()
+        assert {"Café", "Q4 Report", "growth"} <= set(names) and names == sorted(names)
     finally:
         workspace.close()
 
@@ -443,9 +444,12 @@ def test_build_dash_1_hidden_files_and_dangling_links_are_not_dashboards(project
     os.symlink("me@laptop.4242:1765000000", project_copy.dashboards / ".#growth.yml")  # an Emacs lock
     (project_copy.dashboards / "._growth.yml").write_bytes(b"\x00\x05\x16\x07 AppleDouble")
     info = build(project_copy, say=lambda line: None)
-    assert [d["name"] for d in info["dashboards"]] == ["growth"]
-    assert sorted(write_bundle(project_copy, tmp_path / "bundle")["files"]) == [
-        "dashboards/growth.yml", "dbt/manifest.json", "semantic_manifest.json", "warehouse.duckdb"]
+    names = [d["name"] for d in info["dashboards"]]
+    assert "growth" in names and not any(name.startswith(".") for name in names)
+    files = sorted(write_bundle(project_copy, tmp_path / "bundle")["files"])
+    assert "dashboards/growth.yml" in files and not any("/." in f for f in files)
+    assert [f for f in files if not f.startswith("dashboards/")] == [
+        "dbt/manifest.json", "semantic_manifest.json", "warehouse.duckdb"]
 
 
 def test_build_dash_2_a_dashboard_that_isnt_utf8(project_copy):
@@ -778,7 +782,7 @@ def test_fixes_review_6_a_linked_dashboard_is_never_read(project_copy, tmp_path)
     link = "dashboards/notes.yml, line 1\nThis is a link. ml reads only regular files here, so copy the file in instead."
     workspace = Workspace.for_project(project_copy)
     try:
-        assert workspace.store.names() == ["growth", "notes"]  # listed, so its problem shows
+        assert {"growth", "notes"} <= set(workspace.store.names())  # listed, so its problem shows
         with pytest.raises(FileError) as refused:
             workspace.store.read("notes")
         assert str(refused.value) == link

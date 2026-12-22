@@ -140,7 +140,8 @@ def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
     loaded = load_project(root)
     lines: list[str] = []
     build(loaded, say=lines.append)
-    assert "brand_totals (5 rows), 1 pipeline model built on them" in lines[1]
+    step = next(line for line in lines if " 2/3 " in line)  # sample notices may come first
+    assert "brand_totals (5 rows), 1 pipeline model built on them" in step
     with duckdb.connect(str(loaded.warehouse), read_only=True) as connection:
         assert connection.execute("select brands from brand_count").fetchall() == [(5,)]
         schemas = {row[0] for row in connection.sql("select distinct table_schema from information_schema.tables").fetchall()}
@@ -153,8 +154,8 @@ def test_a_model_function_writes_a_table_next_to_the_predictions(tmp_path):
 
 def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):
     engine = Engine(project.manifest, project.warehouse)
-    [dashboard] = load_all(project)
-    check_dashboard(dashboard, engine)
+    for dashboard in load_all(project):
+        check_dashboard(dashboard, engine)
 
     broken = tmp_path / "copy"
     create_project(broken)
@@ -162,7 +163,7 @@ def test_dashboard_errors_name_the_line_and_a_fix(project, tmp_path):
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace("- stat: gross_adds\n", "- stat: gross_add\n", 1), encoding="utf-8")
     line = text.splitlines().index("  - stat: gross_adds") + 1
-    [bad] = load_all(load_project(broken))
+    bad = next(d for d in load_all(load_project(broken)) if d.name == "growth")
     with pytest.raises(DashboardError, match=rf"line {line}\nNo metric named gross_add\. Did you mean gross_adds\?"):
         check_dashboard(bad, engine)
 

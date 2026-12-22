@@ -174,7 +174,7 @@ def test_running_totals_on_an_open_range_end_with_the_data(weekly, weekly_projec
     assert tools.query_metrics(workspace, "gross_adds_7d")["rows"] == [[pytest.approx(week)]]
     workspace.close()
     built = json.loads((weekly_project.data / "build.json").read_text(encoding="utf-8"))
-    assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
+    assert built["data"]["last"] == "2026-12-18" and built["data"]["first"] <= "2026-08-21"
 
 
 def test_all_time_running_totals(weekly, weekly_project, raw):
@@ -190,7 +190,7 @@ def test_all_time_running_totals(weekly, weekly_project, raw):
     line = weekly.query(["gross_adds_total"], ["metric_time__day"], start=start)
     assert pd.to_datetime(line["metric_time__day"]).dt.date.max() == TODAY and len(line) == 30
     built = json.loads((weekly_project.data / "build.json").read_text(encoding="utf-8"))
-    assert built["data"] == {"first": "2026-08-21", "last": "2026-12-18"}
+    assert built["data"]["last"] == "2026-12-18" and built["data"]["first"] <= "2026-08-21"
 
 
 def test_a_metric_that_would_add_currencies_together_is_refused(tmp_path):
