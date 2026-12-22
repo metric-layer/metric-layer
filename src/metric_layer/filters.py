@@ -412,9 +412,12 @@ def parse_request(body: Mapping | None, dashboard=None) -> FilterRequest:
             known = ", ".join(names) or "none"
             raise BadRequest(f"{dashboard.name} has no filter {str(name)[:60]}. Its filters: {known}."
                              f"{suggestion(str(name), names)}")
-        if not isinstance(value, Mapping):
-            value = [v for v in _values(value, str(name)) if v != ""] if isinstance(value, (list, tuple, str)) else value
-            if value == []:
+        if not isinstance(value, Mapping):  # a pick: text values, as every ml has sent them
+            chosen = value if isinstance(value, list) else [] if value is None else [value]
+            if not all(isinstance(v, str) for v in chosen):
+                raise BadRequest(f'The values of {str(name)[:60]} must be text, like ["Aurora"].')
+            value = [v for v in chosen if v != ""]
+            if not value:
                 continue
         kept[name] = value
     try:
