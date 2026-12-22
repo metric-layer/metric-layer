@@ -144,7 +144,7 @@ def test_editing_a_model_twice_between_builds(project_copy):
     """The Snowflake spike's repro: without the fix, the second build fails with
     "dbt found two metrics with the name cpa"."""
     model = project_copy.pipeline / "models" / "fct_marketing.sql"
-    count = len(json.loads((project_copy.data / "build.json").read_text())["metrics"])
+    count = len(json.loads((project_copy.data / "build.json").read_text(encoding="utf-8"))["metrics"])
     for edit in ("-- first edit\n", "-- second edit\n"):
         model.write_text(model.read_text(encoding="utf-8") + edit, encoding="utf-8")
         lines: list[str] = []
