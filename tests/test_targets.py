@@ -242,6 +242,44 @@ def test_a_bundle_for_another_schema_is_refused(tmp_path):
         open_bundle_warehouse(bundle_info("ML_PROD"), tmp_path, credentials=other_account)
 
 
+def test_build_json_records_the_schema_a_suffixed_build_used(tmp_path, clean_env):
+    """D22.7 and build.json: a schema_suffix: user build records the schema it built
+    (ML_DEV_FRANK, not ml.yml's ML_DEV), so its bundle passes check_target with the
+    reader that serves that schema; with no suffix the record is what it always was."""
+    from datetime import date
+
+    from metric_layer import buildinfo
+    from metric_layer.bundle import check_target
+
+    for name, value in {**PLACEHOLDERS, **READER}.items():
+        clean_env.setenv(name, value)
+    clean_env.delenv("SNOWFLAKE_SCHEMA")
+    clean_env.setenv("ML_USER", "frank")
+    (tmp_path / "dev").mkdir()
+    project = project_with(tmp_path / "dev", YML.replace("    schema: ML_PROD\n", "    schema: ML_DEV\n    schema_suffix: user\n"))
+    target = project.target("prod")
+    assert target.settings["schema"] == "ML_DEV"  # as ml.yml writes it
+    info = buildinfo.collect(project, target, today=date(2026, 12, 18), timezone="UTC", metrics=[], dashboards=[],
+                             predictions=[], data=None, ingestion=[], steps=[], seconds=1.0)
+    assert info["warehouse"] == {"type": "snowflake", "account": "placeholder-0000", "database": "ANALYTICS",
+                                 "schema": "ML_DEV_FRANK", "predictions_schema": "ML_DEV_FRANK_PREDICTIONS"}
+    reader = reader_settings(target)
+    assert reader.schema == "ML_DEV_FRANK"
+    check_target(info, reader)  # the bundle names the schema its reader serves: no error
+    with pytest.raises(BundleError, match=r"^This build was made for ANALYTICS.ML_DEV_FRANK; this environment serves "
+                                          r"ANALYTICS.ML_DEV.$"):
+        check_target(info, SnowflakeSettings("placeholder-0000", "R", "ML_READER", "ML_WH", "ANALYTICS", "ML_DEV",
+                                             authenticator="pat", token="r"))
+    # No suffix: the same value as before this change (settings["schema"]), from ml.yml or SNOWFLAKE_SCHEMA.
+    (tmp_path / "plain").mkdir()
+    plain = project_with(tmp_path / "plain")
+    for env, schema in (({}, "ML_PROD"), ({"SNOWFLAKE_SCHEMA": "ML_PR_12"}, "ML_PR_12")):
+        target = plain.target("prod", env=env)
+        assert buildinfo.warehouse_info(target)["schema"] == target.settings["schema"] == schema
+    clean_env.setenv("SNOWFLAKE_SCHEMA", "ML_CI")  # any SNOWFLAKE_SCHEMA turns the suffix off: recorded as set
+    assert buildinfo.warehouse_info(project.target("prod"))["schema"] == "ML_CI"
+
+
 # ---- per-environment schemas -------------------------------------------------------------------------
 
 
