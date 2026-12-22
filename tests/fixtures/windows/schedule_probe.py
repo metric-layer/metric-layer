@@ -282,6 +282,26 @@ def standard_user_ways(work: Path) -> list[dict]:
     return results
 
 
+def s4u_internet(work: Path) -> dict:
+    """Does a task without a stored password (S4U) reach the internet? It fetches pypi.org/simple/ with curl."""
+    out = work / "s4u-internet.txt"
+    out.unlink(missing_ok=True)
+    task = "ml probe s4u internet"
+    curl = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+    command = f"cmd.exe /c {curl} -sS -o NUL -w %{{http_code}} https://pypi.org/simple/ > {out} 2>&1"
+    exe, _, arguments = command.partition(" ")
+    made = powershell(S4U, {**os.environ, "MLPROBE_EXE": exe, "MLPROBE_ARGS": arguments, "MLPROBE_TASK": task})
+    entry: dict = {"way": "S4U reaches the internet (curl https://pypi.org/simple/)", "created": made.returncode == 0,
+                   "create_output": (made.stdout + made.stderr).strip()[:400]}
+    if made.returncode == 0:
+        run([SCHTASKS, "/Run", "/TN", task])
+        last, seconds = wait_for(task)
+        entry.update({"last_result": last, "seconds": round(seconds, 1), "logon": task_state(task).get("Logon Mode", "?"),
+                      "wrote": out.read_text(encoding="utf-8", errors="replace").strip() if out.exists() else None})
+        run([SCHTASKS, "/Delete", "/TN", task, "/F"])
+    return entry
+
+
 def console_of_this_process() -> dict:
     hwnd = kernel32.GetConsoleWindow()
     info: dict = {"session": session_of(os.getpid()), "console_window": int(hwnd or 0)}
@@ -335,16 +355,13 @@ def main() -> int:
         ("a console program, seen from inside", f"{sys.executable} {Path(__file__).resolve()} --inside {view}", []),
         ("documented", f"{ml} {once}", []),  # docs/schedules.md and docs/windows.md, with ml's full path
         ("S4U, no password stored (admin)", f"{ml} {once}", ["S4U"]),
-        ("pythonw", f"{pythonw} -m metric_layer {once}", []),
-        ("conhost --headless", f"conhost.exe --headless {ml} {once}", []),
-        ("powershell -WindowStyle Hidden", f"powershell.exe -NoProfile -WindowStyle Hidden -Command {ml} {once}", []),
     ]
     report = {"probe_session": session_of(os.getpid()), "user": me,
               "windows_before": len(visible_windows()), "ways": []}
     for name, command, extra in ways:
         report["ways"].append(try_way(name, command, project, extra))
     report["ways"][0]["inside"] = json.loads(view.read_text(encoding="utf-8")) if view.exists() else None
-    report["ways"].extend(standard_user_ways(work))
+    report["ways"].append(s4u_internet(work))
     (work / "schedule-probe.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     print(f"probe in session {report['probe_session']} as {me}; {report['windows_before']} visible windows before")
