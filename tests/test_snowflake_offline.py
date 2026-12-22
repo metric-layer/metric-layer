@@ -133,7 +133,7 @@ class _Prepared(Exception):
     """ml build reached its first dbt command: everything before it has run."""
 
 
-def prepare_like_ml_build(project, target, settings, env) -> None:
+def prepare_like_ml_build(project, target, settings, env, atomic: bool = False) -> None:
     """Runs ml build itself up to its first dbt command, so dbt sees what a Snowflake
     build gives it: ingestion's sources (ingest.prepare_for_build), the prediction and
     plan models, and dbtsteps' preparation. Only the raw schemas' listing is answered
@@ -145,7 +145,7 @@ def prepare_like_ml_build(project, target, settings, env) -> None:
         raise _Prepared
 
     def snowflake_build(project, target, **kwargs):
-        return SnowflakeBuild(project, target, settings=settings, connect=refuse_connect, **kwargs)
+        return SnowflakeBuild(project, target, settings=settings, connect=refuse_connect, atomic=atomic, **kwargs)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ingest, "_child_list", lambda project, target, names: {
@@ -232,7 +232,8 @@ def sf_project(tmp_path_factory, key):
     target = project.target("snowflake", env=env)
     settings = SnowflakeSettings.from_env(env, base=target.settings)
     prepare_like_ml_build(project, target, settings, env)
-    context = SnowflakeBuild(project, target, today=TODAY, timezone="America/Los_Angeles", settings=settings)
+    context = SnowflakeBuild(project, target, today=TODAY, timezone="America/Los_Angeles", settings=settings,
+                             atomic=False)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
     child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
@@ -1028,7 +1029,7 @@ def test_missing_values_bind_as_null():
 def test_the_snowflake_build_writes_in_place_and_moves_its_files(sf_project, tmp_path, key):
     project, target = sf_project.project, sf_project.target
     context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=sf_project.settings,
-                             connect=lambda **k: FakeConnection())
+                             connect=lambda **k: FakeConnection(), atomic=False)
     assert context.final_manifest({"a": 1}) == {"a": 1}  # in place: served as built
     assert context.warehouse_path is None and context.raw_path is None
     assert not context.warehouse().read_only and context.serving_connection().locked
@@ -1039,7 +1040,8 @@ def test_the_snowflake_build_writes_in_place_and_moves_its_files(sf_project, tmp
     assert target.manifest.exists() and target.build_info.exists() and (target.folder / "lineage.json").exists()
     assert not context.manifest.exists()
     target.manifest.unlink()  # a cloud run starts from a fresh checkout: --select builds in place all the same (2.3)
-    partial = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", partial=True, settings=sf_project.settings)
+    partial = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", partial=True, settings=sf_project.settings,
+                             atomic=False)
     assert partial.partial
 
 
@@ -1308,7 +1310,7 @@ def test_dbt_parses_the_oidc_profile_offline(sf_project, tmp_path):
     env = {**OIDC, "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "HTTPS_PROXY": "http://127.0.0.1:9"}
     target = sf_project.project.target("snowflake", env=OIDC)
     settings = builder_settings(target, OIDC)
-    context = SnowflakeBuild(sf_project.project, target, today=TODAY, timezone="UTC", settings=settings)
+    context = SnowflakeBuild(sf_project.project, target, today=TODAY, timezone="UTC", settings=settings, atomic=False)
     guard = tmp_path / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
     args = dbt.dbt_args(context)
@@ -1349,7 +1351,7 @@ def test_a_failed_snowflake_build_says_what_it_already_changed(sf_project, monke
 
     def begin(project, target, **kwargs):
         contexts.append(SnowflakeBuild(project, target, settings=sf_project.settings,
-                                       connect=lambda **k: FakeConnection(), **kwargs))
+                                       connect=lambda **k: FakeConnection(), **kwargs, atomic=False))
         return contexts[-1]
 
     def steps(project, target, context, *args, **kwargs):
@@ -1388,7 +1390,7 @@ def test_dbt_says_whether_it_replaced_a_table(sf_project, monkeypatch):
         nonlocal statuses
         statuses, returncode[0] = results, code
         context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
-                                 settings=sf_project.settings)
+                                 settings=sf_project.settings, atomic=False)
         with pytest.raises(dbt.DbtError):
             dbt.run_dbt(context, ["build"])
         return context.changes() or "nothing"
@@ -1405,7 +1407,7 @@ def test_dbt_says_whether_it_replaced_a_table(sf_project, monkeypatch):
 
     monkeypatch.setattr(dbt.subprocess, "run", cannot_start)
     context = SnowflakeBuild(sf_project.project, sf_project.target, today=TODAY, timezone="UTC",
-                             settings=sf_project.settings)
+                             settings=sf_project.settings, atomic=False)
     with pytest.raises(PermissionError):
         dbt.run_dbt(context, ["build"])
     assert context.changes() is None  # dbt never started: nothing changed
@@ -1418,7 +1420,7 @@ def test_a_failed_finish_still_says_the_tables_changed(sf_project, monkeypatch):
 
     def begin(project, target, **kwargs):
         context = SnowflakeBuild(project, target, settings=sf_project.settings, connect=lambda **k: FakeConnection(),
-                                 **kwargs)
+                                 **kwargs, atomic=False)
         context.finish = failing_finish
         return context
 
@@ -1472,7 +1474,7 @@ def quoted_project(tmp_path_factory, key):
     target = project.target("snowflake", env=env)
     settings = SnowflakeSettings.from_env(env, base=target.settings)
     prepare_like_ml_build(project, target, settings, env)
-    context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings)
+    context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings, atomic=False)
     guard = tmp_path_factory.mktemp("quoted_guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
     child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),

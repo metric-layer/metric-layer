@@ -54,11 +54,13 @@ Overrides are never silent. Commands that use a Snowflake target say where they
 build or read, as whom, and where the settings came from:
 
 ```
-  Target snowflake · ANALYTICS.ML_PROD as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
+  Target snowflake · ANALYTICS.ML_PROD as ML_BUILD_SVC, all or nothing (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
 ```
 
-The commands that serve (`ml dev`, `ml query`, `ml mcp`, `ml check`) read as the
-reader identity, so their line names the reader.
+`all or nothing` is how `ml build` and `ml ingest` write there: into copies of the
+schemas, swapped in when every step passed ([snowflake.md](snowflake.md#all-or-nothing-builds)),
+or `in place (atomic: false)`. The commands that serve (`ml dev`, `ml query`, `ml mcp`,
+`ml check`) read as the reader identity, so their line names the reader and no mode.
 
 ## `ml targets`
 
@@ -79,24 +81,24 @@ from. Secrets show only as `set` or `missing`, and nothing signs in. For the
       predictions  predictions
 
   ✓ snowflake · snowflake
-      account            acme-analytics                               ml.yml
-      user               ML_BUILD_SVC                                 ml.yml
-      role               ML_BUILDER                                   ml.yml
-      warehouse          ML_WH                                        ml.yml
-      database           ANALYTICS                                    ml.yml
-      schema             ML_PR_12                                     SNOWFLAKE_SCHEMA
-      authenticator      pat                                          SNOWFLAKE_AUTHENTICATOR
-      threads            8                                            default
-      statement_timeout  300                                          default
-      pool               4                                            default
-      atomic             true (not built yet: builds write in place)  default
-      keep_previous      true (not built yet: builds write in place)  default
-      timezone           America/Los_Angeles                          the project's zone
-      query_tag          ml                                           default
-      token              set                                          SNOWFLAKE_TOKEN
+      account            acme-analytics                              ml.yml
+      user               ML_BUILD_SVC                                ml.yml
+      role               ML_BUILDER                                  ml.yml
+      warehouse          ML_WH                                       ml.yml
+      database           ANALYTICS                                   ml.yml
+      schema             ML_PR_12                                    SNOWFLAKE_SCHEMA
+      authenticator      pat                                         SNOWFLAKE_AUTHENTICATOR
+      threads            8                                           default
+      statement_timeout  300                                         default
+      pool               4                                           default
+      atomic             true (builds copy, then swap in)            default
+      keep_previous      true (keeps <schema>__ML_PREV)              default
+      timezone           America/Los_Angeles                         the project's zone
+      query_tag          ml                                          default
+      token              set                                         SNOWFLAKE_TOKEN
       predictions        ANALYTICS.ML_PR_12_PREDICTIONS
-      reader             ML_READ_SVC as ML_READER · pat · token set   SNOWFLAKE_READER_*
-      Target snowflake · ANALYTICS.ML_PR_12 as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
+      reader             ML_READ_SVC as ML_READER · pat · token set  SNOWFLAKE_READER_*
+      Target snowflake · ANALYTICS.ML_PR_12 as ML_BUILD_SVC, all or nothing (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
 
   Build one with ml build --target NAME. Secrets show only as set or missing.
 ```
@@ -116,9 +118,8 @@ is set, and the default target always is, so `ML_TARGET=snowflake` with nothing 
 yet lists everything Snowflake still needs. The `timezone` and `query_tag` rows are
 what the target's sessions use: the project's zone and `ml`, unless
 `SNOWFLAKE_TIMEZONE` or `SNOWFLAKE_QUERY_TAG` says otherwise. `atomic` and `keep_previous`
-are the settings of all-or-nothing builds (`SNOWFLAKE_ATOMIC`, `SNOWFLAKE_KEEP_PREVIOUS`),
-which aren't built yet: until they are, a Snowflake build writes in place, and the rows
-say so. The `reader` row adds
+are the settings of all-or-nothing builds (`SNOWFLAKE_ATOMIC` and `SNOWFLAKE_KEEP_PREVIOUS`
+win over `ml.yml`): each row says what its value does. The `reader` row adds
 the reader's own when `SNOWFLAKE_READER_TIMEZONE` or `SNOWFLAKE_READER_QUERY_TAG` is
 set. A value every session would refuse (a zone that doesn't exist, a tag with
 template text) is a `✗` with the reason.
@@ -138,3 +139,38 @@ schema in `ml.yml` (or `SNOWFLAKE_SCHEMA`) must be a Snowflake name that needs n
 quotes (letters, digits, `_` and `$`), since `_PREDICTIONS` is added to it.
 Ingested data follows the same rule: `<SCHEMA>_RAW_<SOURCE>` on Snowflake, the
 `raw` file's schema `<source>` on DuckDB.
+
+## A schema of your own: `schema_suffix` and `raw_from`
+
+Two more settings of a Snowflake target in `ml.yml` let each person build into their
+own schema while reading production's ingested data, instead of loading every API
+again:
+
+```yaml
+targets:
+  dev:
+    type: snowflake
+    database: ANALYTICS
+    schema: ML_DEV
+    schema_suffix: user         # ML_DEV becomes ML_DEV_<YOU>
+    raw_from: ML_PROD           # read ML_PROD_RAW_<SOURCE>, read-only
+```
+
+- `schema_suffix: user` adds `_` and your name to the schema: `ML_USER` if it is set,
+  else the computer's login, in upper case, other characters as `_`, at most 32. The
+  predictions, raw, snapshot and export schemas follow (`ML_DEV_FRANK_PREDICTIONS`).
+- `raw_from: ML_PROD` makes the target read ingested sources from `ML_PROD_RAW_<SOURCE>`
+  ([ingestion.md](ingestion.md)).
+
+Both apply only while the schema comes from `ml.yml`: any `SNOWFLAKE_SCHEMA` turns them
+off, and the cloud always sets it. `ml targets` shows them (with `ML_USER=frank`):
+
+```
+      schema             ML_DEV_FRANK                                  ml.yml ML_DEV + your user name
+      schema_suffix      user                                          ml.yml
+      raw_from           ML_PROD                                       ml.yml
+      predictions        ANALYTICS.ML_DEV_FRANK_PREDICTIONS
+      Target dev · ANALYTICS.ML_DEV_FRANK as ML_BUILD_SVC, all or nothing (all from ml.yml)
+```
+
+With `SNOWFLAKE_SCHEMA` set, both rows say `(off: SNOWFLAKE_SCHEMA is set)`.
