@@ -6,6 +6,7 @@ snapshot stored with the template's macros, and a local dbt package for dbt deps
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
@@ -100,6 +101,7 @@ def test_steps_record_their_warnings_for_ml_run(project_copy, monkeypatch):
     """step_finished carries each step's warnings (D29.8): ml freshness, ml test and
     ml build --test."""
     add_tests(project_copy, "few_brands")
+    no_template_freshness(project_copy)
     write_raw(project_copy, datetime.now(timezone.utc))
     fresh = project_copy.pipeline / "models" / "fresh_sources.yml"
     fresh.write_text(fresh.read_text(encoding="utf-8").replace("{error_after: {count: 2, period: day}}",
@@ -142,6 +144,16 @@ def test_on_snowflake_only_commands_that_connect_list_the_raw_schemas(project_co
 
 
 # ---- ml freshness (D29.3, V37) --------------------------------------------------------------------
+
+
+def no_template_freshness(project) -> None:
+    """The template's exchange_rates sets freshness (ingestion/exchange_rates.yml); tests
+    of other sources leave it out."""
+    path = project.root / "ingestion" / "exchange_rates.yml"
+    text = path.read_text(encoding="utf-8")
+    cut = re.sub(r"^freshness:.*\n(?:[ \t]+.*\n)*", "", text, flags=re.MULTILINE)
+    assert cut != text
+    path.write_text(cut, encoding="utf-8")
 
 
 def write_raw(project, now: datetime) -> None:
@@ -187,6 +199,7 @@ sources:
 
 
 def test_ml_freshness_checks_each_source_and_records_it(project_copy, monkeypatch, capsys):
+    no_template_freshness(project_copy)
     write_raw(project_copy, datetime.now(timezone.utc))
     assert run(project_copy, monkeypatch, "freshness") == 1
     captured = capsys.readouterr()
@@ -206,8 +219,21 @@ def test_ml_freshness_checks_each_source_and_records_it(project_copy, monkeypatc
 
 
 def test_ml_freshness_without_freshness_settings(project_copy, monkeypatch, capsys):
+    no_template_freshness(project_copy)
     assert run(project_copy, monkeypatch, "freshness") == 0
     assert "No source sets freshness, so there is nothing to check." in capsys.readouterr().out
+
+
+def test_ml_freshness_says_a_source_was_never_loaded(project_copy, monkeypatch, capsys):
+    """The built template holds exchange_rates' offline sample: its dates say nothing about
+    how fresh the source is, so dbt isn't asked about it."""
+    assert run(project_copy, monkeypatch, "freshness") == 1
+    captured = capsys.readouterr()
+    assert "  ✗ exchange_rates       hasn't been loaded yet\n" in captured.out
+    assert captured.err == "\n  exchange_rates hasn't been loaded yet. Run ml ingest.\n\n"
+    record = json.loads((project_copy.data / "freshness.json").read_text(encoding="utf-8"))
+    assert record["sources"] == [{"source": "exchange_rates", "status": "error", "newest": None, "age_seconds": None,
+                                  "warn_after": None, "error_after": None}]
 
 
 def test_commands_that_parse_the_project_work_before_the_first_build(project_copy, monkeypatch, capfd):
@@ -218,8 +244,8 @@ def test_commands_that_parse_the_project_work_before_the_first_build(project_cop
     shutil.rmtree(generated)
     for name in ("warehouse.duckdb", "semantic_manifest.json", "build.json"):
         (project_copy.data / name).unlink()
-    assert run(project_copy, monkeypatch, "freshness") == 0
-    assert "No source sets freshness" in capfd.readouterr().out
+    assert run(project_copy, monkeypatch, "freshness") == 1  # the sample: not loaded yet
+    assert "exchange_rates hasn't been loaded yet. Run ml ingest." in capfd.readouterr().err
     assert (generated / "_sources.yml").is_file()
     shutil.rmtree(generated)
     assert run(project_copy, monkeypatch, "dbt", "ls", "--resource-type", "source") == 0
@@ -231,11 +257,12 @@ def test_a_source_without_data_gets_a_note(tmp_path, monkeypatch, capfd):
     from metric_layer.scaffold import create_project
 
     monkeypatch.chdir(create_project(tmp_path / "fresh", zone="UTC"))
-    assert main(["freshness"]) == 1  # dbt can't parse a model that reads it
-    err = capfd.readouterr().err
+    assert main(["dbt", "ls"]) == 1  # dbt can't parse a model that reads it
     assert ("  · exchange_rates has no data yet, so dbt can't read it. Run ml ingest exchange_rates first, "
-            "or ml build to use its offline sample.\n") in err
-    assert "dbt couldn't check freshness" in err
+            "or ml build to use its offline sample.\n") in capfd.readouterr().err
+    assert main(["freshness"]) == 1  # ml freshness says it in its own words, without asking dbt
+    err = capfd.readouterr().err
+    assert err.endswith("\n  exchange_rates hasn't been loaded yet. Run ml ingest.\n\n") and "dbt" not in err
 
 
 # ---- ml snapshot (D29.4, V36) ----------------------------------------------------------------------
@@ -510,8 +537,8 @@ def test_no_dbt_command_reads_a_partial_parse_file(project_copy, monkeypatch, ca
     text = metrics.read_text(encoding="utf-8")
     anchor = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
     assert anchor in text
-    metrics.write_text(text.replace(anchor, "        config: {meta: {format: currency}}\n      - {name: gross_billings, "
-                                    "label: Gross billings, type: simple, agg: sum, expr: gross_billings}\n"
+    metrics.write_text(text.replace(anchor, "        config: {meta: {format: currency}}\n      - {name: billings_check, "
+                                    "label: Billings check, type: simple, agg: sum, expr: gross_billings}\n"
                                     "\n  - name: dim_brands"), encoding="utf-8")
     assert run(project_copy, monkeypatch, "build") == 0, capsys.readouterr().err
     model = project_copy.pipeline / "models" / "fct_marketing.sql"
@@ -531,6 +558,7 @@ def test_a_project_without_packages_never_runs_deps(project_copy):
 
 def test_a_job_checks_freshness_then_builds_tested(project_copy, monkeypatch, capsys):
     """D29.11's job, less ml ingest (which needs the network): freshness, then a tested build."""
+    no_template_freshness(project_copy)
     write_raw(project_copy, datetime.now(timezone.utc))
     (project_copy.pipeline / "models" / "fresh_sources.yml").write_text(
         (project_copy.pipeline / "models" / "fresh_sources.yml").read_text(encoding="utf-8")

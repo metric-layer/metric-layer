@@ -73,6 +73,10 @@ data:
 steps: [ml ingest, ml freshness, ml build --test]
 ```
 
+An ingested source that `ml ingest` hasn't loaded yet (it has no data, or only its offline
+sample) can't be fresh: it shows `✗ exchange_rates   hasn't been loaded yet`, and
+`ml freshness` exits 1 with `exchange_rates hasn't been loaded yet. Run ml ingest.`
+
 Each run writes `data/freshness.json`: `{"checked_at", "sources": [{"source", "status",
 "newest", "age_seconds", "warn_after", "error_after"}]}`, with `status` `pass`, `warn` or
 `error`. On DuckDB it needs no build: an empty scratch database with the raw store attached.

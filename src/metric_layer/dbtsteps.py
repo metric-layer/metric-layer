@@ -59,6 +59,8 @@ SNAPSHOT_NEEDS_BUILD = ("{name} snapshots the model {model}, which needs a curre
 NO_SNAPSHOT_OUTPUT = ("pipeline/profiles.yml has no `snapshot` output, which ml snapshot writes the raw store "
                       "through. Copy it from a new project's profiles.yml (ml setup), see docs/dbt-steps.md.")
 FRESHNESS_FILE = "freshness.json"
+NOT_LOADED_LINE = "hasn't been loaded yet"
+NOT_LOADED = "{names} {verb} been loaded yet. Run ml ingest."
 TAIL = 25  # lines of dbt's output kept with an error
 
 
@@ -125,25 +127,27 @@ def _context(project: Project, target: Target, purpose: str, *, copy_build: bool
     return context
 
 
-def write_sources(project: Project, target: Target) -> None:
+def write_sources(project: Project, target: Target, note: bool = True) -> dict:
     """dbt can't parse a model that reads an ingested source until
     pipeline/models/ingestion/_sources.yml names it. ml build writes that file before dbt
     runs (ingest.prepare_for_build); the commands here that parse the project write it the
     same way, from what the raw store holds, so they work after ml ingest and before the
-    first build. They load no samples: a source without data is left out, with a note."""
+    first build. They load no samples (that would change data/raw.duckdb): a source
+    without data is left out, with a note. Returns {source: rawstore.SourceData}."""
     from . import ingest
 
     sources = ingest.find_sources(project)
     if not sources:
         ingest.write_sources(project, target, {})
-        return
+        return {}
     ingest.check_profile(project, target)
     held = ingest.inventory(project, target, sources)
     for source in sources:
-        if not held[source.name].has_data:
+        if note and not held[source.name].has_data:
             print(f"  · {source.name} has no data yet, so dbt can't read it. Run ml ingest {source.name} first, "
                   "or ml build to use its offline sample.", file=sys.stderr, flush=True)
     ingest.write_sources(project, target, held)
+    return dict(held)
 
 
 def _close(context) -> None:
@@ -732,6 +736,7 @@ class FreshnessResult:
     error_after: dict | None
     line: str  # what ml freshness prints
     detail: str = ""  # the line without its mark and name: "loaded 30 hours ago · warn after 24 hours"
+    unloaded: bool = False  # an ingested source ml ingest hasn't loaded: no data, or only its offline sample
 
 
 def _freshness(run: _Run, manifest: dict, project: Project) -> list[FreshnessResult]:
@@ -787,20 +792,42 @@ def check_freshness(project: Project, target: Target, sources: Sequence[str] = (
     read-only, since freshness reads only sources."""
     context = _context(project, target, "freshness", copy_build=False)
     try:
-        write_sources(project, target)
-        ensure_deps(context, say)
-        selection = [f"source:{name}" for name in sources]
-        run = _dbt(context, ["source", "freshness", *(["--select", *selection] if selection else [])],
-                   results="sources.json")
-        results = _freshness(run, _manifest(project), project)
+        held = write_sources(project, target, note=False)
+        unloaded = _unloaded(project, held, sources)
+        if any(not held[name].has_data for name in unloaded):
+            results = []  # dbt can't parse a model that reads a source with no data, so it isn't asked
+        else:
+            ensure_deps(context, say)
+            selection = [f"source:{name}" for name in sources]
+            skipped = [f"source:{name}" for name in unloaded]  # a sample's dates would say nothing
+            run = _dbt(context, ["source", "freshness", *(["--select", *selection] if selection else []),
+                                 *(["--exclude", *skipped] if skipped else [])], results="sources.json")
+            results = _freshness(run, _manifest(project), project)
+            if run.code != 0 and not results and not any(
+                    "Nothing to do" in line or "does not match any enabled nodes" in line for line in run.lines):
+                raise _failed("dbt couldn't check freshness", run)
     finally:
         _close(context)
-    if run.code != 0 and not results:
-        if any("Nothing to do" in line or "does not match any enabled nodes" in line for line in run.lines):
-            return []
-        raise _failed("dbt couldn't check freshness", run)
-    _write_freshness(project, target, results)
+    results += [FreshnessResult(name, "error", None, None, None, None, f"  ✗ {name:<20} {NOT_LOADED_LINE}",
+                                NOT_LOADED_LINE, unloaded=True) for name in unloaded]
+    if results:
+        _write_freshness(project, target, results)
     return results
+
+
+def _unloaded(project: Project, held: dict, sources: Sequence[str]) -> list[str]:
+    """Ingested sources ml ingest hasn't loaded, whose freshness can't be told: those with
+    no data at all, and those holding only their offline sample that set freshness (or
+    were asked for by name)."""
+    from . import ingest_settings
+
+    found = []
+    for name, data in sorted(held.items()):
+        if not data.has_data:
+            found.append(name)
+        elif data.sample and (name in sources or (not sources and ingest_settings.load(project, name).freshness)):
+            found.append(name)
+    return found
 
 
 def _write_freshness(project: Project, target: Target, results: list[FreshnessResult]) -> None:
@@ -835,7 +862,13 @@ def run_freshness(args: Any) -> None:
     _say(f"\n  Freshness of {_plural(len(results), 'source')} ({target.label})\n")
     for result in results:
         _say(result.line)
-    stale = [r for r in results if r.status == "error"]
+    stale = [r for r in results if r.status == "error" and not r.unloaded]
+    unloaded = [r.source for r in results if r.unloaded]
+    if unloaded:
+        names = unloaded[0] if len(unloaded) == 1 else ", ".join(unloaded[:-1]) + " and " + unloaded[-1]
+        sentence = NOT_LOADED.format(names=names, verb="hasn't" if len(unloaded) == 1 else "haven't")
+        stale_part = f"{_plural(len(stale), 'source is', 'sources are')} stale, and " if stale else ""
+        raise ProjectError(stale_part + sentence)
     if stale:
         raise ProjectError(f"{_plural(len(stale), 'source is', 'sources are')} stale. {NOTHING_CHANGED}")
     warned = [r for r in results if r.status == "warn"]
