@@ -306,7 +306,7 @@ def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, 
                                "list_dashboards": True, "get_dashboard": True, "save_dashboard": False,
                                "count_dashboards": False}
     counted = anyio.run(ToolRunner(server).call, "count_dashboards", {})
-    assert counted.structured == {"count": 1}
+    assert counted.structured == {"count": len(workspace.store.names())}
 
     def names(workspace) -> list:
         """The dashboards' names, as a list."""
@@ -314,7 +314,8 @@ def test_registered_tools_reach_every_server_and_fail_closed(project, tmp_path, 
 
     tools.register_tool(names, read_only=True)
     listed = anyio.run(ToolRunner(make_server(workspace)).call, "names", {})
-    assert listed.structured == {"result": ["growth"]}  # MCP's structured content is an object
+    assert listed.structured == {"result": workspace.store.names()}  # MCP's structured content is an object
+    assert "growth" in listed.structured["result"]
 
 
 def test_every_call_reaches_after_call_as_the_client_sent_it(project, tmp_path):

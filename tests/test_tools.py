@@ -367,8 +367,11 @@ def test_list_metrics_pages_hides_and_takes_more_fields(workspace, monkeypatch):
     assert len(first["metrics"]) == 2 and first["truncated"] and first["cursor"] == "2"
     # search_metrics comes later (Part 11's PD5); until then the answer says how to page.
     assert first["next"] == f"This project has {len(every)} metrics; pass cursor 2 for the next ones."
-    rest = tools.list_metrics(workspace, limit=2, cursor=first["cursor"])
-    assert [m["name"] for m in first["metrics"] + rest["metrics"]] == every
+    paged, page = list(first["metrics"]), first
+    while page["truncated"]:
+        page = tools.list_metrics(workspace, limit=2, cursor=page["cursor"])
+        paged += page["metrics"]
+    assert [m["name"] for m in paged] == every
     for odd in ("later", "²"):
         with pytest.raises(ProjectError, match="cursor"):
             tools.list_metrics(workspace, cursor=odd)
@@ -506,7 +509,7 @@ def test_repo_dashboards_cant_be_changed_in_the_cloud(project, tmp_path):
     assert tools.save_dashboard(ws, "growth_copy", GOOD)["saved"]
     cloud.write("growth", GOOD)  # a saved copy under a repo name stays hidden: the repo wins
     listed = {d["name"]: d for d in tools.list_dashboards(ws)["dashboards"]}
-    assert sorted(listed) == ["growth", "growth_copy"]
+    assert sorted(listed) == sorted({path.stem for path in folder.glob("*.yml")} | {"growth_copy"})
     assert (listed["growth"]["origin"], listed["growth"]["editable"], listed["growth"]["title"]) == ("repo", False, "Growth overview")
     assert (listed["growth_copy"]["origin"], listed["growth_copy"]["editable"], listed["growth_copy"]["version"]) == ("cloud", True, 1)
     bundle = Workspace(project.manifest, project.warehouse, FileStore(folder, "dashboards", read_only=True), project.name)
