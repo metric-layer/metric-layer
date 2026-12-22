@@ -56,6 +56,21 @@ kernel32.OpenProcess.restype = wt.HANDLE
 kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
 kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+# GitHub's runner agent, which runs `wsl.exe --update` early in a job: on the Arm image its console shows.
+RUNNER_AGENT = ("hosted-compute-agent", "provjobd")
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long), ("dwFlags", wt.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260)]
+
+
+kernel32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+kernel32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
 
 
 def fail(message: str) -> int:
@@ -76,6 +91,38 @@ def image_of(pid: int) -> str:
         return Path(buffer.value).name if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else "?"
     finally:
         kernel32.CloseHandle(handle)
+
+
+def ancestry(pid: int) -> list[str]:
+    """The process's name and its parents' (a Toolhelp snapshot), nearest first."""
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    entry, table = PROCESSENTRY32W(), {}
+    entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        table[entry.th32ProcessID] = (entry.szExeFile, entry.th32ParentProcessID)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    names = []
+    while pid in table and len(names) < 12:
+        name, parent = table[pid]
+        names.append(name)
+        pid = parent if parent != pid else -1
+    return names
+
+
+def command_line(pid: int) -> str:
+    shell = shutil.which("pwsh") or "powershell.exe"
+    return run([shell, "-NoProfile", "-NonInteractive", "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"]).stdout.strip()
+
+
+def runner_agents(chain: list[str], pid: int) -> bool:
+    """Whether a process is the runner agent's: one of its children, or its `wsl.exe --update` (whose
+    parent may be gone by the time the window shows)."""
+    if any(name.lower().startswith(RUNNER_AGENT) for name in chain):
+        return True
+    return chain[:1] == ["wsl.exe"] and "--update" in command_line(pid)
 
 
 def visible_windows() -> dict[int, tuple[str, int]]:
@@ -106,7 +153,8 @@ class Watcher:
         while not self._stop.is_set():
             for hwnd, (kind, pid) in visible_windows().items():
                 if hwnd not in self.before and hwnd not in self.seen:
-                    self.seen[hwnd] = f"{kind} of {image_of(pid)}"
+                    agent = runner_agents(ancestry(pid), pid)
+                    self.seen[hwnd] = f"{kind} of {image_of(pid)}" + (" (the runner's agent)" if agent else "")
             time.sleep(0.05)
 
     def stop(self) -> list[str]:
@@ -208,7 +256,8 @@ def main() -> int:
                 for path in set((project / "data" / "logs" / "runs").glob("*.json")) - before]
         if [entry.get("status") for entry in runs] != ["succeeded"]:
             return fail(f"The due job should have run once and succeeded; the runs: {runs}")
-        consoles = [window for window in windows if window.split(" of ")[0] in CONSOLE_CLASSES]
+        consoles = [window for window in windows
+                    if window.split(" of ")[0] in CONSOLE_CLASSES and not window.endswith("(the runner's agent)")]
         if consoles:
             return fail(f"A console window opened while the task ran: {', '.join(consoles)}.")
         print("docs/windows.md's task ran the due job, with no window.")
