@@ -439,22 +439,281 @@ def dbt_cloud_settings(target: Target, env: Mapping[str, str] | None = None) -> 
     return DbtCloudSettings.from_env(env, base=target.settings)
 
 
+def _from_env(env: Mapping[str, str], prefix: str, base: Mapping[str, object]) -> SnowflakeSettings:
+    """SnowflakeSettings.from_env, with every way a key file can fail to read said
+    as a ProjectError that never repeats the variable's value: a DER or other binary
+    file, a ~user/ path that can't be resolved, a NUL in the path."""
+    try:
+        return SnowflakeSettings.from_env(env, prefix, base=base)
+    except UnicodeDecodeError:
+        raise ProjectError(f"{prefix}PRIVATE_KEY_PATH isn't a PEM text file (a DER key?). Convert it with "
+                           "openssl pkcs8 -topk8 -inform DER (docs/snowflake.md).") from None
+    except (RuntimeError, ValueError):
+        raise ProjectError(f"{prefix}PRIVATE_KEY_PATH can't be read. It holds a file's path; "
+                           f"put the key's text in {prefix}PRIVATE_KEY instead.") from None
+
+
 def builder_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
     """The identity builds use: always SNOWFLAKE_*."""
     env = os.environ if env is None else env
-    return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
+    return _from_env(env, "SNOWFLAKE_", target.settings)
 
 
 def reader_settings(target: Target, env: Mapping[str, str] | None = None) -> SnowflakeSettings:
     """The identity that serves locally (ml dev, ml query, ml mcp, ml check):
     SNOWFLAKE_READER_* over the SNOWFLAKE_* settings when any such variable is
-    set, else the SNOWFLAKE_* identity."""
+    set, else the SNOWFLAKE_* identity. Over the SNOWFLAKE_* settings means the
+    sessions' SNOWFLAKE_TIMEZONE and SNOWFLAKE_QUERY_TAG too, so a build and the
+    reader see the same "today"; SNOWFLAKE_READER_TIMEZONE wins for the reader."""
     env = os.environ if env is None else env
-    if any(key.startswith("SNOWFLAKE_READER_") and value for key, value in env.items()):
-        return SnowflakeSettings.from_env(env, "SNOWFLAKE_READER_", base=target.settings)
-    return SnowflakeSettings.from_env(env, "SNOWFLAKE_", base=target.settings)
+    if not has_reader_variables(env):
+        return _from_env(env, "SNOWFLAKE_", target.settings)
+    base = dict(target.settings)
+    for name in ("timezone", "query_tag"):
+        if env.get(f"SNOWFLAKE_{name.upper()}"):
+            base[name] = env[f"SNOWFLAKE_{name.upper()}"]
+    return _from_env(env, "SNOWFLAKE_READER_", base)
+
+
+# ---- what a command says about its target, and `ml targets` (track P4) ------------------
+
+IDENTITY = ("account", "user", "role", "warehouse", "database", "schema")
+SECRET_VARIABLES = {
+    "private_key": ("SNOWFLAKE_PRIVATE_KEY", "SNOWFLAKE_PRIVATE_KEY_PATH"),
+    "private_key_passphrase": ("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE",),
+    "token": ("SNOWFLAKE_TOKEN",),
+    "password": ("SNOWFLAKE_PASSWORD",),
+}
+# The secrets each sign-in method uses: the only ones ml targets lists.
+METHOD_SECRETS = {
+    "key_pair": ("private_key", "private_key_passphrase"),
+    "pat": ("token",),
+    "oauth": ("token",),
+    "workload_identity": ("token",),
+    "password": ("password",),
+}
+
+
+def has_reader_variables(env: Mapping[str, str]) -> bool:
+    """Whether the reader identity has variables of its own (2.1)."""
+    return any(key.startswith("SNOWFLAKE_READER_") and value for key, value in env.items())
+
+
+def describe(target: Target, reader: bool = False, env: Mapping[str, str] | None = None) -> str:
+    """2.1's line for a command that uses a target: where it builds (or, for the
+    commands that serve, `reader=True`, where it reads), as whom, and where each
+    setting came from, for example
+
+        Target snowflake · ANALYTICS.ML_PROD as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
+
+    It reads variables only: it never signs in and never needs a secret."""
+    env = os.environ if env is None else env
+    if target.type != SNOWFLAKE:
+        return f"Target {target.label}"
+    settings, origins = dict(target.settings), dict(target.origins)
+    if reader and has_reader_variables(env):
+        for key in (*IDENTITY, "authenticator"):
+            variable = f"SNOWFLAKE_READER_{key.upper()}"
+            if env.get(variable):
+                settings[key], origins[key] = env[variable], variable
+    database = str(settings["database"]).upper() if settings.get("database") else "<database>"
+    schema = str(settings["schema"]).upper() if settings.get("schema") else "<schema>"
+    who = settings.get("user")
+    if not who:
+        provider = (env.get("SNOWFLAKE_READER_WORKLOAD_IDENTITY_PROVIDER") if reader else None) \
+            or env.get("SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER")
+        who = f"the {provider.upper()} workload identity" if settings.get("authenticator") == "workload_identity" and provider \
+            else "<user>"
+    return f"Target {target.name} · {database}.{schema} as {who} ({_origins_text(origins)})"
+
+
+def _origins_text(origins: Mapping[str, str]) -> str:
+    """Where the identity's settings came from, naming the fewer: "schema from
+    SNOWFLAKE_SCHEMA, the rest from ml.yml"."""
+    named = [(key, origins[key]) for key in IDENTITY if origins.get(key) and origins[key] != "default"]
+    variables = [(key, origin) for key, origin in named if origin != "ml.yml"]
+    from_yml = [key for key, origin in named if origin == "ml.yml"]
+    unset = [key for key in IDENTITY if not origins.get(key)]
+    if not named:
+        return "nothing set yet"
+    if not variables:
+        text = "all from ml.yml"
+    elif not from_yml:
+        readers = any(origin.startswith("SNOWFLAKE_READER_") for _, origin in variables)
+        text = "all from SNOWFLAKE_READER_* and SNOWFLAKE_* variables" if readers else "all from SNOWFLAKE_* variables"
+    elif len(variables) <= len(from_yml):
+        text = ", ".join(f"{key} from {origin}" for key, origin in variables) + ", the rest from ml.yml"
+    else:
+        text = ", ".join(f"{key} from ml.yml" for key in from_yml) + ", the rest from variables"
+    if unset:
+        listed = unset[0] if len(unset) == 1 else ", ".join(unset[:-1]) + " and " + unset[-1]
+        text = text.replace("all from", "from", 1) + f"; {listed} not set yet"
+    return text
+
+
+def _relative(project: Project, path: Path) -> str:
+    try:
+        return path.relative_to(project.root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _secret_rows(settings_or_none: SnowflakeSettings | None, env: Mapping[str, str], prefix: str,
+                 method: str) -> dict[str, dict]:
+    rows = {}
+    for name in METHOD_SECRETS.get(method, ()):
+        variables = [prefix + v.removeprefix("SNOWFLAKE_") for v in SECRET_VARIABLES[name]]
+        given = next((v for v in variables if env.get(v)), None)
+        if settings_or_none is not None:
+            shown = "set" if getattr(settings_or_none, name, None) else "missing"
+        else:  # the settings couldn't be made: the problem line says why (a key file that can't be read)
+            shown = "set" if given else "missing"
+        rows[name] = {"value": shown, "from": given}
+    return rows
+
+
+def _identity(target: Target, env: Mapping[str, str], reader: bool) -> dict:
+    """One identity's summary: who, how it signs in, its secrets, and its problem."""
+    prefix = "SNOWFLAKE_READER_" if reader and has_reader_variables(env) else "SNOWFLAKE_"
+    problem, settings = None, None
+    try:
+        settings = (reader_settings if reader else builder_settings)(target, env)
+        from .snowflake import session_parameters
+
+        session_parameters(settings, "UTC")  # the zone and the query tag every session would refuse
+    except ProjectError as error:
+        problem = str(error)
+    user = settings.user if settings is not None else (env.get(prefix + "USER") or target.settings.get("user"))
+    role = settings.role if settings is not None else (env.get(prefix + "ROLE") or target.settings.get("role"))
+    method = settings.authenticator if settings is not None else str(
+        env.get(prefix + "AUTHENTICATOR") or target.settings.get("authenticator") or "key_pair")
+    identity = {"from": f"{prefix}*", "user": user, "role": role, "authenticator": method,
+                "secrets": _secret_rows(settings, env, prefix, method), "problem": problem}
+    if reader and prefix == "SNOWFLAKE_READER_":
+        for name in ("timezone", "query_tag"):  # the reader's own, shown when it has one
+            if env.get(f"SNOWFLAKE_READER_{name.upper()}"):
+                identity[name] = env[f"SNOWFLAKE_READER_{name.upper()}"]
+    return identity
+
+
+def target_entry(project: Project, name: str, env: Mapping[str, str] | None = None) -> dict:
+    """What `ml targets` shows for one target, as data (`--json`)."""
+    env = os.environ if env is None else env
+    default, _ = choose(project, None, env)
+    try:
+        target = resolve_target(project, name, env)
+    except ProjectError as error:
+        config = project.target_configs.get(name)
+        kind = str(config.get("type", DUCKDB)) if config is not None else (SNOWFLAKE if name == SNOWFLAKE else None)
+        return {"name": name, "type": kind, "label": f"{name} · {kind}" if kind else name, "default": name == default,
+                "ok": False, "settings": {}, "problems": [str(error)]}
+    entry: dict = {"name": target.name, "type": target.type, "label": target.label, "default": target.name == default,
+                   "folder": _relative(project, target.folder)}
+    problems: list[str] = []
+    if target.type == SNOWFLAKE:
+        entry["settings"] = {key: {"value": value, "from": target.origins.get(key)}
+                             for key, value in target.settings.items()}
+        # What the sessions use besides: shown, so an override is never silent (2.1).
+        if env.get("SNOWFLAKE_TIMEZONE"):
+            entry["settings"]["timezone"] = {"value": env["SNOWFLAKE_TIMEZONE"], "from": "SNOWFLAKE_TIMEZONE"}
+        else:
+            try:
+                entry["settings"]["timezone"] = {"value": project.zone(env), "from": "the project's zone"}
+            except ProjectError as error:
+                problems.append(str(error))
+        entry["settings"]["query_tag"] = ({"value": env["SNOWFLAKE_QUERY_TAG"], "from": "SNOWFLAKE_QUERY_TAG"}
+                                          if env.get("SNOWFLAKE_QUERY_TAG") else {"value": "ml", "from": "default"})
+        builder = _identity(target, env, reader=False)
+        reader = _identity(target, env, reader=True)
+        entry["secrets"] = builder["secrets"]
+        entry["builder"] = {k: v for k, v in builder.items() if k != "secrets"}
+        entry["reader"] = reader
+        if target.settings.get("database") and target.settings.get("schema"):  # else the needs line says so
+            entry["predictions_schema"] = f"{str(target.settings['database']).upper()}.{target.predictions_schema}"
+        entry["line"] = describe(target, env=env)
+        entry["reader_line"] = describe(target, reader=True, env=env)
+        problems += [p for p in (builder["problem"], reader["problem"]) if p]
+        if reader["problem"] and reader["problem"] == builder["problem"]:
+            problems = problems[:-1]
+    else:
+        settings = {"path": {"value": _relative(project, target.path),
+                             "from": "ml.yml" if "path" in (project.target_configs.get(target.name) or {}) else "default"}}
+        settings.update({key: {"value": value, "from": target.origins.get(key, "ml.yml")}
+                         for key, value in target.settings.items()})
+        entry["settings"] = settings
+        entry["predictions_schema"] = target.predictions_schema
+    entry["problems"] = problems
+    entry["ok"] = not problems
+    return entry
+
+
+def target_names(project: Project, env: Mapping[str, str]) -> list[str]:
+    """local, then ml.yml's targets in order, then snowflake when only variables
+    configure it, and the default target whatever it is: one that can't be used
+    (ML_TARGET naming no target, snowflake without its variables) shows why."""
+    names = ["local", *[name for name in project.target_configs if name != "local"]]
+    if SNOWFLAKE not in names and any(env.get(f"SNOWFLAKE_{key.upper()}") for key in IDENTITY):
+        names.append(SNOWFLAKE)
+    default, _ = choose(project, None, env)
+    if default not in names:
+        names.append(default)
+    return names
+
+
+def _secret_text(row: dict) -> tuple[str, str]:
+    return row["value"], row["from"] or ""
 
 
 def run(args) -> None:
-    """`ml targets`: track P4."""
-    raise ProjectError("ml targets isn't built yet in this branch.")
+    """`ml targets [--target NAME] [--json]`: every target with its resolved settings
+    and where each came from. Secrets show only as set or missing; nothing connects."""
+    import json
+
+    from .project import find_project
+
+    project = find_project()
+    env = os.environ
+    default, source = choose(project, None, env)
+    names = [args.target] if getattr(args, "target", None) else target_names(project, env)
+    if getattr(args, "target", None):
+        resolve_target(project, args.target, env)  # an unknown name is an error, not a listing
+    entries = [target_entry(project, name, env) for name in names]
+    if getattr(args, "json", False):
+        print(json.dumps({"project": project.name, "default": {"name": default, "from": source},
+                          "targets": entries}, indent=2, default=str))
+        return
+    print(f"\n  Targets of {project.name} · default {default} ({source})\n")
+    for entry in entries:
+        mark = "✓" if entry["ok"] else "✗"
+        print(f"  {mark} {entry['label']}{'  (default)' if entry['default'] else ''}")
+        rows: list[tuple[str, str, str]] = [(key, _shown(item["value"]), item["from"] or "")
+                                            for key, item in entry.get("settings", {}).items()]
+        for key, row in (entry.get("secrets") or {}).items():
+            rows.append((key, *_secret_text(row)))
+        if entry.get("predictions_schema"):
+            rows.append(("predictions", entry["predictions_schema"], ""))
+        reader = entry.get("reader")
+        if reader:
+            secrets = ", ".join(f"{k} {r['value']}" for k, r in reader["secrets"].items())
+            who = " as ".join(str(x) for x in (reader["user"] or "<user>", reader["role"]) if x)
+            own = "".join(f" · {name} {reader[name]}" for name in ("timezone", "query_tag") if reader.get(name))
+            rows.append(("reader", f"{who} · {reader['authenticator']}{' · ' + secrets if secrets else ''}{own}",
+                         reader["from"]))
+        width = max([len(r[0]) for r in rows] + [10])
+        value_width = max([len(r[1]) for r in rows] + [10])
+        for key, value, origin in rows:
+            print(f"      {key:<{width}}  {value:<{value_width}}  {origin}".rstrip())
+        if entry.get("line"):
+            print(f"      {entry['line']}")
+        for problem in entry["problems"]:
+            print("      " + problem.replace("\n", "\n      "))
+        print()
+    print("  Build one with ml build --target NAME. Secrets show only as set or missing.\n")
+
+
+def _shown(value: object) -> str:
+    if isinstance(value, (list, dict)):
+        import json
+
+        return json.dumps(value)
+    return "" if value is None else str(value)

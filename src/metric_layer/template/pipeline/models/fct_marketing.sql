@@ -1,14 +1,13 @@
 -- Synthetic daily marketing fact: one row per (day, brand, channel) for the
 -- 120 days up to ml_today(), the project's today. Values are deterministic
--- (hash-based) so the demo looks the same on every clone, with a gentle weekly
--- seasonality + per-brand scale so the charts have shape. No external data required.
+-- (arithmetic on the ids and the date) so the demo looks the same on every clone
+-- and every warehouse, with a gentle weekly seasonality and a per-brand scale so
+-- the charts have shape. No external data required. dbt's cross-database macros
+-- (generate_series, dateadd, datediff) make the same file build on DuckDB and
+-- Snowflake.
 with dates as (
-    select cast(gs as date) as date
-    from generate_series(
-        {{ ml_today() }} - interval 119 day,
-        {{ ml_today() }},
-        interval 1 day
-    ) as t(gs)
+    select cast({{ dbt.dateadd("day", "1 - generated_number", ml_today()) }} as date) as date
+    from ({{ dbt.generate_series(120) }}) as series
 ),
 
 grid as (
@@ -17,7 +16,9 @@ grid as (
         b.brand_name,
         c.channel_name,
         c.group_name,
-        hash(b.brand_name || '|' || c.channel_name || '|' || d.date::varchar) as h,
+        -- a deterministic number from 0 to 1,000,002 for each day, brand and channel
+        mod(b.brand_id * 7919 + c.channel_id * 104729
+            + {{ dbt.datediff("cast('2020-01-01' as date)", "d.date", "day") }} * 31337, 1000003) as h,
         -- 1.0 +/- weekly wave, higher on weekdays
         (1.0 + 0.35 * sin(2 * pi() * dayofyear(d.date) / 7.0)) as wave,
         -- brands have different baseline scale
@@ -28,15 +29,15 @@ grid as (
 )
 
 select
-    row_number() over () as fact_id,
+    row_number() over (order by date, brand_name, channel_name) as fact_id,
     date,
     brand_name,
     channel_name,
     group_name,
-    -- gross adds: base 40-240 scaled by brand + weekly wave
-    greatest(1, round((40 + (h % 200)) * wave * brand_scale))::integer as gross_adds,
-    -- billings: gross adds * average order value ($28-$68)
-    round((40 + (h % 200)) * wave * brand_scale * (28 + ((h / 200) % 40)))::integer as gross_billings,
-    -- ad spend: gross adds * CPA ($12-$42) -> implied cpa lands in that range
-    round((40 + (h % 200)) * wave * brand_scale * (12 + ((h / 97) % 30)))::integer as ad_spend
+    -- gross adds: base 40-239 scaled by brand + weekly wave
+    cast(greatest(1, round((40 + mod(h, 200)) * wave * brand_scale)) as integer) as gross_adds,
+    -- billings: gross adds * average order value ($28-$67)
+    cast(round((40 + mod(h, 200)) * wave * brand_scale * (28 + mod(floor(h / 200), 40))) as integer) as gross_billings,
+    -- ad spend: gross adds * CPA ($12-$41) -> implied cpa lands in that range
+    cast(round((40 + mod(h, 200)) * wave * brand_scale * (12 + mod(floor(h / 97), 30))) as integer) as ad_spend
 from grid

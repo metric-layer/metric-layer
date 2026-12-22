@@ -2,8 +2,17 @@
 
 MetricFlow only compiles here. It is given a client that names the dialect and
 refuses to run anything; the engine runs the SQL itself, through warehouse.py.
-DuckDB is built; Snowflake is track P4's, which fills it in here so that it never
-edits engine.py.
+
+The SQL for a dialect also needs the manifest dbt wrote for that warehouse:
+MetricFlow takes every table name from it (`"warehouse"."main"."fct_marketing"` on
+DuckDB, `ANALYTICS.ML_DEV.fct_marketing` on Snowflake), so ml builds the manifest
+with dbt against the same target it serves.
+
+What differs on Snowflake (contract 2.9): DATEADD instead of INTERVAL arithmetic
+in cumulative and offset metrics, dayofweekiso instead of isodow, and unquoted
+names, which Snowflake folds to upper case (the warehouse lower-cases result
+columns again, and sets WEEK_START=1 and the project's TIMEZONE on its sessions).
+SQL that ml writes around MetricFlow's names those columns with `quote_alias`.
 """
 
 from __future__ import annotations
@@ -20,7 +29,9 @@ def renderer(dialect: str):
 
         return DuckDbSqlPlanRenderer()
     if dialect == "snowflake":
-        raise ProjectError("Compiling metrics for Snowflake isn't built yet in this branch.")
+        from metricflow.sql.render.snowflake import SnowflakeSqlPlanRenderer
+
+        return SnowflakeSqlPlanRenderer()
     raise ProjectError(f"ml doesn't know the SQL dialect {dialect}. It knows: {', '.join(DIALECTS)}.")
 
 
