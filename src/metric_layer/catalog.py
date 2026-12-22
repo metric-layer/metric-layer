@@ -25,17 +25,21 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import re
 import threading
 from collections import Counter, OrderedDict
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import Field
 
 from .files import ProjectError
-from .workspace import Workspace  # at run time: ml dev and the MCP server read the routes' and tools' hints
+from .workspace import (
+    Workspace,  # at run time: ml dev and the MCP server read the routes' and tools' hints
+)
 
 if TYPE_CHECKING:
     from .project import Project
@@ -419,7 +423,7 @@ def _model_ranges(engine: Any, defs: dict, sm_of_metric: dict) -> dict[str, dict
     for sm, metric in first_metric.items():
         try:
             span = engine.time_range(metric)
-        except Exception:  # noqa: BLE001 - a range is extra; the build's check reports real problems
+        except Exception:  # noqa: BLE001, S112 - a range is extra; the build's check reports real problems
             continue
         if span:
             found[sm] = {"first": span[0].isoformat(), "last": span[1].isoformat()}
@@ -579,8 +583,8 @@ def _warehouse_facts(engine: Any, nodes: dict) -> tuple[dict, dict]:
                 f"where lower(table_schema) in ({marks}) and table_type = 'BASE TABLE'", schemas)
         for catalog_name, schema, table, count in frame.itertuples(index=False):
             key = (str(catalog_name).lower(), str(schema).lower(), str(table).lower())
-            if key in keys and count == count and count is not None:  # NaN: no estimate
-                rows[key] = int(count)
+            if key in keys and count is not None and not (isinstance(count, float) and math.isnan(count)):
+                rows[key] = int(count)  # NaN: no estimate
     except Exception:  # noqa: BLE001
         rows = {}
     return columns, rows
@@ -642,7 +646,7 @@ def _fallback(ws: Workspace) -> Catalog:
     engine = None
     try:
         engine = ws.engine()
-    except Exception:  # noqa: BLE001 - not built: the routes say so themselves
+    except Exception:
         if semantic is None:
             raise
     if not isinstance(semantic, dict) or "metrics" not in semantic:  # dbt Cloud's snapshot: the engine's metrics
@@ -1158,7 +1162,7 @@ def example_command(example: dict) -> str:
 
 
 def metrics_route(ws: Workspace, search: str | None = None, tag: str | None = None, group: str | None = None,
-                  model: str | None = None, kind: str | None = None, format: str | None = None,  # noqa: A002
+                  model: str | None = None, kind: str | None = None, format: str | None = None,
                   certified: str | None = None, predicted: str | None = None, plan: str | None = None,
                   featured: str | None = None, category: str | None = None, limit: str | None = None,
                   cursor: str | None = None) -> dict:
@@ -1168,9 +1172,10 @@ def metrics_route(ws: Workspace, search: str | None = None, tag: str | None = No
     from . import curation, dashboard_api
 
     engine = dashboard_api._engine(ws)
-    filters = {k: v for k, v in dict(tag=tag, group=group, model=model, kind=kind, format=format, certified=certified,
-                                     predicted=predicted, plan=plan, featured=featured, category=category,
-                                     limit=limit, cursor=cursor).items() if v not in (None, "")}
+    given = {"tag": tag, "group": group, "model": model, "kind": kind, "format": format, "certified": certified,
+             "predicted": predicted, "plan": plan, "featured": featured, "category": category, "limit": limit,
+             "cursor": cursor}
+    filters = {k: v for k, v in given.items() if v not in (None, "")}
     found = _search(ws, search or "", **filters)  # the query parameter is called search too
     info = dashboard_api._build_info(ws)
     used = dashboard_api._dashboards_using(ws)
@@ -1226,7 +1231,7 @@ def _model_row(model: dict) -> dict:
             "description": model.get("description") or "", "sqlFile": model.get("sqlFile")}
 
 
-def models_route(ws: Workspace, search: str | None = None, type: str | None = None,  # noqa: A002
+def models_route(ws: Workspace, search: str | None = None, type: str | None = None,
                  limit: str | None = None, cursor: str | None = None) -> dict:
     """GET /models (NEW-14.5): the build's dbt models and seeds, FACT, DIM or other,
     matching every word of `search` in the name, semantic model, description or
@@ -1439,7 +1444,7 @@ def cli_lines(listed: dict) -> list[str]:
         kind = str(m.get("kind") or "simple")
         extras = [kind] + (["certified"] if m.get("certified") else []) + \
             ([f"predicts {m['predicts']}"] if m.get("predicts") else [])
-        return f"    {star} {m['name']:<{name_width}}{label:<{label_width}}{str(m.get('format') or ''):<10}{' · '.join(extras)}"
+        return f"    {star} {m['name']:<{name_width}}{label:<{label_width}}{m.get('format') or ''!s:<10}{' · '.join(extras)}"
 
     if searching:  # ranked, each row ending with why it matched, in one column
         rows = [row(m) for m in shown]

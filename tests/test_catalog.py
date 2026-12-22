@@ -164,7 +164,7 @@ def test_tag_facets_and_filters(big):
     assert finance.total == 100 and all("finance" in m["tags"] for m in finance.metrics)
     assert finance.facets["tags"] == [["finance", 100]]
     everything = catalog.search(big, "")
-    tags = dict((tag, n) for tag, n in everything.facets["tags"])
+    tags = dict(everything.facets["tags"])
     assert tags["finance"] == 100 and sum(tags.values()) == everything.total - 8  # the template's 8 have no tags
     churn = catalog.search(big, "churn", tags=["finance"])
     assert churn.total == 50 and churn.facets["tags"] == [["finance", 50]]
@@ -234,7 +234,7 @@ def test_search_answers_5000_metrics_within_30_ms(monkeypatch, tmp_path):
     ws = SimpleNamespace(folder=None, manifest=tmp_path / "data" / "semantic_manifest.json", overrides=None)
     catalog.search(ws, "warm")  # the index is made once per catalog
     for query in ("churn", "custmer revenue", "sub", ""):
-        best = min(_timed(lambda: catalog.search(ws, query)) for _ in range(5))
+        best = min(_timed(lambda query=query: catalog.search(ws, query)) for _ in range(5))
         assert best < 0.030, (query, best)
 
 
