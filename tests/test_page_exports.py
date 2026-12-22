@@ -6,10 +6,13 @@ Run with:  uv run --with playwright pytest -m browser tests/test_page_exports.py
 item, a card for each export, Download CSV, an export that left the build, a failing answer,
 a build without exports, a role that may not explore, a phone and the dark theme.
 
-The page's data is answered here, not by ml dev: `mock_api` is the one place that stands in
-for /project's features.exports, GET /exports and GET /exports/<name>.csv. Set MOCKED to False
-to let ml dev answer them itself; the tests that need an answer ml dev wouldn't give (no
-exports, a failure, an export that has gone) put their own answer on the page either way.
+The template has one export, so most tests answer the page's data here: `mock_api` is the one
+place that stands in for /project's features.exports, GET /exports and GET
+/exports/<name>.csv, with four exports (a view, HTML in a label, a table bigger than a
+download). test_ml_dev_answers_for_itself takes ml dev's own answers and downloads the
+template's export. Set MOCKED to False to let ml dev answer the others too; the tests that need
+an answer ml dev wouldn't give (no exports, a failure, an export that has gone) put their own
+answer on the page either way.
 
 With ML_EXPORTS_SHOTS set to a folder, the page's screenshots are saved there.
 """
@@ -54,7 +57,7 @@ EXPORTS = [
      "columns": ["metric_time__hour", "brand__name", "visits"], "dates": None,
      "download": "/exports/visits_hourly.csv"},
 ]
-LIMITS = {"rows": 1_000_000, "bytes": 100_000_000, "seconds": 300}
+LIMITS = {"rows": 1_000_000, "bytes": 104_857_600, "seconds": 300}  # ml's own: 100 MB
 CSV = "metric_time__week,brand__name,gross_adds,spend,cpa\n2026-12-14,Acme,120,3400.5,28.34\n"
 JOBS_YML = "version: 1\njobs:\n  refresh:\n    steps: [ml build]\n"
 GONE = "This export isn't in the current build. Reload the page."
@@ -80,7 +83,7 @@ def mock_exports(target, exports=EXPORTS, *, status=200, error=None):
 
 
 def mock_api(context):
-    """Everything PP-export's Python half will serve, until it does (see MOCKED)."""
+    """Four exports where the template has one (see MOCKED)."""
     mock_project(context, features={"exports": True}, today="2026-12-18")
     mock_exports(context)
 
@@ -199,6 +202,32 @@ def test_the_nav_and_a_card_for_each_export(exports_site, opened):
     assert "A download stops at 1,000,000 rows, 100 MB or 5 minutes" in side
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
     _shot(page, "ml-dev-exports-1280.png")
+
+
+def test_ml_dev_answers_for_itself(exports_site, browser):
+    """Nothing stood in for: ml dev's own /project (features.exports from the build), GET
+    /exports and the template's export, downloaded by the browser (D30.7: 65 rows)."""
+    o = Opened(browser)
+    try:
+        page = _open(o, exports_site)
+        assert page.locator(".top nav").get_by_role("link", name="Exports").count() == 1
+        card = page.locator(".exports-item")
+        assert card.count() == 1 and card.get_attribute("data-export") == "kpis_weekly"
+        assert card.locator("h2").inner_text() == "Weekly KPIs by brand"
+        assert card.locator(".exports-relation").inner_text() == "exports.kpis_weekly"
+        assert card.locator(".exports-chip").all_inner_texts() == EXPORTS[0]["columns"]
+        facts = dict(tuple(fact.inner_text().split("\n", 1)) for fact in card.locator(".exports-fact").all())
+        assert (facts["Rows"], facts["Dates"]) == ("65", "Last 13 weeks · 21 Sep – 18 Dec")
+        assert "A download stops at 1,000,000 rows, 100 MB or 5 minutes" in page.locator(".exports-side").inner_text()
+        with page.expect_download(timeout=30_000) as started:
+            card.locator(".exports-download").click()
+        lines = Path(started.value.path()).read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "metric_time__week,brand__name,gross_adds,spend,cpa" and len(lines) == 66
+        assert lines[1].startswith("2026-09-21,Aurora,")
+        assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
+        _shot(page, "ml-dev-exports-template-1280.png")
+    finally:
+        o.close()
 
 
 def test_download_csv_is_a_link_the_browser_follows(exports_site, opened):

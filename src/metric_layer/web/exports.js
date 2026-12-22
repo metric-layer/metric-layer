@@ -67,7 +67,8 @@ const notice = (tone, ...children) => el("div", { class: `exports-notice ${tone}
 // "last_13_weeks" -> "Last 13 weeks".
 const phraseLabel = (phrase) => String(phrase).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-// "1,000,000 rows, 100 MB or 5 minutes", from what the server says its limits are.
+// "1,000,000 rows, 100 MB or 5 minutes", from what the server says its limits are. Bytes count in
+// binary units, as the server's own sentences do: its 100 MB is 104,857,600 bytes.
 export function limitsText(limits) {
   const parts = [];
   const number = (value) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null);
@@ -75,7 +76,8 @@ export function limitsText(limits) {
   const bytes = number(limits && limits.bytes);
   const seconds = number(limits && limits.seconds);
   if (rows) parts.push(`${count(rows)} ${rows === 1 ? "row" : "rows"}`);
-  if (bytes) parts.push(bytes >= 1e9 ? `${count(Math.round(bytes / 1e8) / 10)} GB` : `${count(Math.max(1, Math.round(bytes / 1e6)))} MB`);
+  const MB = 1024 * 1024;
+  if (bytes) parts.push(bytes >= 1024 * MB ? `${count(Math.round(bytes / MB / 102.4) / 10)} GB` : `${count(Math.max(1, Math.round(bytes / MB)))} MB`);
   if (seconds) parts.push(seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second"));
   if (parts.length < 2) return parts.join("");
   return `${parts.slice(0, -1).join(", ")} or ${parts[parts.length - 1]}`;
