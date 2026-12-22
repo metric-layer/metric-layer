@@ -27,7 +27,7 @@ from metric_layer.workspace import Workspace
 extensions.load()  # the tools and routes register when ml's servers start; the tests start none
 
 TEMPLATE_METRICS = {"gross_adds", "spend", "cpa", "channel_count", "gross_billings", "predicted_gross_adds",
-                    "spend_converted", "exchange_rate"}
+                    "spend_converted", "exchange_rate", "visits"}
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def test_the_build_writes_catalog_json(project):
     assert metrics["predicted_gross_adds"]["predicts"] == "gross_adds"
     assert metrics["exchange_rate"]["dataRange"]["first"] < "2026-08-21"  # its own model's range
     models = {m["name"]: m for m in data["models"]}
-    assert len(models) == 11  # 8 dbt models and 3 seeds
+    assert len(models) == 13  # 10 dbt models and 3 seeds
     marketing = models["fct_marketing"]
     assert (marketing["relation"], marketing["sqlFile"], marketing["yamlFile"], marketing["style"]) == (
         '"warehouse"."main"."fct_marketing"', "pipeline/models/fct_marketing.sql", "pipeline/models/metrics.yml", "models")
@@ -127,7 +127,7 @@ def test_v28_writing_the_catalog_of_500_metrics(big_catalog):
         warehouse.close()
     data = json.loads(Path(written).read_text(encoding="utf-8"))
     Path(written).unlink()
-    assert len(data["metrics"]) == 508 and seconds < 1.0, seconds
+    assert len(data["metrics"]) == 509 and seconds < 1.0, seconds
     print(f"V28: catalog.write on {len(data['metrics'])} metrics took {seconds:.2f} s")
 
 
@@ -174,14 +174,14 @@ def test_tag_facets_and_filters(big):
                                       ["product", 50]]
     everything = catalog.search(big, "")
     tags = dict(everything.facets["tags"])
-    assert tags["finance"] == 100 and sum(tags.values()) == everything.total - 8  # the template's 8 have no tags
+    assert tags["finance"] == 100 and sum(tags.values()) == everything.total - 9  # the template's 9 have no tags
     churn = catalog.search(big, "churn", tags=["finance"])
     assert churn.total == 50 and churn.facets["tags"] == [["finance", 50]]
     assert catalog.search(big, "", tag="finance,growth").total == 0  # tags narrow together
     certified = catalog.search(big, "", certified="true", limit=200)
     assert certified.total and all(m["certified"] for m in certified.metrics)
     kinds = catalog.search(big, "", kind="ratio")
-    assert names(kinds) == ["cpa"] and dict(map(tuple, kinds.facets["kinds"]))["simple"] == 457  # ignores its own filter
+    assert names(kinds) == ["cpa"] and dict(map(tuple, kinds.facets["kinds"]))["simple"] == 458  # ignores its own filter
     model = catalog.search(big, "", model="catalog_sales", limit=200)
     assert model.total == 225 and {m["semanticModel"] for m in model.metrics} == {"catalog_sales"}
     currency = catalog.search(big, "", format="currency", limit=200)
@@ -199,13 +199,13 @@ def test_tag_facets_and_filters(big):
 
 def test_pages_of_50(big):
     first = catalog.search(big, "")
-    assert len(first.metrics) == 50 and first.next_cursor == "50" and first.total == 458
+    assert len(first.metrics) == 50 and first.next_cursor == "50" and first.total == 459
     seen, cursor = names(first), first.next_cursor
     while cursor:
         page = catalog.search(big, "", cursor=cursor)
         seen += names(page)
         cursor = page.next_cursor
-    assert len(seen) == len(set(seen)) == 458
+    assert len(seen) == len(set(seen)) == 459
 
 
 def test_hidden_metrics_leave_lists_and_search_but_stay_queryable(big):
@@ -214,7 +214,7 @@ def test_hidden_metrics_leave_lists_and_search_but_stay_queryable(big):
     assert hidden not in names(catalog.search(big, "visit", limit=200))
     assert catalog.search(big, hidden).total == 0
     listed = [m["name"] for page in range(3) for m in tools.list_metrics(big, cursor=str(page * 200))["metrics"]]
-    assert hidden not in listed and len(listed) == 458
+    assert hidden not in listed and len(listed) == 459
     assert tools.TOOLS["describe_metric"](big, hidden)["hidden"] is True
     rows = tools.query_metrics(big, [hidden], dates="last_7_days")
     assert rows["rows"] and hidden in rows["columns"]
@@ -223,7 +223,7 @@ def test_hidden_metrics_leave_lists_and_search_but_stay_queryable(big):
 def test_list_metrics_past_200(big):
     first = tools.list_metrics(big)
     assert len(first["metrics"]) == 200 and first["truncated"] is True and first["cursor"] == "200"
-    assert first["next"] == "This project has 458 metrics; use search_metrics to find the ones you need."
+    assert first["next"] == "This project has 459 metrics; use search_metrics to find the ones you need."
     entry = next(m for m in first["metrics"] if m["name"] == "signup_metric_000")
     assert entry["tags"] == ["growth"] and entry["certified"] is True  # D25's list_metrics fields
     assert tools.list_metrics(big, cursor="400")["truncated"] is False
@@ -287,7 +287,7 @@ def test_the_metrics_routes_keep_p1_api_entries_and_add_d25s_fields(ws):
     assert adds["matched"] == ["name", "label"] and adds["score"] == 8.0
     assert catalog.metrics_route(ws, search="spend's")["metrics"][0]["name"] == "spend"  # a possessive 's
     assert {"heldOutError", "baseGrain", "grains", "dimensions", "dashboards", "currency"} <= set(adds)  # P1-api's
-    assert found["total"] == 3 and found["nextCursor"] is None and found["all"] == 8
+    assert found["total"] == 3 and found["nextCursor"] is None and found["all"] == 9
     assert found["facets"]["kinds"] == [["simple", 2], ["ratio", 1]]
     one = catalog.metric_route(ws, "cpa")
     assert one["definition"]["numerator"] == "spend" and one["model"]["relation"] == '"warehouse"."main"."fct_marketing"'
@@ -456,7 +456,7 @@ def test_search_metrics_refuses_what_it_cant_take(ws):
         with pytest.raises(ProjectError, match=message):
             search(ws, "x", **arguments)
     cut = search(ws, "", limit=1)
-    assert cut["truncated"] is True and len(cut["metrics"]) == 1 and cut["total"] == 8
+    assert cut["truncated"] is True and len(cut["metrics"]) == 1 and cut["total"] == 9
     long = catalog._cut("x" * 300)
     assert len(long) == 200 and long.endswith("…")
 
@@ -467,7 +467,7 @@ def test_search_metrics_refuses_what_it_cant_take(ws):
 def test_ml_metrics_lines(ws):
     lines = catalog.cli_lines(catalog.cli_metrics(ws))
     assert lines == [
-        "  ml metrics · 8 metrics, 4 featured",
+        "  ml metrics · 9 metrics, 4 featured",
         "  Growth",
         "    ★ gross_adds             Gross adds                     count     simple",
         "    ★ predicted_gross_adds   Predicted gross adds           count     simple · predicts gross_adds",
@@ -476,26 +476,27 @@ def test_ml_metrics_lines(ws):
         "    ★ spend                  Spend                          currency  simple",
         "    ★ cpa                    CPA                            currency  ratio",
         "      channel_count          Channels                       count     simple",
+        "      visits                 Site visits                    count     simple",
         "  Currencies",
         "      spend_converted        Spend in the chosen currency   currency  simple",
         "      exchange_rate          Exchange rate                  number    simple",
     ]
-    assert catalog.cli_lines(catalog.cli_metrics(ws, featured=True))[0] == "  ml metrics · 4 featured of 8 metrics"
+    assert catalog.cli_lines(catalog.cli_metrics(ws, featured=True))[0] == "  ml metrics · 4 featured of 9 metrics"
     assert catalog.cli_lines(catalog.cli_metrics(ws, search="spend", featured=True))[0] == (
-        '  ml metrics · 2 of 8 metrics match "spend" · featured')  # review, finding 7
+        '  ml metrics · 2 of 9 metrics match "spend" · featured')  # review, finding 7
     assert catalog.cli_lines(catalog.cli_metrics(ws, kind="RATIO")) == [
-        "  ml metrics · 1 of 8 metrics · kind ratio", "  Marketing", "    ★ cpa   CPA   currency  ratio"]
+        "  ml metrics · 1 of 9 metrics · kind ratio", "  Marketing", "    ★ cpa   CPA   currency  ratio"]
     assert catalog.cli_lines(catalog.cli_metrics(ws, search="spend")) == [
-        '  ml metrics · 3 of 8 metrics match "spend"',
+        '  ml metrics · 3 of 9 metrics match "spend"',
         "    ★ spend             Spend                          currency  simple  name",
         "      spend_converted   Spend in the chosen currency   currency  simple  name",
         "    ★ cpa               CPA                            currency  ratio   description"]
     assert catalog.cli_lines(catalog.cli_metrics(ws, search="refunds", tags=["finance"])) == [
-        '  No metrics match "refunds" with tag finance. ml metrics lists all 8.']
+        '  No metrics match "refunds" with tag finance. ml metrics lists all 9.']
     assert catalog.cli_lines(catalog.cli_metrics(ws, category="Growth"))[0] == \
-        "  ml metrics · 3 of 8 metrics · category Growth"
+        "  ml metrics · 3 of 9 metrics · category Growth"
     data = catalog.cli_metrics(ws, search="adds")
-    assert (data["matched"], data["total"], data["metrics"][1]["name"]) == (3, 8, "gross_adds")
+    assert (data["matched"], data["total"], data["metrics"][1]["name"]) == (3, 9, "gross_adds")
     json.dumps(data)  # --format json prints it as it is
 
 
@@ -503,7 +504,7 @@ def test_ml_metrics_on_the_big_catalog_reads_every_page(big):
     data = catalog.cli_metrics(big, tags=["finance"])
     assert data["matched"] == 100 and len({m["name"] for m in data["metrics"]}) == 100
     lines = catalog.cli_lines(data)
-    assert lines[0] == "  ml metrics · 100 of 458 metrics · tag finance"
+    assert lines[0] == "  ml metrics · 100 of 459 metrics · tag finance"
     assert lines[1].startswith("      order_metric_001 ")  # all in Other (the template's catalog.yml): no headings
 
 
@@ -562,16 +563,16 @@ def test_ml_metrics_the_command(project_copy, monkeypatch, capsys):
     monkeypatch.chdir(project_copy.root)
     assert main(["metrics"]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("\n  ml metrics · 8 metrics, 4 featured\n  Growth\n    ★ gross_adds ")
+    assert out.startswith("\n  ml metrics · 9 metrics, 4 featured\n  Growth\n    ★ gross_adds ")
     assert main(["metrics", "--featured"]) == 0
-    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 4 featured of 8 metrics"
+    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 4 featured of 9 metrics"
     assert main(["metrics", "--search", "spend", "--format", "json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["search"] == "spend" and [m["name"] for m in data["metrics"]] == ["spend", "spend_converted", "cpa"]
     assert main(["metrics", "--kind", "ratio", "--category", "Marketing"]) == 0
-    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 1 of 8 metrics · kind ratio · category Marketing"
+    assert capsys.readouterr().out.splitlines()[1] == "  ml metrics · 1 of 9 metrics · kind ratio · category Marketing"
     assert main(["metrics", "--tag", "finance", "--search", "refunds"]) == 0
-    assert capsys.readouterr().out.splitlines()[1] == '  No metrics match "refunds" with tag finance. ml metrics lists all 8.'
+    assert capsys.readouterr().out.splitlines()[1] == '  No metrics match "refunds" with tag finance. ml metrics lists all 9.'
     assert main(["metrics", "--kind", "sum"]) == 1
     assert "kind is one of simple, ratio, derived, cumulative, conversion." in capsys.readouterr().err
 

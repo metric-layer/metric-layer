@@ -34,9 +34,10 @@ def test_the_templates_models_are_labelled_as_new_14_4_lists_them(ws):
     assert found == {
         "fct_marketing": ("fact", "metrics"), "fct_predicted_gross_adds": ("fact", "metrics"),
         "fct_exchange_rates": ("fact", "metrics"), "fct_spend_fx": ("fact", "metrics"),
+        "fct_site_visits": ("fact", "metrics"),
         "dim_brands": ("dimension", "links"), "dim_channels": ("dimension", "links"),
         "dim_currencies": ("dimension", "links"),
-        "metricflow_time_spine": ("other", "other"),
+        "metricflow_time_spine": ("other", "other"), "metricflow_time_spine_hour": ("other", "other"),
         "currencies": ("other", "other"), "sample_brands": ("other", "other"), "sample_channels": ("other", "other"),
     }
     assert all(t == "fact" for name, (t, _) in found.items() if name.startswith("fct_"))
@@ -172,20 +173,20 @@ def test_row_estimates_and_column_types_on_duckdb_and_compiled_for_snowflake(tmp
 
 def test_get_models(ws):
     found = catalog.models_route(ws)
-    assert (found["total"], found["all"], found["nextCursor"]) == (11, 11, None)
-    assert found["facets"] == {"tableTypes": [["fact", 4], ["dimension", 3], ["other", 4]]}
+    assert (found["total"], found["all"], found["nextCursor"]) == (13, 13, None)
+    assert found["facets"] == {"tableTypes": [["fact", 5], ["dimension", 3], ["other", 5]]}
     marketing = next(m for m in found["models"] if m["name"] == "fct_marketing")
     assert marketing == {"name": "fct_marketing", "resourceType": "model", "semanticModel": "marketing",
                          "tableType": "fact", "tableTypeFrom": "metrics", "materialized": "table", "rowsAbout": 4800,
                          "metrics": 5, "dimensions": 1, "description": "", "sqlFile": "pipeline/models/fct_marketing.sql"}
-    assert [m["name"] for m in found["models"]][:4] == ["fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
-                                                        "fct_spend_fx"]
+    assert [m["name"] for m in found["models"]][:5] == ["fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
+                                                        "fct_site_visits", "fct_spend_fx"]
     dims = catalog.models_route(ws, type="dimension")
     assert [m["name"] for m in dims["models"]] == ["dim_brands", "dim_channels", "dim_currencies"]
     assert dims["facets"]["tableTypes"] == found["facets"]["tableTypes"]  # counts ignore the type filter
     searched = catalog.models_route(ws, search="brand")
     assert [m["name"] for m in searched["models"]] == ["dim_brands", "sample_brands"]
-    paged = catalog.models_route(ws, limit="4", cursor="8")
+    paged = catalog.models_route(ws, limit="4", cursor="10")
     assert [m["name"] for m in paged["models"]] == ["currencies", "sample_brands", "sample_channels"] and paged["nextCursor"] is None
     for bad, message in (({"type": "facts"}, "type is fact, dimension or other"),
                          ({"limit": "0"}, "limit is a whole number from 1 to 200"), ({"cursor": "x"}, "whole numbers")):
@@ -208,7 +209,7 @@ def test_get_a_model(ws):
     assert {"name": "fact_id", "type": "BIGINT", "entity": "fact"} in found["columns"]
     assert found["lineage"] == "/metrics/gross_adds/lineage"
     brands = catalog.model_route(ws, "dim_brands")
-    assert [link["from"] for link in brands["links"]["in"]] == ["fct_marketing", "fct_predicted_gross_adds", "fct_spend_fx"]
+    assert [link["from"] for link in brands["links"]["in"]] == ["fct_marketing", "fct_predicted_gross_adds", "fct_site_visits", "fct_spend_fx"]
     assert brands["links"]["out"] == [] and brands["lineage"] is None and brands["metricsDefined"] == []
     seed = catalog.model_route(ws, "sample_brands")
     assert seed["resourceType"] == "seed" and seed["file"] == "pipeline/seeds/sample_brands.csv"
