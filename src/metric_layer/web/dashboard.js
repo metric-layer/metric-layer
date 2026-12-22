@@ -232,8 +232,26 @@ function controlsRow(page) {
   return row;
 }
 
+// A metric whose amounts are in the currency a filter picks (`currency: {dimension, default}`,
+// contract 2.4.6): its numbers show the picked code while the page keeps exactly one value of
+// that dimension (the link's pick, else the file's default), otherwise the metric's default, as
+// the server answers.
+function pickCurrencies(page) {
+  const filters = new Map((page.info.filters || []).map((filter) => [filter.dimension, filter]));
+  for (const metric of Object.values(page.info.metrics || {})) {
+    if (!metric.currencyRule && metric.currency && typeof metric.currency === "object") metric.currencyRule = metric.currency;
+    const rule = metric.currencyRule;
+    if (!rule || !rule.dimension) continue;
+    const filter = filters.get(rule.dimension);
+    const pick = page.state.filters[rule.dimension] || (filter ? defaultPick(filter) : null);
+    const one = pick && pick.op === "in" && !pick.blank && pick.values.length === 1 ? String(pick.values[0]) : null;
+    metric.currency = one || rule.default || "USD";
+  }
+}
+
 function render(page) {
   const { info } = page;
+  pickCurrencies(page);
   page.drawing(); // ready() waits for these blocks
   const api = blocksApi(page);
   const run = page.run; // this pick's blocks; a newer pick ends them

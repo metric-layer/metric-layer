@@ -3114,3 +3114,24 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     item.hover()
     assert page3.locator(".tip.dark").inner_text() == "dashboards/x.yml, line 3: · No metric named nope."
     assert o.errors == [] and o2.errors == [] and o3.errors == []
+
+
+def test_a_picked_currency_names_the_amounts(site, opened):
+    """A metric whose amounts are in the picked currency (`currency: {dimension, default}`, 2.4.6):
+    with EUR picked, the converted amounts show €, and dollars stay dollars."""
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/metrics")
+    info = page.evaluate("fetch('/api/dashboards/currencies').then((r) => r.ok ? r.json() : null)")
+    if not info:
+        pytest.skip("the template has no currencies dashboard on this base")
+    page.goto(f"{site}/dashboards/currencies?f.currency__code=EUR")
+    page.wait_for_function(DRAWN, timeout=30_000)
+    settle(page)
+    converted = [name for name, metric in info["metrics"].items() if isinstance(metric.get("currency"), dict)]
+    assert converted, "the dashboard has a metric in the picked currency"
+    first = page.locator(".b-stat .stat-value").first.inner_text()
+    assert first.startswith("€"), first
+    table = page.locator(".b-table").first.inner_text()
+    assert "€" in table and "$" in table  # converted in euros, spend in dollars
+    assert o.errors == []
