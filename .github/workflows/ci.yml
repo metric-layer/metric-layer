@@ -195,6 +195,23 @@ jobs:
           echo "ml dev stopped with exit code $code."
           if [ "$code" -ne 130 ] && [ "$code" -ne 0 ]; then exit 1; fi
           if curl -fsS -o /dev/null "$base/api/health" 2>/dev/null; then echo "Port $port still answers."; exit 1; fi
+      - name: With no ML_SOURCE, a version PyPI doesn't have installs from GitHub
+        # D20.5: install.sh asks PyPI first (ML_FROM=pypi, its default). A commit is never there, so it
+        # installs this very commit from GitHub and says so in one line. The same clean HOME and PATH,
+        # without ML_SOURCE; uv is there from the first step.
+        working-directory: /tmp/ml-smoke
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          status=0
+          env -i HOME=/tmp/ml-smoke/home LANG="${LANG:-C.UTF-8}" \
+            PATH=/tmp/ml-smoke/home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+            ML_VERSION="$COMMIT" sh "$GITHUB_WORKSPACE/install.sh" > from-github.log 2>&1 || status=$?
+          cat from-github.log
+          if [ "$status" -ne 0 ]; then echo "::error title=smoke::install.sh from GitHub failed with exit code $status."; exit 1; fi
+          grep -q "isn't on PyPI yet; installing from GitHub instead." from-github.log \
+            || { echo "::error title=smoke::install.sh never fell back to GitHub."; exit 1; }
+          grep -q -E '^ml [0-9]' from-github.log || { echo "::error title=smoke::ml --version didn't answer."; exit 1; }
 
   demo:
     # A failure here means metric-layer/demo needs a refresh (P6, 2.10.2), or this commit broke
