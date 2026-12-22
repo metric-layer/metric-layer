@@ -198,6 +198,20 @@ def test_add_a_table_and_expose_and_remove_dimensions_in_the_new_style():
     assert_formatted(group, "dbt") is None and assert_formatted(brands, "dbt") is None
 
 
+def test_a_first_list_item_goes_with_its_comment_and_the_next_keeps_its_own():
+    first = relationships.apply_to_text(METRICS_YML, {"kind": "dimensions", "model": "dim_channels",
+                                                      "remove": ["channel_name"]})
+    assert lines_changed(METRICS_YML, first) == (
+        ["        - {name: name, type: categorical, expr: channel_name, label: Channel}"], [])
+    older = ("version: 2\nsemantic_models:\n  - name: orders\n    model: ref('fct_orders')\n    entities:\n"
+             "      # the customer who ordered\n      - name: customer\n        type: foreign\n        expr: customer_id\n\n"
+             "      # each order\n      - name: order\n        type: primary\n        expr: order_id\n")
+    after = relationships.apply_to_text(older, {"kind": "unlink", "from": {"model": "fct_orders", "column": "customer_id"}})
+    assert after == ("version: 2\nsemantic_models:\n  - name: orders\n    model: ref('fct_orders')\n    entities:\n"
+                     "      # each order\n      - name: order\n        type: primary\n        expr: order_id\n")
+    assert_formatted(first, "dbt") is None and assert_formatted(after, "dbt") is None
+
+
 def test_a_crlf_file_keeps_its_line_endings(crlf_metrics_yml):
     text = crlf_metrics_yml.read_bytes().decode("utf-8")
     assert text.count("\r\n") == METRICS_YML.count("\n")
@@ -575,6 +589,17 @@ def test_preview_then_apply_writes_and_refuses_a_file_that_changed(pd6_copy):
     assert metrics.stat().st_mode & 0o777 == mode  # the file keeps its permissions
     assert_formatted(written, "dbt")
     assert not list(metrics.parent.glob(".metrics.yml.*.tmp"))
+
+
+def test_saving_a_crlf_file_keeps_crlf_on_disk(pd6_copy):
+    """D15.6 (and A26 on Windows CI): Save reads and writes bytes, so a file with Windows
+    line endings keeps them, line for line."""
+    metrics = pd6_copy.root / "pipeline" / "models" / "metrics.yml"
+    metrics.write_bytes(metrics.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    lines = metrics.read_bytes().count(b"\n")
+    assert relationships.apply(pd6_copy, GROUP_LINK) == ["pipeline/models/metrics.yml"]
+    data = metrics.read_bytes()
+    assert data.count(b"\r\n") == data.count(b"\n") == lines + 10  # the link's 2 lines and the new entry's 8
 
 
 def test_unlink_and_remove_warn_about_what_uses_them(ws):
