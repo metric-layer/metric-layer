@@ -798,14 +798,19 @@ def test_every_new_command_says_it_isnt_built_yet(argv, module, message, tmp_pat
     assert capsys.readouterr().err.strip() == message
 
 
-@pytest.mark.parametrize("flag", ["--where", "--output", "--order", "--plan"])
-def test_query_flags_wait_for_their_track(flag, project, monkeypatch, capsys):
+def test_query_flags_are_built(project, monkeypatch, capsys, tmp_path):
+    """P1-api built ml query's new flags; filter trees wait for Part 11's filters module."""
     from metric_layer.cli import main
 
     monkeypatch.chdir(project.root)
-    argv = ["query", "gross_adds", flag] + ([] if flag == "--plan" else ["x"])
-    assert main(argv) == 1
-    assert capsys.readouterr().err.strip() == f"ml query {flag} isn't built yet in this branch."
+    assert main(["query", "gross_adds", "--where", '{"any": [{"dimension": "brand__name", "op": "is_null"}]}']) == 1
+    assert "aren't built yet in this branch." in capsys.readouterr().err
+    rows = tmp_path / "rows.csv"
+    assert main(["query", "gross_adds", "--by", "brand__name", "--output", str(rows)]) == 0
+    assert rows.read_text(encoding="utf-8").startswith("brand__name,gross_adds")
+    assert main(["query", "gross_adds", "--by", "brand__name", "--order=-gross_adds", "--format", "csv"]) == 0
+    assert main(["query", "gross_adds", "--plan"]) == 0
+    capsys.readouterr()
 
 
 def test_query_grains_come_from_ranges(project, monkeypatch, capsys):
@@ -1335,7 +1340,8 @@ def test_registered_block_checks_get_the_workspace(project):
     register_block("pivot", parse, lambda block, engine, dashboard, workspace: seen.append(workspace))
     workspace = Workspace.for_project(project)
     try:
-        dashboard = parse_dashboard("version: 1\ntitle: P\nblocks:\n  - pivot: gross_adds\n", "p", "dashboards/p.yml")
+        # 2.4.10's block types are version 2 (P1-api's format)
+        dashboard = parse_dashboard("version: 2\ntitle: P\nblocks:\n  - pivot: gross_adds\n", "p", "dashboards/p.yml")
         check_dashboard(dashboard, workspace.engine(), workspace=workspace)
         check_dashboard(dashboard, workspace.engine())
         assert seen == [workspace, None]

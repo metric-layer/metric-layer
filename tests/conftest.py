@@ -1206,7 +1206,7 @@ MESSY_EDITS = {
         ("version: 1\nname: ", "name: "),  # version moves below name
     ],
     "dashboards/growth.yml": [
-        ("version: 1\ntitle: Growth overview\n", "title: Growth overview\nversion: 1\n"),
+        ("version: 2\ntitle: Growth overview\n", "title: Growth overview\nversion: 2\n"),
     ],
 }
 
