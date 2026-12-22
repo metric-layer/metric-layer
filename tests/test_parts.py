@@ -538,7 +538,8 @@ def test_a_project_whose_pipeline_lives_in_another_repository(repo, tmp_path, ml
     project = find_project(root)
     with TestClient(create_app(Workspace.for_project(project), project=project, port=4000),
                     base_url="http://127.0.0.1:4000") as client:  # ml dev serves it
-        assert [d["name"] for d in client.get("/api/dashboards").json()["dashboards"]] == ["currencies", "growth"]
+        served = [d["name"] for d in client.get("/api/dashboards").json()["dashboards"]]
+        assert served == sorted(path.stem for path in project.dashboards.glob("*.yml")) and "growth" in served
         assert client.get("/api/dashboards/growth").status_code == 200
     assert parts.check(project) == []
     repo.commit({"dbt/README.md": "moved\n"})
