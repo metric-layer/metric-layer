@@ -3243,3 +3243,49 @@ def test_the_persons_freshness_window_is_sent(site, opened):
     settle(page)
     assert bodies and all("refresh" not in body for body in bodies), bodies[:3]
     assert o.errors == []
+
+
+# ---- the mount hook (contract Part 11, D24: registerMount) ----
+
+_SCRIPT = {"status": 200, "content_type": "text/javascript"}
+MOUNT_PLUGIN = """
+import { registerMount } from "./ml.js";
+window.mounts = [];
+registerMount((ctx) => {
+  window.mounts.push({ keys: Object.keys(ctx).sort().join(","), root: ctx.root.className, apiBase: ctx.settings.apiBase,
+    events: ctx.features.events, api: typeof ctx.client(ctx.signal).get, aborted: ctx.signal.aborted });
+});
+registerMount(() => { throw new Error("a mount hook that throws"); });
+"""
+_REGISTERED = "() => import('/assets/registry.js').then((m) => [m.mounts().length])"
+
+
+def test_with_nothing_registered_the_mount_hook_changes_nothing(site, opened):
+    """No module registers a mount hook: the page draws as before, with its one stream."""
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
+    page = o.dashboard(site, "growth")
+    assert page.evaluate(_REGISTERED) == [0]
+    assert page.locator(".card").count() > 0 and page.locator(".top nav a").first.inner_text() == "Dashboards"
+    assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
+    assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
+    assert o.errors == []
+
+
+def test_a_mount_hook_runs_once_with_the_pages_ctx(site, opened):
+    o = opened()
+    o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body='import "./mount-plugin.js";\n', **_SCRIPT))
+    o.page.route("**/assets/mount-plugin.js", lambda route: route.fulfill(body=MOUNT_PLUGIN, **_SCRIPT))
+    page = o.dashboard(site, "growth")
+    expected = [{"keys": "client,features,root,settings,signal", "root": "ml", "apiBase": "/api", "events": True, "api": "function", "aborted": False}]
+    assert page.evaluate("window.mounts") == expected
+    # another page, Refresh and Back are the same mount: the hook isn't called again
+    page.locator(".top nav").get_by_role("link", name="Metrics").click()
+    page.wait_for_function("() => location.pathname === '/metrics'")
+    page.locator(".top .refresh").click()
+    page.go_back()
+    page.wait_for_function(DRAWN, timeout=30_000)
+    assert page.evaluate("window.mounts") == expected
+    # a hook that throws is logged and stops nothing
+    assert o.errors and all("a mount hook that throws" in error for error in o.errors), o.errors
+
