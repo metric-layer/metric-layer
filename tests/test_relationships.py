@@ -313,6 +313,51 @@ def test_links_that_dont_fit_the_tables_are_refused():
         relationships.parse_change({"kind": "merge"})
 
 
+def test_model_names_are_dbts_before_anything_reaches_the_yaml():
+    for model in ("x'); drop table y; --", "{{ env_var('X') }}", "two words", "", None, "a" * 201):
+        with pytest.raises(BadRequest, match="is a model's name, like fct_orders."):
+            relationships.parse_change({"kind": "unlink", "from": {"model": model, "column": "id"}})
+        with pytest.raises(BadRequest, match="model is a model's name"):
+            relationships.parse_change({"kind": "dimensions", "model": model, "add": ["id"]})
+    assert relationships.parse_change({"kind": "unlink", "from": {"model": "orders.v2", "column": "id"}}).source.model \
+        == "orders.v2"
+
+
+def test_suggestions_stay_quick_with_hundreds_of_tables(monkeypatch):
+    """500 tables of 30 columns, each with an _id column most others share: the candidates
+    are found in one pass, and the warehouse sees 20 queries at most."""
+    import time
+
+    import pandas as pd
+
+    from metric_layer import catalog
+
+    models = []
+    for index in range(500):
+        columns = [{"name": f"key_{k}_id", "type": "INTEGER"} for k in range(10)]
+        columns += [{"name": f"value_{k}", "type": "DOUBLE"} for k in range(20)]
+        models.append({"name": f"table_{index}", "relation": f'"main"."table_{index}"', "semanticModel": f"sm_{index}",
+                       "entities": [], "columns": columns, "parents": []})
+    monkeypatch.setattr(catalog, "load", lambda ws: catalog.Catalog(metrics=(), models=tuple(models)))
+
+    class Warehouse:
+        dialect = "duckdb"
+        calls = 0
+
+        def query(self, sql, params=(), limits=None, **kwargs):
+            Warehouse.calls += 1
+            return pd.DataFrame([[10, 10, 0, 100, 0]])
+
+    class Ws:
+        warehouse = Warehouse()
+        limits = None
+
+    started = time.monotonic()
+    found = relationships.suggestions(Ws())
+    assert time.monotonic() - started < 5
+    assert Warehouse.calls == found["queries"] == relationships.SUGGESTION_QUERIES and found["stopped"] is True
+
+
 # ---- which files: neighbours, new files, files ml writes itself ---------------------------------------------------
 
 

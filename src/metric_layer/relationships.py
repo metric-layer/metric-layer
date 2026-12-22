@@ -69,6 +69,7 @@ NAME = re.compile(r"^[a-z](?:[a-z0-9_]*[a-z0-9])?\Z")
 # A column ml writes into YAML as it is: dbt quotes nothing, so a name with a space
 # or a quote would break the SQL dbt writes from it.
 PLAIN_COLUMN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
+MODEL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,199}\Z")  # a dbt model, seed or snapshot
 ALIASES_HERE = ("This file uses YAML anchors or aliases (& and *), so ml can't edit it safely. "
                 "Write the values out, or edit it by hand.")
 TOO_LARGE = "{file} is over 100 KB, so ml won't edit it. Split it, or edit it by hand."
@@ -245,7 +246,7 @@ def parse_change(change: Any) -> Change:
         raise bad("A change's kind is link, dimensions or unlink.")
     new_model = _new_model(change.get("addSemanticModel"))
     if kind == "dimensions":
-        model = _text_field(change.get("model"), "model")
+        model = _model_name(change.get("model"), "model")
         add = tuple(_new_dimension(item) for item in _list(change.get("add"), "add"))
         remove = tuple(_removed(item) for item in _list(change.get("remove"), "remove"))
         if not add and not remove and new_model is None:
@@ -280,7 +281,14 @@ def _text_field(value: Any, key: str) -> str:
 def _column(value: Any, key: str) -> Column:
     if not isinstance(value, dict):
         raise bad(f'{key} is a column, like {{"model": "fct_orders", "column": "customer_id"}}.')
-    return Column(_text_field(value.get("model"), f"{key}.model"), _text_field(value.get("column"), f"{key}.column"))
+    return Column(_model_name(value.get("model"), f"{key}.model"), _text_field(value.get("column"), f"{key}.column"))
+
+
+def _model_name(value: Any, key: str) -> str:
+    """A model's name as dbt allows it, so nothing else ever reaches the YAML (rule 22)."""
+    if not isinstance(value, str) or not MODEL_NAME.match(value):
+        raise bad(f"{key} is a model's name, like fct_orders.")
+    return value
 
 
 def _name(value: Any, what: str) -> str:
@@ -1131,6 +1139,10 @@ def suggestions(ws: Any) -> dict:
     models = [m for m in found.models if m.get("name") and not _time_spine(m) and m.get("relation")
               and not _generated(_yaml_file(m))]
     upstream = _ancestors(found.models)
+    by_name: dict[str, list[tuple[dict, dict]]] = {}  # every table's columns, by name: one pass, not a pass per column
+    for target in models:
+        for column in target.get("columns") or []:
+            by_name.setdefault(str(column.get("name")).lower(), []).append((target, column))
     for source in models:
         if not source.get("semanticModel"):
             continue
@@ -1139,13 +1151,10 @@ def suggestions(ws: Any) -> dict:
             name = str(column.get("name"))
             if name.lower() in linked or not name.lower().endswith(SUFFIXES):
                 continue
-            for target in models:
+            for target, match in by_name.get(name.lower(), []):
                 if target is source or target["name"] in upstream.get(source["name"], ()) \
                         or source["name"] in upstream.get(target["name"], ()):
                     continue  # a table and what it's made from (dim_brands and sample_brands) share their keys
-                match = next((c for c in target.get("columns") or [] if _same(c.get("name"), name)), None)
-                if match is None:
-                    continue
                 key = any(_same(e.get("column"), match["name"]) and e.get("type") in KEY_TYPES
                           for e in target.get("entities") or [])
                 candidates.append((0 if key else 1, source["name"], name, target["name"], source, column, target, match))
