@@ -502,3 +502,18 @@ def test_ml_setup_dbt_cloud_makes_a_project_with_no_pipeline(tmp_path, monkeypat
     project = load_project(root)
     assert project.name == "acme" and project.target().type == "dbt_cloud" and project.target().name == "dbtcloud"
     assert (root / "README.md").read_text(encoding="utf-8").startswith("# acme\n")
+
+
+def test_a_dbt_cloud_projects_build_info_is_its_sync(acme, server, monkeypatch):
+    from metric_layer import dashboard_api
+    from metric_layer.workspace import Workspace
+
+    result, _ = fake.synced(acme, server)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    ws = Workspace.for_project(acme)
+    assert ws.build_info()["synced_at"] == result.info["synced_at"]
+    info = dashboard_api.project_info(ws)
+    assert info["source"] == {"kind": "dbt_cloud", "label": "dbt Cloud · DuckDB", "verb": "Synced",
+                              "at": result.info["synced_at"]}
+    assert info["target"]["label"] == "dbt Cloud · DuckDB"
+    ws.close()
