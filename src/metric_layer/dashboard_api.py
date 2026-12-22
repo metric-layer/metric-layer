@@ -416,7 +416,9 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "version": version if version is not None else store["version"],
         "kind": dashboard.kind,
         "formatVersion": dashboard.version,
-        "minMl": "0.2" if min_version(dashboard) >= 2 else "0.1",
+        # The higher of what the file's version: needs and what its features need, as save_dashboard
+        # says it (contracts.md 2.7.4): ml 0.1 refuses a version 2 file that uses nothing from 0.2.
+        "minMl": f"0.{max(dashboard.version, min_version(dashboard))}",
         "today": today.isoformat(),
         "dataRange": {"first": _iso(data[0]), "last": _iso(data[1])} if data else None,
         "dates": {"default": dashboard.dates, "presets": [preset(p) for p in dashboard.presets]},

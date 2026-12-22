@@ -268,6 +268,26 @@ def test_save_dashboard_checks_before_saving(workspace):
     assert sorted(p.name for p in folder.iterdir()) == files and "spend.yml" in files  # nothing else written
 
 
+def test_min_ml_is_the_higher_of_the_files_version_and_its_features(workspace, monkeypatch):
+    """contracts.md 2.7.4 (decided 22 Dec): minMl, from save_dashboard and from describe alike, is
+    the higher of what the file's `version:` needs and what the features it uses need. ml 0.1
+    refuses a `version: 2` file, so one that uses nothing from 0.2 still says 0.2."""
+    from metric_layer import dashboard_api, dashboards
+
+    two = GOOD.replace("version: 1", "version: 2")
+    for name, text, expected in (("first_format", GOOD, "0.1"), ("plain_two", two, "0.2"),
+                                 ("uses_two", two + "grain: week\n", "0.2")):
+        saved = tools.save_dashboard(workspace, name, text)
+        assert (saved["saved"], saved["minMl"]) == (True, expected), name
+        assert dashboard_api.describe(workspace, name)["minMl"] == expected, name
+
+    # What the features need counts too, should a version 1 file ever need more than 0.1.
+    monkeypatch.setattr(dashboards, "min_version", lambda dashboard: 2)
+    monkeypatch.setattr(dashboard_api, "min_version", lambda dashboard: 2)
+    assert tools.save_dashboard(workspace, "first_format", GOOD)["minMl"] == "0.2"
+    assert dashboard_api.describe(workspace, "first_format")["minMl"] == "0.2"
+
+
 def test_a_broken_dashboard_is_listed_with_its_error(workspace):
     (workspace.store.folder / "old.yml").write_text(GOOD.replace("spend", "revenue"), encoding="utf-8")
     old = next(d for d in tools.list_dashboards(workspace)["dashboards"] if d["name"] == "old")
