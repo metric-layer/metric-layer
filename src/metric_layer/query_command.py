@@ -72,9 +72,15 @@ def _parse_filters(items: list[str] | None) -> dict[str, list[str]]:
     behind it); repeating a dimension picks more of its values."""
     from . import filters
 
-    found: dict[str, list[str]] = {}
+    found: dict[str, object] = {}
     for item in items or []:
         name, values = filters.parse_cli(item)
+        if not isinstance(values, list) or not isinstance(found.get(name, []), list):  # an operator (D13.3)
+            if name in found:
+                raise UsageError(f"--filter gives {name} twice with an operator. Use --where for more than one "
+                                 f"condition on it.")
+            found[name] = values
+            continue
         picked = found.setdefault(name, [])
         picked += [value for value in values if value not in picked]
     return found
@@ -151,7 +157,7 @@ def run(args) -> None:
 
 
 def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, orders) -> None:
-    from . import ranges, summary
+    from . import filters, ranges, summary
 
     engine = workspace.engine()
     metrics = list(dict.fromkeys(args.metrics))
@@ -168,9 +174,10 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
         if (end is None or end > today) and (start is None or start <= today):
             end = today
     where: dict[str, list[str]] = {}
+    clause_notes: list[str] = []  # what --where's metric conditions say (D13.5)
     for name in metrics:
         try:
-            where[name] = workspace.where(name, picked, tree) if tree else workspace.where(name, picked)
+            where[name] = filters.tool_clauses(workspace, name, picked, tree, (start, end), clause_notes)
         except TypeError:
             raise ProjectError("ml query --where isn't built yet in this branch.") from None
         except ProjectError as error:
@@ -186,7 +193,7 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
         print(engine.compile(metrics, group_by, **options))
         return
     frame = engine.query(metrics, group_by, **options)
-    notes = list(frame.attrs.get("notes", []))
+    notes = clause_notes + [n for n in frame.attrs.get("notes", []) if n not in clause_notes]
     columns = [c for c in frame.columns]
     at = columns.index(group_by[0]) if grain and group_by[0] in columns else None  # the period column
     rows = [[(ranges.period_key(value, grain, workspace.timezone) or _plain(value)) if i == at else _plain(value)

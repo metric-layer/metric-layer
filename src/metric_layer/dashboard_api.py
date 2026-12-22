@@ -426,7 +426,7 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "time": dashboard.time,
         "colors": dashboard.colors,
         "changeColors": dashboard.change_colors,
-        "filters": [_describe_filter(ws, engine, f) for f in dashboard.filter_specs],
+        "filters": [_describe_filter(ws, engine, f) for f in dashboard.filter_specs] + _plus_filter(ws, dashboard),
         "blocks": blocks,
         "metrics": {m: _metric_payload(ws, engine, m, info) for m in used if m in engine.metrics},
         "provenance": _provenance(ws, dashboard),
@@ -471,11 +471,15 @@ def _store_info(ws: Workspace, name: str) -> dict:
 
 
 def _describe_filter(ws: Workspace, engine, spec: Filter) -> dict:
+    from . import filters as filtering
+
+    if "#" in spec.dimension:  # a metric condition or a segment (D13.6): no values to list
+        return filtering.describe_entry(ws, spec)
     values = _reading(ws, lambda: ws.values(spec.dimension))
     return {
         "dimension": spec.dimension,
         "label": spec.label or engine.dimension_label(spec.dimension),
-        "kind": filter_kind(engine, spec.dimension),
+        "kind": _reading(ws, lambda: filtering.plain_kind(ws, spec, filter_kind(engine, spec.dimension))),
         "select": spec.select,
         "default": list(spec.default),
         "blank": spec.blank,
@@ -484,7 +488,15 @@ def _describe_filter(ws: Workspace, engine, spec: Filter) -> dict:
         "ops": _filter_ops(),
         "exclude": False,
         **{key: value for key, value in spec.extra.items()},
+        **_reading(ws, lambda: filtering.number_facts(ws, spec)),  # a number filter's min, max and step (D13.6)
     }
+
+
+def _plus_filter(ws: Workspace, dashboard: Dashboard) -> list[dict]:
+    """+ Filter's entry in describe.filters[] (D13.1), from the filters module."""
+    from . import filters as filtering
+
+    return filtering.plus_filter(ws, dashboard)
 
 
 def _filter_ops() -> list[str]:
@@ -550,9 +562,12 @@ def _describe_block(ws: Workspace, engine, dashboard: Dashboard, block: Block, i
             compare = "none" if block.compare in (None, "page") else compare
         compared = _ranges.compare(block_range, compare, today, now=now, calendar=calendar) \
             if compare != "none" else None
-        filters = {f.dimension: list(f.default) for f in dashboard.filter_specs if f.default}
+        from . import filters as filtering
+
+        filters = filtering.default_picks({f.dimension: f for f in dashboard.filter_specs}, block.filters)
         found["summary"] = summary.block_summary(engine, block, range=block_range, grain=grain, compare=compared,
-                                                 filters=filters, where=None, as_of=None)
+                                                 filters=filters, where=filtering.summary_tree(ws, dashboard, block),
+                                                 as_of=None)
     except ProjectError:
         found["summary"] = ""
     return found
@@ -771,6 +786,7 @@ class Settings:
     refresh: bool = False
     now: datetime | None = None  # now in the project's zone: hours count from it (Part 11, D11)
     calendar: Any = None  # the project's calendar.Calendar: fiscal periods (Part 11, D11)
+    request: Any = None  # filters.FilterRequest: where, conditions and segments too (D13.3)
 
 
 @dataclass
@@ -795,6 +811,7 @@ class BlockRun:
     added_notes: list[str] = field(default_factory=list)  # notes the queries and filters gave
     shown: _ranges.DateRange | None = None  # the range a block showed, when not the page's (a forecast window)
     planner: dict | None = None  # how the planner split a request, when it did (NEW-22.3)
+    conditions: dict = field(default_factory=dict)  # metric conditions' passing values, read once a run (D13.5)
 
     def query(self, purpose: str, metrics: Sequence[str], group_by: Sequence[str] = (), **options) -> Any:
         """Runs (or, for the SQL view, compiles) one engine query, recording its
@@ -915,6 +932,8 @@ def _execute(run: BlockRun) -> dict:
 
 
 def _summary(run: BlockRun) -> str:
+    from . import filters as filtering
+
     s = run.settings
     engine = run.ws.engine()
     compared = None
@@ -925,7 +944,8 @@ def _summary(run: BlockRun) -> str:
             compared = None
     try:
         return summary.block_summary(engine, run.block, range=run.shown or s.range, grain=s.grain, compare=compared,
-                                     filters=s.filters, where=None, as_of=s.as_of)
+                                     filters=s.filters, where=filtering.summary_tree(run.ws, run.dashboard, run.block,
+                                                                                     s.request), as_of=s.as_of)
     except ProjectError:
         return ""
 
@@ -1080,8 +1100,11 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
     scope = getattr(block, "filters", None)
     if scope is not None:
         picks = {k: v for k, v in picks.items() if k in scope}
+    from . import filters as filtering
+
+    parsed = filtering.parse_request({key: request.get(key) for key in ("where", "conditions", "segments")}, dashboard)
     return Settings(today, as_of, block_range, grain, _stat_compare(block, compare), picks, frozenset(changed),
-                    request.get("refresh") is True, now, calendar)
+                    request.get("refresh") is True, now, calendar, parsed)
 
 
 def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
@@ -1093,8 +1116,9 @@ def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = Non
     file changed can still choose All (the F0-web review's stale filter)."""
     from . import filters as filtering
 
-    specs = {f.dimension: f for f in dashboard.filter_specs}
-    picked: dict[str, object] = {d: list(f.default) for d, f in specs.items() if f.default}
+    specs = {f.dimension: f for f in dashboard.filter_specs if "#" not in f.dimension}  # not conditions, segments
+    defaults = filtering.default_picks(specs)  # op, exclude and blank too (D13.2)
+    picked: dict[str, object] = dict(defaults)
     changed: set[str] = set()
     if filters is not None and not isinstance(filters, dict):
         raise BadRequest('filters maps dimension names to values, like {"brand__name": ["Aurora"]}.')
@@ -1112,9 +1136,9 @@ def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = Non
             picked[dimension] = chosen
         else:
             picked.pop(dimension, None)
-        if (chosen or []) != list(spec.default):
+        if chosen != defaults.get(dimension, []):
             changed.add(dimension)
-    return _with_blank(picked, specs), changed
+    return picked, changed
 
 
 def _is_all(value: object) -> bool:
@@ -1134,16 +1158,6 @@ def operators_built() -> bool:
     return getattr(module, "STUB", None) is None and hasattr(module, "where_clauses")
 
 
-def _with_blank(picked: dict[str, object], specs: Mapping[str, Filter]) -> dict[str, object]:
-    """A default with blank: true keeps rows with no value too (12.2.5): D13's
-    shape, which the filters module writes."""
-    for dimension, values in list(picked.items()):
-        spec = specs.get(dimension)
-        if spec is not None and spec.blank and isinstance(values, list) and values == list(spec.default):
-            picked[dimension] = {"op": "in", "values": values, "blank": True}
-    return picked
-
-
 def _filterable(engine, metric: str) -> set[str]:
     """What a metric can be filtered by: its category dimensions and the entities
     that name a thing (2.4.4)."""
@@ -1152,23 +1166,32 @@ def _filterable(engine, metric: str) -> set[str]:
     return names | {e for e in engine.entities(metric) if e not in rows}
 
 
+def _condition(run: BlockRun, metrics: Sequence[str], group_by: Sequence[str], **options) -> Any:
+    """A metric condition's own query (D13.5), recorded as "condition" for the
+    status line. The SQL view reads it too, so the next query's SQL holds the
+    values that pass rather than none."""
+    frame = run.query("condition", metrics, group_by, **options)
+    if run.sql:
+        frame = _reading(run.ws, lambda: run.ws.engine().query(list(metrics), list(group_by), **options))
+    return frame
+
+
 def _where(run: BlockRun, metrics: Sequence[str]) -> dict[str, list[str]]:
-    """Each metric's filter clauses: the page filters that apply to it, written by
-    the workspace. A filter that doesn't apply is skipped for that metric, with a
-    note when it holds a pick other than the file's default (2.4.4)."""
-    engine = run.ws.engine()
+    """Each metric's filter clauses, written by the filters module (D13.4, D13.5):
+    the page filters that apply to it, the segments switched on, the metric
+    conditions over the block's dates (recorded as "condition" queries), the
+    block's where and + Filter. One that doesn't apply is skipped for that metric,
+    with a note when it isn't the file's default (2.4.4)."""
+    from . import filters as filtering
+
+    request = replace(run.settings.request or filtering.FilterRequest(), filters=dict(run.filters))
     found: dict[str, list[str]] = {}
-    labels = {f.dimension: f.label for f in run.dashboard.filter_specs}
     for metric in dict.fromkeys(metrics):
-        usable = _filterable(engine, metric)
-        own = {}
-        for dimension, values in run.filters.items():
-            if dimension in usable:
-                own[dimension] = values
-            elif dimension in run.settings.changed:
-                label = labels.get(dimension) or engine.dimension_label(dimension)
-                run.added_notes.append(f"{label} doesn't apply to {engine.metrics[metric].label}.")
-        found[metric] = run.ws.where(metric, own) if own else []
+        clauses = filtering.page_clauses(run.ws, run.dashboard, metric, request, (run.start, run.end),
+                                         run.settings.changed, block=run.block, memo=run.conditions,
+                                         query=lambda m, g, **o: _condition(run, m, g, **o))
+        run.added_notes.extend(note for note in clauses.notes if note not in run.added_notes)
+        found[metric] = list(clauses)
     return found
 
 
@@ -2073,17 +2096,21 @@ def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> 
 def _explore_frame(ws: Workspace, asked: dict) -> dict:
     """An explore with orderBy, before query_metrics takes order_by: the engine
     sorts (blanks last) and cuts, with the same checks of names and values."""
+    from . import filters as filtering
+
     engine = _engine(ws)
     found = asked["range"]
     group_by = list(asked["by"])
     if asked["grain"]:
         group_by.insert(0, f"{METRIC_TIME}__{asked['grain']}")
     where = {}
-    picked = {str(d): v if isinstance(v, list) else [v] for d, v in asked["filters"].items()}
+    picked = {str(d): v if isinstance(v, (list, dict)) else [v] for d, v in asked["filters"].items()}
+    notes: list[str] = []  # what a tree's metric conditions say (D13.5)
     for metric in asked["metrics"]:
         engine.check_metric(metric)
         try:  # every filter applies to every metric, as for query_metrics
-            where[metric] = ws.where(metric, picked) if picked else []
+            where[metric] = filtering.tool_clauses(ws, metric, picked, asked["where"], (
+                found.start, _actual_end(found, asked["today"])), notes) if picked or asked["where"] else []
         except ProjectError as error:
             if len(asked["metrics"]) > 1 and "can't be filtered" in str(error):
                 raise ProjectError(f"{error} Query {metric} on its own, without that filter.") from error
@@ -2099,9 +2126,9 @@ def _explore_frame(ws: Workspace, asked: dict) -> dict:
     rows = [[_period(v, asked["grain"], ws) if i == at else _cell(v) for i, v in enumerate(row)]
             for row in frame.head(limit).itertuples(index=False)]
     return {"columns": columns, "rows": rows, "truncated": len(frame) > limit, "range": _range_payload(found),
-            "notes": list(frame.attrs.get("notes", [])),
+            "notes": notes + [n for n in frame.attrs.get("notes", []) if n not in notes],
             "summary": summary.query_summary(engine, asked["metrics"], asked["by"], grain=asked["grain"], range=found,
-                                             filters=asked["filters"], where=None, order_by=asked["order"],
+                                             filters=asked["filters"], where=asked["where"], order_by=asked["order"],
                                              limit=asked["limit"])}
 
 
@@ -2123,6 +2150,8 @@ def _cell(value: object) -> object:
 
 def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
     """The SQL an explore would run."""
+    from . import filters as filtering
+
     asked = _explore_request(ws, body)
     engine = _engine(ws)
     found = asked["range"]
@@ -2134,7 +2163,8 @@ def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
         engine.check_metric(metric)
         usable = _filterable(engine, metric)
         own = {d: v for d, v in asked["filters"].items() if d in usable}
-        where[metric] = _reading(ws, lambda m=metric, o=own: ws.where(m, o)) if own else []
+        where[metric] = _reading(ws, lambda m=metric, o=own: filtering.tool_clauses(
+            ws, m, o, asked["where"], (found.start, _actual_end(found, asked["today"])), [])) if own or asked["where"] else []
     queries_found = []
     end = _actual_end(found, asked["today"])
     for part, explained in engine.requests(asked["metrics"], group_by, start=found.start, end=end, where=where,

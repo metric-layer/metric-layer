@@ -472,6 +472,13 @@ def _filter(entry: dict, file: str) -> Filter:
     def fail(key: str, message: str) -> NoReturn:
         raise DashboardError(file, lines.get(key, start), message)
 
+    own = next((key for key in ("metric", "segment") if key in entry and key in FILTERS), None)
+    if own is not None:  # D13.2: a metric condition or a segment; its registered setting checks every key
+        if "dimension" in entry:
+            fail("dimension", f"A {'metric condition' if own == 'metric' else 'segment'} has no dimension.")
+        return Filter(dimension=f"{own}#{start}", line=start, label=_text(entry.get("label"), "label", fail),
+                      extra=FILTERS[own].parse(entry, file) or {})
+
     for key, _ in items(entry):
         if key in FILTER_KEYS or key in FILTERS:
             continue
@@ -484,7 +491,7 @@ def _filter(entry: dict, file: str) -> Filter:
     select = entry.get("select", "many")
     if select not in ("many", "one"):
         fail("select", "select is many or one.")
-    default = entry.get("default")
+    default = entry.get("default") if not ("op" in entry and "op" in FILTERS) else None
     values: list = []
     if default is not None:
         values = default if isinstance(default, list) else [default]
@@ -639,7 +646,9 @@ def parse_block(item: object, file: str, version: int = LATEST, line: int = 1,
         if "sublabel" in item:
             block.sublabel = _name(item["sublabel"], "sublabel", fail, "a metric, like channel_count")
     if registered:
-        block.extra = {key: option.parse(item[key], item, file) for key, option in registered.items() if key in item}
+        found = {key: option.parse(item[key], item, file) for key, option in registered.items() if key in item}
+        if found:
+            block.extra = found
     return block
 
 
@@ -937,6 +946,12 @@ def _check_filter(spec: Filter, dashboard: Dashboard, engine: Engine, used: set[
 
     def fail(message: str) -> NoReturn:
         raise DashboardError(dashboard.file, spec.line, message)
+
+    if "#" in name:  # a metric condition or a segment (D13.2): its own registered check
+        own = FILTERS.get(name.split("#", 1)[0])
+        if own is not None and own.check is not None:
+            own.check(spec, engine, dashboard, workspace)
+        return
 
     if spec.blank and not _operators_built():  # written by Part 11's filters module (D13; 12.2.5)
         fail("blank: true isn't built yet in this branch.")
