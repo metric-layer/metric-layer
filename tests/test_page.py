@@ -1165,7 +1165,9 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     project = page.evaluate("fetch('/api/project').then((r) => r.json())")
     top = page.locator(".top")
     features = project.get("features", {})
-    expected = ["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else []) + (["MCP"] if features.get("mcp") else [])
+    # Registered pages (Jobs, D24) come before MCP, which is last as in the cloud's sidebar.
+    expected = (["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else [])
+                + (["Jobs"] if features.get("jobs") else []) + (["MCP"] if features.get("mcp") else []))
     assert top.locator("nav").inner_text().split("\n") == expected
     assert top.locator(".pill").inner_text() == project["source"]["label"]
     built = top.locator(".built").inner_text()
@@ -1879,7 +1881,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     # pages: Jobs in the top bar (its feature is on); Exports (feature off) isn't there
     nav = page.locator(".top nav")
     links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
-    assert links[:2] == ["Dashboards", "Metrics"] and links[-2:] == ["Jobs", "Editor"] and "Exports" not in links
+    assert links[:2] == ["Dashboards", "Metrics"] and links[-3:] == ["Jobs", "Editor", "MCP"] and "Exports" not in links
     nav.get_by_role("link", name="Jobs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
