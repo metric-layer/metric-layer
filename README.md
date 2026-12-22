@@ -2,7 +2,7 @@
 
 One local data project: a dbt pipeline, metrics, predictions made from those metrics, and dashboards written as short files. Everything runs on your machine on DuckDB. Open source, Apache 2.0.
 
-> **Status: early MVP.** It works end to end on sample data. Nothing is published to PyPI yet, so install it from GitHub. The plan and what's left are in [docs/mvp.md](docs/mvp.md).
+> **Status: early MVP.** It works end to end on sample data. Nothing is published to PyPI yet, so install it from GitHub. The plan and what's left are in [docs/mvp.md](https://github.com/metric-layer/metric-layer/blob/main/docs/mvp.md).
 
 ## Try it
 

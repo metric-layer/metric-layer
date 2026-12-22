@@ -1,7 +1,11 @@
 #!/bin/sh
 # Installs ml, the metric-layer command, with uv. Safe to run again to upgrade.
+# Optional variables: ML_VERSION (a tag, branch or commit), ML_FROM (pypi or git), ML_EXTRAS
+# (snowflake, lake), ML_PYTHON (the Python uv uses), ML_SOURCE (a local folder, for CI and testing a
+# branch), ML_NO_MODIFY_PATH (leave the shell's PATH alone when installing uv).
 set -eu
 ML_VERSION="${ML_VERSION:-v0.2.0}"
+ML_FROM="${ML_FROM:-pypi}"
 ML_PYTHON="${ML_PYTHON:-3.12}"
 REPO="https://github.com/metric-layer/metric-layer"
 
@@ -10,7 +14,14 @@ fail() { printf '\n  %s\n\n' "$*" >&2; exit 1; }
 
 case "$(uname -s)" in
   Darwin|Linux) ;;
-  *) fail "ml runs on macOS and Linux. On Windows, use WSL." ;;
+  MINGW*|MSYS*|CYGWIN*)
+    fail "This is a Windows shell. Install ml with PowerShell instead:
+    powershell -ExecutionPolicy ByPass -c \"irm https://metric-layer.github.io/install.ps1 | iex\"" ;;
+  *) fail "ml runs on macOS, Linux and Windows. This is $(uname -s)." ;;
+esac
+case "$ML_FROM" in
+  pypi|git) ;;
+  *) fail "ML_FROM is pypi or git, not $ML_FROM." ;;
 esac
 
 if command -v uv >/dev/null 2>&1; then
@@ -19,19 +30,32 @@ else
   say "Installing uv, the Python package manager ml uses (astral.sh/uv)..."
   if [ -n "${ML_NO_MODIFY_PATH:-}" ]; then export UV_NO_MODIFY_PATH=1; fi
   curl -LsSf https://astral.sh/uv/install.sh | sh
-  UV="$HOME/.local/bin/uv"
-  [ -x "$UV" ] || fail "uv didn't install. See https://docs.astral.sh/uv/ and run this again."
+  # Where uv's installer puts uv, in its own order (as install.ps1 looks).
+  UV=""
+  for dir in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "${XDG_DATA_HOME:+$XDG_DATA_HOME/../bin}" "$HOME/.local/bin"; do
+    if [ -n "$dir" ] && [ -x "$dir/uv" ]; then UV="$dir/uv"; break; fi
+  done
+  [ -n "$UV" ] || fail "uv didn't install. See https://docs.astral.sh/uv/ and run this again."
 fi
 
-if [ -n "${ML_SOURCE:-}" ]; then
-  URL="file://$(cd "$ML_SOURCE" && pwd)"
-else
-  URL="git+$REPO@$ML_VERSION"
-fi
+NAME="metric-layer"
 if [ -n "${ML_EXTRAS:-}" ]; then
-  SPEC="metric-layer[$ML_EXTRAS] @ $URL"
+  NAME="metric-layer[$ML_EXTRAS]"
+fi
+if [ -n "${ML_SOURCE:-}" ]; then
+  SPEC="$NAME @ file://$(cd "$ML_SOURCE" && pwd)"
+elif [ "$ML_FROM" = git ]; then
+  SPEC="$NAME @ git+$REPO@$ML_VERSION"
 else
-  SPEC="metric-layer @ $URL"
+  # Between a tag and its PyPI release (and for branches and commits), PyPI doesn't have it: ask
+  # first, and install from GitHub then. Any other answer goes to uv, which says what's wrong.
+  RELEASE="${ML_VERSION#v}"
+  SPEC="$NAME==$RELEASE"
+  STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "https://pypi.org/pypi/metric-layer/$RELEASE/json" || true)"
+  if [ "$STATUS" = 404 ]; then
+    say "$ML_VERSION isn't on PyPI yet; installing from GitHub instead."
+    SPEC="$NAME @ git+$REPO@$ML_VERSION"
+  fi
 fi
 
 say "Installing ml ($ML_VERSION) with Python $ML_PYTHON..."
