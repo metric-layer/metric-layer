@@ -225,7 +225,8 @@ def list_dimensions(
                 entry["values"] = listed[:limit]
                 entry["truncated"] = len(listed) > limit or (limit == MAX_VALUES and len(listed) == MAX_VALUES)
     base = engine.metrics[metric].base_grain
-    grains = list(GRAINS[GRAINS.index(base):]) if base in GRAINS else list(GRAINS)
+    floor = GRAINS.index(base) if base in GRAINS else 0  # never finer than the metric is stored by
+    grains = [g for g in ranges.available_grains(workspace) if g in GRAINS and GRAINS.index(g) >= floor]
     return {"metric": metric, "dimensions": found, "grains": grains, "baseGrain": base}
 
 
@@ -281,6 +282,13 @@ def query_metrics(
         if name.startswith("metric_time") and name not in times:
             raise ProjectError(f"{name} isn't a time column. Use grain: {', '.join(GRAINS)}.")
         engine.check_dimension(name, metrics)
+    shown = [name.rpartition("__")[2] for name in columns if name in times]
+    if shown:  # the schema offers every grain; this project may have fewer (Part 11 item 6)
+        available = ranges.available_grains(workspace)
+        for each in shown:
+            if each not in available:
+                raise ProjectError(f"This project's metrics can't be shown by {each}. "
+                                   f"Use grain: {', '.join(available)}.")
     # Modules other tracks fill are imported when called, never with this one (12.5.1 item 2):
     # a track that fills one may import tools to register something.
     from . import filters as filtering
@@ -440,7 +448,7 @@ def save_dashboard(
         return {"saved": False, "name": name, "error": str(error), "line": None}
     try:
         dashboard = parse_dashboard(yaml, name, where)
-        check_dashboard(dashboard, workspace.engine(), workspace=workspace)  # Part 11 item 7 (react:, D18.2)
+        check_dashboard(dashboard, workspace.engine(), workspace=workspace, context=context)  # Part 11 item 7
     except FileError as error:
         return {"saved": False, "name": name, "error": str(error), "line": error.line}
     replaced = name in store.names()
@@ -529,12 +537,11 @@ def _iso(day: date | None) -> str | None:
 
 
 def _min_ml(dashboard) -> str:
-    """The lowest ml that reads this dashboard: format version 1 is ml 0.1, 2 is 0.2."""
+    """The lowest ml that reads this dashboard (dashboards.min_version, N17): format
+    version 1 is ml 0.1, 2 is 0.2."""
     from . import dashboards
 
-    find = getattr(dashboards, "min_version", None)  # P1-api's, once it lands
-    version = find(dashboard) if callable(find) else getattr(dashboard, "version", 1)
-    return f"0.{max(1, int(version or 1))}"
+    return f"0.{max(1, int(dashboards.min_version(dashboard) or 1))}"
 
 
 def _names(value: object, key: str) -> list[str]:

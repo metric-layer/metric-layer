@@ -192,6 +192,45 @@ def test_list_and_get_dashboards(workspace):
         tools.get_dashboard(workspace, "../ml.yml")
 
 
+def test_save_dashboard_hands_who_is_saving_to_the_checks(workspace, monkeypatch):
+    """Part 11 item 7: save_dashboard passes its SaveContext to the dashboard checks,
+    so a registered top-level key (react:, D18.2) can refuse a save by who makes it."""
+    from metric_layer import dashboards
+
+    seen = []
+
+    def check(dashboard, engine, context):
+        seen.append(context.source)
+        if context.source == "mcp":
+            raise dashboards.DashboardError(dashboard.file, 6, "Save this one from its repository.")
+
+    monkeypatch.setitem(dashboards.KEYS, "from_repo_only",
+                        dashboards.Registered("from_repo_only", lambda value, raw, file: value, check))
+    text = GOOD.replace("version: 1", "version: 2") + "from_repo_only: true\n"
+    refused = tools.save_dashboard(workspace, "spend", text, context=SaveContext(source="mcp"))
+    assert refused == {"saved": False, "name": "spend", "line": 6,
+                       "error": "dashboards/spend.yml, line 6\nSave this one from its repository."}
+    assert tools.save_dashboard(workspace, "spend", text, context=SaveContext(source="web"))["saved"]
+    assert seen == ["mcp", "web"]
+
+
+def test_grains_are_the_ones_this_project_has(workspace, monkeypatch):
+    """Part 11 item 6: list_dimensions lists a metric's grains from
+    ranges.available_grains, none finer than it's stored by, and query_metrics says
+    with a sentence when a grain the schema offers isn't available here."""
+    from metric_layer import ranges
+
+    assert tools.list_dimensions(workspace, "spend")["grains"] == ranges.available_grains(workspace)
+    monkeypatch.setattr(ranges, "available_grains", lambda ws: ["day", "week", "month"])
+    assert tools.list_dimensions(workspace, "spend")["grains"] == ["day", "week", "month"]
+    monkeypatch.setattr(ranges, "available_grains", lambda ws: ["week", "month"])
+    assert tools.list_dimensions(workspace, "spend")["grains"] == ["week", "month"]
+    for asked in ({"grain": "day"}, {"group_by": ["metric_time__year"]}):
+        with pytest.raises(ProjectError, match=r"can't be shown by (day|year)\. Use grain: week, month\."):
+            tools.query_metrics(workspace, ["spend"], **asked)
+    assert tools.query_metrics(workspace, ["spend"], grain="week", limit=1)["columns"][0] == "metric_time__week"
+
+
 def test_save_dashboard_checks_before_saving(workspace):
     folder = workspace.store.folder
     bad = GOOD.replace("- stat: spend", "- stat: spnd")
@@ -568,11 +607,12 @@ def test_the_tools_go_through_part_11s_seams(workspace, monkeypatch):
     assert listed["calendar"] == {"weekStart": "monday"} and listed["now"] == "2026-12-18T12:00"
     # 6: the grains are ranges'
     assert tools.GRAINS == tuple(ranges.GRAINS)
-    # 7: the dashboard checks see the workspace (react: dashboards, D18.2)
+    # 7: the dashboard checks see the workspace and who is saving (react: dashboards, D18.2)
     seen = []
     real = tools.check_dashboard
-    monkeypatch.setattr(tools, "check_dashboard", lambda d, e, workspace=None: seen.append(workspace) or real(d, e))
-    assert tools.save_dashboard(workspace, "spend", GOOD)["saved"] and seen == [workspace]
+    monkeypatch.setattr(tools, "check_dashboard", lambda d, e, workspace=None, context=None: seen.append(
+        (workspace, context)) or real(d, e, context=context))
+    assert tools.save_dashboard(workspace, "spend", GOOD)["saved"] and seen == [(workspace, SaveContext())]
 
 
 def test_a_grain_is_checked_against_the_metric_when_called(weekly_project):
