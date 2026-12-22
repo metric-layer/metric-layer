@@ -450,6 +450,8 @@ sys.exit(1)
 
 
 @pytest.mark.git
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows' CreateProcess looks for git.exe, so a git.cmd stand-in "
+                    "first on PATH is never run: the real git answers")
 def test_commands_that_serve_never_run_git(repo, tmp_path, ml, monkeypatch):
     """ml mcp, ml dev and ml query read a fetched part, or say to run ml sync."""
     from metric_layer.mcp_server import find_for_mcp

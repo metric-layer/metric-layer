@@ -78,7 +78,7 @@ def test_prediction_files_point_at_the_line_and_a_fix(project, tmp_path):
     engine = Engine(project.manifest, project.warehouse)
     copy = load_project(project.root)
     path = project.predictions / "predictions.yml"
-    original = path.read_text(encoding="utf-8")
+    original, original_bytes = path.read_text(encoding="utf-8"), path.read_bytes()
     try:
         path.write_text(original.replace("by: [brand]", "by: [brand__name]"), encoding="utf-8")
         [prediction] = load_predictions(copy)
@@ -95,7 +95,7 @@ def test_prediction_files_point_at_the_line_and_a_fix(project, tmp_path):
         with pytest.raises(ProjectError, match="Did you mean horizon"):
             load_predictions(copy)
     finally:
-        path.write_text(original, encoding="utf-8")
+        path.write_bytes(original_bytes)  # the very bytes: on Windows write_text would put \r\n in the shared project
 
 
 def test_a_custom_method_and_removing_predictions(tmp_path):

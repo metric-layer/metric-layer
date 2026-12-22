@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -63,6 +64,11 @@ SERVED_AT = "2026-12-18T11:40:07+00:00"  # the build that serves, 11:40 in Londo
 
 # ---- the fake account ---------------------------------------------------------------------------
 
+
+# What any Windows process needs from its environment, in the children these tests start with an
+# environment of their own: Winsock won't start without SYSTEMROOT (WinError 10106 on import asyncio).
+WINDOWS_BASICS = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+                  if sys.platform == "win32" and name in os.environ}
 
 def lost(message: str = "Connection reset by peer"):
     """What the connector raises when the session drops mid-statement."""
@@ -1387,7 +1393,7 @@ def test_the_ref_override_compiles_with_dbt_snowflake(tmp_path_factory, key):
     snowswap.write_ref_macro(project)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
-    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+    child = dbt.dbt_env(context, base={**env, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                        "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     args = dbt.dbt_args(context)
 
@@ -1441,7 +1447,7 @@ def test_an_atomic_parse_of_the_template_plans_its_schemas(tmp_path_factory, key
     snowswap.write_ref_macro(project)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
-    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+    child = dbt.dbt_env(context, base={**env, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                        "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     assert child["SNOWFLAKE_SCHEMA"] == "ML_DEV__ML_B1A2B3C4D"
     args = dbt.dbt_args(context)

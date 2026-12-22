@@ -502,7 +502,7 @@ def test_swap_2_a_failed_undo_says_so_and_keeps_the_only_copy(project_copy, tmp_
     for name in names:
         (staged / name).write_text(f"new {name}", encoding="utf-8")
         (live / name).write_text(f"old {name}", encoding="utf-8")
-    real, calls = os.replace, []
+    real, calls = warehouse.oscompat.replace, []
 
     def flaky(source, destination):
         calls.append(destination)
@@ -512,7 +512,7 @@ def test_swap_2_a_failed_undo_says_so_and_keeps_the_only_copy(project_copy, tmp_
             raise OSError(errno.EBUSY, "Resource busy", str(destination))
         real(source, destination)
 
-    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    monkeypatch.setattr(warehouse.oscompat, "replace", flaky)
     with pytest.raises(ProjectError) as failed:
         warehouse.swap([(staged / n, live / n) for n in names])
     message = str(failed.value)
@@ -807,7 +807,7 @@ def test_fixes_review_7_a_failed_restore_still_names_the_kept_copy(tmp_path, mon
     for name in names:
         (staged / name).write_text(f"new {name}", encoding="utf-8")
         (live / name).write_text(f"old {name}", encoding="utf-8")
-    real, calls = os.replace, []
+    real, calls = warehouse.oscompat.replace, []
 
     def flaky(source, destination):
         calls.append(destination)
@@ -817,7 +817,7 @@ def test_fixes_review_7_a_failed_restore_still_names_the_kept_copy(tmp_path, mon
             raise OSError(errno.EBUSY, "Resource busy", str(destination))
         real(source, destination)
 
-    monkeypatch.setattr(warehouse.os, "replace", flaky)
+    monkeypatch.setattr(warehouse.oscompat, "replace", flaky)
     with pytest.raises(ProjectError) as failed:
         warehouse.swap([(staged / n, live / n) for n in names])
     kept = staged / "semantic_manifest.json.previous"
@@ -837,6 +837,7 @@ def test_fixes_review_8_a_value_python_cant_build_names_its_line():
     assert message.startswith("A value in this file can't be read (") and message.endswith(").") and "day" in message
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files have no POSIX modes, only read-only")
 def test_fixes_review_9_saved_dashboards_keep_the_files_mode(tmp_path):
     from metric_layer.workspace import FileStore
 
@@ -909,14 +910,14 @@ def test_fixes_review_13_14_disk_errors_after_the_build_never_say_nothing_change
     assert "The bundle couldn't be written" in str(failed.value) and "Nothing was changed" not in str(failed.value)
     monkeypatch.undo()
     _leave_wal(project_copy.warehouse)
-    real_replace = os.replace
+    real_replace = warehouse.oscompat.replace
 
     def stuck(source, destination):
         if str(source).endswith(".wal"):
             raise OSError(errno.EACCES, "Permission denied", str(source))
         real_replace(source, destination)
 
-    monkeypatch.setattr(warehouse.os, "replace", stuck)
+    monkeypatch.setattr(warehouse.oscompat, "replace", stuck)
     with pytest.raises(ProjectError, match=r"warehouse\.duckdb\.wal couldn't be moved aside \(Permission denied\)\. Nothing was changed\."):
         build(project_copy, say=lambda line: None)
 
@@ -926,10 +927,11 @@ def test_fixes_review_15_the_name_rule_says_why(project_copy):
 
     assert not safe_segment("a\\b.yml") and not safe_segment("x\x9by.yml") and not safe_segment("evil\u202ely.yml")
     assert not safe_segment("x" * 201) and safe_segment("Q4 Report.yml")
-    (project_copy.dashboards / "a\\b.yml").write_text("version: 1\n", encoding="utf-8")
-    with pytest.raises(ProjectError, match="can't be a dashboard's file name: a file name can't hold a slash, a backslash"):
-        build(project_copy, say=lambda line: None)
-    (project_copy.dashboards / "a\\b.yml").unlink()
+    if sys.platform != "win32":  # on Windows a backslash separates folders, so no file can hold one
+        (project_copy.dashboards / "a\\b.yml").write_text("version: 1\n", encoding="utf-8")
+        with pytest.raises(ProjectError, match="can't be a dashboard's file name: a file name can't hold a slash, a backslash"):
+            build(project_copy, say=lambda line: None)
+        (project_copy.dashboards / "a\\b.yml").unlink()
     (project_copy.root / "queries").mkdir()
     (project_copy.root / "queries" / ("q" * 201 + ".sql")).write_text("select 1\n", encoding="utf-8")
     lines: list[str] = []

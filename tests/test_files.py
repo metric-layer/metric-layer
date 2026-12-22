@@ -261,6 +261,7 @@ def test_today_and_the_time_zone(tmp_path):
 def test_this_computers_zone(tmp_path, monkeypatch):
     from metric_layer import oscompat
 
+    monkeypatch.setattr(oscompat, "WINDOWS", False)  # POSIX's branch; Windows reads the registry (test_windows.py)
     link = tmp_path / "localtime"
     link.symlink_to("/var/db/timezone/zoneinfo/Asia/Tokyo")  # macOS's form; the target needn't exist
     missing = tmp_path / "missing"

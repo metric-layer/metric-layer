@@ -202,7 +202,7 @@ class FileStore(DashboardStore):
         if not self.folder.is_dir():
             return []
         found = []
-        for path in sorted(self.folder.glob("*.yml")):
+        for path in sorted(self.folder.glob("*.yml"), key=lambda path: path.name):  # Windows sorts paths without case
             if path.name.startswith("."):
                 continue
             if not safe_segment(path.name):
