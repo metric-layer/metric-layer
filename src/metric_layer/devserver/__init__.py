@@ -330,7 +330,8 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
             if older_build(ctx.workspace):  # contracts.md 2.1
                 lines.append(f"  {who}Built with an older ml. Run {command} once. The page updates when it finishes.")
             else:
-                lines.append(f"  {who}Not built yet. Run {command} in another terminal; the page updates when it finishes.")
+                state = "Not synced yet" if getattr(ctx.workspace, "kind", None) == "dbt_cloud" else "Not built yet"
+                lines.append(f"  {who}{state}. Run {command} in another terminal; the page updates when it finishes.")
     lines += ["", "  Ctrl+C stops.", ""]
     print("\n".join(lines), flush=True)
 

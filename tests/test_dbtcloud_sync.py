@@ -517,3 +517,30 @@ def test_a_dbt_cloud_projects_build_info_is_its_sync(acme, server, monkeypatch):
                               "at": result.info["synced_at"]}
     assert info["target"]["label"] == "dbt Cloud · DuckDB"
     ws.close()
+
+
+def test_before_its_first_sync_ml_dev_says_to_sync(tmp_path, server, monkeypatch, capsys):
+    from starlette.testclient import TestClient
+
+    from metric_layer.devserver import _print_start
+    from metric_layer.devserver.app import create_app
+    from metric_layer.workspace import Workspace
+
+    project = fake.new_project(tmp_path / "fresh")
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    monkeypatch.delenv("ML_TARGET", raising=False)
+    target = project.target()
+    app = create_app(Workspace.for_project(project, target), project=project, port=4000, target=target)
+    with TestClient(app, base_url="http://localhost:4000") as client:
+        info = client.get("/api/project").json()
+        assert (info["built"], info["buildCommand"]) == (False, "ml dbt-cloud sync")
+        assert info["source"]["verb"] == "Synced"
+        answer = client.get("/api/dashboards/overview")
+        assert answer.status_code == 409 and answer.json()["error"] == "Not synced yet. Run ml dbt-cloud sync."
+    _print_start(app, 4000, None)
+    assert ("  Not synced yet. Run ml dbt-cloud sync in another terminal; the page updates when it finishes."
+            in capsys.readouterr().out)
+    monkeypatch.setenv("ML_TARGET", "dbtcloud")  # chosen by a variable: name it
+    app = create_app(Workspace.for_project(project, target), project=project, port=4000, target=target)
+    with TestClient(app, base_url="http://localhost:4000") as client:
+        assert client.get("/api/project").json()["buildCommand"] == "ml dbt-cloud sync --target dbtcloud"

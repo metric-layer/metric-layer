@@ -179,6 +179,8 @@ def older_build(ws: Workspace) -> bool:
 def not_built_message(ws: Workspace, command: str = "ml build") -> str:
     if older_build(ws):
         return f"Built with an older ml. Run {command} once."
+    if getattr(ws, "kind", None) == "dbt_cloud":  # Part 12, NEW-1.9
+        return f"Not synced yet. Run {command}."
     return f"Not built yet. Run {command}."
 
 
