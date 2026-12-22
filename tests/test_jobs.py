@@ -660,7 +660,9 @@ JOB_FILE_MISTAKES = [
     ('{"name": "daily", "steps": ["ml build"], "timeout_minutes": 61}', 1, "timeout_minutes is a number from 1 to 60."),
     ('{"name": "daily", "steps": ["ml build"], "timeout_minutes": NaN}', 1, "This isn't valid JSON"),
     ('{"name": "daily", "name": "other", "steps": ["ml build"]}', 1, "This isn't valid JSON: the key name appears twice."),
-    ('{"name": "daily",\n "steps": ["ml build"],\n}', 3, "This isn't valid JSON:"),
+    # The line of a trailing comma depends on Python's json module (3.13 and later report the comma's
+    # own line), so this case takes its line from Python itself.
+    ('{"name": "daily",\n "steps": ["ml build"],\n}', None, "This isn't valid JSON:"),
     ('["ml build"]', 1, "A job file holds one JSON object"),
     ('{"name": "daily", "steps": ["ml build --target prod"]}', 1, "The target comes from the environment; leave out --target."),
 ]
@@ -670,6 +672,11 @@ JOB_FILE_MISTAKES = [
 def test_job_file_mistakes(text, line, message):
     with pytest.raises(FileError) as caught:
         parse_job_file(text, file="W/job.json")
+    if line is None:
+        try:
+            json.loads(text)
+        except json.JSONDecodeError as error:
+            line = error.lineno
     assert (caught.value.file, caught.value.line) == ("W/job.json", line)
     assert caught.value.message.startswith(message)
 
