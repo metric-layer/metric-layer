@@ -398,6 +398,37 @@ def test_the_registering_module_is_imported_again(project_copy, http, monkeypatc
         sys.modules.pop("listimpl", None)
 
 
+def test_the_kinds_modules_load_before_sources_and_settings(project_copy):
+    """SOURCE_KIND_MODULES (12.5.3): a fresh ml finds lake sources, and reads lake: and tables:,
+    though nothing imported metric_layer.lake (in this process the tests already have)."""
+    import subprocess
+
+    assert ingest.SOURCE_KIND_MODULES == ("lake",)
+    (project_copy.ingestion / "events.yml").write_text(
+        "version: 1\nlake:\n  url: ./lake\ntables:\n  t: {path: t.csv}\n", encoding="utf-8")
+    code = textwrap.dedent("""
+        import sys
+        from metric_layer import ingest, ingest_settings
+        from metric_layer.project import load_project
+        project = load_project(sys.argv[1])
+        before = "metric_layer.lake" in sys.modules
+        found = sorted((s.name, s.kind) for s in ingest.find_sources(project))
+        print(before, found)
+        """)
+    out = subprocess.run([sys.executable, "-c", code, str(project_copy.root)], capture_output=True, text=True,
+                         encoding="utf-8", check=False)
+    assert out.stdout.strip() == "False [('events', 'lake'), ('exchange_rates', 'python')]", out.stderr
+    code = textwrap.dedent("""
+        import sys
+        from metric_layer import ingest_settings
+        from metric_layer.project import load_project
+        print(ingest_settings.load(load_project(sys.argv[1]), "events").extra["lake"])
+        """)
+    out = subprocess.run([sys.executable, "-c", code, str(project_copy.root)], capture_output=True, text=True,
+                         encoding="utf-8", check=False)
+    assert out.stdout.strip() == "{'url': './lake'}", out.stderr
+
+
 RUN_KIND = KIND.replace('ingest.register_source_kind("list", find, make)', "") + '''
 
 def make_noting(project, source, settings, credentials, limits):

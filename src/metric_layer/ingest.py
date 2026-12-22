@@ -148,6 +148,20 @@ def register_source_kind(kind: str, find: Callable[[Project], list[SourceFile]],
     _registrants.add(caller)
 
 
+# Part 12's kinds of source, as modules (12.5.3): each registers its kind and its settings keys
+# when imported. find_sources() and ingest_settings.parse() import them first, so ml ingest, ml
+# build, ml freshness and the child process all know them. CC4: lake sources, an
+# ingestion/<source>.yml with lake:.
+SOURCE_KIND_MODULES = ("lake",)
+
+
+def load_kinds() -> None:
+    """Imports SOURCE_KIND_MODULES, once each (Python keeps a module it has imported). A module
+    that is missing or broken fails here, loudly."""
+    for name in SOURCE_KIND_MODULES:
+        importlib.import_module(f"{__package__}.{name}")
+
+
 def registrant_modules() -> list[str]:
     """Modules that registered a source kind or settings keys: the child imports them."""
     from .ingest_settings import registrant_modules as settings_modules
@@ -169,7 +183,9 @@ def check_name(name: str) -> str | None:
 
 def find_sources(project: Project) -> list[SourceFile]:
     """Every source in ingestion/, in name order, with its sample files. Files
-    starting with _ hold shared code and are skipped. Nothing is imported."""
+    starting with _ hold shared code and are skipped. No source is imported (the
+    kinds' own modules are: SOURCE_KIND_MODULES)."""
+    load_kinds()
     folder = project.ingestion
     if not folder.is_dir():
         return []
