@@ -531,6 +531,14 @@ def dbt_vars(project: Project) -> dict:
     return {**found, "ml_timezone": zone} if zone else found
 
 
+def recorded(project: Project, today: date) -> dict | None:
+    """What build.json records of ml.yml's calendar, which bundles carry and
+    Workspace.for_bundle reads back (from_payload): a fiscal calendar's payload;
+    None for the calendar year, whose builds write what they always wrote."""
+    calendar = getattr(project, "calendar", None)
+    return calendar.payload(today) if isinstance(calendar, Calendar) and calendar.fiscal else None
+
+
 def spine_problems(project: Project, manifest: Mapping) -> list[FileError]:
     """The check step's test of the daily time spine (D11.4), on the built metrics
     (semantic_manifest.json, parsed). With a fiscal calendar some time spine must

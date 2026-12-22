@@ -586,6 +586,21 @@ def test_a_fiscal_project_builds_with_its_calendar(fiscal_project, tmp_path, mon
     found = sorted(d.date() if isinstance(d, datetime) else d for d in months["metric_time__fiscal_month"])
     assert all(cal.start(d, "fiscal_month") == d for d in found) and found[-1] == date(2026, 11, 29)
     assert sum(months["gross_adds"]) == sum(quarters["gross_adds"])
+    # D11.10: build.json records the calendar, bundle.json carries it after today, and a served
+    # bundle reads it back, so hosted pages and the MCP know its periods
+    from metric_layer.bundle import write_bundle
+    from metric_layer.workspace import Workspace
+
+    built = json.loads(project.target().build_info.read_text(encoding="utf-8"))
+    assert built["calendar"] == cal.payload(TODAY)
+    write_bundle(project, tmp_path / "bundle")
+    keys = list(json.loads((tmp_path / "bundle" / "bundle.json").read_text(encoding="utf-8")))
+    assert keys[keys.index("today") + 1] == "calendar"
+    served = Workspace.for_bundle(tmp_path / "bundle")
+    try:
+        assert served.calendar == cal and served.calendar.kind == "weeks"
+    finally:
+        served.close()
     # D11.8: ml query's table names fiscal periods; CSV keeps each period's first day
     from metric_layer.cli import main
 
@@ -837,3 +852,41 @@ def test_a_weekly_metric_by_fiscal_quarter_and_a_daily_one_by_hour_are_refused(w
         engine.close()
     assert (raised.value.line, raised.value.message) == (
         3, "Gross adds is stored by day, so it can't be shown by hour. Use grain: day.")
+
+
+def test_a_project_without_a_fiscal_calendar_writes_the_same_build_and_bundle(project, tmp_path, monkeypatch):
+    """D11.10's seams change nothing for the calendar year: build.json gains no key,
+    and bundle.json is byte for byte what it was with ORDER as before (no "calendar")."""
+    from metric_layer import buildinfo, bundle
+    from metric_layer.workspace import Workspace
+
+    built = project.target().build_info.read_text(encoding="utf-8")
+    assert '"calendar"' not in built and calendar.recorded(project, TODAY) is None
+    monkeypatch.setattr(buildinfo, "now", lambda: "2026-12-18T20:00:00Z")
+    bundle.write_bundle(project, tmp_path / "now")
+    monkeypatch.setattr(bundle, "ORDER", tuple(key for key in bundle.ORDER if key != "calendar"))
+    bundle.write_bundle(project, tmp_path / "before")
+    assert (tmp_path / "now" / "bundle.json").read_bytes() == (tmp_path / "before" / "bundle.json").read_bytes()
+    served = Workspace.for_bundle(tmp_path / "now")
+    try:
+        assert served.calendar == CALENDAR
+    finally:
+        served.close()
+
+
+def test_the_check_step_refuses_a_fiscal_calendar_without_the_spines_columns(fiscal_project, tmp_path):
+    """D11.4 and D11.11: an ml init project whose daily spine declares no fiscal
+    granularities is refused at the calendar's line, before anything is served."""
+    from metric_layer.build import build
+
+    root = tmp_path / "months"
+    shutil.copytree(fiscal_project.months, root)
+    metrics = root / "pipeline" / "models" / "metrics.yml"
+    text = metrics.read_text(encoding="utf-8")
+    start = text.index("      custom_granularities:")
+    metrics.write_text(text[:start] + text[text.index("    columns:", start):], encoding="utf-8")
+    project = load_project(root)
+    with pytest.raises(FileError) as raised:
+        build(project, say=lambda line: None)
+    assert (raised.value.file, raised.value.line) == ("ml.yml", project.calendar.line)
+    assert raised.value.message == calendar.SPINE_ERROR

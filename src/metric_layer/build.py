@@ -392,10 +392,15 @@ def _check(project: Project, context: BuildContext, engine=None, dbt_manifest: d
     from .warehouse import DatabaseError
     from .workspace import FileStore, Workspace, read_dashboard_file
 
+    from . import calendar
+
     warehouse = context.serving_connection()
     engine = engine or Engine(project.dbt_manifest, warehouse)
+    engine.calendar = project.calendar  # Part 11, D11.6 rule 5 in dashboard files
+    for problem in calendar.spine_problems(project, json.loads(project.dbt_manifest.read_text(encoding="utf-8"))):
+        raise problem  # D11.4: a fiscal calendar needs the spine's fiscal columns
     workspace = Workspace(project.dbt_manifest, warehouse, FileStore(project.dashboards), project.name,
-                          timezone=context.timezone, locked=True)
+                          timezone=context.timezone, locked=True, calendar=project.calendar)
     metrics, first, last = [], None, None
     for name, info in engine.metrics.items():
         try:

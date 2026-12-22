@@ -132,6 +132,11 @@ def collect(
         "seconds": round(seconds, 1),
         "checked": dict(checked or {}),
     }
+    from . import calendar  # imported when called, like the modules tracks fill
+
+    fiscal = calendar.recorded(project, today)
+    if fiscal is not None:  # a fiscal calendar (Part 11, D11.10): bundles serve its periods
+        info["calendar"] = fiscal
     if parts:
         info["parts"] = parts
         if any(part.get("local") for part in parts):  # ML_PART_<PART>: files git doesn't have (D21.4)
