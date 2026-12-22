@@ -427,3 +427,23 @@ def test_the_date_button_shows_the_times_of_a_range_of_hours(site, opened):
     trigger = page.locator(".date-trigger").inner_text().replace("\n", " ")
     assert "Last 24 hours" in trigger and "13:00 – 18 Dec 12:00" in trigger, trigger
     assert o.errors == []
+
+
+def test_the_date_editor_keeps_its_default_units_when_hours_lead_the_list(site, opened):
+    """With hours first in the unit list (the template's hourly visits, D11.9), the
+    custom editor's defaults stay days for Relative, months for Period and months for
+    To date, as they are without hours."""
+    o = opened()
+    page = o.dashboard(site, "today")  # dates: today fills Period (days); Relative and To date keep theirs
+    units = page.evaluate("fetch('/api/project').then((r) => r.json()).then((p) => p.units)")
+    assert [u["unit"] for u in units if u["available"]][:2] == ["hours", "days"]
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    assert pop.get_by_role("combobox", name="Unit", exact=True).input_value() == "days"
+    assert pop.get_by_role("combobox", name="To date", exact=True).input_value() == "months"
+    page.keyboard.press("Escape")
+    page = o.dashboard(site)  # last_10_weeks fills Relative; Period keeps its default
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    assert pop.get_by_role("combobox", name="Period", exact=True).input_value() == "months"
+    assert o.errors == []

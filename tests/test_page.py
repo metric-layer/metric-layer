@@ -828,7 +828,6 @@ def test_the_custom_editor_spells_the_phrase_and_escape_cancels(site, opened):
     page.wait_for_function(phrase % "next_15_days")
     pop.locator(".date-row", has_text="Period").locator("input.radio").check()
     pop.get_by_label("Which period").select_option("previous")
-    pop.locator(".date-row", has_text="Period").get_by_role("combobox", name="Period", exact=True).select_option("months")
     page.wait_for_function(phrase % "previous_month")
     pop.get_by_label("How the dates limit the range").select_option("between")
     pop.get_by_label("First day").fill("2026-10-01")
