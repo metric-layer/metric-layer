@@ -1138,8 +1138,12 @@ def days_of(found: DateRange) -> DateRange:
 
 def extras(found: DateRange) -> dict:
     """What a range adds to the payloads that show it (D11.8): the fiscal period it
-    lies within, {"fiscal": {"label": "Q4 FY27"}}."""
-    return {"fiscal": {"label": found.fiscal}} if found.fiscal else {}
+    lies within, {"fiscal": {"label": "Q4 FY27"}}; for hours, minutes and seconds its
+    times for the date button (12.2.11), {"times": "09:51 – 10:20"}."""
+    extra: dict = {"fiscal": {"label": found.fiscal}} if found.fiscal else {}
+    if found.unit in SUBDAY and found.start_at is not None and found.end_at is not None:  # the date button's times
+        extra["times"] = time_span(found.start_at, found.end_at, found.today, seconds=found.unit == "second")
+    return extra
 
 
 def period_key(value: object, grain: str, zone: Any = None) -> str | None:

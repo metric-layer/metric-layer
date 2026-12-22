@@ -231,6 +231,10 @@ def test_a_compared_line_is_dashed_lighter_and_in_the_legend(site, opened):
     actual = card.get_by_role("button", name="Gross adds", exact=True)
     previous = card.get_by_role("button", name="Gross adds · previous 10 weeks")
     assert previous.is_visible()
+    keys = card.locator(".legend .key")
+    assert keys.nth(1).get_attribute("class") == "key dash"  # the comparison's key is dashed (page seams)
+    own_key = keys.nth(0).evaluate("(n) => n.style.getPropertyValue('--key')")
+    assert keys.nth(1).evaluate("(n) => n.style.getPropertyValue('--key')") == mix(own_key, card_colour, 0.4)
     previous.click()
     page.mouse.move(5, 5)
     page.wait_for_timeout(200)
@@ -280,6 +284,7 @@ def test_the_tooltip_says_both_values_as_text(site, opened):
     assert ["Gross adds · previous 10 weeks", f"{last['gross_adds@previous']:,}"] in rows
     # names and values are text: the tooltip holds nothing but the page's own div and span elements
     assert tip.evaluate("(n) => [...n.querySelectorAll('*')].every((e) => ['DIV', 'SPAN'].includes(e.tagName))")
+    shown = tip.locator(".tip-note").all_inner_texts()
     page.mouse.move(5, 5)
 
     # the period's comparison in words, as D12.1 writes it
@@ -291,6 +296,11 @@ def test_the_tooltip_says_both_values_as_text(site, opened):
     arrow = "↗" if change > 0 else "↘"
     assert notes == [f"Week of 14 Dec: {last['gross_adds']:,} (5 of 7 days) · previous: week of 5 Oct, "
                      f"{last['gross_adds@previous']:,} (5 of 7 days) · {arrow} {percent(change)}"]
+    assert notes[0] in shown  # the tooltip says it (page seams: what overlays add to the tooltip)
+    # the CSV names the comparison by its label, once (page seams)
+    headers = page.evaluate("""async (data) => (await import("/assets/blocks/timechart.js")).timeChartRows({}, data,
+        { metricLabel: () => "Gross adds" }).headers""", data)
+    assert headers[-2:] == ["Gross adds", "Gross adds · previous 10 weeks"]
     # a week with no partial on either side says no days; a period with no partner, nothing
     middle = page.evaluate("""async ([data, index]) => (await import("/assets/overlays/compare.js")).compareNotes(data, index,
         { info: { metrics: { gross_adds: { format: "count" } }, today: "2026-12-18" } })""", [data, 5])
@@ -320,6 +330,9 @@ def test_a_bar_gets_a_dashed_tick_at_its_previous_value(site, opened):
         assert abs(at - row["previous"] / largest) < 0.01
         said = item.locator(".sr").inner_text()
         assert said == f", Previous 10 weeks {row['previous']:,}"
+        if row["change"] is not None:  # the label adds the change: "Social  269K  ↗ 4.1%" (page seams)
+            arrow = "↗" if row["change"] > 0 else "↘"
+            assert item.locator(".bar-change").inner_text().strip() == f"{arrow} {percent(row['change'])}"
     style = bars.locator(".bar-tick").first.evaluate("(n) => [getComputedStyle(n).borderLeftStyle, getComputedStyle(n).borderLeftColor]")
     assert style == ["dashed", token(page, "ink-2")]  # neutral ink
     assert bars.locator(".bar-keys").inner_text() == "Previous 10 weeks"
@@ -428,3 +441,15 @@ def test_the_comparison_draws_in_the_dark_theme(site, opened):
     assert page.locator(".b-bar .bar-tick").first.evaluate("(n) => getComputedStyle(n).borderLeftColor") == ink
     assert page.locator(".b-table tbody td.cell-change .change").first.evaluate("(n) => getComputedStyle(n).color") == ink
     assert o.errors == [] and o.dialogs == []
+
+
+def test_the_date_button_shows_the_times_of_a_range_of_hours(site, opened):
+    """12.2.11: "Last 24 hours · 17 Dec 13:00 – 18 Dec 12:00" (now is noon of ML_TODAY),
+    from the range's times in the payload (page seams), not its days."""
+    o = opened()
+    page = o.page
+    page.goto(f"{site}/dashboards/today?dates=last_24_hours")
+    page.wait_for_function(DRAWN, timeout=30_000)
+    trigger = page.locator(".date-trigger").inner_text().replace("\n", " ")
+    assert "Last 24 hours" in trigger and "13:00 – 18 Dec 12:00" in trigger, trigger
+    assert o.errors == []

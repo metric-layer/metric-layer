@@ -45,7 +45,10 @@ export function timeChart(card, block, data, page, slots) {
   const categories = rows.map((r) => (byDimension ? (r.x == null || r.x === "" ? BLANK : String(r.x)) : r.period));
   const each = d.colors === "each" && byDimension && series.length === 1;
   const overrides = [d.colors, page.info.colors].filter((m) => m && typeof m === "object");
-  const tokens = seriesColors(series, overrides);
+  // A comparison (D12.1) takes no colour of its own: its metric's, lighter (as overlays/compare.js draws it).
+  const tokens = seriesColors(series.filter((s) => !s.compare), overrides);
+  for (const s of series) if (s.compare && tokens.has(s.of)) tokens.set(s.key, tokens.get(s.of));
+  const shade = (t, s) => (s.compare ? mix(resolve(t, tokens.get(s.key)) || t.accent, t.card, 0.4) : resolve(t, tokens.get(s.key)));
   const eachTokens = each ? valueColors(categories, [page.info.colors]) : null;
   const sides = ["left", "right"].filter((side) => series.some((s) => (s.axis || "left") === side));
   const onSide = (side) => series.filter((s) => (s.axis || "left") === side);
@@ -96,6 +99,9 @@ export function timeChart(card, block, data, page, slots) {
     if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today, data.labels));
     else if (p && p.toDate && grain !== "day" && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${dayLabel(today, today)}.`);
     if (series.some((s) => row[s.key] != null && startsInside(period, s))) notes.push(`Predicted from ${dayLabel(heldOutFirst, today)}.`);
+    for (const overlay of overlays()) {  // what overlays add (D12.1: a comparison's values and change)
+      if (typeof overlay.apply.tooltipNotes === "function") notes.push(...(overlay.apply.tooltipNotes(data, index, page) || []));
+    }
     return tipNode({
       title: byDimension ? period : periodTitle(period, grain, { labels: data.labels, today }),
       chip: p && p.toDate ? "to date" : p && p.days < p.of ? "partial" : null,
@@ -104,7 +110,7 @@ export function timeChart(card, block, data, page, slots) {
     });
   }
 
-  const shapeOf = (s) => (s.predicted ? "dash" : s.type === "line" ? "line" : "square");
+  const shapeOf = (s) => (s.predicted || s.compare ? "dash" : s.type === "line" ? "line" : "square");
   const axisName = (side) => {
     const names = [...new Set(onSide(side).map((s) => s.metric))];
     return names.length === 1 ? (metrics[names[0]] || {}).label || names[0] : null;
@@ -117,7 +123,7 @@ export function timeChart(card, block, data, page, slots) {
 
   // ---- the chart, for the theme the page is in ----
   function build(t, width) {
-    const colorOf = (s) => resolve(t, tokens.get(s.key));
+    const colorOf = (s) => shade(t, s);
     const option = base(t, { top: d.labels ? 24 : 12 });
     option.xAxis.push(categoryAxis(t, d, { categories, label: labelFor, band, width }));
     for (const side of sides.length ? sides : ["left"]) {
@@ -237,7 +243,7 @@ export function timeChart(card, block, data, page, slots) {
         items: onSide(side).map((s) => ({
           name: s.key,
           label: alone ? `${s.label}, ${side} axis` : s.label,
-          color: resolve(t, tokens.get(s.key)),
+          color: shade(t, s),
           shape: shapeOf(s),
         })),
       };
@@ -285,6 +291,7 @@ export function timeChartRows(block, data, page) {
   };
   const anyCut = rows.some((row) => cut(row.period));
   const name = (s) => {
+    if (s.compare) return s.label; // "Gross adds · previous 10 weeks" (D12.1)
     const metric = page.metricLabel(s.metric);
     const several = series.filter((each) => each.metric === s.metric).length > 1;
     const text = s.value != null || (several && s.label && s.label !== metric) ? `${metric} \u00b7 ${s.label}` : metric;

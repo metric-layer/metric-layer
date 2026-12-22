@@ -27,6 +27,7 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 export function rangeDays(range, { today, dataRange }) {
   const data = dataRange || {};
   if (range.phrase === "all" || (range.start == null && range.end == null)) return data.first && data.last ? rangeLabel(data.first, data.last, today) : "";
+  if (range.times) return range.times; // hours, minutes and seconds: "14:16 – 14:30" (the payload's, 12.2.11)
   return rangeLabel(range.start, range.end, today);
 }
 

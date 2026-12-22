@@ -718,3 +718,13 @@ def test_hour_metrics_by_minute_and_fiscal_grains_without_a_calendar_say_why(pro
             workspace.engine().query(["gross_adds"], ["metric_time__fiscal_quarter"])
     finally:
         workspace.close()
+
+
+def test_ranges_of_hours_minutes_and_seconds_carry_their_times_for_the_date_button():
+    """12.2.11's labels, as the page's date button shows them (page seams): the range's
+    times, with seconds when needed; days to years carry none."""
+    seconds = datetime(2026, 12, 18, 10, 20, 30, tzinfo=LA)
+    assert ranges.extras(at("last_30_minutes", seconds)) == {"times": "09:51 – 10:20"}
+    assert ranges.extras(at("last_90_seconds", seconds)) == {"times": "10:19:01 – 10:20:30"}
+    assert ranges.extras(at("last_24_hours", seconds)) == {"times": "17 Dec 11:00 – 18 Dec 10:20"}
+    assert ranges.extras(at("today", seconds)) == {}

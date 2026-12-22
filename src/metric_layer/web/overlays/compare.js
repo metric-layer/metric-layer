@@ -113,11 +113,16 @@ function bars(option, payload, ctx) {
   option.series.push({ type: "scatter", name: markName(payload.compare), itemStyle: { color: ink }, lineStyle: { type: "dashed" }, data: values });
 }
 
-registerOverlay("compare", (option, payload, ctx) => {
+function compare(option, payload, ctx) {
   if (!payload || typeof payload !== "object" || !option || typeof option !== "object") return;
   if (ctx && ctx.bars) bars(option, payload, ctx);
   else lines(option, payload, ctx || {});
-});
+}
+// What the page asks every registered overlay for, besides drawing (its page seams):
+// a time chart's tooltip lines and a bar's label, as D12.1 writes them.
+compare.tooltipNotes = (payload, index, page) => compareNotes(payload, index, page);
+compare.barLabel = (row, payload, info) => barChange(row, payload, info);
+registerOverlay("compare", compare);
 
 // ---- in words ----
 

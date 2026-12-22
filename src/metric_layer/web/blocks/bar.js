@@ -166,6 +166,8 @@ export function bar(card, block, data, page, slots) {
     fill.style.setProperty("--key", color);
     const sub = row.sublabel && row.sublabel.text ? el("span", { class: "bar-sub" }, ` · ${row.sublabel.text}`) : null;
     const percent = d.labels === "percent" && sum ? ` · ${share((Number(value) || 0) / sum)}` : "";
+    const change = overlays().map((overlay) => typeof overlay.apply.barLabel === "function"  // D12.1: "Social  269K  ↗ 4.1%"
+      ? overlay.apply.barLabel(row, data, info) : null).filter(Boolean).join("  ");
     // What the overlays say about this row: drawn on the bar, named in the tooltip and for screen readers.
     const ghosts = marks.ghosts.filter((mark) => mark.values[index] !== null);
     const ticks = [...marks.ticks.filter((mark) => mark.values[index] !== null).map((mark) => ({ ...mark, value: mark.values[index] })), ...marks.lines];
@@ -182,7 +184,7 @@ export function bar(card, block, data, page, slots) {
         el("span", { class: "bar-label" }, pick
           ? el("button", { type: "button", class: "pick-button", "aria-label": `${name(row)}: filter the page to it`, "aria-pressed": String(pick.picked(row[by])) }, name(row))
           : name(row), sub),
-        el("span", { class: "bar-value" }, text(value), percent,
+        el("span", { class: "bar-value" }, text(value), percent, change ? el("span", { class: "bar-change" }, `  ${change}`) : null,
           said.length ? el("span", { class: "sr" }, said.map((mark) => `, ${mark.name} ${text(mark.value)}`).join("")) : null)),
       track, under);
     item.dataset.value = name(row);
