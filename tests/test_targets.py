@@ -97,7 +97,7 @@ def clean_env(monkeypatch):
 
 
 def project_with(tmp_path: Path, text: str = YML):
-    (tmp_path / "ml.yml").write_text(text)
+    (tmp_path / "ml.yml").write_text(text, encoding="utf-8")
     return load_project(tmp_path)
 
 

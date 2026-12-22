@@ -169,7 +169,7 @@ def key(tmp_path_factory) -> Path:
 def method_env(name: str, key: Path) -> dict[str, str]:
     return {
         "key_pair": {"SNOWFLAKE_PRIVATE_KEY_PATH": str(key), "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": PASSPHRASE},
-        "key_pair_pem": {"SNOWFLAKE_PRIVATE_KEY": key.read_text(), "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": PASSPHRASE},
+        "key_pair_pem": {"SNOWFLAKE_PRIVATE_KEY": key.read_text(encoding="utf-8"), "SNOWFLAKE_PRIVATE_KEY_PASSPHRASE": PASSPHRASE},
         "pat": {"SNOWFLAKE_AUTHENTICATOR": "pat", "SNOWFLAKE_TOKEN": "pat-secret-value"},
         "oauth": {"SNOWFLAKE_AUTHENTICATOR": "oauth", "SNOWFLAKE_TOKEN": "oauth-token-value"},
         "workload_identity": {"SNOWFLAKE_AUTHENTICATOR": "workload_identity",
@@ -192,11 +192,11 @@ def sf_project(tmp_path_factory, key):
 
     root = create_project(tmp_path_factory.mktemp("sf") / "demo", zone="America/Los_Angeles")
     metrics = root / "pipeline" / "models" / "metrics.yml"
-    text = metrics.read_text()
+    text = metrics.read_text(encoding="utf-8")
     anchor = "        config: {meta: {format: currency}}\n\n  - name: dim_brands"
     assert anchor in text
     metrics.write_text(text.replace(anchor, "        config: {meta: {format: currency}}\n" + EXTRA_METRICS
-                                    + "\n  - name: dim_brands"))
+                                    + "\n  - name: dim_brands"), encoding="utf-8")
     project = load_project(root)
     env = {**BASE, **method_env("key_pair", key)}
     target = project.target("snowflake", env=env)
@@ -204,12 +204,12 @@ def sf_project(tmp_path_factory, key):
     write_dbt_files(project, load_predictions(project), [], target)
     context = SnowflakeBuild(project, target, today=TODAY, timezone="America/Los_Angeles", settings=settings)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
-    guard.write_text(GUARD)
+    guard.write_text(GUARD, encoding="utf-8")
     child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                         "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],
-                          env=child, capture_output=True, text=True, cwd=root / "pipeline")
+                          env=child, capture_output=True, text=True, encoding="utf-8", cwd=root / "pipeline")
     return SimpleNamespace(project=project, target=target, settings=settings, context=context, env=env,
                            child_env=child, output=done.stdout + done.stderr, seconds=time.monotonic() - started,
                            manifest=project.dbt_target / "semantic_manifest.json",
@@ -250,12 +250,12 @@ def engines(sf_project):
 
 
 def profile_text(tmp_path: Path, settings: SnowflakeSettings, name: str = "snowflake") -> str:
-    (tmp_path / "ml.yml").write_text(f"name: demo\ntargets:\n  {name}:\n    type: snowflake\n")
+    (tmp_path / "ml.yml").write_text(f"name: demo\ntargets:\n  {name}:\n    type: snowflake\n", encoding="utf-8")
     (tmp_path / "pipeline").mkdir(exist_ok=True)
-    (tmp_path / "pipeline" / "dbt_project.yml").write_text("name: pipeline\nprofile: ml\n")
+    (tmp_path / "pipeline" / "dbt_project.yml").write_text("name: pipeline\nprofile: ml\n", encoding="utf-8")
     project = load_project(tmp_path)
     folder = dbt.write_profile(project, project.target(name, env=BASE), settings)
-    return (folder / "profiles.yml").read_text()
+    return (folder / "profiles.yml").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("method", METHOD_NAMES)
@@ -492,7 +492,7 @@ def prediction_frame() -> pd.DataFrame:
 
 
 def test_predictions_schema_is_per_environment(tmp_path):
-    (tmp_path / "ml.yml").write_text("name: demo\n")
+    (tmp_path / "ml.yml").write_text("name: demo\n", encoding="utf-8")
     project = load_project(tmp_path)
     dev = project.target("snowflake", env={**BASE, "SNOWFLAKE_SCHEMA": "ml_dev"})
     prod = project.target("snowflake", env={**BASE, "SNOWFLAKE_SCHEMA": "ML_PROD"})
@@ -566,7 +566,7 @@ def test_every_template_metric_compiles_for_snowflake(engines, sf_project):
 
 def test_the_prediction_reads_its_environments_own_schema(sf_project):
     """2.1's per-environment predictions schema, as dbt resolves the generated source."""
-    graph = json.loads(sf_project.dbt_manifest.read_text())
+    graph = json.loads(sf_project.dbt_manifest.read_text(encoding="utf-8"))
     source = next(s for s in graph["sources"].values() if s["name"] == "predicted_gross_adds")
     assert source["schema"].upper() == "ML_DEV_PREDICTIONS" and source["database"] == "ANALYTICS"
     assert source["relation_name"] == "ANALYTICS.ML_DEV_predictions.predicted_gross_adds"
@@ -579,7 +579,7 @@ def test_the_portable_template_sql_compiles_for_snowflake(sf_project):
     compiles them against the Snowflake profile with no connection, and no
     DuckDB-only syntax is left. Plain dbt given ml_today as a YAML date works too."""
     guard = sf_project.project.root.parent / "compile_guard.py"
-    guard.write_text(GUARD)
+    guard.write_text(GUARD, encoding="utf-8")
     args = dbt.dbt_args(sf_project.context)
     for today in (None, "{ml_today: 2026-12-18}"):  # ml's JSON string, then a date
         if today is not None:
@@ -587,11 +587,11 @@ def test_the_portable_template_sql_compiles_for_snowflake(sf_project):
         done = subprocess.run(
             [sys.executable, "-I", str(guard), "compile", "--no-populate-cache", "--no-introspect",
              "--select", "fct_marketing", "metricflow_time_spine", *args],
-            env=sf_project.child_env, capture_output=True, text=True, cwd=sf_project.project.pipeline)
+            env=sf_project.child_env, capture_output=True, text=True, encoding="utf-8", cwd=sf_project.project.pipeline)
         assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
         compiled = sf_project.project.dbt_target / "compiled" / "pipeline" / "models"
-        fact = (compiled / "fct_marketing.sql").read_text().lower()
-        spine = (compiled / "metricflow_time_spine.sql").read_text().lower()
+        fact = (compiled / "fct_marketing.sql").read_text(encoding="utf-8").lower()
+        spine = (compiled / "metricflow_time_spine.sql").read_text(encoding="utf-8").lower()
         for duckdb_only in ("generate_series(", "interval ", "hash(", "::", " % ", "row_number() over ()"):
             assert duckdb_only not in fact and duckdb_only not in spine, duckdb_only
         assert "dateadd(" in fact and "datediff(" in fact and "cast('2026-12-18' as date)" in fact
@@ -982,9 +982,9 @@ def test_the_snowflake_build_writes_in_place_and_moves_its_files(sf_project, tmp
     assert context.final_manifest({"a": 1}) == {"a": 1}  # in place: served as built
     assert context.warehouse_path is None and context.raw_path is None
     assert not context.warehouse().read_only and context.serving_connection().locked
-    context.manifest.write_text("{}")
-    context.lineage.write_text("{}")
-    context.build_info.write_text("{}")
+    context.manifest.write_text("{}", encoding="utf-8")
+    context.lineage.write_text("{}", encoding="utf-8")
+    context.build_info.write_text("{}", encoding="utf-8")
     context.finish()
     assert target.manifest.exists() and target.build_info.exists() and (target.folder / "lineage.json").exists()
     assert not context.manifest.exists()
@@ -1010,7 +1010,7 @@ def test_settings_from_ml_yml_reach_dbt_as_variables(tmp_path, key):
     """The profile reads only variables, so a setting written in ml.yml is set for dbt."""
     (tmp_path / "ml.yml").write_text("name: demo\ntargets:\n  prod:\n    type: snowflake\n    account: acme-analytics\n"
                                      "    database: ANALYTICS\n    schema: ML_PROD\n    warehouse: ML_WH\n"
-                                     "    role: ML_BUILDER\n    user: ML_BUILD_SVC\n    authenticator: pat\n")
+                                     "    role: ML_BUILDER\n    user: ML_BUILD_SVC\n    authenticator: pat\n", encoding="utf-8")
     project = load_project(tmp_path)
     env = {"SNOWFLAKE_TOKEN": "t0ken", "SNOWFLAKE_SCHEMA": "ML_PR_12"}
     target = project.target("prod", env=env)
@@ -1036,7 +1036,7 @@ def test_build_vars_and_state_selectors(sf_project, tmp_path):
         dbt.state_args(context, ["build", "--select", "state:modified+"])
     state = sf_project.project.data / "state"
     state.mkdir(parents=True, exist_ok=True)
-    (state / "manifest.json").write_text("{}")
+    (state / "manifest.json").write_text("{}", encoding="utf-8")
     try:
         assert dbt.state_args(context, ["build", "--select", "state:modified+,tag:x"]) == ["--state", str(state), "--defer"]
     finally:
@@ -1072,7 +1072,7 @@ def test_the_query_tag_never_reaches_dbt_as_template_text(key, tmp_path):
 def test_dbt_gets_the_pem_block_alone(key):
     """dbt-snowflake reads a private_key that doesn't start with "-" as base64 DER: the
     blank lines and openssl "Bag Attributes" ml accepts are cut for dbt."""
-    pem = key.read_text()
+    pem = key.read_text(encoding="utf-8")
     noisy = "\nBag Attributes\n    localKeyID: 01 02\nKey Attributes: <No Attributes>\n" + pem + "\n\n"
     settings = settings_for("key_pair_pem", key, SNOWFLAKE_PRIVATE_KEY=noisy)
     assert snowflake.private_key_der(settings)[:1] == b"\x30"  # ml reads it
@@ -1154,15 +1154,15 @@ def test_downloads_at_once_are_capped_at_the_pool(key):
 def test_the_spine_takes_a_yaml_timestamp_too(sf_project):
     """Plain dbt given ml_today as a YAML timestamp uses its date."""
     guard = sf_project.project.root.parent / "compile_guard_ts.py"
-    guard.write_text(GUARD)
+    guard.write_text(GUARD, encoding="utf-8")
     args = dbt.dbt_args(sf_project.context)
     args[args.index("--vars") + 1] = "{ml_today: 2026-12-18 10:00:00}"
     done = subprocess.run(
         [sys.executable, "-I", str(guard), "compile", "--no-populate-cache", "--no-introspect",
          "--select", "metricflow_time_spine", *args],
-        env=sf_project.child_env, capture_output=True, text=True, cwd=sf_project.project.pipeline)
+        env=sf_project.child_env, capture_output=True, text=True, encoding="utf-8", cwd=sf_project.project.pipeline)
     assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
-    spine = (sf_project.project.dbt_target / "compiled" / "pipeline" / "models" / "metricflow_time_spine.sql").read_text()
+    spine = (sf_project.project.dbt_target / "compiled" / "pipeline" / "models" / "metricflow_time_spine.sql").read_text(encoding="utf-8")
     assert f"<= {(date(2026, 12, 18) - date(2020, 1, 1)).days + 366}" in spine
 
 
@@ -1214,7 +1214,7 @@ def test_workload_identity_with_oidc_needs_no_user(tmp_path):
 
     from metric_layer.targets import builder_settings, describe, reader_settings
 
-    (tmp_path / "ml.yml").write_text("name: demo\n")
+    (tmp_path / "ml.yml").write_text("name: demo\n", encoding="utf-8")
     project = load_project(tmp_path)
     target = project.target("snowflake", env=OIDC)
     reader = reader_settings(target, OIDC)
@@ -1260,14 +1260,14 @@ def test_dbt_parses_the_oidc_profile_offline(sf_project, tmp_path):
     settings = builder_settings(target, OIDC)
     context = SnowflakeBuild(sf_project.project, target, today=TODAY, timezone="UTC", settings=settings)
     guard = tmp_path / "dbt_guarded.py"
-    guard.write_text(GUARD)
+    guard.write_text(GUARD, encoding="utf-8")
     args = dbt.dbt_args(context)
     args[args.index("--target-path") + 1] = str(tmp_path / "target")
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *args],
-                          env=dbt.dbt_env(context, base=env), capture_output=True, text=True,
+                          env=dbt.dbt_env(context, base=env), capture_output=True, text=True, encoding="utf-8",
                           cwd=sf_project.project.pipeline)
     assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
-    profile = (sf_project.project.data / "dbt" / "profiles.yml").read_text()
+    profile = (sf_project.project.data / "dbt" / "profiles.yml").read_text(encoding="utf-8")
     assert "workload_identity_provider: OIDC" in profile and "user:" not in profile
     assert "oidc-token-value" not in profile
 
@@ -1328,7 +1328,7 @@ def test_dbt_says_whether_it_replaced_a_table(sf_project, monkeypatch):
     def fake_run(command, **kwargs):
         if statuses is not None:
             results = {"results": [{"unique_id": unique_id, "status": status} for unique_id, status in statuses]}
-            (sf_project.project.dbt_target / "run_results.json").write_text(json.dumps(results))
+            (sf_project.project.dbt_target / "run_results.json").write_text(json.dumps(results), encoding="utf-8")
         return subprocess.CompletedProcess(command, returncode[0], stdout="", stderr="boom")
 
     monkeypatch.setattr(dbt.subprocess, "run", fake_run)
@@ -1416,7 +1416,8 @@ def quoted_project(tmp_path_factory, key):
 
     root = create_project(tmp_path_factory.mktemp("quoted") / "demo", zone="UTC")
     dbt_project = root / "pipeline" / "dbt_project.yml"
-    dbt_project.write_text(dbt_project.read_text() + "\nquoting:\n  identifier: true\n")
+    dbt_project.write_text(dbt_project.read_text(encoding="utf-8") + "\nquoting:\n  identifier: true\n",
+                           encoding="utf-8")
     project = load_project(root)
     env = {**BASE, **method_env("key_pair", key)}
     target = project.target("snowflake", env=env)
@@ -1424,11 +1425,11 @@ def quoted_project(tmp_path_factory, key):
     write_dbt_files(project, load_predictions(project), [], target)
     context = SnowflakeBuild(project, target, today=TODAY, timezone="UTC", settings=settings)
     guard = tmp_path_factory.mktemp("quoted_guard") / "dbt_guarded.py"
-    guard.write_text(GUARD)
+    guard.write_text(GUARD, encoding="utf-8")
     child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                         "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],
-                          env=child, capture_output=True, text=True, cwd=root / "pipeline")
+                          env=child, capture_output=True, text=True, encoding="utf-8", cwd=root / "pipeline")
     assert "success=True connect_attempts=0" in done.stdout, (done.stdout + done.stderr)[-3000:]
     return SimpleNamespace(project=project, settings=settings, manifest=project.dbt_target / "semantic_manifest.json")
 
