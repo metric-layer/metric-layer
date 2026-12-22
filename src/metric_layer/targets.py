@@ -621,6 +621,12 @@ def target_entry(project: Project, name: str, env: Mapping[str, str] | None = No
     if target.type == SNOWFLAKE:
         entry["settings"] = {key: {"value": value, "from": target.origins.get(key)}
                              for key, value in target.settings.items()}
+        from . import snowswap
+
+        if getattr(snowswap, "STUB", None):  # D23 is a later track: say so rather than promise it
+            for key in ("atomic", "keep_previous"):
+                if entry["settings"].get(key, {}).get("value") is True:
+                    entry["settings"][key]["note"] = "not built yet: builds write in place"
         # What the sessions use besides: shown, so an override is never silent (2.1).
         if env.get("SNOWFLAKE_TIMEZONE"):
             entry["settings"]["timezone"] = {"value": env["SNOWFLAKE_TIMEZONE"], "from": "SNOWFLAKE_TIMEZONE"}
@@ -694,8 +700,9 @@ def run(args) -> None:
     for entry in entries:
         mark = "✓" if entry["ok"] else "✗"
         print(f"  {mark} {entry['label']}{'  (default)' if entry['default'] else ''}")
-        rows: list[tuple[str, str, str]] = [(key, _shown(item["value"]), item["from"] or "")
-                                            for key, item in entry.get("settings", {}).items()]
+        rows: list[tuple[str, str, str]] = [
+            (key, _shown(item["value"]) + (f" ({item['note']})" if item.get("note") else ""), item["from"] or "")
+            for key, item in entry.get("settings", {}).items()]
         for key, row in (entry.get("secrets") or {}).items():
             rows.append((key, *_secret_text(row)))
         if entry.get("predictions_schema"):
@@ -720,6 +727,8 @@ def run(args) -> None:
 
 
 def _shown(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, (list, dict)):
         import json
 

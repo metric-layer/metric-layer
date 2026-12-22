@@ -79,21 +79,23 @@ from. Secrets show only as `set` or `missing`, and nothing signs in. For the
       predictions  predictions
 
   ✓ snowflake · snowflake
-      account            acme-analytics                              ml.yml
-      user               ML_BUILD_SVC                                ml.yml
-      role               ML_BUILDER                                  ml.yml
-      warehouse          ML_WH                                       ml.yml
-      database           ANALYTICS                                   ml.yml
-      schema             ML_PR_12                                    SNOWFLAKE_SCHEMA
-      authenticator      pat                                         SNOWFLAKE_AUTHENTICATOR
-      threads            8                                           default
-      statement_timeout  300                                         default
-      pool               4                                           default
-      timezone           America/Los_Angeles                         the project's zone
-      query_tag          ml                                          default
-      token              set                                         SNOWFLAKE_TOKEN
+      account            acme-analytics                               ml.yml
+      user               ML_BUILD_SVC                                 ml.yml
+      role               ML_BUILDER                                   ml.yml
+      warehouse          ML_WH                                        ml.yml
+      database           ANALYTICS                                    ml.yml
+      schema             ML_PR_12                                     SNOWFLAKE_SCHEMA
+      authenticator      pat                                          SNOWFLAKE_AUTHENTICATOR
+      threads            8                                            default
+      statement_timeout  300                                          default
+      pool               4                                            default
+      atomic             true (not built yet: builds write in place)  default
+      keep_previous      true (not built yet: builds write in place)  default
+      timezone           America/Los_Angeles                          the project's zone
+      query_tag          ml                                           default
+      token              set                                          SNOWFLAKE_TOKEN
       predictions        ANALYTICS.ML_PR_12_PREDICTIONS
-      reader             ML_READ_SVC as ML_READER · pat · token set  SNOWFLAKE_READER_*
+      reader             ML_READ_SVC as ML_READER · pat · token set   SNOWFLAKE_READER_*
       Target snowflake · ANALYTICS.ML_PR_12 as ML_BUILD_SVC (schema from SNOWFLAKE_SCHEMA, the rest from ml.yml)
 
   Build one with ml build --target NAME. Secrets show only as set or missing.
@@ -113,7 +115,10 @@ A target that can't be used yet gets a `✗` and the reason, for example
 is set, and the default target always is, so `ML_TARGET=snowflake` with nothing set
 yet lists everything Snowflake still needs. The `timezone` and `query_tag` rows are
 what the target's sessions use: the project's zone and `ml`, unless
-`SNOWFLAKE_TIMEZONE` or `SNOWFLAKE_QUERY_TAG` says otherwise; the `reader` row adds
+`SNOWFLAKE_TIMEZONE` or `SNOWFLAKE_QUERY_TAG` says otherwise. `atomic` and `keep_previous`
+are the settings of all-or-nothing builds (`SNOWFLAKE_ATOMIC`, `SNOWFLAKE_KEEP_PREVIOUS`),
+which aren't built yet: until they are, a Snowflake build writes in place, and the rows
+say so. The `reader` row adds
 the reader's own when `SNOWFLAKE_READER_TIMEZONE` or `SNOWFLAKE_READER_QUERY_TAG` is
 set. A value every session would refuse (a zone that doesn't exist, a tag with
 template text) is a `✗` with the reason.

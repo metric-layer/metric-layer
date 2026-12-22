@@ -298,8 +298,9 @@ def test_ml_targets_with_placeholder_variables(tmp_path, clean_env, capsys):
                                    ("statement_timeout", "300", "default"),
                                    ("token", "set", "SNOWFLAKE_TOKEN")):
         assert any(line.split() == [setting, value, origin] for line in prod.splitlines()), (setting, prod)
-    assert "predictions        ANALYTICS.ML_DEV_PREDICTIONS" in prod
-    assert "ML_READ_SVC as ML_READER · pat · token set  SNOWFLAKE_READER_*" in prod
+    words = [line.split() for line in prod.splitlines()]
+    assert ["predictions", "ANALYTICS.ML_DEV_PREDICTIONS"] in words
+    assert "reader ML_READ_SVC as ML_READER · pat · token set SNOWFLAKE_READER_*" in [" ".join(w) for w in words]
     assert "Target prod · ANALYTICS.ML_DEV as ML_BUILD_SVC (all from SNOWFLAKE_* variables)" in prod
     for secret in ("builder-token-value", "reader-token-value"):
         assert secret not in out and secret not in err
@@ -436,3 +437,22 @@ def test_the_line_names_what_isnt_set_yet(tmp_path):
     assert describe(project.target("snowflake", env=env), env=env) == (
         "Target snowflake · <database>.ML_DEV as <user> "
         "(from SNOWFLAKE_* variables; user, role, warehouse and database not set yet)")
+
+
+def test_ml_targets_never_promises_all_or_nothing_builds_before_they_exist(tmp_path, clean_env, capsys):
+    """D23's atomic and keep_previous default to true, but until all-or-nothing builds
+    ship, a Snowflake build writes in place, and ml targets says so."""
+    from metric_layer import snowswap
+
+    project_with(tmp_path)
+    for name, value in PLACEHOLDERS.items():
+        clean_env.setenv(name, value)
+    code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "prod")
+    rows = {line.split()[0]: line for line in out.splitlines() if line.startswith("      ") and line.split()}
+    if getattr(snowswap, "STUB", None):
+        assert "true (not built yet: builds write in place)" in rows["atomic"]
+        assert "true (not built yet: builds write in place)" in rows["keep_previous"]
+    clean_env.setenv("SNOWFLAKE_ATOMIC", "false")
+    code, out, _ = run_targets(tmp_path, clean_env, capsys, "--target", "prod")
+    atomic = next(line for line in out.splitlines() if line.split()[:1] == ["atomic"])
+    assert atomic.split()[1:] == ["false", "SNOWFLAKE_ATOMIC"]
