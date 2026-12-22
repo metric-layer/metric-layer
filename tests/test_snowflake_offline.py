@@ -1101,7 +1101,7 @@ def test_build_vars_and_state_selectors(sf_project, tmp_path):
     state.mkdir(parents=True, exist_ok=True)
     (state / "manifest.json").write_text("{}", encoding="utf-8")
     try:
-        assert dbt.state_args(context, ["build", "--select", "state:modified+,tag:x"]) == ["--state", str(state), "--defer"]
+        assert dbt.state_args(context, ["build", "--select", "state:modified+,tag:x"]) == ["--state", state.as_posix(), "--defer"]  # paths ml hands dbt use / (rule 17)
     finally:
         (state / "manifest.json").unlink()
 
