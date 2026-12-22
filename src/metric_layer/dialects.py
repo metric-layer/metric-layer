@@ -8,6 +8,14 @@ MetricFlow takes every table name from it (`"warehouse"."main"."fct_marketing"` 
 DuckDB, `ANALYTICS.ML_DEV.fct_marketing` on Snowflake), so ml builds the manifest
 with dbt against the same target it serves.
 
+Hours, minutes and seconds on DuckDB (Part 11, D11.6, V27): DATE_TRUNC cuts a
+timestamptz on the session's clock, so the two 01:00 hours of a fall-back night
+become one. TIME_BUCKET cuts the instant instead, on hours aligned to the project's
+zone (a half-hour zone such as Asia/Kolkata moves them by its offset). A plain
+timestamp is clock time already: it is cut on the clock, and its repeated hour
+stays one, as the data can't tell the two apart. Snowflake's DATE_TRUNC keeps a
+TIMESTAMP_TZ's own offset, so it needs nothing.
+
 What differs on Snowflake (contract 2.9): DATEADD instead of INTERVAL arithmetic
 in cumulative and offset metrics, dayofweekiso instead of isodow, and unquoted
 names, which Snowflake folds to upper case (the warehouse lower-cases result
@@ -22,17 +30,56 @@ from .files import ProjectError
 DIALECTS = ("duckdb", "snowflake")
 
 
-def renderer(dialect: str):
-    """MetricFlow's SQL plan renderer for a dialect."""
-    if dialect == "duckdb":
-        from metricflow.sql.render.duckdb_renderer import DuckDbSqlPlanRenderer
+_BUCKETS = {"hour": "HOUR", "minute": "MINUTE", "second": "SECOND"}
 
-        return DuckDbSqlPlanRenderer()
+
+def renderer(dialect: str, zone: str | None = None):
+    """MetricFlow's SQL plan renderer for a dialect. On DuckDB, hours, minutes and
+    seconds are cut with TIME_BUCKET, aligned to `zone` (the project's)."""
+    if dialect == "duckdb":
+        return _duckdb(zone)
     if dialect == "snowflake":
         from metricflow.sql.render.snowflake import SnowflakeSqlPlanRenderer
 
         return SnowflakeSqlPlanRenderer()
     raise ProjectError(f"ml doesn't know the SQL dialect {dialect}. It knows: {', '.join(DIALECTS)}.")
+
+
+def _duckdb(zone: str | None):
+    from metricflow.sql.render.duckdb_renderer import DuckDbSqlExpressionRenderer, DuckDbSqlPlanRenderer
+    from metricflow.sql.render.expr_renderer import SqlExpressionRenderResult
+
+    minutes = _minutes_past_the_hour(zone)
+
+    class Expressions(DuckDbSqlExpressionRenderer):
+        def visit_date_trunc_expr(self, node):  # noqa: D102 (MetricFlow's visitor)
+            unit = _BUCKETS.get(node.time_granularity.value)
+            if unit is None:
+                return super().visit_date_trunc_expr(node)
+            self._validate_granularity_for_engine(node.time_granularity)
+            arg = self.render_sql_expr(node.arg)
+            offset = ""
+            if unit == "HOUR" and minutes:  # an instant's hours start at :30 UTC in Kolkata; clock time's at :00
+                offset = f", INTERVAL (CASE WHEN typeof({arg.sql}) LIKE '%TIME ZONE%' THEN {minutes} ELSE 0 END) MINUTE"
+            return SqlExpressionRenderResult(sql=f"TIME_BUCKET(INTERVAL 1 {unit}, {arg.sql}{offset})",
+                                             bind_parameter_set=arg.bind_parameter_set)
+
+    class Plans(DuckDbSqlPlanRenderer):
+        EXPR_RENDERER = Expressions()
+
+    return Plans()
+
+
+def _minutes_past_the_hour(zone: str | None) -> int:
+    """Where the zone's hours start, in minutes past a UTC hour: 30 in Asia/Kolkata
+    (+05:30) and America/St_Johns (-03:30), 0 in most zones."""
+    if not zone:
+        return 0
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    offset = datetime.now(ZoneInfo(zone)).utcoffset()
+    return int(offset.total_seconds() // 60) % 60 if offset is not None else 0
 
 
 def sql_engine(dialect: str):
@@ -61,11 +108,11 @@ def quote_alias(name: str, dialect: str) -> str:
     raise ProjectError(f"ml doesn't know the SQL dialect {dialect}. It knows: {', '.join(DIALECTS)}.")
 
 
-def compile_client(dialect: str):
+def compile_client(dialect: str, zone: str | None = None):
     """The client MetricFlow is given: it names the dialect and runs nothing."""
     from metricflow.protocols.sql_client import SqlClient
 
-    plan_renderer, engine_type = renderer(dialect), sql_engine(dialect)
+    plan_renderer, engine_type = renderer(dialect, zone), sql_engine(dialect)
 
     class CompileOnly(SqlClient):
         @property

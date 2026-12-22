@@ -144,9 +144,12 @@ refused: `2027-03-14T02:30 doesn't exist in America/Los_Angeles (clocks move fro
 Bounds on hours, minutes and seconds are written with the zone's offset, so a
 repeated hour is never ambiguous.
 
-Store such times as `timestamptz` (DuckDB) or `TIMESTAMP_TZ`/`TIMESTAMP_LTZ`
-(Snowflake). A plain `timestamp` column is read as the project's clock time, and can't
-tell the two 01:00s of a fall-back night apart: they show as one hour.
+Store such times as `timestamptz` (DuckDB) or `TIMESTAMP_TZ` (Snowflake). A plain
+`timestamp` column is read as the project's clock time: its hours are the clock's,
+but it can't tell the two 01:00s of a fall-back night apart, so they show as one
+hour, with the note `Clock visits is stored as clock time, without a time zone, so the
+two 01:00 hours of 1 Nov show as one.` In a zone whose offset has half an hour
+(Asia/Kolkata), hours start on the zone's clock either way.
 
 ### Time spines finer than a day
 

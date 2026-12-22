@@ -7,7 +7,8 @@ test passes its own)."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -311,3 +312,117 @@ def test_events_by_minute_and_second_equal_raw_sql(subday, subday_project, raw):
         assert len(frame) <= rows
     with pytest.raises(ProjectError, match=r"is stored by hour, so it can't be shown by minute"):
         subday.query(["hourly_visits"], ["metric_time__minute"])  # 12.2.11 rule 4
+
+
+# ---- instants and clock times, in a zone with daylight saving and a half-hour one (V27) ----
+
+CLOCK_SQL = """\
+-- 5 days of hours from 31 Oct 2026 00:00 UTC (Los Angeles falls back on 1 Nov): as
+-- instants, or as the zone's clock time ({kind}).
+select i + 1 as visit_id, {value} as visit_at, (1 + i % 7)::integer as visits
+from range(0, 120) t(i)
+"""
+CLOCK_YML = """\
+version: 2
+models:
+{models}
+  - name: metricflow_time_spine_hour
+    time_spine:
+      standard_granularity_column: ts_hour
+    columns:
+      - name: ts_hour
+        granularity: hour
+"""
+CLOCK_MODEL = """\
+  - name: {table}
+    semantic_model: {{enabled: true, name: {name}}}
+    agg_time_dimension: visit_at
+    columns:
+      - name: visit_id
+        entity: {{type: primary, name: {name}_row}}
+      - name: visit_at
+        granularity: hour
+        dimension: {{type: time}}
+    metrics:
+      - name: {name}
+        label: {label}
+        type: simple
+        agg: sum
+        expr: visits
+        config: {{meta: {{format: count}}}}
+"""
+SPINE_HOUR = """\
+select cast(gs as timestamp) as ts_hour
+from generate_series(timestamp '2026-01-01 00:00:00', timestamp '2027-12-31 23:00:00', interval 1 hour) as t(gs)
+"""
+EPOCH = 1793404800  # 2026-10-31 00:00 UTC
+
+
+@pytest.fixture(scope="module", params=["America/Los_Angeles", "Asia/Kolkata"])
+def clocks(request, tmp_path_factory):
+    """A project in the zone with `visits` stored as instants (timestamptz) and
+    `clock_visits` as the zone's clock time (timestamp), by hour, and an hourly spine."""
+    from metric_layer.build import build
+    from metric_layer.project import load_project
+    from metric_layer.scaffold import create_project
+    from metric_layer.workspace import Workspace
+
+    zone = request.param
+    root = create_project(tmp_path_factory.mktemp("clocks") / "clocks", zone=zone)
+    models = root / "pipeline" / "models"
+    instants = f"to_timestamp({EPOCH} + 3600 * i)"
+    files = {
+        "fct_site_visits.sql": CLOCK_SQL.format(kind="timestamptz", value=instants),
+        "fct_clock_visits.sql": CLOCK_SQL.format(kind="timestamp", value=f"timezone('{zone}', {instants})"),
+        "metricflow_time_spine_hour.sql": SPINE_HOUR,
+        "visits.yml": CLOCK_YML.format(models="".join([
+            CLOCK_MODEL.format(table="fct_site_visits", name="visits", label="Site visits"),
+            CLOCK_MODEL.format(table="fct_clock_visits", name="clock_visits", label="Clock visits")])),
+    }
+    for name, text in files.items():
+        (models / name).write_text(text, encoding="utf-8")
+    project = load_project(root)
+    build(project, say=lambda line: None)
+    workspace = Workspace.for_project(project)
+    yield SimpleNamespace(zone=ZoneInfo(zone), project=project, engine=workspace.engine())
+    workspace.close()
+
+
+def _by_hour(clocks, metric: str, day: date):
+    late = datetime.combine(day, datetime.max.time().replace(microsecond=0), tzinfo=clocks.zone)
+    found = ranges.resolve("today", day, now=late)
+    return clocks.engine.query([metric], ["metric_time__hour"], start=found.start, end=found.end,
+                               **ranges.instants(found))
+
+
+def test_instants_by_hour_follow_the_zone_and_equal_raw_sql(clocks, raw):
+    """V27: Los Angeles' fall-back day has 25 hours; Kolkata's hours start at :30 UTC.
+    Every row is an hour of the zone's clock, and the day's total equals raw SQL."""
+    day = date(2026, 11, 1)
+    frame = _by_hour(clocks, "visits", day)
+    keys = [ranges.period_key(v, "hour", clocks.zone) for v in frame["metric_time__hour"]]
+    assert len(frame) == (25 if clocks.zone.key == "America/Los_Angeles" else 24)
+    assert all(k.endswith(":00:00" + k[19:]) and k[14:16] == "00" for k in keys)  # whole hours of the zone
+    first = datetime.combine(day, time(0), tzinfo=clocks.zone)
+    after = datetime.combine(day + timedelta(days=1), time(0), tzinfo=clocks.zone)
+    [(total,)] = raw(clocks.project.warehouse, "select sum(visits) from main.fct_site_visits where visit_at >= "
+                     "cast(? as timestamptz) and visit_at < cast(? as timestamptz)", [first.isoformat(), after.isoformat()])
+    assert frame["visits"].sum() == total
+    assert not frame.attrs["notes"]
+
+
+def test_clock_times_by_hour_merge_the_repeated_hour_and_say_so(clocks, raw):
+    """A plain timestamp can't tell Los Angeles' two 01:00s apart: one row, with a note.
+    Kolkata has no such night: 24 hours on the clock, no note."""
+    day = date(2026, 11, 1)
+    frame = _by_hour(clocks, "clock_visits", day)
+    hours = [pd.Timestamp(v) for v in frame["metric_time__hour"]]
+    assert all((h.minute, h.second) == (0, 0) for h in hours) and len(set(hours)) == len(hours) == 24
+    [(total,)] = raw(clocks.project.warehouse, "select sum(visits) from main.fct_clock_visits "
+                     "where visit_at >= ? and visit_at < ?", [f"{day} 00:00:00", f"{day + timedelta(days=1)} 00:00:00"])
+    assert frame["clock_visits"].sum() == total
+    if clocks.zone.key == "America/Los_Angeles":
+        assert frame.attrs["notes"] == ["Clock visits is stored as clock time, without a time zone, so the two "
+                                        "01:00 hours of 1 Nov show as one."]
+    else:
+        assert not frame.attrs["notes"]

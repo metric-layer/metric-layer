@@ -24,7 +24,7 @@ import re
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -37,7 +37,7 @@ from metricflow_semantics.model.semantic_manifest_lookup import SemanticManifest
 from . import literals, planner
 from .dialects import compile_client, quote_alias
 from .files import ProjectError, suggestion
-from .ranges import FISCAL, GRAINS, RANK, grain_label, period_start
+from .ranges import FISCAL, GRAINS, RANK, SUBDAY, grain_label, period_start
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse
 
 if TYPE_CHECKING:
@@ -292,7 +292,7 @@ class Engine:
         self.calendar = None
         self._entity_names = frozenset(e.name for model in parsed.semantic_models for e in model.entities)
         self._lookup = SemanticManifestLookup(parsed)
-        self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect))
+        self._mf = MetricFlowEngine(semantic_manifest_lookup=self._lookup, sql_client=compile_client(self.warehouse.dialect, getattr(self.warehouse, "timezone", None)))
         # MetricFlow's planner keeps state per engine (caches, node ids), and ml dev
         # serves requests on many threads: compiling takes turns, running doesn't.
         self._compiling = threading.Lock()
@@ -739,7 +739,7 @@ class Engine:
         elif plan.limit == 0:  # MetricFlow reads limit 0 as no limit; ml as no rows
             frame = frame.iloc[0:0]
         frame = frame.reset_index(drop=True)
-        frame.attrs["notes"] = list(plan.notes)
+        frame.attrs["notes"] = [*plan.notes, *_clock_hours(frame, plan, self)]
         frame.attrs["sql"] = statements
         frame.attrs["requests"] = [{"metrics": list(p.metrics), "grain": p.grain, "reason": p.reason}
                                    for p in plan.parts]
@@ -985,6 +985,51 @@ def _within(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> pd.DataF
             days = pd.to_datetime(frame[column]).dt.date
             frame = frame[days.isna() | (days <= plan.end)]
     return frame
+
+
+def _clock_hours(frame: pd.DataFrame, plan: planner.Plan, engine: Engine) -> list[str]:
+    """V27: a time stored without a zone is the project's clock time, so the hour a
+    fall-back night repeats is one hour in the data. Says so when a result by hour,
+    minute or second holds that hour."""
+    zone = getattr(engine.warehouse, "timezone", None)
+    if not zone or not len(frame):
+        return []
+    from zoneinfo import ZoneInfo
+
+    tz, notes = ZoneInfo(zone), []
+    for column in plan.group_by:
+        if column.rpartition("__")[2] not in SUBDAY or column not in frame.columns:
+            continue
+        values = frame[column].dropna()
+        if not len(values) or not pd.api.types.is_datetime64_any_dtype(values) or values.dt.tz is not None:
+            continue  # instants keep the two hours apart
+        hours = set(values.dt.floor("h"))
+        for night, hour in _fall_backs(values.min().date(), values.max().date(), tz):
+            if pd.Timestamp(datetime.combine(night, hour)) in hours:
+                labels = [engine.metrics[m].label for m in plan.metrics if m in engine.metrics] or ["The data"]
+                who = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+                verb = "is" if len(labels) == 1 else "are"
+                notes.append(f"{who} {verb} stored as clock time, without a time zone, so the two "
+                             f"{hour:%H:%M} hours of {night.day} {night:%b} show as one.")
+    return notes
+
+
+def _fall_backs(first: date, last: date, tz) -> list[tuple[date, time]]:
+    """The days from `first` to `last` whose clocks go back, each with the hour that
+    repeats (01:00 in Los Angeles, 02:00 in Berlin)."""
+    found, day = [], first
+    while day <= last:
+        start = datetime.combine(day, time(0), tzinfo=tz).astimezone(timezone.utc)
+        end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=tz).astimezone(timezone.utc)
+        moment = start
+        while end - start > timedelta(hours=24) and moment < end:
+            later = moment + timedelta(hours=1)
+            if later.astimezone(tz).utcoffset() < moment.astimezone(tz).utcoffset():
+                found.append((day, later.astimezone(tz).time().replace(minute=0, second=0, tzinfo=None)))
+                break
+            moment = later
+        day += timedelta(days=1)
+    return found
 
 
 def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | None) -> pd.DataFrame:
