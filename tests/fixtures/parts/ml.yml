@@ -1,0 +1,9 @@
+# ml.yml in acme/metrics (the repository you connect to the cloud)
+version: 1
+name: acme-metrics
+timezone: America/New_York
+pipeline:
+  git: https://github.com/acme/analytics-dbt.git
+  branch: main
+  path: dbt                 # the folder that holds dbt_project.yml; leave out for the repo's root
+dashboards: ./dashboards    # folders still work as before

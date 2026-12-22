@@ -1,0 +1,9 @@
+# Written by ml sync. Commit it: builds use exactly these commits.
+version: 1
+parts:
+  pipeline:
+    git: https://github.com/acme/analytics-dbt.git
+    branch: main
+    path: dbt
+    sha: 9f8e7d6c5b4a39281706f5e4d3c2b1a098f7e6d5
+    synced_at: 2026-12-19T10:02:11+00:00
