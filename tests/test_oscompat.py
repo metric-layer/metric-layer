@@ -475,7 +475,8 @@ def test_a_path_windows_finds_too_long_gets_the_docs_sentence(monkeypatch):
     long = "C:\\" + "\\".join(["folder" * 5] * 9)
     too_long = OSError(0, "The filename or extension is too long")
     too_long.winerror, too_long.filename = 206, long
-    assert oscompat.path_too_long(too_long) is None  # not on Windows
+    monkeypatch.setattr(oscompat, "WINDOWS", False)
+    assert oscompat.path_too_long(too_long) is None  # only Windows says it
     monkeypatch.setattr(oscompat, "WINDOWS", True)
     sentence = oscompat.path_too_long(too_long)
     assert sentence.startswith(f"Windows refused a path longer than 260 characters: {long.replace(chr(92), '/')}. ")
