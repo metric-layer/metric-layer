@@ -221,7 +221,9 @@ $ErrorActionPreference = 'Stop'
 try {
   $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c echo ran as %USERNAME% > ""$PSScriptRoot\$Kind.txt"""
   $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15)
-  if ($Kind -eq 's4u') {
+  if ($Kind -eq 'interactive') {
+    Register-ScheduledTask -TaskName "ml probe std $Kind" -Action $action -Trigger $trigger -User "$env:COMPUTERNAME\$env:USERNAME" -Force | Out-Null
+  } elseif ($Kind -eq 's4u') {
     $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$env:USERNAME" -LogonType S4U
     Register-ScheduledTask -TaskName "ml probe std $Kind" -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
   } else {
@@ -254,7 +256,8 @@ def standard_user_ways(work: Path) -> list[dict]:
     run(["icacls", str(folder), "/grant", f"{user}:(OI)(CI)F"])
     (folder / "standard.ps1").write_text(STANDARD, encoding="utf-8")
     results = []
-    for kind, way in (("s4u", "standard user, S4U, no password stored"), ("password", "standard user, password stored")):
+    for kind, way in (("interactive", "standard user, only while signed in (the control)"),
+                      ("s4u", "standard user, S4U, no password stored"), ("password", "standard user, password stored")):
         task = f"ml probe std {kind}"
         made = powershell(AS_USER, {**os.environ, "MLPROBE_PASSWORD": password, "MLPROBE_FOLDER": str(folder),
                                     "MLPROBE_KIND": kind, "MLPROBE_SHELL": PWSH})
@@ -262,7 +265,9 @@ def standard_user_ways(work: Path) -> list[dict]:
             if (folder / f"{kind}.result").exists() else (made.stdout + made.stderr)
         entry: dict = {"way": way, "created": made.returncode == 0 and said.startswith("registered"),
                        "create_output": said.replace(password, "***").strip()[:400]}
-        if entry["created"]:
+        if entry["created"] and kind == "interactive":  # it would wait for mlprobe to sign in: registered is the answer
+            run([SCHTASKS, "/Delete", "/TN", task, "/F"])
+        elif entry["created"]:
             run([SCHTASKS, "/Run", "/TN", task])
             last, seconds = wait_for(task)
             marker = folder / f"{kind}.txt"
