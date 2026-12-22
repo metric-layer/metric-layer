@@ -240,8 +240,16 @@ def _write(project: Project, folder: Path, target: Target, notes: list[str]) -> 
                            f"{folder.name} was left as it was.") from None
 
 
+def _redo(built: dict) -> tuple[str, str]:
+    """What made the files being bundled, and the command that makes them again:
+    ("build", "ml build"), or for a dbt Cloud target ("sync", "ml dbt-cloud sync")."""
+    synced = built.get("source") == "dbt_cloud" or (built.get("warehouse") or {}).get("type") == "dbt_cloud"
+    return ("sync", "ml dbt-cloud sync") if synced else ("build", "ml build")
+
+
 def _same_as_built(project: Project, built: dict, copies: list[tuple[Path, str]]) -> None:
     """formats.yml, catalog.yml and queries/*.sql go out only as the last build saw them."""
+    word, command = _redo(built)
     seen = built.get("checked") or {}
     here = set()
     for source, name in copies:
@@ -250,11 +258,11 @@ def _same_as_built(project: Project, built: dict, copies: list[tuple[Path, str]]
         file = buildinfo.relative(project, source)
         here.add(file)
         if file not in seen:
-            raise ProjectError(f"{file} isn't in the last build. Run ml build, then ml bundle.")
+            raise ProjectError(f"{file} isn't in the last {word}. Run {command}, then ml bundle.")
         if _sha256(source) != seen[file]:
-            raise ProjectError(f"{file} changed since the last build. Run ml build, then ml bundle.")
+            raise ProjectError(f"{file} changed since the last {word}. Run {command}, then ml bundle.")
     for file in sorted(set(seen) - here):
-        raise ProjectError(f"{file} was deleted since the last build. Run ml build, then ml bundle.")
+        raise ProjectError(f"{file} was deleted since the last {word}. Run {command}, then ml bundle.")
 
 
 def _checked_name(name: str) -> bool:
@@ -277,7 +285,8 @@ def _copy(project: Project, folder: Path, partial: Path, copies, checked, built,
         files[name] = {"bytes": destination.stat().st_size, "sha256": _sha256(destination)}
         if name in checked and files[name]["sha256"] != checked[name]:  # saved while this ran
             shutil.rmtree(partial)
-            raise ProjectError(f"{buildinfo.relative(project, source)} changed while it was bundled. Run ml build, then ml bundle.")
+            raise ProjectError(f"{buildinfo.relative(project, source)} changed while it was bundled. "
+                               f"Run {_redo(built)[1]}, then ml bundle.")
 
     info = {key: value for key, value in built.items() if key not in ("steps", "seconds", "checked")}
     info.update(
@@ -323,16 +332,18 @@ def _built_dashboards(project: Project, built: dict) -> list[dict]:
     since then would go out unchecked."""
     from .workspace import FileStore
 
+    word, command = _redo(built)
     listed = built.get("dashboards") or []
     names = {Path(str(d.get("file"))).name for d in listed}
     for path in FileStore(project.dashboards).paths(strict=True):  # what the build listed, the same way
         if path.name not in names:
-            raise ProjectError(f"{buildinfo.relative(project, path)} isn't in the last build. Run ml build, then ml bundle.")
+            raise ProjectError(f"{buildinfo.relative(project, path)} isn't in the last {word}. Run {command}, then "
+                               "ml bundle.")
     for dashboard in listed:
         path = _dashboard_path(project, dashboard)
         digest = _sha256(path) if path.is_file() else None
         if digest is None or digest != dashboard.get("sha256"):  # a build without hashes counts as changed
-            raise ProjectError(f"{dashboard['file']} changed since the last build. Run ml build, then ml bundle.")
+            raise ProjectError(f"{dashboard['file']} changed since the last {word}. Run {command}, then ml bundle.")
     return listed
 
 

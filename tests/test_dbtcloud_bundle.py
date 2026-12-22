@@ -108,3 +108,22 @@ def test_ml_bundle_on_a_dbt_cloud_target(synced, server, monkeypatch, tmp_path, 
     assert main(["bundle", str(out)]) == 0
     assert f"Bundle in {out}: 7 metrics, 1 dashboard." in capsys.readouterr().out
     assert json.loads((out / "bundle.json").read_text(encoding="utf-8"))["warehouse"]["type"] == "dbt_cloud"
+
+
+def test_a_bundle_out_of_step_with_the_sync_says_to_sync(server, tmp_path):
+    project = fake.new_project(tmp_path / "steps")
+    fake.synced(project, server)
+    out = tmp_path / "bundle"
+    extra = project.root / "dashboards" / "extra.yml"
+    extra.write_text("version: 2\ntitle: Extra\nblocks:\n  - stat: gross_adds\n", encoding="utf-8")
+    with pytest.raises(ProjectError, match=r"^dashboards/extra\.yml isn't in the last sync\. Run ml dbt-cloud sync, "
+                                           r"then ml bundle\.$"):
+        write_bundle(project, out, project.target())
+    extra.unlink()
+    formats = project.root / "formats.yml"
+    formats.write_text(formats.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(ProjectError, match=r"^formats\.yml changed since the last sync\. Run ml dbt-cloud sync, then "
+                                           r"ml bundle\.$"):
+        write_bundle(project, out, project.target())
+    fake.synced(project, server)
+    assert write_bundle(project, out, project.target())["warehouse"]["type"] == "dbt_cloud"
