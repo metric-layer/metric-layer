@@ -4,7 +4,9 @@ function: the dashboards, their blocks, values, metrics, explore, SQL and ranges
 One endpoint wraps every function the same way: the path's names (decoded) and
 the query's values become arguments by name, a whole number where the function
 asks for one; the JSON body goes to the parameter called request or body; the
-answer is JSON, and an error is a row of the error table. The functions read
+answer is JSON, unless the function answers with a Starlette Response of its own
+(a download: GET /exports/{name}.csv, D30.3), and an error is a row of the error
+table. The functions read
 files and run queries, so they run in Starlette's thread pool. The cloud wraps the
 same functions in its own routes (contracts.md 3.10.3).
 """
@@ -73,6 +75,8 @@ def endpoint(ctx: Context, row: ApiRoute):
                     value = request.query_params[name]
                     arguments[name] = _number(name, value, BadRequest) if name in whole else value
             result = await _until_gone(request, function, ctx.workspace, arguments)
+            if isinstance(result, Response):  # a download that streams itself (D30.3): sent as it is
+                return result
             return JSONResponse(result, headers={"Cache-Control": "no-store"})
         except (ClientDisconnect, dashboard_api.Gone):  # nobody is listening: nothing to answer or print
             return Response(status_code=204)
