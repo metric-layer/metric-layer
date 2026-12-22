@@ -305,6 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         module, function = args.run.split(":")
         getattr(importlib.import_module(f"{__package__}.{module}"), function)(args)
     except ProjectError as error:
+        try:
+            sys.stdout.flush()  # what the command printed comes before its error, in a pipe or a CI log too
+        except (OSError, ValueError, AttributeError):  # a closed pipe or no console: the error still prints
+            pass
         print(f"\n  {str(error).replace(chr(10), chr(10) + '  ')}\n", file=sys.stderr)
         return getattr(error, "exit_code", 1)
     except KeyboardInterrupt:
