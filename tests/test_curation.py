@@ -305,6 +305,60 @@ def test_ml_yml_can_move_catalog_yml(project_copy):
         workspace.close()
 
 
+def test_ml_dev_watches_a_moved_catalog_yml_like_the_default_one(project_copy, monkeypatch, capsys):
+    """PD5's review, finding 11: where ml.yml's catalog: (or formats:) key puts the
+    file, ml dev watches it in place of the default one: catalog-changed and a
+    "reloaded" line, never pipeline/'s needs-build."""
+    from types import SimpleNamespace
+
+    from metric_layer.devserver import events
+    from metric_layer.devserver.app import Context
+    from metric_layer.project import load_project
+
+    root = project_copy.root
+    assert events.moved(SimpleNamespace(project=project_copy)) == {}  # the template keeps the default names
+    (root / "catalog.yml").rename(root / "pipeline" / "catalog.yml")
+    (root / "config").mkdir()
+    (root / "config" / "formats.yml").write_text("# number formats\n", encoding="utf-8")
+    with open(root / "ml.yml", "a", encoding="utf-8") as config:
+        config.write("catalog: pipeline/catalog.yml\nformats: config/formats.yml\n")
+    project = load_project(root)
+    workspace = Workspace.for_project(project, locked=True)
+    try:
+        ctx = Context(workspace, project, project.name, 4000, "/api", "", True, False, True)
+        assert events.moved(ctx) == {"config/formats.yml": "formats.yml", "pipeline/catalog.yml": "catalog.yml"}
+        hub = events.Hub(ctx)
+        sent = []
+        hub.send = lambda event, data: sent.append((event, data))
+        events.handle(ctx, hub, ["config/formats.yml", "pipeline/catalog.yml"])
+        assert [(event, data["paths"]) for event, data in sent] == [
+            ("catalog-changed", ["config/formats.yml"]), ("catalog-changed", ["pipeline/catalog.yml"])]
+        assert hub.pending is None  # no "pipeline/ changed. Run ml build to apply."
+        out = capsys.readouterr().out
+        assert "pipeline/catalog.yml changed   reloaded" in out and "pipeline/ changed" not in out
+        sent.clear()
+        events.handle(ctx, hub, ["catalog.yml", "formats.yml"])  # left at the old place: not the project's files
+        assert sent == [] and capsys.readouterr().out == ""
+
+        monkeypatch.setattr(events, "INTERVAL", 0.05)
+        watcher = events.Watcher(ctx, hub)
+        assert {"config/formats.yml", "pipeline/catalog.yml"} <= set(events.snapshot(root, watcher.also))
+        watcher.start()
+        try:
+            time.sleep(0.2)  # the first snapshot
+            with open(root / "pipeline" / "catalog.yml", "a", encoding="utf-8") as moved_file:
+                moved_file.write("# edited\n")
+            deadline = time.monotonic() + 5
+            while not sent and time.monotonic() < deadline:
+                time.sleep(0.05)
+        finally:
+            watcher.stopped.set()
+            watcher.join(5)
+        assert [(event, data["paths"]) for event, data in sent] == [("catalog-changed", ["pipeline/catalog.yml"])]
+    finally:
+        workspace.close()
+
+
 def test_a_bundle_carries_catalog_yml_as_the_build_saw_it(project_copy, tmp_path):
     from metric_layer.bundle import write_bundle
 

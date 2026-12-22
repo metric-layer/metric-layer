@@ -21,6 +21,10 @@ return an event name to send) and send their own events with
 `publish(event, data)`. On connect the stream says `hello` with the build time
 and any pending needs-build; the page reconnects on its own.
 
+ml.yml's `formats:` and `catalog:` keys can move formats.yml and catalog.yml: then
+the files they name are watched in their place, by the same rules, and never count
+as a dashboard or a pipeline/ change (MOVABLE).
+
 Serves nothing unless ctx.watch is on (app.py only collects this module then).
 """
 
@@ -82,6 +86,30 @@ def _catalog_changed(path: str, ctx: "Context") -> str:
 
 for _glob in ("formats.yml", "catalog.yml"):  # number formats and the catalog apply without a build
     register_watch(_glob, _catalog_changed)
+
+
+# The files ml.yml can move (its formats: and catalog: keys): the default name the rules
+# know each by, and the Project field that says where it is.
+MOVABLE = {"formats.yml": "formats_file", "catalog.yml": "catalog_file"}
+
+
+def moved(ctx: "Context") -> dict[str, str]:
+    """The files ml.yml's formats: and catalog: keys put somewhere else, by path
+    relative to the project (with /), each with the default name whose rules it
+    follows: {"config/catalog.yml": "catalog.yml"}."""
+    project = getattr(ctx, "project", None)
+    found: dict[str, str] = {}
+    for name, attribute in MOVABLE.items():
+        path = getattr(project, attribute, None)
+        if path is None:
+            continue
+        try:
+            relative = Path(os.path.relpath(path, project.root)).as_posix()
+        except ValueError:  # on another drive (Windows)
+            relative = Path(path).as_posix()
+        if relative != name:
+            found[relative] = name
+    return found
 
 
 # Checks other modules add: True when a change is that module's own doing, so it raises no
@@ -173,11 +201,11 @@ def _skipped(relative: str) -> bool:
     return any(relative == folder or relative.startswith(folder + "/") for folder in GENERATED_FOLDERS)
 
 
-def snapshot(root: Path) -> dict[str, tuple[int, int]]:
+def snapshot(root: Path, also: tuple[str, ...] = ()) -> dict[str, tuple[int, int]]:
     """Each watched file's modification time and size, by path relative to the
-    project (with /)."""
+    project (with /). `also` adds files by such a path: where ml.yml moved one."""
     found: dict[str, tuple[int, int]] = {}
-    for name in WATCHED_FILES:
+    for name in (*WATCHED_FILES, *also):
         _stat(root, name, found)
     targets = root / "data" / "targets"
     if targets.is_dir():
@@ -216,6 +244,8 @@ def changes(before: dict, after: dict) -> list[str]:
 
 def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
     """Turns one check's changed paths into terminal lines and events."""
+    moved_files = moved(ctx)
+    plain = [p for p in paths if p not in moved_files]  # a moved formats.yml or catalog.yml is only that
     build_paths = [p for p in paths if p == "data/build.json" or fnmatch.fnmatch(p, "data/targets/*/build.json")]
     synced = [p for p in paths if fnmatch.fnmatch(p, "data/targets/*/sync.json")]
     if build_paths or synced:
@@ -224,7 +254,7 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         hub.send("built", {"builtAt": built})
         if not all(_quiet(ctx, p) for p in build_paths + synced):
             say(ctx, "synced" if synced and not build_paths else "build finished", "reloaded")
-    for path in paths:
+    for path in plain:
         if path.startswith("dashboards/") and path.endswith(".yml") and "/" not in path[len("dashboards/"):]:
             hub.send("dashboard-changed", {"name": path[len("dashboards/"):-4], "file": path, "at": _now()})
             say(ctx, f"{path} changed", "reloaded")
@@ -232,7 +262,7 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
               ("predictions/", "predictions/ changed. Run ml build to apply.", "run ml build to apply"),
               ("ingestion/", "ingestion/ changed. Run ml ingest, then ml build.", "run ml ingest, then ml build"))
     for prefix, message, outcome in groups:
-        found = [p for p in paths if p.startswith(prefix) and not _skipped(p)]
+        found = [p for p in plain if p.startswith(prefix) and not _skipped(p)]
         if found:
             _needs_build(ctx, hub, found, message)
             say(ctx, f"{prefix} changed", outcome)
@@ -246,9 +276,12 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         say(ctx, "ml.yml changed", "restart ml dev to apply")
     if "jobs.yml" in paths:
         say(ctx, "jobs.yml changed", "ml jobs lists them")
+    shadowed = set(moved_files.values())  # a default name ml.yml moved away is no longer the project's file
     for watch in WATCHES:
         for path in paths:
-            if fnmatch.fnmatch(path, watch.glob):
+            if path in shadowed:
+                continue
+            if fnmatch.fnmatch(moved_files.get(path, path), watch.glob):
                 try:
                     event = watch.action(path, ctx)
                 except Exception as error:  # noqa: BLE001 (one module's rule never stops the watcher)
@@ -280,12 +313,13 @@ class Watcher(threading.Thread):
         self.ctx, self.hub = ctx, hub
         self.stopped = threading.Event()
         self.root = ctx.project.root
+        self.also = tuple(moved(ctx))  # where ml.yml put formats.yml and catalog.yml (fixed until a restart)
 
     def run(self) -> None:
-        last = snapshot(self.root)
+        last = snapshot(self.root, self.also)
         while not self.stopped.wait(INTERVAL):
             try:
-                now = snapshot(self.root)
+                now = snapshot(self.root, self.also)
             except OSError:
                 continue
             found = changes(last, now)
