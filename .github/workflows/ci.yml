@@ -88,6 +88,28 @@ jobs:
           fi
           exit "$status"
 
+  lake:
+    # Lake sources (Part 12, NEW-24a) with the lake extra, which the test job doesn't install: without
+    # pyarrow, test_lake.py's loads skip themselves. Iceberg and Delta (marker lake_ext) need DuckDB's
+    # extensions, which only the user's yes lets ml download (A-CC2), so they stay out.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: "3.12"
+      - run: uv sync --locked --extra lake
+      - name: The lake extra imports
+        run: uv run --extra lake python -c 'import pyarrow, s3fs, gcsfs, adlfs'
+      - name: uv run pytest -q tests/test_lake.py
+        env:
+          PYTHONWARNDEFAULTENCODING: "1"
+        run: uv run --extra lake pytest -q -rs -W error::EncodingWarning tests/test_lake.py
+
   smoke:
     # install.sh in a clean shell, then the commands a new user runs (2.10.3, 2.10.4).
     # Each step after the first runs through /tmp/ml-smoke/clean: a new HOME, a bare PATH and no
