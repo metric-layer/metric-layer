@@ -602,6 +602,12 @@ class StandInEngine:
     def entities(self, metric: str) -> list:
         return []
 
+    def template(self, name: str) -> str:  # filters.page_clauses reads these two; these tests write no filter
+        return "{{ Dimension('" + name + "') }}"
+
+    def literal(self, value: str) -> str:
+        return f"'{value}'"
+
     def query(self, metrics, group_by, **options) -> pd.DataFrame:
         self.asked.append((list(metrics), list(group_by), options))
         frame = self.frame.copy()
