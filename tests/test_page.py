@@ -63,30 +63,7 @@ DRAWN = """() => {
 # ---- the browser and the servers ----------------------------------------------------------
 
 
-def _launch(playwright):
-    named = os.environ.get("ML_BROWSER_EXECUTABLE")
-    if named:
-        return playwright.chromium.launch(executable_path=named)
-    try:
-        return playwright.chromium.launch()
-    except Exception:  # the cached Chromium is older than this Playwright asks for
-        cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / "Library/Caches/ms-playwright")
-        if not cache.is_dir():
-            cache = Path.home() / ".cache/ms-playwright"
-        found = sorted(cache.glob("chromium_headless_shell-*/*/*headless-shell*")) + sorted(cache.glob("chromium-*/*/chrome"))
-        found = [p for p in found if p.is_file() and os.access(p, os.X_OK)]
-        if not found:
-            raise
-        return playwright.chromium.launch(executable_path=str(found[-1] if "headless" in found[-1].name else found[0]))
-
-
-@pytest.fixture(scope="session")
-def browser():
-    sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    with sync_api.sync_playwright() as playwright:
-        chromium = _launch(playwright)
-        yield chromium
-        chromium.close()
+# `browser` is tests/conftest.py's: one Playwright for every browser test file in a run.
 
 
 def _serve(root: Path):
@@ -1213,9 +1190,17 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     assert o.errors == []
 
 
+def _own_list(page) -> None:
+    """The page's own Metrics list: plugins.js imports nothing, so no module (PD5+'s
+    catalog) registers a list in its place (pd5-seams)."""
+    page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", status=200,
+                                                                   content_type="text/javascript"))
+
+
 def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     o = opened()
     page = o.page
+    _own_list(page)
     page.goto(f"{site}/metrics")
     page.locator(".metrics-table").wait_for()
     names = page.locator(".metrics-table .name-chip").all_inner_texts()
@@ -1314,6 +1299,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
 def test_facets_are_drawn_as_chips_when_the_server_sends_them(site, opened):
     o = opened()
     page = o.page
+    _own_list(page)
 
     def facets(body):
         body["facets"] = {"tags": [["finance", 2], ["growth", 1]], "groups": [], "kinds": [["ratio", 1]]}
@@ -1686,6 +1672,7 @@ def test_the_metrics_list_pages_with_the_servers_cursor(site, opened):
     """GET /metrics answers `total` and `nextCursor` for long catalogs: the list says N of total and loads more."""
     o = opened()
     page = o.page
+    _own_list(page)
 
     def paged(route):
         second = "cursor=two" in route.request.url

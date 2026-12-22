@@ -754,6 +754,7 @@ def test_a_dbt_cloud_target_bundles_its_sync(tmp_path):
                           "dialect": "SNOWFLAKE"},
             "metrics": [], "dashboards": [], "predictions": [], "data": None, "ingestion": []}
     (target.folder / "sync.json").write_text(json.dumps(sync), encoding="utf-8")
+    (root / "catalog.yml").unlink()  # the template's (Part 12): the sync checked none
     for path in (root / "dashboards").glob("*.yml"):  # the sync checked no dashboards
         path.unlink()
     folder = tmp_path / "bundle"
@@ -1585,8 +1586,10 @@ def test_the_page_imports_every_part_11_module_once():
     assert re.findall(r'^import "\./([^"]+)";$', plugins, re.M) == PART_11_WEB_MODULES
     for name in PART_11_WEB_MODULES:
         text = (web.FOLDER / name).read_text(encoding="utf-8")
-        stub = text.rstrip().endswith("export {};") and "F0-seams-11" in text
-        assert stub or "register" in text, name  # a filled module registers its controls, params or blocks
+        if "F0-seams-11" in text:  # still the stub: it registers nothing
+            assert text.rstrip().endswith("export {};"), name
+        else:  # a filled module registers its controls, params, blocks or lists
+            assert "register" in text, name
     ml = (web.FOLDER / "ml.js").read_text(encoding="utf-8")
     assert len(re.findall(r'^import "\./plugins\.js";', ml, re.M)) == 1
 

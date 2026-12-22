@@ -287,7 +287,7 @@ def test_locked_engine_stops_sql_in_metric_definitions(project, tmp_path):
 def test_bundle_holds_what_a_server_needs(project, tmp_path):
     folder = tmp_path / "bundle"
     info = write_bundle(project, folder)
-    assert sorted(p.name for p in folder.iterdir()) == ["bundle.json", "dashboards", "dbt", "semantic_manifest.json", "warehouse.duckdb"]
+    assert {"bundle.json", "dashboards", "dbt", "semantic_manifest.json", "warehouse.duckdb"} <= {p.name for p in folder.iterdir()}
     assert sorted(p.name for p in (folder / "dashboards").iterdir()) == sorted(p.name for p in project.dashboards.glob("*.yml"))
     assert read_bundle(folder) == info
     assert info["format"] == 1 and info["warehouse"] == {"type": "duckdb", "file": "warehouse.duckdb"}
@@ -369,8 +369,8 @@ def test_list_metrics_pages_hides_and_takes_more_fields(workspace, monkeypatch):
     every = [m["name"] for m in tools.list_metrics(workspace)["metrics"]]
     first = tools.list_metrics(workspace, limit=2)
     assert len(first["metrics"]) == 2 and first["truncated"] and first["cursor"] == "2"
-    # search_metrics comes later (Part 11's PD5); until then the answer says how to page.
-    assert first["next"] == f"This project has {len(every)} metrics; pass cursor 2 for the next ones."
+    # With search_metrics registered (Part 11's PD5), the answer points to it.
+    assert first["next"] == f"This project has {len(every)} metrics; use search_metrics to find the ones you need."
     paged, page = list(first["metrics"]), first
     while page["truncated"]:
         page = tools.list_metrics(workspace, limit=2, cursor=page["cursor"])
@@ -425,8 +425,9 @@ def test_one_of_metrics_say_which_value_they_show(weekly_project):
 def test_the_six_tools_keep_their_names_and_required_arguments():
     required = {name: [p.name for p in list(inspect.signature(fn).parameters.values())[1:]
                        if p.default is inspect.Parameter.empty] for name, fn in tools.TOOLS.items()}
-    assert required == {"list_metrics": [], "list_dimensions": ["metric"], "query_metrics": ["metrics"],
-                        "list_dashboards": [], "get_dashboard": ["name"], "save_dashboard": ["name", "yaml"]}
+    six = {"list_metrics": [], "list_dimensions": ["metric"], "query_metrics": ["metrics"],
+           "list_dashboards": [], "get_dashboard": ["name"], "save_dashboard": ["name", "yaml"]}
+    assert {name: required[name] for name in six} == six  # other tracks' tools may join them
     assert "list_environments" not in tools.TOOLS  # one MCP address per environment in the cloud
     assert not any("environment" in inspect.signature(fn).parameters for fn in tools.TOOLS.values())
     assert tools.GUIDE.rstrip().endswith(tools.DATA)

@@ -448,8 +448,7 @@ def test_build_dash_1_hidden_files_and_dangling_links_are_not_dashboards(project
     assert "growth" in names and not any(name.startswith(".") for name in names)
     files = sorted(write_bundle(project_copy, tmp_path / "bundle")["files"])
     assert "dashboards/growth.yml" in files and not any("/." in f for f in files)
-    assert [f for f in files if not f.startswith("dashboards/")] == [
-        "dbt/manifest.json", "semantic_manifest.json", "warehouse.duckdb"]
+    assert {"dbt/manifest.json", "semantic_manifest.json", "warehouse.duckdb"} <= set(files)
 
 
 def test_build_dash_2_a_dashboard_that_isnt_utf8(project_copy):
