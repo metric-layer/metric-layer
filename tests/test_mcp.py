@@ -596,3 +596,9 @@ def test_the_playgrounds_bodies_are_public_for_the_cloud(project, tmp_path):
         with pytest.raises(BadRequest, match=sentence):
             anyio.run(playground_call, server, wrong)
     assert len(records) == 2  # a body of the wrong shape runs nothing
+    with pytest.raises(BadRequest, match="Name the tool"):  # a lone surrogate is valid JSON, not a name
+        anyio.run(playground_call, server, {"tool": "\ud800", "arguments": {}})
+    # an answer that echoes one still encodes as the JSON response's UTF-8
+    echoed = anyio.run(playground_call, server, {"tool": "get_dashboard", "arguments": {"name": "\ud800"}})
+    assert echoed["isError"] is True and "?" in echoed["text"]
+    json.dumps(echoed, ensure_ascii=False).encode("utf-8")

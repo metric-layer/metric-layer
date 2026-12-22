@@ -287,7 +287,7 @@ async def playground_call(server: MCPServer, body: object) -> dict:
     if not isinstance(body, dict):
         raise BadRequest('The body is a JSON object, like {"tool": "list_metrics", "arguments": {}}.')
     tool, arguments = body.get("tool"), body.get("arguments", {})
-    if not isinstance(tool, str) or not tool:
+    if not isinstance(tool, str) or not tool or _text(tool) != tool:  # a lone surrogate can't reach the server
         raise BadRequest('Name the tool, like {"tool": "list_metrics", "arguments": {}}.')
     if not isinstance(arguments, dict):
         raise BadRequest("arguments maps each argument's name to its value.")
@@ -295,7 +295,7 @@ async def playground_call(server: MCPServer, body: object) -> dict:
     result = await ToolRunner(server).call(tool, arguments)
     ms = round((time.perf_counter() - started) * 1000)
     # a number strict JSON can't hold (inf) would make the JSON response itself fail
-    return {"isError": result.is_error, "structured": _plain(result.structured), "text": result.text, "ms": ms}
+    return {"isError": result.is_error, "structured": _plain(result.structured), "text": _text(result.text), "ms": ms}
 
 
 def log_file(project: Project) -> Path:
@@ -321,13 +321,26 @@ def log_entry(record: CallRecord, transport: str) -> dict:
             "error": error, "ms": record.ms, "rows": record.rows}
 
 
+def _text(value: str) -> str:
+    """Text a JSON response can carry: a lone surrogate ("\\ud800" is valid JSON) can't
+    be written as UTF-8, so it becomes "?"."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
 def _plain(value: object) -> object:
     """A value strict JSON can hold: 1e400 parses to inf, which json.dumps writes as
-    Infinity and a browser can't read back, so numbers like it are kept as text."""
+    Infinity and a browser can't read back, so numbers like it are kept as text; and
+    text a response can encode (_text)."""
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
+    if isinstance(value, str):
+        return _text(value)
     if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
+        return {_text(str(k)): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
     return value
