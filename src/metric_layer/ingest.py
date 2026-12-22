@@ -148,6 +148,20 @@ def register_source_kind(kind: str, find: Callable[[Project], list[SourceFile]],
     _registrants.add(caller)
 
 
+# Part 12's kinds of source, as modules (12.5.3): each registers its kind and its settings keys
+# when imported. find_sources() and ingest_settings.parse() import them first, so ml ingest, ml
+# build, ml freshness and the child process all know them. CC4: lake sources, an
+# ingestion/<source>.yml with lake:.
+SOURCE_KIND_MODULES = ("lake",)
+
+
+def load_kinds() -> None:
+    """Imports SOURCE_KIND_MODULES, once each (Python keeps a module it has imported). A module
+    that is missing or broken fails here, loudly."""
+    for name in SOURCE_KIND_MODULES:
+        importlib.import_module(f"{__package__}.{name}")
+
+
 def registrant_modules() -> list[str]:
     """Modules that registered a source kind or settings keys: the child imports them."""
     from .ingest_settings import registrant_modules as settings_modules
@@ -169,7 +183,9 @@ def check_name(name: str) -> str | None:
 
 def find_sources(project: Project) -> list[SourceFile]:
     """Every source in ingestion/, in name order, with its sample files. Files
-    starting with _ hold shared code and are skipped. Nothing is imported."""
+    starting with _ hold shared code and are skipped. No source is imported (the
+    kinds' own modules are: SOURCE_KIND_MODULES)."""
+    load_kinds()
     folder = project.ingestion
     if not folder.is_dir():
         return []
@@ -864,6 +880,7 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
         return
     report = result.report
     loaded = report.get("loaded") if isinstance(report.get("loaded"), dict) else {}
+    notes = report.get("notes") if mode == "load" and isinstance(report.get("notes"), dict) else {}
     parts = []
     for table, counts in result.tables.items():
         new, total = int(counts.get("new", 0)), int(counts.get("total", 0))
@@ -872,6 +889,9 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
             parts.append(f"{table}: {_rows(int(loaded.get(table, 0)))} loaded{replacing}")
         elif mode == "dev":
             parts.append(f"{table}: {_rows(total)}")
+        elif notes.get(table):  # the kind's own words (12.5.3): "2 new files, 1,204 rows"
+            replacing = ", replacing the offline sample" if result.replaced_sample else ""
+            parts.append(f"{table}: {notes[table]}{replacing}")
         elif result.replaced_sample:
             parts.append(f"{table}: {_rows(total)}, replacing the offline sample")
         else:
@@ -883,7 +903,8 @@ def _say_result(result: SourceResult, width: int, say: Callable[[str], None], mo
     if checks and (checks.get("passed") or checks.get("warned")):
         warned = int(checks.get("warned") or 0)
         extras.append(f"checks: {int(checks.get('passed') or 0)} passed" + (f", {warned} warned" if warned else ""))
-    line = " · ".join(['; '.join(parts) or 'no tables', *extras, f"{result.seconds:.1f} s"])
+    tables = (" · " if notes else "; ").join(parts)  # a kind's words read as the contract's lake line
+    line = " · ".join([tables or 'no tables', *extras, f"{result.seconds:.1f} s"])
     say(f"  ✓ {result.source:<{width}}{line}")
     for warning in result.warnings:
         say(f"    ! {warning}")
@@ -1029,7 +1050,7 @@ def _child_main(args: argparse.Namespace, out) -> int:
             return 1
         try:
             plan = _plan(project, args, name)
-            source = _make_source(project, files[name], plan.settings)
+            source = _make_source(project, files[name], plan.settings, plan)
             _refuse_reloads(name, source, plan)
             made[name] = (source, plan)
         except _Refused as refused:
@@ -1125,10 +1146,10 @@ def _credentials(source: str, env: Mapping[str, str] | None = None) -> dict[str,
     return {key[len(prefix):]: value for key, value in env.items() if key.startswith(prefix) and value}
 
 
-def _make_source(project: Project, file: SourceFile, settings=None):
+def _make_source(project: Project, file: SourceFile, settings=None, plan: _Plan | None = None):
     """Imports the file (registered in sys.modules first: dlt's decorators need it)
     and returns its one source, called with its defaults and settings. A source of a
-    registered kind is made by that kind's make()."""
+    registered kind is made by that kind's make(), with this run's flags in its limits."""
     from dlt.common.configuration.exceptions import ConfigFieldMissingException
     from dlt.extract import DltResource, DltSource, SourceFactory
 
@@ -1137,7 +1158,7 @@ def _make_source(project: Project, file: SourceFile, settings=None):
         if kind is None:
             raise _Refused("source", f"No source kind {file.kind} is registered in this process.")
         try:
-            return kind.make(project, file, settings, _credentials(file.name), {})
+            return kind.make(project, file, settings, _credentials(file.name), _limits(plan))
         except ConfigFieldMissingException as error:
             raise _Refused("secret", _missing(file.name, error), before=True) from None
         except _Refused:
@@ -1188,6 +1209,19 @@ def _make_source(project: Project, file: SourceFile, settings=None):
         raise _failure(project, file.name, error) from None
     except BaseException as error:  # noqa: BLE001
         raise _failure(project, file.name, error) from None
+
+
+def _limits(plan: _Plan | None) -> dict:
+    """What a registered kind's make() gets as `limits`: this run's flags under "run", so a
+    kind can refuse what doesn't apply to it in its own words (Part 12, 12.5.3: a lake table
+    that loads new files refuses --start)."""
+    return {"run": {
+        "start": plan.start if plan else None,  # a backfill's first day (a date), or None
+        "end": plan.end if plan else None,  # and its last, inclusive
+        "lookback": plan.lookback if plan else None,  # a timedelta: --lookback, else the settings' lookback:
+        "full_refresh": bool(plan and plan.full_refresh),
+        "dev": bool(plan and plan.dev),
+    }}
 
 
 def _failure(project: Project, name: str, error: BaseException) -> _Refused:
@@ -1587,6 +1621,9 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
     report["backfill"] = _qualifies(name, source, items)
     contract = FREEZE if plan.settings.schema == "freeze" and before else None
     pipeline.run(source, refresh="drop_sources" if plan.full_refresh else None, schema_contract=contract)
+    noted = _notes(source)
+    if noted["tables"]:
+        report["notes"] = noted["tables"]
     # In place (atomic: false), the rows stay from here on; a clone's land only when it is swapped in.
     report["landed"] = target.type != "duckdb" and not swapped
     after = _counts(pipeline)
@@ -1605,7 +1642,7 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
             report["preview"] = _preview(adapter, tables, after)
     warnings = [r.message for r in results if r.warning] + ([stale] if stale else [])
     report.update(checks={"passed": sum(r.passed for r in results), "warned": sum(r.warning for r in results),
-                          "warnings": warnings}, warnings=warnings, freshness=freshness)
+                          "warnings": warnings}, warnings=noted["warnings"] + warnings, freshness=freshness)
     if plan.start is not None:
         report["continues_from"] = _continues_from(pipeline)
     failed = [r for r in results if not r.passed and r.check.severity == "error"]
@@ -1617,6 +1654,23 @@ def _load(project: Project, target: Target, name: str, source, into: str | None,
         if target.type == "snowflake" and not plan.dev:
             report["start_note"] = _start_note(name, plan, first, previous)
             _record_snowflake(pipeline, _facts(report, plan, first, previous))
+
+
+def _notes(source) -> dict:
+    """A kind's own words for its tables in the ingest line, and its warnings (Part 12,
+    12.5.3): a source may have ml_notes() -> {"tables": {table: text}, "warnings": [text]},
+    asked once its load ran. Lake sources say "2 new files, 1,204 rows" and
+    "no files match page_views/*.parquet". A kind whose notes fail still loads."""
+    ask = getattr(source, "ml_notes", None)
+    try:
+        said = ask() if callable(ask) else None
+    except Exception:  # noqa: BLE001 - words about a load never fail it
+        said = None
+    said = said if isinstance(said, dict) else {}
+    tables = said.get("tables") if isinstance(said.get("tables"), dict) else {}
+    warnings = said.get("warnings") if isinstance(said.get("warnings"), list) else []
+    return {"tables": {str(table): str(text) for table, text in tables.items() if text},
+            "warnings": [str(text) for text in warnings if text]}
 
 
 def _qualifies(name: str, source, items) -> bool:
@@ -1858,7 +1912,7 @@ def prepare_for_build(project: Project, target: Target, say: Callable[[str], Non
     held = inventory(project, target, sources)
     empty = [s for s in sources if not held[s.name].has_data]
     for source in empty:
-        if not _mentions_dlt(source):  # most likely shared code named without its leading _
+        if source.kind == PYTHON and not _mentions_dlt(source):  # most likely shared code named without its leading _
             raise ProjectError(f"{_relative(project, source.path)} has no dlt source. Name helper files with a "
                                "leading _ (like _helpers.py) so ml skips them.")
         if target.type != "duckdb" or not source.has_sample:

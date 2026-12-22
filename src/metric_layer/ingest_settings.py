@@ -150,6 +150,9 @@ def load(project: Project, source: str, today: date | None = None) -> SourceSett
 
 def parse(text: str, source: str, file: str, today: date) -> SourceSettings:
     """Reads one settings file's text (`file` is what errors call it)."""
+    from .ingest import load_kinds
+
+    load_kinds()  # Part 12's kinds register their keys (lake:, tables:) before any file is read
     _refuse_duplicates(text, file)
     raw = load_yaml(text, file)
     if raw is None:

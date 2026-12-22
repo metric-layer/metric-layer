@@ -106,15 +106,16 @@ def test_mistakes_name_the_line(text, line, message):
 
 def test_registered_keys_and_ml_check(project_copy):
     seen = []
-    ingest_settings.register_keys(("lake",), lambda key, value, file, line: {"parsed": value},
+    registered = list(ingest_settings._registered)  # lake.py's lake: and tables: stay registered
+    ingest_settings.register_keys(("example",), lambda key, value, file, line: {"parsed": value},
                                   lambda parsed: seen.append(parsed.extra))
     try:
-        parsed = settings("lake: {url: s3://bucket/x}\n")
-        assert parsed.extra == {"lake": {"parsed": {"url": "s3://bucket/x"}}} and seen == [parsed.extra]
+        parsed = settings("example: {url: s3://bucket/x}\n")
+        assert parsed.extra == {"example": {"parsed": {"url": "s3://bucket/x"}}} and seen == [parsed.extra]
         with pytest.raises(ValueError, match="already a setting"):
-            ingest_settings.register_keys(("lake",), lambda *a: None)
+            ingest_settings.register_keys(("example",), lambda *a: None)
     finally:
-        ingest_settings._registered.clear()
+        ingest_settings._registered[:] = registered
     (project_copy.ingestion / "orphan.yml").write_text("lookback: 3d\n", encoding="utf-8")
     (project_copy.ingestion / "exchange_rates.yml").write_text("lookback: 3w\n", encoding="utf-8")
     problems = [str(problem) for problem in ingest_settings.check(project_copy)]
@@ -395,6 +396,132 @@ def test_the_registering_module_is_imported_again(project_copy, http, monkeypatc
         ingest._registrants.discard("listreg")
         sys.modules.pop("listreg", None)
         sys.modules.pop("listimpl", None)
+
+
+def test_the_kinds_modules_load_before_sources_and_settings(project_copy):
+    """SOURCE_KIND_MODULES (12.5.3): a fresh ml finds lake sources, and reads lake: and tables:,
+    though nothing imported metric_layer.lake (in this process the tests already have)."""
+    import subprocess
+
+    assert ingest.SOURCE_KIND_MODULES == ("lake",)
+    (project_copy.ingestion / "events.yml").write_text(
+        "version: 1\nlake:\n  url: ./lake\ntables:\n  t: {path: t.csv}\n", encoding="utf-8")
+    code = textwrap.dedent("""
+        import sys
+        from metric_layer import ingest, ingest_settings
+        from metric_layer.project import load_project
+        project = load_project(sys.argv[1])
+        before = "metric_layer.lake" in sys.modules
+        found = sorted((s.name, s.kind) for s in ingest.find_sources(project))
+        print(before, found)
+        """)
+    out = subprocess.run([sys.executable, "-c", code, str(project_copy.root)], capture_output=True, text=True,
+                         encoding="utf-8", check=False)
+    assert out.stdout.strip() == "False [('events', 'lake'), ('exchange_rates', 'python')]", out.stderr
+    code = textwrap.dedent("""
+        import sys
+        from metric_layer import ingest_settings
+        from metric_layer.project import load_project
+        print(ingest_settings.load(load_project(sys.argv[1]), "events").extra["lake"])
+        """)
+    out = subprocess.run([sys.executable, "-c", code, str(project_copy.root)], capture_output=True, text=True,
+                         encoding="utf-8", check=False)
+    assert out.stdout.strip() == "{'url': './lake'}", out.stderr
+
+
+RUN_KIND = KIND.replace('ingest.register_source_kind("list", find, make)', "") + '''
+
+def make_noting(project, source, settings, credentials, limits):
+    """Writes the run's flags it was given next to the source, then makes it."""
+    import json
+
+    run = limits["run"]
+    noted = {"start": run["start"] and run["start"].isoformat(), "end": run["end"] and run["end"].isoformat(),
+             "lookback": run["lookback"] and run["lookback"].total_seconds(),
+             "full_refresh": run["full_refresh"], "dev": run["dev"]}
+    source.path.with_name(source.path.stem + ".run.json").write_text(json.dumps(noted), encoding="utf-8")
+    return make(project, source, settings, credentials, limits)
+
+
+ingest.register_source_kind("list", find, make_noting)
+'''
+
+
+def test_a_kinds_make_gets_the_runs_flags(project_copy, http, monkeypatch):
+    """limits["run"] (12.5.3): a kind can refuse what doesn't apply to it in its own words."""
+    folder = http.routes.parent / "site"
+    (folder / "runkind.py").write_text(RUN_KIND, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    import importlib
+
+    module = importlib.import_module("runkind")
+    noted = project_copy.ingestion / "lucky.run.json"
+    (project_copy.ingestion / "lucky.list").write_text("7\n", encoding="utf-8")
+
+    def flags(**options) -> dict:
+        noted.unlink(missing_ok=True)
+        try:
+            ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=lambda line: None, **options)
+        except ProjectError as refused:  # a backfill or a lookback: refused after make(), which noted them first
+            assert "has no incremental cursor ml can set" in str(refused)
+        return json.loads(noted.read_text(encoding="utf-8"))
+
+    try:
+        nothing = {"start": None, "end": None, "lookback": None, "full_refresh": False, "dev": False}
+        assert flags() == nothing
+        assert flags(full_refresh=True) == {**nothing, "full_refresh": True}
+        assert flags(dev=True) == {**nothing, "dev": True}
+        assert flags(start=date(2026, 1, 1), end=date(2026, 1, 31)) == {**nothing, "start": "2026-01-01",
+                                                                         "end": "2026-01-31"}
+        assert flags(lookback="2d") == {**nothing, "lookback": 172800.0}
+    finally:
+        ingest._kinds.pop("list", None)
+        ingest._registrants.discard(module.__name__)
+        sys.modules.pop("runkind", None)
+
+
+NOTES_KIND = KIND.replace('ingest.register_source_kind("list", find, make)', "") + '''
+
+def make_with_notes(project, source, settings, credentials, limits):
+    made = make(project, source, settings, credentials, limits)
+    made.ml_notes = lambda: {"tables": {"numbers": "2 lines, 2 rows"},
+                             "warnings": [f"{source.name}.numbers: a word from the kind"]}
+    return made
+
+
+ingest.register_source_kind("list", find, make_with_notes)
+'''
+
+
+def test_a_kinds_notes_say_its_tables_and_warnings(project_copy, http, monkeypatch):
+    """ml_notes() (12.5.3): a kind's words replace "N new rows, M in all" in the load line, and its
+    warnings join the checks' in the result (so ml run's events and build.json get them), not
+    in the checks' own list."""
+    folder = http.routes.parent / "site"
+    (folder / "noteskind.py").write_text(NOTES_KIND, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(folder))
+    import importlib
+
+    module = importlib.import_module("noteskind")
+    (project_copy.ingestion / "lucky.list").write_text("7\n13\n", encoding="utf-8")
+    try:
+        lines: list[str] = []
+        result = ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=lines.append)[0]
+        assert result.ok, result.error
+        assert result.report["notes"] == {"numbers": "2 lines, 2 rows"}
+        assert result.warnings == ("lucky.numbers: a word from the kind",)
+        assert result.report["checks"]["warnings"] == []
+        done = next(line for line in lines if line.startswith("  ✓ lucky"))
+        assert done.split("lucky", 1)[1].strip().startswith("numbers: 2 lines, 2 rows · ") and "new row" not in done
+        assert "    ! lucky.numbers: a word from the kind" in lines
+        # --dev and backfills keep their own words.
+        dev: list[str] = []
+        ingest.ingest(project_copy, project_copy.target(), ["lucky"], say=dev.append, dev=True)
+        assert "numbers: 2 rows" in next(line for line in dev if line.startswith("  ✓ lucky"))
+    finally:
+        ingest._kinds.pop("list", None)
+        ingest._registrants.discard(module.__name__)
+        sys.modules.pop("noteskind", None)
 
 
 def test_describe_tables(project_copy, http):
