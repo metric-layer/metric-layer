@@ -544,3 +544,16 @@ def test_before_its_first_sync_ml_dev_says_to_sync(tmp_path, server, monkeypatch
     app = create_app(Workspace.for_project(project, target), project=project, port=4000, target=target)
     with TestClient(app, base_url="http://localhost:4000") as client:
         assert client.get("/api/project").json()["buildCommand"] == "ml dbt-cloud sync --target dbtcloud"
+
+
+def test_ml_dev_watches_what_a_dbt_cloud_project_has(acme, server, monkeypatch, capsys):
+    from metric_layer.devserver import _print_start
+    from metric_layer.devserver.app import create_app
+    from metric_layer.workspace import Workspace
+
+    fake.synced(acme, server)
+    _variables(server, monkeypatch, DBT_CLOUD_ALLOW_LOCAL="true")
+    target = acme.target()
+    _print_start(create_app(Workspace.for_project(acme, target), project=acme, port=4000, target=target), 4000, None)
+    out = capsys.readouterr().out
+    assert "  Watching    dashboards/\n" in out
