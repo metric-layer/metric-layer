@@ -571,9 +571,18 @@ def test_ctrl_c_in_ml_schedule_records_canceled(proj):
     (proj.root / "jobs.yml").write_text(
         'version: 1\njobs:\n  slow:\n    steps: [ml build --select tag:slow]\n    schedule: "*/15 * * * *"\n',
         encoding="utf-8")
-    process = subprocess.Popen([sys.executable, "-m", "metric_layer", "schedule", "--catch-up", "--project",
-                                str(proj.root)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
-                               env=oscompat.child_env(dict(os.environ)))
+    # A test run started with Ctrl+C ignored (a script's background job, `pytest … &`) hands that on to
+    # its children, and Python keeps an ignored SIGINT ignored, so ml schedule would never see this
+    # Ctrl+C (it stops on SIGTERM either way). The child starts with the default instead: a caught
+    # signal is reset to it when the child execs.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        process = subprocess.Popen([sys.executable, "-m", "metric_layer", "schedule", "--catch-up", "--project",
+                                    str(proj.root)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                   env=oscompat.child_env(dict(os.environ)))
+    finally:
+        if before is not None:
+            signal.signal(signal.SIGINT, before)
     try:
         folder = proj.data / "logs" / "runs"
 
