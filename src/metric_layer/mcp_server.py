@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 import sys
 import threading
 import time
+import traceback
 import typing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -49,6 +51,7 @@ SERVER_FILLED = ("context",)  # parameters the server fills, never the client
 LOG_LIMIT = 1_000_000  # bytes in data/logs/mcp.jsonl before it rotates to mcp.jsonl.1
 ARGUMENTS_LIMIT = 2048  # characters of a call's arguments kept in the log
 ERROR_LIMIT = 1000  # characters of a call's error kept in the log
+BUG = "Something went wrong in ml."  # what a client reads for a bug; the traceback goes to stderr
 RUNNER = Implementation(name="ml", version=__version__)  # how ToolRunner's in-process calls name their client
 
 
@@ -91,7 +94,10 @@ def make_server(
     gets every call: refused ones, unknown tools and arguments that fail the
     tool's schema included. save_context() says who saves (default: source "mcp",
     no author). The hooks take no request object: a server reads its own request
-    context inside them. `instructions` defaults to tools.GUIDE, and like it ends
+    context inside them. A ProjectError, from a tool or before_call, reaches the
+    client as its sentence; any other exception is a bug: the client reads
+    "Something went wrong in ml." and the traceback goes to stderr, so no internal
+    text (a query, a connection string) leaves the server. `instructions` defaults to tools.GUIDE, and like it ends
     with tools.DATA. Building one takes a few milliseconds, so build one per
     workspace (and per start: its HTTP session manager runs once).
     """
@@ -132,6 +138,10 @@ class _Server(MCPServer):
                 except ProjectError as error:
                     record["error"] = str(error)
                     return _error(str(error))
+                except Exception:  # a hook's bug: its text may hold secrets, so it stays on stderr
+                    traceback.print_exc(file=sys.stderr)
+                    record["error"] = BUG
+                    return _error(BUG)
             result = await super().call_tool(name, arguments, context)
             record.update(_outcome(result))
             return result
@@ -139,7 +149,7 @@ class _Server(MCPServer):
             record["error"] = str(error)
             raise
         except Exception:
-            record["error"] = "Something went wrong in ml."
+            record["error"] = BUG
             raise
         finally:
             if self.after_call is not None:
@@ -180,12 +190,15 @@ def _tool(entry: tools.RegisteredTool, workspace: Workspace, save_context):
 
     def call(**arguments: Any) -> CallToolResult:
         kwargs = dict(arguments)
-        if "context" in filled:
-            kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")
         try:
+            if "context" in filled:
+                kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")
             value = function(workspace, **kwargs)
         except ProjectError as error:
             return _error(str(error))
+        except Exception:  # a bug: the SDK would send its text to the client ("Error executing tool …")
+            traceback.print_exc(file=sys.stderr)
+            return _error(BUG)
         structured = value if isinstance(value, dict) else {"result": value}  # MCP's structured content is an object
         # Compact JSON for the model to read, and the same value as structured content.
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(structured, default=str))],
@@ -255,8 +268,11 @@ def log_file(project: Project) -> Path:
 def log_entry(record: CallRecord, transport: str) -> dict:
     """One call as the activity log keeps it: arguments cut to 2 KB (as text) and
     the error to 1,000 characters, so a line stays small whatever was sent."""
-    arguments: object = record.arguments
-    text = json.dumps(arguments, default=str)
+    try:
+        arguments: object = _plain(record.arguments)
+        text = json.dumps(arguments, default=str, allow_nan=False)
+    except (ValueError, RecursionError):  # too deep to write: keep the line, not the arguments
+        arguments = text = "(arguments too deeply nested to log)"
     if len(text) > ARGUMENTS_LIMIT:
         arguments = text[: ARGUMENTS_LIMIT - 1] + "…"
     error = record.error
@@ -265,6 +281,18 @@ def log_entry(record: CallRecord, transport: str) -> dict:
     return {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "transport": transport,
             "client": record.client, "tool": str(record.tool)[:100], "arguments": arguments, "ok": record.ok,
             "error": error, "ms": record.ms, "rows": record.rows}
+
+
+def _plain(value: object) -> object:
+    """A value strict JSON can hold: 1e400 parses to inf, which json.dumps writes as
+    Infinity and a browser can't read back, so numbers like it are kept as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
 
 
 def activity_log(project: Project, transport: str) -> Callable[[CallRecord], None]:
@@ -301,7 +329,7 @@ def read_log(project: Project, limit: int = 100) -> list[dict]:
             continue
         for line in reversed(data.decode("utf-8", errors="replace").splitlines()):
             try:
-                entry = json.loads(line)
+                entry = json.loads(line, parse_constant=str)  # an old line's Infinity reads as text
             except ValueError:
                 continue
             if isinstance(entry, dict):

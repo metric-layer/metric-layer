@@ -29,8 +29,7 @@ from typing import Annotated, Any, Callable, Literal
 import pandas as pd
 from pydantic import Field
 
-from . import calendar, intervals, ranges
-from . import filters as _filters
+from . import ranges
 from .dashboards import FileError, check_dashboard, parse_dashboard
 from .files import ProjectError, suggestion
 from .planner import DIMENSION_NAME, UNSAFE
@@ -170,6 +169,8 @@ def list_metrics(
         "metrics": [_metric(workspace, m, predictions.get(m.name)) for m in page],
         "truncated": start + limit < len(shown),
     }
+    from . import calendar  # imported when called, like the modules tracks fill (12.5.1 item 2)
+
     result.update(calendar.describe(workspace))  # calendar, now (Part 11 item 4; none until built)
     if result["truncated"]:
         result["cursor"] = str(start + limit)
@@ -239,7 +240,7 @@ def query_metrics(
     end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
     filters: Annotated[dict[str, list[str] | dict[str, Any]],
                        Field(description='Values to keep for each dimension or entity, like '
-                                         '{"brand__name": ["Aurora"]} or {"brand": ["aurora"]}, or an operator, '
+                                         '{"brand__name": ["Aurora"]} or {"brand": ["Aurora"]}, or an operator, '
                                          'like {"channel__group_name": {"op": "not_in", "values": ["Display"]}}.')
                        ] = {},  # noqa: B006
     where: Annotated[dict[str, Any] | None,
@@ -257,7 +258,7 @@ def query_metrics(
     or give start and end, dates like 2026-01-31, both included. range says which days
     were read. filters keeps only some values of a dimension, like
     {"brand__name": ["Aurora", "Bolt"]}, or some keys of an entity that names a thing, like
-    {"brand": ["aurora"]}: the values must exist in the data (list_dimensions with
+    {"brand": ["Aurora"]}: the values must exist in the data (list_dimensions with
     values: true lists them), and every metric in the query must have that dimension.
     where joins conditions with any or all. band adds each forecast's low and high band.
     notes say what was done for you, such as the one value a oneOf metric was kept to.
@@ -280,29 +281,44 @@ def query_metrics(
         if name.startswith("metric_time") and name not in times:
             raise ProjectError(f"{name} isn't a time column. Use grain: {', '.join(GRAINS)}.")
         engine.check_dimension(name, metrics)
-    request = _filters.parse_request({"filters": filters or {}, "where": where})  # D13.3: today's shapes until PD2
+    # Modules other tracks fill are imported when called, never with this one (12.5.1 item 2):
+    # a track that fills one may import tools to register something.
+    from . import filters as filtering
+    from . import intervals
+
+    given = filters or {}
+    request = filtering.parse_request({"filters": given, "where": where})  # D13.3's shapes (stub: lists only)
+    # The request parser drops empty values (a URL's "no filter"). A tool call means what it sends, so
+    # plain lists go on whole: Workspace.where checks every name, and "" like any other value.
+    picked = {**request.filters, **{name: values for name, values in given.items() if isinstance(values, list)}}
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise ProjectError(f"limit must be a whole number of rows, up to {MAX_ROWS}.")
     first, last, shown = _dates(workspace, dates, start, end)
     clauses_all: list[str] = []
     for name in metrics:
         try:
-            clauses = workspace.where(name, request.filters, request.where)
+            clauses = workspace.where(name, picked, request.where)
         except ProjectError as error:
             if len(metrics) > 1 and "can't be filtered" in str(error):
                 raise ProjectError(f"{error} Query {name} on its own, without that filter.") from error
             raise
         clauses_all += [c for c in clauses if c not in clauses_all]
     limit = max(1, min(limit, MAX_ROWS, getattr(getattr(workspace, "limits", None), "max_rows", MAX_ROWS)))
-    # Part 11 item 3: intervals (PD3) names the band columns to read with the metrics, <metric>@low and @high
-    bands = [str(c) for c in intervals.band_columns(workspace, metrics)] if band else []
+    # Part 11 item 3 (D14.3): intervals (PD3) names the band columns to read with the metrics,
+    # <metric>@low and <metric>@high, from the whole request, and adds a sentence to band_notes for a
+    # band it can't give ("No band for 2 brands together: …").
+    band_notes: list[str] = []
+    bands = [str(c) for c in intervals.band_columns(workspace, metrics, group_by=columns, grain=grain,
+                                                     filters=picked, start=first, end=last, notes=band_notes)
+             ] if band else []
     read = metrics + [c for c in bands if c not in metrics]
     frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns, limit=limit + 1)
     truncated = len(frame) > limit
     names, rows = _json_rows(frame.head(limit))
     notes = [str(n) for n in frame.attrs.get("notes", [])]
     if band:
-        notes += [f"{engine.metrics[m].label} has no forecast band." for m in metrics if f"{m}@low" not in bands]
+        notes += [str(n) for n in band_notes] or [
+            f"{engine.metrics[m].label} has no forecast band." for m in metrics if f"{m}@low" not in bands]
     return {"columns": names, "rows": rows, "truncated": truncated, "range": shown, "notes": notes}
 
 

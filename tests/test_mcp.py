@@ -382,3 +382,74 @@ def test_the_grain_enum_is_ranges_grains(project, tmp_path):
     choices = next(option["enum"] for option in grain["anyOf"] if "enum" in option)
     assert choices == list(ranges.GRAINS)
     assert specs["query_metrics"]["properties"]["band"]["default"] is False
+
+
+
+def test_importing_the_tools_imports_no_module_a_track_fills():
+    # 12.5.1 item 2: a track fills its module and registers at import, so tools.py and
+    # mcp_server.py import none of them (or a module importing tools would find it half made)
+    import subprocess
+
+    code = ("import sys, metric_layer.mcp_server, metric_layer.tools; from metric_layer import extensions; "
+            "print([m for m in (*extensions.MODULES, 'calendar') if 'metric_layer.' + m in sys.modules])")
+    found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", check=True)
+    assert found.stdout.strip() == "[]"
+
+
+def test_a_bug_never_sends_its_text_to_the_client(project, tmp_path, capsys, monkeypatch):
+    from metric_layer import tools
+    from metric_layer.mcp_server import BUG, ToolRunner
+    from metric_layer.project import ProjectError
+
+    workspace, folder = copied_workspace(project, tmp_path)
+    records = []
+    good = (folder / "growth.yml").read_text(encoding="utf-8")
+
+    def before(tool, arguments):
+        if tool == "list_dashboards":
+            raise RuntimeError("connect to postgres://admin:hunter2@db failed")
+
+    def who():
+        raise ProjectError("Sign in again to save.")
+
+    server = make_server(workspace, before_call=before, after_call=records.append, save_context=who)
+    runner = ToolRunner(server)
+
+    async def talk():
+        hook = await runner.call("list_dashboards", {})
+        assert hook.is_error and hook.text == BUG
+        refused = await runner.call("save_dashboard", {"name": "mine", "yaml": good})
+        assert refused.is_error and refused.text == "Sign in again to save."  # the sentence, no SDK prefix
+
+    anyio.run(talk)
+    assert [(r.tool, r.error) for r in records] == [("list_dashboards", BUG), ("save_dashboard", "Sign in again to save.")]
+    err = capsys.readouterr().err
+    assert "hunter2" in err and "Traceback" in err  # the developer still sees it, on stderr
+
+    def broken(workspace) -> dict:
+        """Fails for a test."""
+        raise KeyError("SELECT secret FROM warehouse")
+
+    monkeypatch.setattr(tools, "REGISTRY", dict(tools.REGISTRY))
+    monkeypatch.setattr(tools, "TOOLS", dict(tools.TOOLS))
+    monkeypatch.setattr(tools, "GUIDE", tools.GUIDE)
+    tools.register_tool(broken, read_only=True)
+    answer = anyio.run(ToolRunner(make_server(workspace)).call, "broken", {})
+    assert answer.is_error and answer.text == BUG and "SELECT" in capsys.readouterr().err
+
+
+def test_numbers_json_cant_hold_never_break_the_log(project_copy):
+    from metric_layer import mcp_server
+    from metric_layer.mcp_server import CallRecord, activity_log, log_file, read_log
+
+    mcp_server.clear_log(project_copy)
+    write = activity_log(project_copy, "http")
+    write(CallRecord("query_metrics", {"metrics": ["spend"], "limit": float("inf"), "x": [float("nan")]}, False,
+                     "limit must be a whole number", 1, None))
+    path = log_file(project_copy)
+    with open(path, "a", encoding="utf-8") as file:  # a line an older ml wrote
+        file.write('{"tool": "query_metrics", "arguments": {"limit": Infinity}, "ok": false}\n')
+    entries = read_log(project_copy)
+    assert entries[0]["arguments"] == {"limit": "Infinity"}
+    assert entries[1]["arguments"] == {"metrics": ["spend"], "limit": "inf", "x": ["nan"]}
+    json.dumps(entries, allow_nan=False)  # what the page's JSON response needs

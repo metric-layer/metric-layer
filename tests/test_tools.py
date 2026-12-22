@@ -527,8 +527,10 @@ def test_the_tools_go_through_part_11s_seams(workspace, monkeypatch):
     banded = tools.query_metrics(workspace, ["predicted_gross_adds", "gross_adds"], band=True)
     assert banded["notes"] == ["Predicted gross adds has no forecast band.", "Gross adds has no forecast band."]
     assert tools.query_metrics(workspace, "predicted_gross_adds")["notes"] == []
-    # once PD3 names a metric's band columns, they're read with it and its note goes
-    engine, read = workspace.engine(), []
+    # once PD3 names a metric's band columns from the whole request, they're read with it and its note goes
+    from metric_layer import intervals
+
+    engine, read, asked = workspace.engine(), [], []
     real = engine.query
 
     def query(names, *args, **kwargs):  # stands in for PD3's engine, which reads <metric>@low and @high
@@ -536,13 +538,26 @@ def test_the_tools_go_through_part_11s_seams(workspace, monkeypatch):
         frame = real([n for n in names if "@" not in n], *args, **kwargs)
         return frame.assign(**{n: 1.0 for n in names if "@" in n})
 
+    def band_columns(ws, metrics, **request):
+        asked.append(request)
+        return [f"{m}@{end}" for m in metrics if m == "gross_adds" for end in ("low", "high")]
+
     monkeypatch.setattr(engine, "query", query)
-    monkeypatch.setattr(tools.intervals, "band_columns",
-                        lambda ws, metrics: [f"{m}@{end}" for m in metrics if m == "gross_adds" for end in ("low", "high")])
-    both = tools.query_metrics(workspace, ["gross_adds", "spend"], band=True)
+    monkeypatch.setattr(intervals, "band_columns", band_columns)
+    both = tools.query_metrics(workspace, ["gross_adds", "spend"], group_by=["brand__name"], grain="month",
+                               filters={"brand__name": ["Aurora"]}, dates="last_30_days", band=True)
     assert read[-1] == ["gross_adds", "spend", "gross_adds@low", "gross_adds@high"]
     assert both["columns"][-2:] == ["gross_adds@low", "gross_adds@high"]
     assert both["notes"] == ["Spend has no forecast band."]
+    request = asked[-1]
+    assert request["group_by"] == ["metric_time__month", "brand__name"] and request["grain"] == "month"
+    assert request["filters"] == {"brand__name": ["Aurora"]} and request["notes"] == []
+    assert (request["start"].isoformat(), request["end"].isoformat()) == (both["range"]["start"], both["range"]["end"])
+    # a band it can't give comes with its own reason (D14.3), instead of the plain note
+    monkeypatch.setattr(intervals, "band_columns", lambda ws, metrics, notes, **request: notes.append(
+        "No band for 2 brands together: the band shows for all brands or for one brand.") or [])
+    two = tools.query_metrics(workspace, "gross_adds", filters={"brand__name": ["Aurora", "Bolt"]}, band=True)
+    assert two["notes"] == ["No band for 2 brands together: the band shows for all brands or for one brand."]
     # 4: calendar's top-level keys ride on list_metrics
     monkeypatch.setattr(calendar, "describe", lambda ws: {"calendar": {"weekStart": "monday"}, "now": "2026-12-18T12:00"})
     listed = tools.list_metrics(workspace)
@@ -563,3 +578,18 @@ def test_a_grain_is_checked_against_the_metric_when_called(weekly_project):
     with pytest.raises(ProjectError, match="is stored by week, so it can't be shown by day. Use grain: week."):
         tools.query_metrics(ws, "predicted_gross_adds_weekly", grain="day")
     assert tools.query_metrics(ws, "predicted_gross_adds_weekly", grain="month")["columns"][0] == "metric_time__month"
+
+
+def test_query_metrics_checks_every_filter_it_is_sent(workspace):
+    # The request parser drops empty values (a URL's "no filter"); a tool call's are checked like any other
+    with pytest.raises(ProjectError, match="'' isn't a value of brand__name."):
+        tools.query_metrics(workspace, "gross_adds", filters={"brand__name": [""]})
+    with pytest.raises(ProjectError, match="gross_adds can't be filtered by brand_name"):
+        tools.query_metrics(workspace, "gross_adds", filters={"brand_name": [""]})
+    with pytest.raises(ProjectError, match="fact identifies single rows, so it can't be a filter"):
+        tools.query_metrics(workspace, "gross_adds", filters={"fact": [""]})
+    # an empty list still keeps every value, as before, once its name is checked
+    everything = tools.query_metrics(workspace, "gross_adds")["rows"]
+    assert tools.query_metrics(workspace, "gross_adds", filters={"brand__name": []})["rows"] == everything
+    with pytest.raises(ProjectError, match="can't be filtered by brand_name"):
+        tools.query_metrics(workspace, "gross_adds", filters={"brand_name": []})
