@@ -145,8 +145,9 @@ Nothing built yet for target local. Run a full ml build first; --select builds p
 - **By hand**: Run now in the cloud, or `ml run` here. A job with no trigger runs only
   this way.
 
-Only the cloud starts jobs. `ml dev` runs no schedules, and `ml run daily` runs `daily`
-alone: it lists the jobs that run after it, which the cloud would start next.
+The cloud starts jobs, and so do `ml dev --schedule` and `ml schedule` on your computer
+([schedules.md](schedules.md)). `ml run daily` runs `daily` alone: it lists the jobs that
+run after it, which a scheduler would start next.
 
 ### Schedules
 

@@ -1607,9 +1607,10 @@ def test_the_dev_server_collects_the_scheduler_and_react(project):
             assert client.get("/api/health").status_code == 200  # both lifespans ran
     finally:
         workspace.close()
-    for flag, attribute in (("--schedule", "schedule"), ("--catch-up", "catch_up")):
-        with pytest.raises(ProjectError, match=f"ml dev {flag} isn't built yet in this branch"):
-            scheduler.check_args(argparse.Namespace(**{attribute: True}))
+    if getattr(scheduler, "STUB", None):  # the stub's refusals; PP-sched's checks are in tests/test_scheduler.py
+        for flag, attribute in (("--schedule", "schedule"), ("--catch-up", "catch_up")):
+            with pytest.raises(ProjectError, match=f"ml dev {flag} isn't built yet in this branch"):
+                scheduler.check_args(argparse.Namespace(**{attribute: True}))
     scheduler.check_args(argparse.Namespace())
 
 
