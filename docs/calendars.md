@@ -127,9 +127,9 @@ refused with its line.
   `last-30-minutes` and `last_30_mins` work too.
 - Times are `YYYY-MM-DDTHH:MM` (seconds optional), wall clock in the project's zone.
   Both ends of `between_` are included at the precision written.
-- Hours, minutes and seconds count from now in the project's zone. `ML_NOW` fixes now
-  for tests (`ML_NOW=2026-12-18T14:30`, seconds optional); with only `ML_TODAY`, now
-  is noon of that day.
+- Hours, minutes and seconds count from now in the project's zone. `ML_NOW` fixes now,
+  and today with it, for tests (`ML_NOW=2026-12-18T14:30`, seconds optional); with only
+  `ML_TODAY`, now is noon of that day.
 - An `as_of` date means the end of that day.
 - A daily metric shown for an hour range shows the days the range covers.
 
@@ -149,7 +149,9 @@ Store such times as `timestamptz` (DuckDB) or `TIMESTAMP_TZ` (Snowflake). A plai
 but it can't tell the two 01:00s of a fall-back night apart, so they show as one
 hour, with the note `Clock visits is stored as clock time, without a time zone, so the
 two 01:00 hours of 1 Nov show as one.` In a zone whose offset has half an hour
-(Asia/Kolkata), hours start on the zone's clock either way.
+(Asia/Kolkata), hours start on the zone's clock either way. The few zones whose
+offset moves by half an hour with daylight saving (Australia/Lord_Howe) start DuckDB's
+hours by the offset the zone has when the project is built.
 
 ### Time spines finer than a day
 

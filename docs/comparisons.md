@@ -77,9 +77,12 @@ day 29, 30 and 31 Mar have none, and by week the fifth week of March has none. B
 sides keep their partial flags, so `last_30_days` by month compares 19 – 30 Nov (12 of
 30 days) with 20 – 31 Oct (12 of 31 days).
 
-Hours compare hour by hour (on the day the clocks go back, today's second 01:00 meets
-yesterday's 02:00, and the last hour may have no partner), and fiscal periods period by
-period (`last_4_fiscal_quarters` against the four before, `Q1 FY26` to `Q4 FY26`).
+Hours (minutes, seconds) compared whole days away, like `today` against the same hours
+yesterday or a year back, meet the same time of day: on the day the clocks go back,
+today's second 01:00 has no partner, and on the day they go forward yesterday's 02:00
+has none. Hours compared hours away (`last_24_hours` against the 24 before) pair in
+order. Fiscal periods compare period by period (`last_4_fiscal_quarters` against the
+four before, `Q1 FY26` to `Q4 FY26`).
 
 A chart whose horizontal axis is a dimension (`x: channel__group_name`) compares each
 value with the same value over the comparison range.
