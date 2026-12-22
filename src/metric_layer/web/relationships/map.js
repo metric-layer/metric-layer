@@ -17,7 +17,7 @@
 import { el } from "../dom.js";
 import { plural } from "../format.js";
 import { TYPE_LABELS } from "../models/list.js";
-import { kindText } from "./words.js";
+import { kindText, sameName } from "./words.js";
 
 const EDGE = 16; // the canvas's padding
 const TOP = 24;
@@ -79,7 +79,7 @@ export function layout(models, links) {
   };
   const sourceY = (link) => {
     const box = boxes.get(link.from.model);
-    const at = box.model.entities.findIndex((entity) => entity.column === link.from.column && entity.name === link.entity);
+    const at = box.model.entities.findIndex((entity) => sameName(entity.column, link.from.column) && entity.name === link.entity);
     return entityY(box, Math.max(0, at));
   };
 

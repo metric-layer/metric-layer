@@ -13,7 +13,7 @@ import { el } from "../dom.js";
 import { plural } from "../format.js";
 import { field, openDialog, select, textInput } from "./dialog.js";
 import { changeFlow } from "./flow.js";
-import { columnName, kindText, labelFor, labelProblem, modelNameFor, mono, nameProblem, notice, plainColumn, sentence, someOf, typeText } from "./words.js";
+import { columnName, dimensionOf, entityOf, sameName, kindText, labelFor, labelProblem, modelNameFor, mono, nameProblem, notice, plainColumn, sentence, someOf, typeText } from "./words.js";
 
 const CHOOSE = { value: "", label: "Choose a column", disabled: true };
 
@@ -44,7 +44,7 @@ function dimensionRows(title, rows, onChange) {
     const wrong = el("div", { class: "rel-hint bad", hidden: "" });
     const locked = Boolean(row.fixed || row.has);
     tick.disabled = Boolean(row.fixed);
-    const state = { row, tick, input, problem: null };
+    const state = { row, tick, input, problem: null, wrong };
     const sync = () => {
       input.disabled = !tick.checked || locked;
       tag.replaceChildren(tick.checked && !row.has && row.marksNew ? el("span", { class: "rel-new" }, "New") : "", ` · ${row.tag || typeText(row.column.type)}`);
@@ -79,6 +79,18 @@ function dimensionRows(title, rows, onChange) {
     picked: () => made.filter((each) => each.tick.checked && !each.row.has).map((each) => ({ column: each.row.column.name, label: each.input.value.trim() || labelFor(each.row.column.name) })),
     unticked: () => made.filter((each) => !each.tick.checked && each.row.has).map((each) => each.row.column.name),
     bad: () => made.some((each) => each.problem),
+    // The server refused a dimension's name ("brand is already an entity of brands…"): said
+    // at the row whose column or label it names, until that row changes. False when no row is named.
+    refuse(message) {
+      const named = String(message).split(" ")[0].toLowerCase();
+      const at = made.find((each) => each.tick.checked && !each.row.has
+        && (each.row.column.name.toLowerCase() === named || each.input.value.trim().toLowerCase().replace(/\s+/g, "_") === named));
+      if (!at) return false;
+      at.wrong.textContent = message;
+      at.wrong.hidden = false;
+      at.input.setAttribute("aria-invalid", "true");
+      return true;
+    },
   };
 }
 
@@ -101,6 +113,25 @@ function nameRefusal(message, suggestion, use) {
   return [message, " ", el("button", { type: "button", class: "rel-text-button", onclick: use }, `Use ${suggestion}`)];
 }
 
+// Which field a refused name belongs to, from the server's sentence (D15.4): a semantic
+// model's name, a dimension's, or (the rest, "Pick another name.") the entity's.
+function refusedField(error) {
+  if (error.code !== "bad_request") return null;
+  if (/is already a semantic model/.test(error.message)) return "model";
+  if (/Give (the dimension|this one) another name/.test(error.message)) return "dimension";
+  return /Pick another name/.test(error.message) || (Array.isArray(error.suggestions) && error.suggestions.length) ? "entity" : null;
+}
+
+// A refused semantic model's name, at its field, with the server's suggestion when it has one.
+function refuseModelName(made, error, again) {
+  const suggestion = Array.isArray(error.suggestions) ? error.suggestions[0] : null;
+  made.say(suggestion ? nameRefusal(error.message, suggestion, () => {
+    made.control.value = suggestion;
+    again();
+  }) : error.message, true);
+  return true;
+}
+
 // ---- Link two tables ----
 
 // linkDialog(view, data, {from, to, entity, onSaved}): from and to are {model, column}, each
@@ -116,7 +147,7 @@ export function linkDialog(view, data, { from = {}, to = {}, onSaved = null } = 
   const toOptions = [...fromOptions, ...data.unmodelled.map((model) => ({ value: model.name, label: `${model.name} · not in the semantic layer yet` }))];
   const columnsOf = (name, side) => [CHOOSE, ...((table(name) || {}).columns || []).map((column) => {
     // A column that is an entity already can't be made one again: a link is removed first.
-    const entity = side === "from" && added.has(name) ? added.get(name).entities.find((each) => each.column === column.name) : null;
+    const entity = side === "from" && added.has(name) ? entityOf(added.get(name), column) : null;
     const odd = !plainColumn(column.name);
     return {
       value: column.name, disabled: Boolean(entity) || odd,
@@ -124,10 +155,12 @@ export function linkDialog(view, data, { from = {}, to = {}, onSaved = null } = 
     };
   })];
 
+  // A name handed in (a suggestion's) is picked as the table spells it.
+  const spelt = (name, column) => (((table(name) || {}).columns || []).find((each) => sameName(each.name, column)) || {}).name || "";
   const fromTable = select(fromOptions, added.has(from.model) ? from.model : (fromOptions[0] || {}).value);
-  const fromColumn = select(columnsOf(fromTable.value, "from"), from.column || "");
+  const fromColumn = select(columnsOf(fromTable.value, "from"), spelt(fromTable.value, from.column));
   const toTable = select(toOptions, table(to.model) ? to.model : (toOptions.find((option) => option.value !== fromTable.value) || toOptions[0] || {}).value);
-  const toColumn = select(columnsOf(toTable.value, "to"), to.column || "");
+  const toColumn = select(columnsOf(toTable.value, "to"), spelt(toTable.value, to.column));
 
   const checkSlot = el("div", { class: "rel-slot", "aria-live": "polite" });
   const addSlot = el("div", { class: "rel-slot" });
@@ -176,7 +209,16 @@ export function linkDialog(view, data, { from = {}, to = {}, onSaved = null } = 
       return change;
     },
     // Preview and Save refuse a taken name as the check does (the name was free a moment ago).
-    refused: (error) => error.code === "bad_request" && refusedName(error.message, error.suggestions),
+    refused(error) {
+      const where = refusedField(error);
+      if (where === "model" && modelName) return refuseModelName(modelName, error, () => refresh());
+      if (where === "dimension") return Boolean(dimensions && dimensions.refuse(error.message));
+      if (where !== "entity") return false;
+      if (refusedName(error.message, error.suggestions)) return true;
+      serverSaid = true;
+      entity.say(error.message, true);
+      return true;
+    },
   });
 
   // A name another table already uses as its key: said under the field, with the server's
@@ -215,7 +257,8 @@ export function linkDialog(view, data, { from = {}, to = {}, onSaved = null } = 
   function drawChecked() {
     const pair = picked();
     const target = added.get(pair.to.model);
-    const own = target ? target.entities.find((each) => each.column === pair.to.column) : null;
+    const ownColumn = target ? target.columns.find((each) => sameName(each.name, pair.to.column)) : null;
+    const own = ownColumn ? entityOf(target, ownColumn) : null;
     fixedEntity = own ? own.name : null;
     if (fixedEntity || !typed) entityInput.value = fixedEntity || checked.entity || "";
     entityInput.readOnly = Boolean(fixedEntity);
@@ -343,15 +386,13 @@ export function dimensionsDialog(view, data, { model = null, onSaved = null } = 
 
 function exposeDialog(view, data, model, onSaved) {
   const dialog = openDialog(view, { title: "Expose dimensions", sub: [`${model.semanticModel} · `, mono(model.name)] });
-  const byColumn = new Map(model.dimensions.map((dimension) => [dimension.column, dimension]));
-  const key = model.entities.find((entity) => entity.type === "primary");
   const slot = el("div", { class: "rel-slot rel-preview" });
   const possibleSlot = el("div", { class: "rel-slot" });
   const hint = el("p", { class: "rel-hint" }, "Tick a column to expose it, or untick one to take it away. A dimension's label is changed in its YAML file.");
   let flow = null;
   const rows = dimensionRows(`Columns of ${model.name}`, model.columns.map((column) => {
-    const has = byColumn.get(column.name);
-    const isKey = key && key.column === column.name;
+    const has = dimensionOf(model, column) || (column.dimension ? { label: null, type: null } : null);
+    const isKey = (entityOf(model, column) || {}).type === "primary";
     if (has && has.type === "time") return { column, has: true, label: has.label, fixed: true, tag: "time dimension" };
     if (has) return { column, has: true, label: has.label, tag: isKey ? "the key" : null };
     if (!plainColumn(column.name)) return { column, fixed: true, tag: "not a plain column name" };
@@ -364,6 +405,7 @@ function exposeDialog(view, data, model, onSaved) {
     .map((link) => (data.models.find((each) => each.name === link.from.model) || {}).semanticModel)].filter(Boolean);
   flow = changeFlow(view, dialog, {
     slot, onSaved,
+    refused: (error) => refusedField(error) === "dimension" && rows.refuse(error.message),
     change() {
       const add = rows.picked();
       const remove = rows.unticked();
@@ -415,6 +457,19 @@ function addDialog(view, data, start, onSaved) {
   const flow = changeFlow(view, dialog, {
     slot, onSaved,
     blocked: () => !keyCheck || !keyCheck.toUnique,
+    refused(error) {
+      const where = refusedField(error);
+      if (where === "model") return refuseModelName(modelName, error, () => flow.update({ now: true }));
+      if (where === "dimension") return Boolean(rows && rows.refuse(error.message));
+      if (where !== "entity") return false;
+      const suggestion = Array.isArray(error.suggestions) ? error.suggestions[0] : null;
+      entity.say(suggestion ? nameRefusal(error.message, suggestion, () => {
+        entity.control.value = suggestion;
+        typed = true;
+        checkKey(true);
+      }) : error.message, true);
+      return true;
+    },
     change() {
       if (!target() || !keySelect.value || !keyCheck || !keyCheck.toUnique || wrong()) return null;
       return {

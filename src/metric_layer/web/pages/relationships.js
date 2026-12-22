@@ -8,8 +8,9 @@
 //   a model's page       a Joins card: its links out and in, column to column
 //
 // A page registered with nav: {parent: "/relationships"} is a tab beside the map (Part 12's
-// Generate). The shell's own row shows Metrics' tabs there, so such a page draws this
-// page's row itself: relationshipTabs(view, its own path), exported here.
+// Generate). On such a page the shell's own row reads "Relationships | Generate" (ml.js
+// takes the page's parent as its section), not Metrics' tabs, so the page draws this page's
+// row itself, Map first: relationshipTabs(view, its own path), exported here.
 
 import { registerModelSection } from "../models/page.js";
 import { registerMetricSection, registerPage } from "../registry.js";

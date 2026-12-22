@@ -24,13 +24,14 @@ import { allowed, pages } from "../registry.js";
 import { instantLabel } from "../shell.js";
 import { dimensionsDialog, linkDialog, removeDialog } from "./change.js";
 import { drawMap } from "./map.js";
-import { columnName, kindText, mono, notice, relationshipStyles, typeText } from "./words.js";
+import { columnName, dimensionOf, entityOf, kindText, mono, notice, relationshipStyles, typeText } from "./words.js";
 
 const PATH = "/relationships";
 
 // The page's own row of tabs: Map, then every page registered as a tab of /relationships
 // (Part 12's Generate), for this build and this role. Such a page draws the same row with
-// relationshipTabs(view, its own path). Null while there is nothing but the map.
+// relationshipTabs(view, its own path); the row loads its own stylesheet. Null while there
+// is nothing but the map.
 export function relationshipTabs(view, active = PATH) {
   const more = pages().filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === PATH
     && (!page.feature || view.features[page.feature]) && allowed(view, page.action));
@@ -40,7 +41,14 @@ export function relationshipTabs(view, active = PATH) {
     if (path === active) link.setAttribute("aria-current", "page");
     return link;
   };
-  return el("nav", { class: "rel-tabs", "aria-label": "Relationships" }, tab(PATH, "Map"), more.map((page) => tab(page.path, page.nav.label || page.title)));
+  const row = el("nav", { class: "rel-tabs", "aria-label": "Relationships" }, tab(PATH, "Map"), more.map((page) => tab(page.path, page.nav.label || page.title)));
+  // The row brings its own styles, for a page that draws nothing else of Relationships;
+  // it stays out of sight until they are in, so it is never seen unstyled.
+  row.style.visibility = "hidden";
+  relationshipStyles(view.main).then(() => {
+    row.style.visibility = "";
+  });
+  return row;
 }
 
 // What was saved from this page since the build it shows: [summary], for each project.
@@ -58,11 +66,11 @@ const card = (title, note, ...children) => el("section", { class: "card rel-card
 
 // What a column is used as: "primary: fact", "foreign: brand", "time dimension", "dimension".
 function role(model, column) {
-  const entity = model.entities.find((each) => each.column === column.name);
-  const dimension = model.dimensions.find((each) => each.column === column.name);
+  const entity = entityOf(model, column);
+  const dimension = dimensionOf(model, column);
   const parts = [
     entity ? `${entity.type}: ${entity.name}` : null,
-    dimension ? (dimension.type === "time" ? "time dimension" : "dimension") : null,
+    dimension ? (dimension.type === "time" ? "time dimension" : "dimension") : column.dimension ? "dimension" : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : el("span", { class: "muted" }, "Not exposed");
 }
@@ -123,14 +131,15 @@ export async function renderRelationships(main, view) {
           ["From", "Points to", "Entity", "Kind"].map((text) => el("th", { scope: "col", class: "text" }, text)),
           can ? el("th", { scope: "col" }, el("span", { class: "sr" }, "Actions")) : null)),
         el("tbody", {}, data.links.map((link) => {
-          const remove = can ? el("button", { type: "button", class: "plain rel-remove", "aria-label": `Remove the link from ${columnName(link.from)}` }, "Remove") : null;
+          // A one to one link joins two keys: it goes when one of the keys does, not from here.
+          const remove = can && link.kind === "many_to_one" ? el("button", { type: "button", class: "plain rel-remove", "aria-label": `Remove the link from ${columnName(link.from)}` }, "Remove") : null;
           if (remove) remove.addEventListener("click", () => removeDialog(view, data, link, { onSaved }));
           const row = el("tr", {},
             el("th", { scope: "row", class: "text rel-links-from" }, mono(columnName(link.from))),
             el("td", { class: "text rel-links-to" }, el("span", { class: "rel-links-arrow", "aria-hidden": "true" }, "→ "), mono(columnName(link.to))),
             el("td", { class: "text rel-links-entity" }, link.entity),
             el("td", { class: "text rel-links-kind" }, kindText(link.kind)),
-            remove ? el("td", { class: "rel-links-action" }, remove) : null);
+            can ? el("td", { class: "rel-links-action" }, remove) : null);
           row.dataset.from = columnName(link.from);
           return row;
         }))))

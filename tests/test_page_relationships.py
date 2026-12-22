@@ -408,9 +408,8 @@ def test_tables_not_in_the_semantic_layer_are_listed_and_add_a_table_writes_one(
     page = opened.relationships(base)
     waiting = page.locator(".rel-waiting-row")
     listed = [squash(text) for text in waiting.all_inner_texts()]
-    assert listed[:2] == ["dim_channel_groups model · 3 columns Add", "odd_orders model · 3 columns Add"]
-    assert {text.split(" ")[0] for text in listed[2:]} == {"currencies", "sample_brands", "sample_channels"}  # the seeds stay
-    assert not any("time_spine" in text for text in listed)
+    # models only: dbt adds no seed or snapshot to the semantic layer, and the time spine is left out
+    assert listed == ["dim_channel_groups model · 3 columns Add", "odd_orders model · 3 columns Add"]
 
     page.get_by_role("button", name="Add dim_channel_groups to the semantic layer").click()
     dialog = page.get_by_role("dialog", name="Add a table")
@@ -617,6 +616,114 @@ def test_a_file_that_changed_after_the_diff_is_not_saved(own, opened):
     assert len(opened.errors) == 1 and "422" in opened.errors[0]  # the refusal this test asked for
 
 
+def test_a_refused_name_is_said_at_its_own_field(site, opened):
+    """What preview refuses with 400: a semantic model's name, then a dimension's, each where it was typed."""
+    page = opened.relationships(site)
+    answers = [
+        {"error": "channel_groups is already a semantic model (fct_other). Pick another name.", "code": "bad_request", "suggestions": ["channel_groups_2"]},
+        {"error": "owner is already an entity of brands. Give the dimension another name.", "code": "bad_request", "suggestions": []},
+        {"error": "group is already a dimension of channels. Pick another name.", "code": "bad_request", "suggestions": ["group_2"]},
+    ]
+    seen = []
+
+    def refuse(route):
+        seen.append(route.request.post_data_json)
+        if answers:
+            route.fulfill(status=400, json=answers.pop(0))
+        else:
+            route.continue_()
+    page.get_by_role("button", name="Link these").click()
+    dialog = page.get_by_role("dialog", name="Link two tables")
+    dialog.locator(".rel-diff").first.wait_for()
+    page.route("**/api/relationships/preview", refuse)
+    model = dialog.get_by_label("Semantic model name", exact=True)
+    dialog.get_by_label("Label for group_code").fill("Code")
+    use = dialog.get_by_role("button", name="Use channel_groups_2")
+    use.wait_for()
+    assert "channel_groups is already a semantic model (fct_other). Pick another name." in dialog.inner_text()
+    assert model.get_attribute("aria-invalid") == "true" and dialog.get_by_role("button", name="Save").is_disabled()
+    assert dialog.locator(".rel-diff").count() == 0
+    if opened.phone:
+        assert page.evaluate(SHORT) == []
+    use.click()  # the next answer refuses a dimension: said at that column's row
+    row = dialog.locator(".rel-dim-row[data-column=owner]")
+    row.get_by_text("owner is already an entity of brands. Give the dimension another name.").wait_for()
+    assert model.input_value() == "channel_groups_2" and model.get_attribute("aria-invalid") is None
+    assert dialog.get_by_label("Label for owner").get_attribute("aria-invalid") == "true"
+    assert dialog.get_by_role("button", name="Save").is_disabled()
+    dialog.get_by_role("checkbox", name="owner").uncheck()  # then the entity's name
+    dialog.get_by_role("button", name="Use group_2").wait_for()
+    assert "group is already a dimension of channels. Pick another name." in dialog.inner_text()
+    assert dialog.get_by_label("Entity name", exact=True).get_attribute("aria-invalid") == "true"
+    dialog.get_by_role("button", name="Use group_2").click()
+    dialog.locator(".rel-diff").first.wait_for()
+    assert dialog.get_by_label("Entity name", exact=True).input_value() == "group_2"
+    assert seen[-1]["entity"] == "group_2" and seen[-1]["addSemanticModel"]["name"] == "channel_groups_2"
+    assert dialog.get_by_role("button", name="Save").is_enabled()
+    assert len(opened.errors) == 3 and all("400" in text for text in opened.errors)  # the three refusals this test made
+
+
+# ---- a warehouse that spells columns in capitals ---------------------------------------------------
+
+
+def test_columns_spelt_in_capitals_keep_their_roles_ticks_and_links(site, opened):
+    """Snowflake's catalog says CHANNEL_NAME where the YAML says channel_name; a one to one link has no Remove."""
+    page = opened.page
+
+    def capitals(route):
+        response = route.fetch()
+        body = response.json()
+        for model in body["models"] + body["unmodelled"]:
+            for column in model["columns"]:
+                column["name"] = column["name"].upper()
+        for link in body["links"]:
+            if link["from"]["model"] == "fct_exchange_rates":
+                link["kind"] = "one_to_one"
+        route.fulfill(response=response, json=body)
+    page.route("**/api/relationships", capitals)
+    page = opened.relationships(site, "?table=dim_channels")
+    card = page.locator(".rel-selected")
+    rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
+    assert rows == {"CHANNEL_ID integer": "Not exposed", "CHANNEL_NAME varchar": "primary: channel · dimension", "GROUP_NAME varchar": "dimension"}
+    # the arrows still leave from each foreign entity's own line (two lines apart on marketing)
+    assert page.locator(".rel-line").count() == 7
+    # a one to one link joins two keys: no Remove; the others keep theirs
+    assert page.locator(".rel-links tr[data-from='fct_exchange_rates.currency'] button").count() == 0
+    assert "one to one" in page.locator(".rel-links tr[data-from='fct_exchange_rates.currency']").inner_text()
+    assert page.locator(".rel-links .rel-remove").count() == 6
+    # Expose dimensions: what is a dimension is ticked, with its label; the key says so
+    card.get_by_role("button", name="Expose dimensions").click()
+    dialog = page.get_by_role("dialog", name="Expose dimensions")
+    ticks = {row.get_attribute("data-column"): row.locator("input[type=checkbox]").is_checked() for row in dialog.locator(".rel-dim-row").all()}
+    assert ticks == {"CHANNEL_ID": False, "CHANNEL_NAME": True, "GROUP_NAME": True}
+    assert dialog.get_by_label("Label for GROUP_NAME").input_value() == "Channel group"
+    assert "the key" in dialog.locator(".rel-dim-row[data-column=CHANNEL_NAME]").inner_text()
+    dialog.get_by_role("button", name="Close").click()
+    # Link two tables: a column that links already can't be picked; a suggestion's names are found
+    page.locator(".rel-box[data-model=fct_marketing]").click()
+    page.get_by_role("button", name="Link two tables").click()
+    dialog = page.get_by_role("dialog", name="Link two tables")
+    options = {option.inner_text(): option.is_disabled() for option in dialog.locator("select").nth(1).locator("option").all()}
+    assert options["BRAND_NAME · already links (brand)"] is True and options["FACT_ID · already the primary entity"] is True
+    assert options["GROUP_NAME · varchar"] is False
+    dialog.get_by_role("button", name="Close").click()
+    page.get_by_role("button", name="Link these").click()
+    dialog = page.get_by_role("dialog", name="Link two tables")
+    assert dialog.locator("select").evaluate_all("(nodes) => nodes.map((node) => node.value)") == ["fct_marketing", "GROUP_NAME", "dim_channel_groups", "GROUP_NAME"]
+    dialog.get_by_role("button", name="Close").click()
+    # a target that is a key already keeps its entity's name
+    page.get_by_role("button", name="Link two tables").click()
+    dialog = page.get_by_role("dialog", name="Link two tables")
+    dialog.locator("select").nth(1).select_option("GROUP_NAME")
+    dialog.locator("select").nth(2).select_option("dim_currencies")
+    dialog.locator("select").nth(3).select_option("CODE")
+    dialog.locator(".rel-notice.warn").wait_for()
+    entity = dialog.get_by_label("Entity name", exact=True)
+    assert entity.input_value() == "currency" and entity.get_attribute("readonly") is not None
+    assert opened.fits()
+    assert opened.errors == []
+
+
 # ---- the Generate tab ---------------------------------------------------------------------------
 
 # A page as Part 12's Generate registers itself: a tab of /relationships, which draws the
@@ -663,6 +770,12 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     tabs.nth(0).click()
     page.locator(".rel-box").first.wait_for()
     assert location(page) == "/relationships"
+    # opened on its own, the child page's row is styled: the row loads the stylesheet itself
+    page.goto(f"{site}/relationships/generate")
+    row = page.get_by_role("navigation", name="Relationships")
+    page.wait_for_function(f"() => getComputedStyle({ROOT}.querySelector('.rel-tabs')).visibility === 'visible'")
+    assert row.evaluate("(node) => getComputedStyle(node).display") == "flex"
+    assert row.get_by_role("link").nth(1).evaluate("(node) => getComputedStyle(node).minHeight") == "44px"
     assert opened.errors == []
 
 
@@ -736,7 +849,7 @@ def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
     assert page.locator(".rel-links .rel-remove").count() == 0 and page.locator(".rel-links thead th").count() == 4
     # everything to read is still there
     assert page.locator(".rel-box").count() == 7 and page.locator(".rel-links tbody tr").count() == 7
-    assert page.locator(".rel-suggestion").count() == 1 and page.locator(".rel-waiting-row").count() == 5
+    assert page.locator(".rel-suggestion").count() == 1 and page.locator(".rel-waiting-row").count() == 2
     page.locator(".rel-box[data-model=dim_channels]").click()
     assert page.locator(".rel-selected").get_attribute("data-model") == "dim_channels"
     assert opened.fits() and opened.errors == []

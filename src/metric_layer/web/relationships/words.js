@@ -12,6 +12,17 @@ export const kindText = (kind) => KINDS[kind] || String(kind || "").replace(/_/g
 // A warehouse type as the page writes it: varchar, bigint.
 export const typeText = (type) => String(type || "").toLowerCase() || "unknown type";
 
+// Column names are compared without regard to case: a warehouse may spell a column
+// CHANNEL_NAME where the YAML says channel_name (Snowflake does).
+export const sameName = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
+
+// What a column of the map is used as, from the map's own fields: the server has already
+// matched the column to its entity and dimension, whatever the case.
+export const entityOf = (model, column) => (column.entity
+  ? model.entities.find((each) => each.name === column.entity && sameName(each.column, column.name)) || model.entities.find((each) => each.name === column.entity) || null
+  : null);
+export const dimensionOf = (model, column) => (column.dimension ? model.dimensions.find((each) => each.name === column.dimension) || null : null);
+
 export const columnName = (at) => `${at.model}.${at.column}`;
 export const mono = (text, attrs = {}) => el("span", { ...attrs, class: `rel-mono${attrs.class ? ` ${attrs.class}` : ""}` }, text);
 
