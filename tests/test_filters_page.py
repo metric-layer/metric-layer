@@ -156,6 +156,9 @@ class Opened:
         def answer(route):
             response = route.fetch()
             body = response.json()
+            # The test's own entries stand in for PD2's kinds, the same with or without the wiring
+            # (whose server sends a + Filter entry, and real metric and segment entries for a file's).
+            body["filters"] = [f for f in body["filters"] if f.get("kind") not in ("metric", "segment", "builder")]
             for each in body["filters"]:
                 if boolean and each["dimension"] == "order__is_paid":
                     each["kind"] = "boolean"
