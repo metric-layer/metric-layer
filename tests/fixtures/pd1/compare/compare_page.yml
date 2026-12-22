@@ -1,4 +1,4 @@
-# The page's comparisons (contract Part 11, D12), for tests/test_page_compare.py: a
+# The page's comparisons (contract Part 11, D12), for tests/test_comparisons_page.py: a
 # dashed line, a tick on each bar and the change in a table, on the template's data.
 version: 2
 title: Comparisons

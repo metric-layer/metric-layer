@@ -842,8 +842,8 @@ def test_a_weekly_metric_by_fiscal_quarter_and_a_daily_one_by_hour_are_refused(w
         engine.check_dimension("metric_time__fiscal_quarter", ["predicted_gross_adds_weekly"])
     finally:
         engine.close()
-    board = parse_dashboard("version: 2\nblocks:\n  - line: gross_adds\n    grain: hour\n", "hours",
-                            "dashboards/hours.yml")
+    board = parse_dashboard("version: 2\ndates: today\nblocks:\n  - line: gross_adds\n    grain: hour\n", "hours",
+                            "dashboards/hours.yml")  # today: a range Hour can show (12.2.11 rule 3)
     engine = Engine(project.manifest, project.warehouse)
     try:
         with pytest.raises(DashboardError) as raised:
@@ -851,7 +851,7 @@ def test_a_weekly_metric_by_fiscal_quarter_and_a_daily_one_by_hour_are_refused(w
     finally:
         engine.close()
     assert (raised.value.line, raised.value.message) == (
-        3, "Gross adds is stored by day, so it can't be shown by hour. Use grain: day.")
+        4, "Gross adds is stored by day, so it can't be shown by hour. Use grain: day.")
 
 
 def test_a_project_without_a_fiscal_calendar_writes_the_same_build_and_bundle(project, tmp_path, monkeypatch):

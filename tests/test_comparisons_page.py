@@ -1,6 +1,6 @@
 """Comparisons on the page, in a real browser (contract Part 11, D12; track PD1).
 
-Run with:  uv run --with playwright pytest -m browser tests/test_page_compare.py
+Run with:  uv run --with playwright pytest -m browser tests/test_comparisons_page.py
 
 `ml dev` serves a copy of the built template whose first brand is named
 <img src=x onerror=alert(1)> (built again), with tests/fixtures/pd1/compare/compare_page.yml:
