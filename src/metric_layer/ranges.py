@@ -35,12 +35,15 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from typing import Any
 
 from .files import ProjectError
 
 UNITS = ("day", "week", "month", "quarter", "year")
 GRAINS = UNITS
+# Finer to coarser: a grain can be shown by any grain of a higher rank.
+RANK = {grain: rank for rank, grain in enumerate(GRAINS)}
 WEEK_START = 0  # Monday (date.weekday())
 MAX_COUNT = 999
 FIRST_DAY, LAST_DAY = date(1900, 1, 1), date(2199, 12, 31)
@@ -115,6 +118,15 @@ class Bucket:
     of: int  # days in the period
     partial: bool
     to_date: bool  # holds today
+
+    @property
+    def key(self) -> str:
+        """The period as payloads key it: its first day."""
+        return self.start.isoformat()
+
+    def payload(self) -> dict:
+        """The page's partial flags for the period: {"days", "of", "toDate"}."""
+        return {"days": self.days, "of": self.of, "toDate": self.to_date}
 
 
 # ---- parsing ------------------------------------------------------------------------
@@ -242,7 +254,7 @@ def _month_days(year: int, month: int) -> int:
     return (date(year, month + 1, 1) - date(year, month, 1)).days
 
 
-def shift(day: date, unit: str, count: int) -> date:
+def shift(day: date, unit: str, count: int, calendar: Any = None) -> date:
     """`day` moved by `count` units (back when negative). Months, quarters and
     years keep the day of the month, clamped to the month's last day: 31 Mar back
     one month is 28 Feb (29 Feb in a leap year)."""
@@ -273,9 +285,12 @@ def _check_days(label: str, start: date | None, end: date | None) -> None:
 # ---- resolving ----------------------------------------------------------------------
 
 
-def resolve(phrase_or_spec: str | Spec, today: date) -> DateRange:
+def resolve(phrase_or_spec: str | Spec, today: date, *, now: datetime | None = None,
+            calendar: Any = None) -> DateRange:
     """The dates a phrase means when today is `today` (an "as of" date works the
-    same way)."""
+    same way). `now` (aware, the project's zone) and `calendar` (the project's
+    calendar.Calendar) are for hours and fiscal periods (Part 11, D11); day to year
+    ranges don't use them."""
     spec = phrase_or_spec if isinstance(phrase_or_spec, Spec) else parse(phrase_or_spec)
     _check_today(today)
     label = _label(spec)
@@ -355,7 +370,8 @@ def span(start: date, end: date, today: date | None = None, always_year: bool = 
 # ---- comparisons --------------------------------------------------------------------
 
 
-def compare(range: DateRange, how: str, today: date) -> DateRange | None:  # noqa: A002 (the contract's name)
+def compare(range: DateRange, how: str, today: date, *, now: datetime | None = None,  # noqa: A002 (the contract's name)
+            calendar: Any = None) -> DateRange | None:
     """The range to compare with (2.4.3): "previous_period" or "previous_year".
     None for "none", and for a range open at either end (OPEN_RANGE says why).
     The result's label is what a caption follows "vs" with: "previous 30 days",
@@ -405,7 +421,7 @@ def compare(range: DateRange, how: str, today: date) -> DateRange | None:  # noq
 # ---- periods ------------------------------------------------------------------------
 
 
-def period_start(day: date, grain: str) -> date:
+def period_start(day: date, grain: str, calendar: Any = None) -> date:
     """The first day of the period holding `day`: Monday, the 1st of the month,
     the quarter or the year."""
     if grain == "day":
@@ -421,12 +437,13 @@ def period_start(day: date, grain: str) -> date:
     raise RangeError(f"grain must be one of: {', '.join(GRAINS)}, not {grain}.")
 
 
-def period_end(day: date, grain: str) -> date:
+def period_end(day: date, grain: str, calendar: Any = None) -> date:
     """The last day of the period holding `day`."""
     return shift(period_start(day, grain), grain, 1) - _DAY if grain != "day" else day
 
 
-def buckets(range: DateRange, grain: str, today: date, data_range=None) -> list[Bucket]:  # noqa: A002
+def buckets(range: DateRange, grain: str, today: date, data_range=None, *, now: datetime | None = None,  # noqa: A002
+            calendar: Any = None) -> list[Bucket]:
     """The periods of `grain` a range covers, each with the days of it inside the
     range, marked partial when that is fewer than the period's own (2.4.2 rule 5)
     and to_date when it holds today (rule 6). An open end takes the data's first or
@@ -460,22 +477,75 @@ def grain_allowed(range: DateRange, grain: str) -> bool:  # noqa: A002
     return days is None or days >= _LENGTH[grain]
 
 
-def period_label(period: date, grain: str, calendar=None) -> str | None:
+def period_label(period: date, grain: str, calendar=None, zone=None) -> str | None:
     """A period's own name where its first day doesn't say it ("14:00", "Q4 FY27").
     None for days to years: their first day is their name (Part 11, D11.5)."""
     return None
 
 
-def available_grains(workspace) -> list[str]:
-    """The grains a workspace's metrics can be shown by: from the finest base grain
-    any metric has, to year (Part 11 adds hours and fiscal grains)."""
-    try:
-        metrics = list(workspace.engine().metrics.values())
-    except ProjectError:  # not built yet: every grain, as the files may ask for any
-        return list(GRAINS)
-    grains = [m.base_grain for m in metrics if getattr(m, "base_grain", None) in GRAINS]
-    finest = min((GRAINS.index(g) for g in grains), default=0)
-    return list(GRAINS[finest:])
+def available_grains(workspace=None, metrics=None) -> list[str]:
+    """The grains the grain switch can offer (Part 11, D11.1): day to year always;
+    Part 11 adds hours where one of `metrics` (default: every metric) is stored by
+    hour, and fiscal grains where ml.yml has a fiscal calendar."""
+    return list(GRAINS)
+
+
+def grains_from(base: str | None, calendar=None) -> list[str]:
+    """The grains a metric stored by `base` can be shown by: its own and coarser
+    (Part 11 adds the fiscal grains its calendar allows)."""
+    return list(GRAINS[GRAINS.index(base):]) if base in GRAINS else list(GRAINS)
+
+
+def instants(range: DateRange, start: date | None = None, end: date | None = None) -> dict:  # noqa: A002
+    """Engine options that bound a query by a range's first and last instant (Part
+    11, D11.6): ranges of hours, minutes and seconds, and ranges that run to now. The
+    planner applies them to metrics stored by the hour or finer; metrics stored by
+    day keep whole days. {} when the query reads other days than the range's own
+    (`start`, `end`), and for ranges of whole days."""
+    return {}
+
+
+def extras(found: DateRange) -> dict:
+    """What a range adds to the payloads that show it (Part 11, D11.8: a fiscal
+    range's {"fiscal": {"label"}}). Nothing for days to years."""
+    return {}
+
+
+def period_key(value: object, grain: str, zone: str | None = None) -> str | None:
+    """A period read from the warehouse, as payloads key it, for grains whose
+    periods start within a day (Part 11, D11.5: the first instant with the zone's
+    offset). None for days to years: the caller writes the first day."""
+    return None
+
+
+def labels(keys, grain: str, calendar=None, zone: str | None = None) -> dict[str, str]:
+    """{key: label} for the periods (keyed by period_key or their first day) that
+    have a name of their own (period_label); {} for days to years."""
+    found = {}
+    for key in keys:
+        try:
+            period = date.fromisoformat(str(key)) if key else None
+        except ValueError:
+            period = None
+        label = period_label(period, grain, calendar, zone) if period is not None else None
+        if label:
+            found[key] = label
+    return found
+
+
+def periods_ending(end: date, grain: str, count: int, today: date, *, now: datetime | None = None,
+                   calendar: Any = None) -> DateRange:
+    """`count` periods of `grain`, the last one holding `end` (a sparkline's span)."""
+    last = period_start(end, grain)
+    start = shift(last, grain, -(count - 1))
+    return DateRange(f"between_{start}_{end}", "", start, end, grain, start <= today <= end, today)
+
+
+def units(workspace=None, grains: list[str] | None = None) -> list[dict]:
+    """The date popover's units (GET /project's `units`): each with its words and
+    whether the project can use it (Part 11, D11.8)."""
+    allowed = set(grains) if grains is not None else set(UNITS)
+    return [{"unit": u + "s", "label": u + "s", "available": u in allowed} for u in UNITS]
 
 
 def presets_default() -> list[str]:

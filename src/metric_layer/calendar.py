@@ -78,6 +78,14 @@ def parse(raw: Mapping | None, file: str, lines: Mapping) -> Calendar:
     raise FileError(file, line, "Fiscal calendars (calendar: in ml.yml) aren't built yet in this branch.")
 
 
+def from_payload(data: object) -> Calendar:
+    """The Calendar a payload describes (build.json's or bundle.json's "calendar").
+    The stub knows only the calendar year, {"kind": "calendar"}."""
+    if isinstance(data, Mapping) and data.get("kind") == "calendar":
+        return CALENDAR
+    raise ProjectError("The build's calendar can't be read. Run ml build again.")
+
+
 def dbt_vars(project: Project) -> dict:
     """Variables for dbt's --vars next to ml_today ({"ml_fiscal": {...}} once built)."""
     return {}

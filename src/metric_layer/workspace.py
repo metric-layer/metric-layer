@@ -384,6 +384,7 @@ class Workspace:
         overrides: MetricOverrides | None = None,
         explores: Any = None,
         default_refresh: str | None = None,
+        calendar: Any = None,
     ):
         self.manifest = Path(manifest)
         if isinstance(warehouse, Warehouse):
@@ -405,6 +406,11 @@ class Workspace:
         self.overrides = overrides if overrides is not None else MetricOverrides.EMPTY
         self.explores = explores  # an ExploreStore (12.2.3), or None
         self.default_refresh = default_refresh  # a dbt Cloud environment's result reuse (NEW-1.7)
+        if calendar is None:
+            from .calendar import CALENDAR
+
+            calendar = CALENDAR
+        self.calendar = calendar  # the project's calendar.Calendar (Part 11, D11): fiscal periods
         self._build_info = build_info
         self._build_info_file: Path | None = None
         self._not_built: str | None = None
@@ -426,7 +432,8 @@ class Workspace:
         else:
             warehouse = open_warehouse(target, timezone=zone, locked=locked)
         workspace = cls(metrics, warehouse, FileStore(project.dashboards, label), project.name,
-                        locked=locked, timezone=zone, kind=target.type, credentials=credentials)
+                        locked=locked, timezone=zone, kind=target.type, credentials=credentials,
+                        calendar=project.calendar)
         workspace._build_info_file = target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."
@@ -472,8 +479,13 @@ class Workspace:
                                               credentials=credentials)
         store = store or FileStore(folder / DASHBOARDS, label=DASHBOARDS, read_only=True, origin="repo")
         metrics = folder / (SNAPSHOT if kind == "dbt_cloud" else MANIFEST)  # what the engine reads; caches follow it
+        from . import calendar
+
+        recorded = info.get("calendar")  # ml.yml's calendar as the build recorded it, a Calendar payload
+        fiscal = calendar.from_payload(recorded) if recorded is not None else None
         return cls(metrics, warehouse, store, str(info.get("project") or ""), locked=locked,
-                   timezone=zone, build_info=info, limits=limits, kind=kind, credentials=credentials, folder=folder)
+                   timezone=zone, build_info=info, limits=limits, kind=kind, credentials=credentials, folder=folder,
+                   calendar=fiscal)
 
     def _copy(self, **changes: Any) -> Workspace:
         other = object.__new__(type(self))  # a subclass stays one
@@ -507,6 +519,10 @@ class Workspace:
             stamp = self._data_stamp()
             if state.engine is None or stamp[0] != (state.stamp or (None,))[0]:
                 state.engine = engines.create(self)
+                try:
+                    state.engine.calendar = self.calendar  # D11.6 rule 5 reads it; an engine may not take it
+                except AttributeError:
+                    pass
             if stamp != state.stamp:
                 state.values = {}
                 state.stamp = stamp
@@ -528,11 +544,21 @@ class Workspace:
         fixed = today_override(os.environ)
         if fixed is not None:
             return fixed
+        if os.environ.get("ML_NOW"):  # a fixed now fixes today too
+            return self.now().date()
         from zoneinfo import ZoneInfo
 
         from .project import computer_zone
 
         return datetime.now(ZoneInfo(self.timezone or computer_zone())).date()
+
+    def now(self) -> datetime:
+        """Now in the workspace's zone (calendar.now): ML_NOW, else noon of ML_TODAY,
+        else the clock. Hours, minutes and seconds count from it (Part 11, D11)."""
+        from .calendar import now
+        from .project import computer_zone
+
+        return now(self.timezone or computer_zone()).replace(microsecond=0)
 
     def build_info(self) -> dict:
         """build.json of the build being served (bundle.json for a bundle), or {}."""

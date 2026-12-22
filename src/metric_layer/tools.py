@@ -225,7 +225,7 @@ def list_dimensions(
                 entry["values"] = listed[:limit]
                 entry["truncated"] = len(listed) > limit or (limit == MAX_VALUES and len(listed) == MAX_VALUES)
     base = engine.metrics[metric].base_grain
-    grains = list(GRAINS[GRAINS.index(base):]) if base in GRAINS else list(GRAINS)
+    grains = ranges.grains_from(base, workspace.calendar)
     return {"metric": metric, "dimensions": found, "grains": grains, "baseGrain": base}
 
 
@@ -293,7 +293,7 @@ def query_metrics(
     picked = {**request.filters, **{name: values for name, values in given.items() if isinstance(values, list)}}
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise ProjectError(f"limit must be a whole number of rows, up to {MAX_ROWS}.")
-    first, last, shown = _dates(workspace, dates, start, end)
+    first, last, shown, bounds = _dates(workspace, dates, start, end)
     clauses_all: list[str] = []
     for name in metrics:
         try:
@@ -312,9 +312,14 @@ def query_metrics(
                                                      filters=picked, start=first, end=last, notes=band_notes)
              ] if band else []
     read = metrics + [c for c in bands if c not in metrics]
-    frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns, limit=limit + 1)
+    frame = engine.query(read, columns, start=first, end=last, where=clauses_all, order_by=columns, limit=limit + 1,
+                         **bounds)
     truncated = len(frame) > limit
     names, rows = _json_rows(frame.head(limit))
+    if grain is not None and columns and columns[0] in names:  # hours keep their zone's offset (Part 11, D11.5)
+        at = names.index(columns[0])
+        for row, value in zip(rows, frame.head(limit)[columns[0]]):
+            row[at] = ranges.period_key(value, grain, workspace.timezone) or row[at]
     notes = [str(n) for n in frame.attrs.get("notes", [])]
     if band:
         notes += [str(n) for n in band_notes] or [
@@ -499,23 +504,25 @@ def _cursor(cursor: object) -> int:
     raise ProjectError("cursor is the one the last answer gave, like \"200\".")
 
 
-def _dates(workspace: Workspace, phrase: object, start: object, end: object) -> tuple[date | None, date | None, dict | None]:
-    """The first and last day to read, and the range the answer says it read."""
+def _dates(workspace: Workspace, phrase: object, start: object, end: object) \
+        -> tuple[date | None, date | None, dict | None, dict]:
+    """The first and last day to read, the range the answer says it read, and the
+    engine options bounding a range of hours by its instants (Part 11, D11.6)."""
     if phrase not in (None, ""):
         if start not in (None, "") or end not in (None, ""):
             raise ProjectError("Give dates or start and end, not both.")
         if not isinstance(phrase, str):
             raise ProjectError(f"dates is a phrase like last_30_days. {ranges.EXAMPLES}")
-        found = ranges.resolve(phrase, workspace.today())
-        return found.start, found.end, {"phrase": found.phrase, "label": found.label,
-                                        "start": _iso(found.start), "end": _iso(found.end)}
+        found = ranges.resolve(phrase, workspace.today(), now=workspace.now(), calendar=workspace.calendar)
+        return found.start, found.end, {"phrase": found.phrase, "label": found.label, "start": _iso(found.start),
+                                        "end": _iso(found.end), **ranges.extras(found)}, ranges.instants(found)
     first, last = _day(start, "start"), _day(end, "end")
     if first is None and last is None:
-        return None, None, None
+        return None, None, None, {}
     if first is not None and last is not None and first > last:
         raise ProjectError(f"start ({first}) is after end ({last}).")
     label = ranges.span(first, last, workspace.today()) if first and last else None
-    return first, last, {"phrase": None, "label": label, "start": _iso(first), "end": _iso(last)}
+    return first, last, {"phrase": None, "label": label, "start": _iso(first), "end": _iso(last)}, {}
 
 
 def _short(text: object, limit: int = 80) -> str:

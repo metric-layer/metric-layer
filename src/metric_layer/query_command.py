@@ -160,7 +160,8 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
     by = list(dict.fromkeys(args.by))
     group_by = ([f"metric_time__{grain}"] if grain else []) + by
     today = workspace.today(as_of)
-    found = ranges.resolve(phrase, today) if phrase is not None else None
+    found = ranges.resolve(phrase, today, now=workspace.now(), calendar=workspace.calendar) \
+        if phrase is not None else None
     start = found.start if found else None
     end = found.end if found else None
     if not any(engine.metrics[m].predicted for m in metrics):  # actuals end today, as of --as-of (2.4.2 rule 2)
@@ -176,7 +177,8 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
             if len(metrics) > 1 and "can't be filtered" in str(error):
                 raise ProjectError(f"{error} Query {name} on its own, without that filter.") from error
             raise
-    options = dict(start=start, end=end, where=where, order_by=orders or group_by, limit=args.limit)
+    options = dict(start=start, end=end, where=where, order_by=orders or group_by, limit=args.limit,
+                   **(ranges.instants(found, start, end) if found is not None else {}))
     if getattr(args, "plan", False):
         _print_plan(engine, metrics, group_by, options, form)
         return
@@ -186,7 +188,9 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
     frame = engine.query(metrics, group_by, **options)
     notes = list(frame.attrs.get("notes", []))
     columns = [c for c in frame.columns]
-    rows = [[_plain(value) for value in row] for row in frame.itertuples(index=False)]
+    at = columns.index(group_by[0]) if grain and group_by[0] in columns else None  # the period column
+    rows = [[(ranges.period_key(value, grain, workspace.timezone) or _plain(value)) if i == at else _plain(value)
+             for i, value in enumerate(row)] for row in frame.itertuples(index=False)]
     sentence = summary.query_summary(engine, metrics, group_by, grain=grain, range=found, filters=picked,
                                      where=tree, order_by=orders, limit=args.limit)
     if form == "csv":
@@ -206,8 +210,11 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
         print(_heading(metrics, grain, by, found, workspace))
         if not rows:
             print("  No rows.")
-        else:
-            print(_table(engine, columns, rows, metrics))
+        else:  # the table names periods that have names (Q1 FY27); CSV and JSON keep their first day
+            named = ranges.labels([row[at] for row in rows], grain, workspace.calendar, workspace.timezone) \
+                if at is not None else {}
+            shown = [[named.get(v, v) if i == at else v for i, v in enumerate(row)] for row in rows] if named else rows
+            print(_table(engine, columns, shown, metrics))
     for note in notes:
         print(f"  {note}", file=sys.stderr if form != "table" else sys.stdout)
 
