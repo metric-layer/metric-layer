@@ -101,7 +101,7 @@ PowerShell's `>` re-encodes what it redirects, so `ml query ... --format csv > o
 accents. Let ml write the file in UTF-8:
 
 ```powershell
-ml query revenue --by brand__name --last 30 --format csv --output out.csv
+ml query revenue --by channel__name --last 30 --format csv --output out.csv
 ```
 
 ### Stopping ml

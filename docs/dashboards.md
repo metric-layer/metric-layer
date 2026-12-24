@@ -220,10 +220,10 @@ and `exchange_rate` stays neutral. A predicted metric takes its metric's.
 ## ml query
 
 ```
-ml query revenue orders --by brand__name --dates last_30_days
+ml query revenue orders --by channel__name --dates last_30_days
 ml query revenue --dates last_10_weeks --grain week
-ml query orders revenue --by brand__name --order=-orders --limit 3 --format csv
-ml query revenue --filter brand__name=Acme --filter brand__name=Nova --format json --output revenue.json
+ml query orders revenue --by channel__name --order=-orders --limit 3 --format csv
+ml query revenue --filter channel__name=Search --filter channel__name=Social --format json --output revenue.json
 ```
 
 `--format csv` and `json` put only the data on stdout; `--output` writes it to a UTF-8 file.
