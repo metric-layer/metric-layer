@@ -663,9 +663,9 @@ def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
     assert (rates["database"], rates["schema"].upper()) == ("ANALYTICS", "ML_DEV_RAW_EXCHANGE_RATES")
 
 
-def test_the_shipped_store_compiles_for_snowflake(tmp_path, key):
+def test_the_shipped_sample_compiles_for_snowflake(tmp_path, key):
     """`ml setup`'s own sample (the tests above run on the marketing one): every model compiles for
-    Snowflake with nothing only DuckDB has, and an order's instant carries the project zone's offset."""
+    Snowflake with nothing only DuckDB has, and a payment's instant carries the project zone's offset."""
     from conftest import SHIPPED_TEMPLATE
     from metric_layer import calendar
     from metric_layer.scaffold import create_project
@@ -687,8 +687,8 @@ def test_the_shipped_store_compiles_for_snowflake(tmp_path, key):
                           env=child, capture_output=True, text=True, encoding="utf-8", cwd=root / "pipeline")
     models = {path.stem: path.read_text(encoding="utf-8").lower()
               for path in (project.dbt_target / "compiled" / "pipeline" / "models").rglob("*.sql")}
-    assert {"fct_orders", "fct_revenue_fx", "dim_brands", "dim_channels"} <= set(models), done.stdout + done.stderr
-    assert "convert_timezone('america/new_york'" in models["fct_orders"] and "timestamp_tz" in models["fct_orders"]
+    assert {"sample_days", "fct_transactions", "fct_traffic", "fct_cancellations", "fct_revenue_fx", "dim_customers", "dim_channels"} <= set(models), done.stdout + done.stderr
+    assert "convert_timezone('america/new_york'" in models["fct_transactions"] and "timestamp_tz" in models["fct_transactions"]
     for name, text in models.items():
         assert not re.search(r"\btimestamptz\b|\brange\(|\binterval\b|::", text), name
 

@@ -64,7 +64,7 @@ export function status(data, onDispose = null) {
     line = el("span", {}, text);
   }
   const node = el("span", { class: "status" }, line);
-  if (data.truncated && count !== null) node.append(" · ", el("strong", {}, `Showing the first ${plural(count, "row")}`));
+  if (data.truncated && count !== null) node.append("\u00a0·\u00a0", el("strong", {}, `Showing the first ${plural(count, "row")}`));
   return node;
 }
 

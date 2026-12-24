@@ -23,8 +23,9 @@ That line is for macOS and Linux; on Windows, see [docs/windows.md](https://gith
 
 **Already have a dbt project?** Run `ml init --dashboards` in its folder, then `ml build` and `ml dev`, to see your own metrics. It adds `ml.yml` beside your project and changes none of your files. It works with DuckDB, and with Snowflake, which hasn't been tried on a real account yet: [docs/dbt.md](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md).
 
-`ml setup` creates a project with a made-up online store: four brands, their orders, and the metrics
-you'd ask about first (revenue, orders, average order value, refunds and refund rate). `ml build` runs it in three steps:
+`ml setup` creates a project with the made-up numbers of a small app business: its traffic, marketing cost,
+customers and payments since it launched, and the metrics you'd ask about first (sales, revenue, CPA,
+conversion rate, churn and lifetime value). `ml build` runs it in three steps:
 
 1. **Pipeline**: the sample data, models and metrics in `pipeline/`.
 2. **Predictions**: each prediction in `predictions/predictions.yml` reads its metric, stores what it predicts and becomes a metric too.
@@ -33,9 +34,9 @@ you'd ask about first (revenue, orders, average order value, refunds and refund 
 It builds into a new DuckDB file and moves it into place only if every step passes, so `ml dev` can keep running during a build. `ml build --bundle DIR` then copies what another machine needs to serve the project into `DIR`: the warehouse, the metrics, the dashboards and a `bundle.json` listing them.
 
 ```bash
-ml query revenue orders aov refund_rate --by brand__name
-ml query revenue predicted_revenue --grain week --last 60
-ml query aov --by channel__name --sql      # show the SQL instead
+ml query sales revenue cpa --by channel__name
+ml query sales predicted_sales --grain week --dates last_90_days_and_next_30_days
+ml query aov --by customer__plan --sql      # show the SQL instead
 ```
 
 ## A project
@@ -56,31 +57,31 @@ A prediction is one entry, and it becomes a metric like any other:
 ```yaml
 version: 1
 predictions:
-  predicted_revenue:
-    metric: revenue          # read through the semantic layer
-    by: [brand]              # one series per brand
+  predicted_sales:
+    metric: sales            # read through the semantic layer
+    by: [channel]            # one series per channel
     grain: day
-    horizon: 14              # days ahead
+    horizon: 92              # days ahead
     holdout: 14              # recent days also predicted, to show accuracy
     method: recent_weekday_average  # or weekday_average, recent_average, or your own file: my_forecast.py
 ```
 
-`ml build` writes the dbt files for it, reads `revenue` per brand and day, runs the method, stores the result and builds the metric `predicted_revenue`. It is joined to `brand`, so every brand dimension applies to it, and it adds up to weeks and months like the actuals. Your own method is a file in `predictions/` with `def predict(history, periods)` that returns a pandas DataFrame. Predictions are stored in the warehouse schema `predictions`, and the generated dbt model `fct_predicted_revenue` puts each one on the semantic layer.
+`ml build` writes the dbt files for it, reads `sales` per channel and day, runs the method, stores the result and builds the metric `predicted_sales`. It is joined to `channel`, so every channel dimension applies to it, and it adds up to weeks and months like the actuals. Your own method is a file in `predictions/` with `def predict(history, periods)` that returns a pandas DataFrame. Predictions are stored in the warehouse schema `predictions`, and the generated dbt model `fct_predicted_sales` puts each one on the semantic layer.
 
 For anything that isn't a prediction, a function marked `@model(output="name")` in `predictions/<folder>/model.py` can read metrics with `query()` and return any table. It is stored next to the predictions, and dbt models read it as `source('predictions', 'name')` without declaring that source.
 
 A dashboard looks like this:
 
 ```yaml
-version: 1
-title: Store overview
-filters: [brand__name, channel__name]
-dates: last_90_days
+version: 2
+title: Company Overview
+filters: [channel__name, channel__medium]
+dates: last_90_days_and_next_30_days    # what happened, and how far ahead forecasts show
 blocks:
-  - stat: revenue
-  - line: [revenue, predicted_revenue]
-  - table: [revenue, orders, aov, refund_rate]
-    by: brand__name
+  - stat: sales
+  - line: [sales, predicted_sales]
+  - table: [sales, revenue, visits, conversion_rate, cpa]
+    by: channel__name
 ```
 
 Blocks are `stat`, `line`, `table` and `bar`. Filters are dimensions people pick values from, never free text.
@@ -93,7 +94,7 @@ Blocks are `stat`, `line`, `table` and `bar`. Filters are dimensions people pick
 claude mcp add ml -- ml mcp        # add --scope project to share it with your team in .mcp.json
 ```
 
-Then ask for something like "a dashboard of refund rate by brand and channel". The server has six tools: `list_metrics`, `list_dimensions`, `query_metrics`, `list_dashboards`, `get_dashboard` and `save_dashboard`. The AI asks for metrics by name and picks filter values that exist in the data; it never writes SQL. `save_dashboard` checks a dashboard before writing it to `dashboards/`, and a mistake comes back with its line, so the AI can fix it.
+Then ask for something like "a dashboard of conversion rate by channel and medium". The server has six tools: `list_metrics`, `list_dimensions`, `query_metrics`, `list_dashboards`, `get_dashboard` and `save_dashboard`. The AI asks for metrics by name and picks filter values that exist in the data; it never writes SQL. `save_dashboard` checks a dashboard before writing it to `dashboards/`, and a mistake comes back with its line, so the AI can fix it.
 
 ## Working on ml
 

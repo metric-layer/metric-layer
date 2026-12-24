@@ -5,7 +5,7 @@ and to-date periods. Today is Friday 18 Dec 2026 unless a test says otherwise.""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -402,3 +402,41 @@ def test_describe_weeks_to_years():
     assert resolve("next_3_months_incl", TODAY).describe() == "Next 3 months, starting this month · 1 Dec 2026 – 28 Feb 2027"
     assert resolve("previous_year", TODAY).describe() == "Previous year · 1 Jan – 31 Dec 2025"
     assert resolve("this_month", TODAY).describe() == "This month · 1 – 18 Dec"
+
+
+# ---- both ways: what happened, and the days ahead ----------------------------------------
+
+
+@pytest.mark.parametrize("text, phrase, label, start, end", [
+    ("last_12_months_and_next_2_months", "last_12_months_and_next_2_months", "Last 12 months and next 2 months", "2026-01-01", "2027-02-28"),
+    ("Last 90 days and the next 30 days", "last_90_days_and_next_30_days", "Last 90 days and next 30 days", "2026-09-20", "2027-01-17"),
+    ("ytd plus following 3 weeks", "this_year_and_next_3_weeks", "This year and next 3 weeks", "2026-01-01", "2027-01-10"),
+    ("last_4_years_and_next_month", "last_4_years_and_next_month", "Last 4 years and next month", "2023-01-01", "2027-01-31"),
+    ("last_7_days_and_next_1_day", "last_7_days_and_next_1_day", "Last 7 days and next day", "2026-12-12", "2026-12-19"),
+    ("all and next 2 quarters", "all_and_next_2_quarters", "All dates and next 2 quarters", None, "2027-06-30"),
+])
+def test_a_range_can_look_both_ways(text, phrase, label, start, end):
+    today = date(2026, 12, 18)
+    found = ranges.resolve(text, today)
+    assert (found.phrase, found.label) == (phrase, label)
+    assert (found.start and found.start.isoformat(), found.end.isoformat()) == (start, end)
+    assert ranges.canonical(phrase) == phrase and ranges.looks_ahead(phrase)
+    # its past is the plain range, to the letter: totals and comparisons use only that
+    back = phrase.split("_and_next_")[0]
+    assert found.past == ranges.resolve(back, today) and not ranges.looks_ahead(back)
+    assert ranges.compare(found, "previous_period", today) == ranges.compare(found.past, "previous_period", today)
+
+
+@pytest.mark.parametrize("text, says", [
+    ("previous_month_and_next_2_months", "only a range of days or longer that runs to today can look ahead too"),
+    ("last_24_hours_and_next_2_days", "only a range of days or longer that runs to today can look ahead too"),
+    ("last_30_days_and_next_2_hours", "looks ahead by hours"),
+    ("last_30_days_and_next_2_months_incl", "leave out _incl"),
+])
+def test_a_range_that_cant_look_both_ways_says_why(text, says):
+    with pytest.raises(ranges.RangeError, match=says):
+        ranges.resolve(text, date(2026, 12, 18), now=datetime(2026, 12, 18, 12, tzinfo=timezone.utc))
+
+
+def test_between_still_takes_and():
+    assert ranges.canonical("between 2026-01-01 and 2026-02-01") == "between_2026-01-01_2026-02-01"

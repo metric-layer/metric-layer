@@ -15,7 +15,7 @@
 
 import { el } from "../dom.js";
 import { changeText, diffDays, fmt, rangeLabel, share } from "../format.js";
-import { sparkPoints, sparkTips, sparkline } from "../sparkline.js";
+import { fitSparkline, sparkPoints, sparkTips, sparkline } from "../sparkline.js";
 import { attachTip, key, tipNode } from "../tooltip.js";
 import { notes, status, testedText } from "./frame.js";
 
@@ -38,7 +38,7 @@ export function stat(card, block, data, page, slots) {
   const dates = range.start == null && range.end == null && range.phrase !== "all" && range.label ? range.label : rangeLabel(range.start, range.end, today);
   const label = block.label || block.title || info.label;
   card.append(el("div", { class: "stat-head" }, el("span", {}, label),
-    block.note || !predicted ? el("span", { class: "stat-note" }, block.note || dates) : null));
+    block.note || !predicted ? el("span", { class: `stat-note${block.note || block.dates ? "" : " page-dates"}` }, block.note || dates) : null));
 
   const value = el("div", { class: "stat-value" }, fmt(data.value, info, { compact: "stat" }));
   if (data.value != null) value.title = fmt(data.value, info);
@@ -61,7 +61,7 @@ export function stat(card, block, data, page, slots) {
   // Under the change: the days it is compared with. A predicted metric shows its
   // forecast window there instead, and a stat with a note its own dates.
   const before = predicted ? dates : compare && compare.range ? rangeLabel(compare.range.start, compare.range.end, today) : block.note ? dates : "";
-  foot.append(el("div", { class: "stat-line" }, el("span", {}, before), status(data, slots.onDispose)));
+  foot.append(el("div", { class: "stat-line" }, el("span", {}, before), status({ ...data, rows: null, rowCount: null }, slots.onDispose))); // one number is always one row
   card.append(foot);
   // What the server has to say about this number ("The forecast ends on 1 Jan."), said quietly.
   const said = notes(data.notes);
@@ -72,7 +72,11 @@ export function stat(card, block, data, page, slots) {
 // and a tooltip names each period and its value. It is a tab stop, labelled with what
 // it shows. A report's picture (print mode) keeps the plain line: nothing there moves.
 function line(card, spark, { info, label, page, slots }) {
-  if ((page.settings || {}).print) return sparkline(spark.points, spark.partial);
+  if ((page.settings || {}).print) {
+    const still = sparkline(spark.points, spark.partial);
+    slots.onDispose(fitSparkline(still));
+    return still;
+  }
   const grain = spark.grain || "period";
   const shown = sparkPoints(spark.points, spark.partial);
   const said = shown.length > 1 ? `${label}: ${shown.length} ${grain}s, latest ${fmt(shown[shown.length - 1][1], info)}` : null;
@@ -89,6 +93,7 @@ function line(card, spark, { info, label, page, slots }) {
     return inside ? svg : null;
   };
   slots.onDispose(sparkTips(card, near).dispose);
+  slots.onDispose(fitSparkline(svg));
   return svg;
 }
 

@@ -170,7 +170,7 @@ def api(base: str, path: str) -> dict:
 def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(site, opened):
     page = opened.relationships(site)
     assert theme(page) == opened.scheme
-    assert page.title() == "Links · Data · ml"
+    assert page.title() == "Links · Data"
     # ml dev's own frame: the Links tab of Data, and Data is lit in the sidebar
     assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Links"
     assert page.evaluate(f"{ROOT}.querySelector('.side-nav [aria-current=page]').textContent") == "Data"

@@ -106,7 +106,7 @@ formatted.
 | semantic model (older style) | `name, label, description, model, defaults, primary_entity, entities, measures, dimensions` |
 | entity, measure, dimension (older style) | `name, type, expr`; `name, label, description, agg, expr, agg_params, non_additive_dimension`; `name, label, description, type, type_params, expr` |
 | saved query | `name, label, description, query_params, exports` |
-| `ml.yml` | `version, name, timezone, warehouse, targets, target, profiles, pipeline, predictions, dashboards, ingestion, queries, formats, catalog, plans, calendar` |
+| `ml.yml` | `version, name, title, timezone, warehouse, targets, target, profiles, pipeline, predictions, dashboards, ingestion, queries, formats, catalog, plans, calendar` |
 | a job in `jobs.yml` | `title, steps, schedule, timezone, on_push, after, environments, retries, timeout` |
 | dashboard | `version, title, description, filters, dates, grain, compare, time, refresh, blocks`; in a block, its type first, the rest as written |
 | a rule in `formats.yml` | `match, format, decimals, currency, scale, pattern` |

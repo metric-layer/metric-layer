@@ -174,9 +174,12 @@ def _query(workspace, args, grain, form, output, as_of, phrase, picked, tree, or
     today = workspace.today(as_of)
     found = ranges.resolve(phrase, today, now=workspace.now(), calendar=workspace.calendar) \
         if phrase is not None else None
+    actual = not any(engine.metrics[m].predicted for m in metrics)
+    if found is not None and actual:  # dates that look ahead too: what happened is their part up to now
+        found = found.past or found
     start = found.start if found else None
     end = found.end if found else None
-    if not any(engine.metrics[m].predicted for m in metrics):  # actuals end today, as of --as-of (2.4.2 rule 2)
+    if actual:  # actuals end today, as of --as-of (2.4.2 rule 2)
         if (end is None or end > today) and (start is None or start <= today):
             end = today
     where: dict[str, list[str]] = {}

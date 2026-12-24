@@ -415,10 +415,10 @@ The models that use it (in `pipeline/`, portable SQL with dbt's own cross-databa
 | `seeds/currencies.csv` | `code,name`: the currencies the ECB publishes, and the US dollar |
 | `models/dim_currencies.sql` | `code, name`, the `currency` entity |
 | `models/fct_exchange_rates.sql` | one row per calendar day and currency: the latest rate on or before the day, carried forward with no limit (weekends, holidays, and after the last rate) |
-| `models/fct_revenue_fx.sql` | revenue converted into every currency, one row per day, brand, channel and currency; US dollars at 1 on every day, so they always equal `revenue` |
+| `models/fct_revenue_fx.sql` | revenue converted into every currency, one row per day, channel and currency; US dollars at 1 on every day, so they always equal `revenue` |
 | `models/fx.yml` | the semantic models and the metrics `revenue_converted` and `exchange_rate` |
 
 `currency__code` (label "Currency") filters both metrics at once. Adding amounts across currencies
 makes no sense, so each metric keeps exactly one: `revenue_converted` is in the currency picked, else
 US dollars (where it equals `revenue`), and `exchange_rate` is units per US dollar of the currency
-picked, else euros. The dashboard `dashboards/revenue_by_currency.yml` shows them.
+picked, else euros. They are on the Metrics page under Currencies.

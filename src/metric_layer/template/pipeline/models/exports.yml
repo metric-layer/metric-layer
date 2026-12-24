@@ -3,13 +3,13 @@
 # the current build. ml dev's Exports page downloads them as CSV. See docs/exports.md.
 saved_queries:
   - name: kpis_by_week
-    label: Weekly KPIs by brand
-    description: Revenue, orders, average order value and refund rate by week and brand, for spreadsheets and BI tools.
+    label: Weekly KPIs by Channel
+    description: Sales, revenue, marketing cost and CPA by week and channel, for spreadsheets and BI tools.
     query_params:
-      metrics: [revenue, orders, aov, refund_rate]
+      metrics: [sales, revenue, marketing_cost, cpa]
       group_by:
         - "TimeDimension('metric_time', 'week')"
-        - "Dimension('brand__name')"
+        - "Dimension('channel__name')"
     exports:
       - name: kpis_weekly
         config:

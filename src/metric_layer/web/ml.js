@@ -305,7 +305,7 @@ export function mount(root, options = {}) {
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
       else if (added && (route.page !== "explore" || features.explore)) {
-        if (settings.chrome === "full") document.title = `${(sidebar && FULL_TITLES[added.path]) || added.title} · ml`;
+        if (settings.chrome === "full") document.title = (sidebar && FULL_TITLES[added.path]) || added.title;
         if (!keep) main.replaceChildren();
         await added.render(main, { ...view, entry: added, rest: rest.slice(added.path.length) });
       } else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));

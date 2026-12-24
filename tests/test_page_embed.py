@@ -99,16 +99,14 @@ SERIES = """async () => {
 }"""
 
 
-def test_no_line_runs_to_a_week_that_isnt_over_unless_it_is_a_rate(site, opened):  # noqa: F811
-    """Five days of gross adds beside whole weeks drew a fall that wasn't there. A total's
-    unfinished week is an open marker on its own; a rate's is still joined, since five days of
-    CPA compare with seven."""
+def test_a_week_that_isnt_over_is_joined_the_same_way_whatever_the_metric(site, opened):  # noqa: F811
+    """An open marker says "so far", for a total and for a rate alike, with a lighter line to it from
+    the last whole week. No whole week is drawn in the lighter line."""
     o = opened()
     page = o.dashboard(site, "channels")  # an area of gross adds and lines of CPA, by week
     page.wait_for_timeout(200)
     area, line, _ = page.evaluate(SERIES)
-    ghosts = [s for s in area if s["id"].endswith("partial")]
-    assert len(ghosts) == 8 and all([d for d in s["data"] if d] == [{"open": True}] for s in ghosts)
-    rates = [s for s in line if s["id"].endswith("partial")]
-    assert len(rates) == 5 and all([d for d in s["data"] if d] == [{"open": False}, {"open": True}] for s in rates)
+    for drawn, count in ((area, 8), (line, 5)):
+        ghosts = [s for s in drawn if s["id"].endswith("partial")]
+        assert len(ghosts) == count and all([d for d in s["data"] if d] == [{"open": False}, {"open": True}] for s in ghosts)
     assert o.errors == []

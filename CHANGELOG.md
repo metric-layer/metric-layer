@@ -3,6 +3,58 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Added
+
+- **A project has a name for people**: `title:` in `ml.yml` (`title: My Store`) is what the page shows
+  at the top. Without it, the page makes `name` readable: `my-store` shows as `My Store`. `name` stays
+  the one in addresses and the terminal. `ml setup` and `ml init` write both.
+- **A metric's dbt tag is its group on the Metrics page**, with no other file: `tags: [customer_success]`
+  shows under Customer Success, and so does `customerSuccess`. A forecast is in its metric's group. In
+  `catalog.yml`, `categories: [sales, marketing]` puts the groups in order; a mapping still decides
+  everything itself. dbt groups read in capitals too: `growth_team` is Growth Team.
+- **The page says where a bookmark and a forecast come from**: `Bookmarked in catalog.yml` and `Forecast
+  set up in predictions/predictions.yml`, on the metric's page and when you hover the mark or the tag in
+  the list. In `ml dev` a click on the file's name opens it.
+
+- **Dates that look both ways**: `last_12_months_and_next_2_months`, in a dashboard's file, on the page
+  (Look ahead, in the dates), in `ml query --dates` and for AI tools. Totals and comparisons read the
+  part up to today; only forecasts use the days after it.
+- **A table can list single things**, like every payment: its `by` takes a date with a grain
+  (`metric_time__hour`) and up to 12 columns. A table of more than 25 rows scrolls inside its card.
+
+### Changed
+
+- **A forecast shows only when the dates look ahead.** It used to run past today on its own, whatever
+  the dates said. To keep it on a dashboard, give the dates a part ahead: `default:
+  last_90_days_and_next_30_days`. By week, month, quarter and year it now shows whole periods only,
+  starting with where the one we are in is heading.
+- **`ml setup` makes My Business**, the numbers of a small app business: traffic, marketing cost, sales,
+  churn and payments since 2023, with two dashboards, Company Overview and Transactions. Weeks have a
+  shape, and channels have stories: Social's CPA climbs while Video takes off.
+  It replaces the online store and its four brands. The exchange rates are still there as metrics.
+- **The grain switch changes the whole dashboard.** Picking Quarter now also changes the small lines
+  on stats and in tables, and the charts whose block has a `grain:` of its own, which used to stay
+  by week. A block's `grain:` and `sparkline:` say where it starts. A block that also pins its
+  `dates:` keeps its own grain. A dashboard whose blocks all have a grain of their own now shows the
+  switch; `options: [week]` under `grain:` takes it away.
+- **Charts draw whole periods, plus the one we are in so far**, the same way for every metric. The axis
+  says `Dec so far`, and its open marker is always joined to the line; for totals it used to stand alone.
+  A week or a month that the dates cut short is left out, and the footer says so.
+- **Titles and labels follow the grain**: `Weekly revenue` reads `Quarterly revenue`, and `Orders by
+  week` reads `Orders by quarter`. A sparkline column without a label is named by its grain:
+  `Weekly Revenue`.
+- **Names in capitals stay in capitals** in sentences and forecasts: Net Revenue makes `Predicted Net
+  Revenue`. A name like Net revenue still makes `Predicted net revenue`.
+- The small line on a stat keeps one height, and fills the card's width when it drops under the number.
+  A stat's last line no longer says `1 row`.
+- A small line by day shows four weeks, not 12 days, unless the file sets `periods`. A table of more than
+  eight columns wraps long names in its header.
+- A split chart leaves out values with no numbers, in its legend too, and a table with no bar beside it
+  takes the whole row.
+- **The browser's tab says only the page's name**: `Store Overview`, not `Store Overview · ml`.
+
 ## 0.3.0
 
 `ml init` for the dbt project you already have, a simpler local app, and an online store as the sample.

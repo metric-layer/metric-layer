@@ -77,6 +77,9 @@ export function dataWords(project, label) {
   return `Data: ${words}${synced ? ", synced from dbt Cloud" : ""}.`;
 }
 
+// The project's name for people: "My Store". An older server sends only its technical name.
+const titleOf = (project) => project.title || project.name;
+
 export function createShell(wrapper, options) {
   return options.chrome === "full" && !options.embed ? sidebarShell(wrapper, options) : barShell(wrapper, options);
 }
@@ -185,7 +188,7 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
       return node;
     }));
     const panel = el("div", { class: "drawer-panel" },
-      el("div", { class: "drawer-head" }, embedded ? el("span", {}) : el("div", { class: "brand" }, mark(), el("span", { class: "brand-name" }, project ? project.name : "")), close),
+      el("div", { class: "drawer-head" }, embedded ? el("span", {}) : el("div", { class: "brand" }, mark(), el("span", { class: "brand-name" }, project ? titleOf(project) : "")), close),
       el("div", { class: "drawer-body" },
         dashboards.length ? el("div", { class: "drawer-heading" }, "Dashboards") : null,
         dashboards.map((d) => link(href(basePath, { page: "dashboard", name: d.name }),
@@ -217,7 +220,7 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
       for (const dispose of disposers.splice(0)) dispose();
       drawn = { project, label, dashboards, route, current, features, pages, section };
       closeDrawer();
-      if (project) name.textContent = project.name;
+      if (project) name.textContent = titleOf(project);
       const onDashboards = route.page === "dashboard" || route.page === "home";
       const errorOf = (d) => (d.error ? String(d.error.message || "").replace(/\n/g, " · ") : null);
       const first = dashboards.length ? link(href(basePath, {}), "Dashboards", onDashboards) : null;
@@ -592,8 +595,9 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
         closeSheet();
       }
       if (project) {
-        for (const name of names) name.textContent = project.name;
-        home.setAttribute("aria-label", `${project.name}: the first dashboard`);
+        const title = titleOf(project);
+        for (const name of names) name.textContent = title;
+        home.setAttribute("aria-label", `${title}: the first dashboard`);
         const source = project.source || {};
         const at = source.at || project.builtAt;
         hereLine.textContent = at ? builtLabel(at, project.timezone, source.verb || "Built") : project.built === false ? "Not built yet" : "";

@@ -248,9 +248,15 @@ def _own_label(metric) -> str | None:
     return metric.label if metric.label and metric.label != metric.name else None
 
 
+def _predicted_label(label: str) -> str:
+    """"Predicted Revenue", "Predicted Net Revenue", and "Predicted net revenue" for Net revenue:
+    the capitals are the ones its metric's label has."""
+    return f"Predicted {_lower_first(label) if ' ' in label.strip() else label}"
+
+
 def _lower_first(label: str) -> str:
-    """'Gross adds' -> 'gross adds', but 'CPA' stays 'CPA'."""
-    if len(label) > 1 and label[1].isupper():
+    """'Gross adds' -> 'gross adds', but 'CPA' stays 'CPA' and 'Net Revenue', a name in capitals, 'Net Revenue'."""
+    if len(label) > 1 and label[1].isupper() or any(word[:1].isupper() for word in label.split()[1:]):
         return label
     return label[:1].lower() + label[1:]
 
@@ -381,7 +387,7 @@ class Engine:
                 continue
             self.metrics[metric.name] = replace(
                 info,
-                label=_own_label(metric) or f"Predicted {_lower_first(source.label)}",
+                label=_own_label(metric) or _predicted_label(source.label),
                 format=str(metas[metric.name].get("format", source.format)),
                 decimals=info.decimals if "decimals" in metas[metric.name] else source.decimals,
                 currency=metas[metric.name].get("currency", source.currency),

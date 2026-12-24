@@ -1,6 +1,7 @@
-"""The sample `ml setup` ships: a made-up online store (src/metric_layer/template).
+"""The sample `ml setup` ships: My Business, a small app with traffic, customers and payments
+(src/metric_layer/template).
 
-Everything else in this suite runs on tests/fixtures/marketing_project, so the store can
+Everything else in this suite runs on tests/fixtures/marketing_project, so the sample can
 change freely; these tests hold it to what the README, the docs and the hosted site's
 landing page say about it.
 """
@@ -8,6 +9,7 @@ landing page say about it.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import duckdb
@@ -20,166 +22,219 @@ from metric_layer.project import load_project
 from metric_layer.scaffold import create_project
 from metric_layer.workspace import Workspace
 
-BRANDS = ["Fernbuddy", "Moonmug", "Snackhound", "Sockadoodle"]
-METRICS = {"revenue", "orders", "aov", "refunds", "refund_rate", "predicted_revenue", "revenue_converted", "exchange_rate"}
+CHANNELS = ["Direct", "Email", "Referral", "Search", "Social", "Video"]
+LABELS = {
+    "revenue": "Revenue", "orders": "Orders", "aov": "Average Order Value", "refunds": "Refunds", "refund_rate": "Refund Rate",
+    "renewals": "Renewals", "subscription_revenue": "Subscription Revenue", "impressions": "Impressions", "clicks": "Clicks",
+    "click_through_rate": "Click-Through Rate", "visits": "Visits", "marketing_cost": "Marketing Cost",
+    "conversion_rate": "Conversion Rate", "cpa": "CPA", "sales": "Sales", "predicted_sales": "Predicted Sales",
+    "cancelled_customers": "Cancelled Customers", "churn_rate": "Churn Rate", "lifetime_value": "Lifetime Value",
+    "predicted_revenue": "Predicted Revenue", "revenue_converted": "Revenue in the Chosen Currency", "exchange_rate": "Exchange Rate"}
+FIVE = ["day", "week", "month", "quarter", "year"]
 
 
 @pytest.fixture(scope="module")
-def store(tmp_path_factory):
-    root = create_project(tmp_path_factory.mktemp("store") / "demo", zone="America/New_York", template=SHIPPED_TEMPLATE)
+def sample(tmp_path_factory):
+    root = create_project(tmp_path_factory.mktemp("sample") / "my-business", zone="America/New_York", template=SHIPPED_TEMPLATE)
     project = load_project(root)
     lines: list[str] = []
     build(project, say=lines.append)
     ws = Workspace.for_project(project)
-    yield SimpleNamespace(ws=ws, engine=ws.engine(), today=ws.today(), warehouse=project.warehouse, lines=lines)
+    yield SimpleNamespace(root=root, ws=ws, engine=ws.engine(), today=ws.today(), warehouse=project.warehouse, lines=lines)
     ws.close()
 
 
-def raw(store, sql):
-    with duckdb.connect(str(store.warehouse), read_only=True) as connection:
+def raw(sample, sql):
+    with duckdb.connect(str(sample.warehouse), read_only=True) as connection:
         return connection.execute(sql).fetchall()
 
 
-def test_the_store_has_the_metrics_people_know(store):
-    assert set(store.engine.metrics) == METRICS
-    labels = {name: info.label for name, info in store.engine.metrics.items()}
-    assert (labels["revenue"], labels["orders"], labels["aov"]) == ("Revenue", "Orders", "Avg order value")
-    assert (labels["refunds"], labels["refund_rate"]) == ("Refunds", "Refund rate")
+def test_it_has_the_metrics_people_know_with_names_in_capitals(sample):
+    assert {name: info.label for name, info in sample.engine.metrics.items()} == LABELS
 
 
-def test_every_metric_is_what_its_name_says(store):
-    frame = store.engine.query(["revenue", "orders", "aov", "refunds", "refund_rate"], ["brand__name"]).set_index("brand__name")
-    assert sorted(frame.index) == BRANDS
-    for brand, orders, revenue, refunds in raw(
-            store, "select brand_name, count(*), sum(amount), sum(refunded_amount) from main.fct_orders group by 1"):
-        row = frame.loc[brand]
-        assert row["orders"] == orders and row["revenue"] == pytest.approx(float(revenue))
-        assert row["refunds"] == pytest.approx(float(refunds))
-        assert row["aov"] == pytest.approx(float(revenue) / orders)
+def test_every_metric_is_what_its_name_says(sample):
+    asked = ["revenue", "orders", "aov", "refund_rate", "visits", "clicks", "impressions", "marketing_cost", "sales",
+             "click_through_rate", "conversion_rate", "cpa", "cancelled_customers", "renewals", "churn_rate", "lifetime_value"]
+    frame = sample.engine.query(asked, ["channel__name"]).set_index("channel__name")
+    assert sorted(frame.index) == CHANNELS
+    paid = {name: row for name, *row in raw(sample, """
+        select channel_name, count(*), sum(amount), sum(refunded_amount), count(*) filter (transaction_type = 'Renewal')
+        from main.fct_transactions join main.dim_channels using (channel_id) group by 1""")}
+    seen = {name: row for name, *row in raw(sample, """
+        select channel_name, sum(impressions), sum(clicks), sum(visits), sum(marketing_cost)
+        from main.fct_traffic join main.dim_channels using (channel_id) group by 1""")}
+    joined = {name: row for name, *row in raw(sample, """
+        select channel_name, count(*), count(cancelled_on) from main.dim_customers join main.dim_channels using (channel_id) group by 1""")}
+    for channel in CHANNELS:
+        row = frame.loc[channel]
+        orders, revenue, refunds, renewals = paid[channel]
+        impressions, clicks, visits, cost = seen[channel]
+        new, left = joined[channel]
+        assert (row["orders"], row["visits"], row["sales"], row["cancelled_customers"]) == (orders, visits, new, left)
+        assert row["revenue"] == pytest.approx(float(revenue)) and row["aov"] == pytest.approx(float(revenue) / orders)
         assert row["refund_rate"] == pytest.approx(float(refunds) / float(revenue))
+        assert row["conversion_rate"] == pytest.approx(new / visits)
+        assert row["churn_rate"] == pytest.approx(left / (left + renewals))
+        assert row["lifetime_value"] == pytest.approx(row["aov"] / row["churn_rate"])
+        if impressions:
+            assert row["click_through_rate"] == pytest.approx(clicks / impressions)
+        if cost is not None:
+            assert row["cpa"] == pytest.approx(float(cost) / new)
+        else:  # email and direct cost nothing: blank, not zero
+            assert channel in ("Direct", "Email") and row["cpa"] != row["cpa"]
 
 
-def test_one_row_per_order_on_the_projects_clock(store):
-    [(rows, ids, off_day)] = raw(store, """
-        select count(*), count(distinct order_id),
-               count(*) filter (cast(ordered_at at time zone 'America/New_York' as date) <> order_date)
-        from main.fct_orders""")
-    assert rows == ids and 100_000 < rows < 400_000
-    assert off_day == 0  # an order's hour never moves it to another day, whatever the clocks do
+def test_one_row_per_payment_on_the_projects_clock(sample):
+    [(rows, ids, off_day, orphans)] = raw(sample, """
+        select count(*), count(distinct transaction_id),
+               count(*) filter (cast(paid_at at time zone 'America/New_York' as date) <> paid_on),
+               count(*) filter (customer_id not in (select customer_id from main.dim_customers))
+        from main.fct_transactions""")
+    assert rows == ids and 200_000 < rows < 450_000
+    assert off_day == 0 and orphans == 0  # an hour never moves a payment to another day, whatever the clocks do
     # money is in cents, so a day's total downloads as 4269.12, not 4269.119999999999
-    days = store.engine.query(["revenue"], ["metric_time__day"])["revenue"]
+    days = sample.engine.query(["revenue"], ["metric_time__day"])["revenue"]
     assert all(round(float(v), 2) == float(v) for v in days)
+    # nobody pays after leaving, and everybody starts with a New payment
+    assert raw(sample, """select count(*) from main.fct_transactions join main.dim_customers using (customer_id)
+        where paid_on >= cancelled_on or paid_on < started_on""") == [(0,)]
+    assert raw(sample, "select count(*) from main.fct_transactions where transaction_type = 'New'") == raw(
+        sample, "select count(*) from main.dim_customers")
 
 
-def test_there_is_something_to_find(store):
-    """Sockadoodle's refund rate climbs in the last five weeks; no other brand's does."""
-    engine = store.engine
-    late = engine.query(["refund_rate"], ["brand__name"], start=store.today.replace(day=5), end=store.today).set_index("brand__name")
-    rates = late["refund_rate"]
-    assert rates["Sockadoodle"] > 0.10
-    assert max(rates[brand] for brand in BRANDS if brand != "Sockadoodle") < 0.07
-    before = engine.query(["refund_rate"], ["brand__name"], start=store.today.replace(month=9, day=1),
-                          end=store.today.replace(month=10, day=31)).set_index("brand__name")["refund_rate"]
-    assert before.max() < 0.06
+def test_it_has_four_years_that_grow(sample):
+    [(first, last)] = raw(sample, "select min(date_day), max(date_day) from main.sample_days")
+    assert first == date(2023, 1, 1) and last == sample.today
+    quarters = sample.engine.query(["revenue"], ["metric_time__quarter"], order_by=["metric_time__quarter"])["revenue"].astype(float)
+    whole = list(quarters)[:-1]
+    assert len(whole) == 15 and whole == sorted(whole)
 
 
-def test_the_forecast_follows_a_growing_store(store):
-    [line] = [line for line in store.lines if "predicted_revenue" in line]
-    assert float(re.search(r"held-out error ([\d.]+)%", line)[1]) < 12
-    assert "112 rows" in line  # 4 brands, 14 days held out and 14 ahead
+def test_a_week_has_a_shape(sample):
+    """Monday is the biggest day, Tuesday to Thursday are about the same, Friday dips a little and
+    the weekend a lot: in sales, in what is spent, and in revenue."""
+    start = sample.today - timedelta(days=sample.today.weekday() + 28)  # the last four whole weeks: after the newsletter
+    for metric in ("sales", "marketing_cost", "revenue"):
+        frame = sample.engine.query([metric], ["metric_time__day"], start=start, end=start + timedelta(days=27))
+        days = [0.0] * 7
+        for day, value in zip(frame["metric_time__day"], frame[metric]):
+            days[day.weekday()] += float(value)
+        middle = sum(days[1:4]) / 3
+        assert days[0] == max(days) and days[0] > 1.1 * middle, metric
+        assert max(days[1:4]) < 1.1 * min(days[1:4]), metric
+        assert 0.8 * middle < days[4] < 0.97 * middle, metric
+        assert max(days[5:]) < 0.65 * middle, metric
 
 
-def test_a_metric_by_timestamp_joins_its_daily_forecast(store):
-    """Orders carry a time and the forecast a day: pandas refused to join the two."""
-    both = store.engine.query(["revenue", "predicted_revenue"], ["metric_time__day", "brand__name"]).dropna()
-    assert len(both) == 4 * 14
-    weekly = store.engine.query(["revenue", "predicted_revenue"], ["metric_time__week"]).dropna()
-    assert 2 <= len(weekly) <= 3
+def test_there_is_something_to_find(sample):
+    """Social is struggling, Video is taking off, Search is steady, and one week a newsletter wrote about it."""
+    def by_channel(start_ago, end_ago):
+        return sample.engine.query(["cpa", "sales"], ["channel__name"], start=sample.today - timedelta(days=start_ago),
+                                   end=sample.today - timedelta(days=end_ago)).set_index("channel__name").astype(float)
+
+    late, before = by_channel(13, 0), by_channel(83, 56)
+    assert late["cpa"]["Social"] > 2.5 * before["cpa"]["Social"] and late["sales"]["Social"] / 14 < 0.75 * before["sales"]["Social"] / 28
+    assert late["cpa"]["Video"] < 0.8 * before["cpa"]["Video"] and late["sales"]["Video"] / 14 > 1.8 * before["sales"]["Video"] / 28
+    assert late["cpa"]["Search"] == pytest.approx(before["cpa"]["Search"], rel=0.05)
+    assert late["cpa"].idxmax() == "Social"
+    days = sample.engine.query(["sales"], ["metric_time__day"], start=sample.today - timedelta(days=89), end=sample.today)
+    best = days.sort_values("sales").iloc[-1]["metric_time__day"]
+    assert best.weekday() == 1 and 49 <= (sample.today - best.date()).days <= 55  # the Tuesday the newsletter came out
 
 
-def test_every_block_of_every_dashboard_draws(store):
-    names = [d["name"] for d in dashboard_api.list_dashboards(store.ws)["dashboards"]]
-    assert names == ["overview", "revenue_by_currency", "sales_by_channel", "today"]  # the overview is the home page
-    for name in names:
-        described = dashboard_api.describe(store.ws, name)
+def test_the_forecasts_are_close_and_reach_two_whole_months_ahead(sample):
+    [line] = [line for line in sample.lines if "predicted_revenue" in line]
+    errors = re.findall(r"held-out error ([\d.]+)%", line)
+    assert "predicted_sales" in line and len(errors) == 2 and all(float(error) < 10 for error in errors)
+    assert line.count("848 rows") == 2  # 8 channels, 14 days held out and 92 ahead
+    [(last,)] = raw(sample, "select max(period) from predictions.predicted_revenue")
+    for month in range(1, 13):  # from any day of the year, the end of the month after next is at most 92 days off
+        start = date(2026, month, 1)
+        end = date(2026 + (month + 2) // 12, (month + 2) % 12 + 1, 1) - timedelta(days=1)
+        assert (end - start).days <= 92
+    assert (last if isinstance(last, date) else last.date()) == sample.today + timedelta(days=92)
+
+
+def test_every_block_of_every_dashboard_draws(sample):
+    listed = dashboard_api.list_dashboards(sample.ws)["dashboards"]
+    assert [(d["name"], d["title"]) for d in listed] == [("overview", "Company Overview"), ("transactions", "Transactions")]
+    for name in ("overview", "transactions"):
+        described = dashboard_api.describe(sample.ws, name)
+        assert described["grain"]["options"] == FIVE and described["grain"]["followed"]
         for index, block in enumerate(described["blocks"]):
-            answer = dashboard_api.block(store.ws, name, index, {})
-            shown = answer.get("value") if block["type"] == "stat" else answer.get("rows")
-            assert answer["type"] == block["type"] and shown, (name, index)
+            for grain in FIVE[:4]:
+                answer = dashboard_api.block(sample.ws, name, index, {"grain": grain, "dates": "last_4_years"})
+                shown = answer.get("value") if block["type"] == "stat" else answer.get("rows")
+                assert answer["type"] == block["type"] and shown, (name, index, grain)
 
 
-def test_the_overview_opens_on_the_four_numbers(store):
-    blocks = dashboard_api.describe(store.ws, "overview")["blocks"]
-    assert [b["metrics"] for b in blocks[:4]] == [["revenue"], ["orders"], ["aov"], ["refund_rate"]]
-    assert dashboard_api.block(store.ws, "overview", 0, {})["compare"]["change"] > 0
+def test_the_overview_leads_with_sales(sample):
+    blocks = dashboard_api.describe(sample.ws, "overview")["blocks"]
+    assert [b["metrics"][0] for b in blocks if b["type"] == "stat"] == [
+        "sales", "revenue", "marketing_cost", "cpa", "visits", "conversion_rate", "churn_rate", "lifetime_value"]
+    assert [(b["type"], b["title"]) for b in blocks if b["type"] != "stat"] == [
+        ("line", "Sales"), ("line", "CPA by Channel"), ("table", "Channels")]
+    line = dashboard_api.block(sample.ws, "overview", 8, {})
+    assert [s["key"] for s in line["series"]] == ["sales", "predicted_sales"]
+    assert len(dashboard_api.block(sample.ws, "overview", 0, {})["sparkline"]["points"]) == 28  # four weeks of days
 
 
-def test_today_says_it_isnt_over(store):
-    """Orders have hours, so today's total runs up to now: the chart gives it a marker of its own
-    instead of a line that falls. The forecast is by the day, and the weeks are flagged as before."""
-    answer = dashboard_api.block(store.ws, "overview", 4, {})
-    assert answer["partial"][store.today.isoformat()] == {"days": 1, "of": 1, "toDate": True, "now": "12:00"}
-    weekly = dashboard_api.block(store.ws, "overview", 4, {"grain": "week"})
-    assert "now" not in str(weekly["partial"])
+def test_the_overview_keeps_what_the_landing_page_builds_on(sample):
+    """cloud's frontend/demo/build.py picks these by name: change them together."""
+    described = dashboard_api.describe(sample.ws, "overview")
+    phrases = {p["phrase"] for p in described["dates"]["presets"]}
+    assert {"last_30_days", "last_90_days", "last_12_months"} <= phrases
+    assert [f["dimension"] for f in described["filters"]][:2] == ["channel__name", "channel__medium"]
+    assert sorted(dashboard_api.values(sample.ws, "channel__name")["values"]) == CHANNELS
 
 
-def test_every_dashboard_offers_the_five_grains(store):
-    """Day to year, the ones a range is too short for greyed out with the reason. Today is by the hour."""
-    five = ["day", "week", "month", "quarter", "year"]
-    options = {d["name"]: dashboard_api.describe(store.ws, d["name"])["grain"] for d in dashboard_api.list_dashboards(store.ws)["dashboards"]}
-    assert {name: grain["options"] for name, grain in options.items()} == {
-        "overview": five, "revenue_by_currency": five, "sales_by_channel": five, "today": ["hour", "day"]}
-    assert all(grain["followed"] for grain in options.values())
-    presets = {p["phrase"]: p["grains"] for p in dashboard_api.describe(store.ws, "overview")["dates"]["presets"]}
-    assert presets["last_90_days"] == five[:4] and presets["last_7_days"] == five[:2] and presets["all"] == five
-
-
-def test_sample_data_is_said_only_where_it_shows(store):
+def test_sample_data_is_said_only_where_it_shows(sample):
     """Exchange rates are the sample's one source: until ml ingest loads them, only what is
     converted with them says so."""
-    assert dashboard_api.project_info(store.ws)["samples"] == ["exchange_rates"]
-    said = {d["name"]: dashboard_api.describe(store.ws, d["name"])["samples"] for d in dashboard_api.list_dashboards(store.ws)["dashboards"]}
-    assert said == {"overview": [], "revenue_by_currency": ["exchange_rates"], "sales_by_channel": [], "today": []}
-    metrics = {name: catalog.metric_route(store.ws, name)["samples"] for name in METRICS}
+    assert dashboard_api.project_info(sample.ws)["samples"] == ["exchange_rates"]
+    for name in ("overview", "transactions"):
+        assert dashboard_api.describe(sample.ws, name)["samples"] == []
+    metrics = {name: catalog.metric_route(sample.ws, name)["samples"] for name in LABELS}
     assert {name for name, samples in metrics.items() if samples} == {"revenue_converted", "exchange_rate"}
 
 
-def test_dimensions_are_ones_people_know(store):
-    labels = {d["label"] for name in METRICS for d in catalog.describe(store.ws, name)["dimensions"]}
-    assert {"Brand", "Channel", "Currency"} <= labels and "Sells" not in labels
+def test_dimensions_are_ones_people_know(sample):
+    labels = {d["label"] for name in LABELS for d in catalog.describe(sample.ws, name)["dimensions"]}
+    assert {"Channel", "Medium", "Plan", "Country", "Customer", "Type", "Status", "Currency"} <= labels
 
 
-def test_featured_metrics_come_first_in_their_category(store):
-    listed = [(m["category"], m["name"], m["featured"]) for m in catalog.metrics_route(store.ws)["metrics"]]
-    assert listed == [
-        ("Sales", "revenue", True), ("Sales", "orders", True), ("Sales", "aov", True), ("Sales", "predicted_revenue", False),
-        ("Refunds", "refund_rate", True), ("Refunds", "refunds", False),
-        ("Currencies", "revenue_converted", False), ("Currencies", "exchange_rate", False)]
+def test_bookmarks_and_groups_are_on_the_metrics(sample):
+    """catalog.yml only orders the groups, so renaming a metric breaks nothing there."""
+    listed: dict[str, list] = {}
+    for m in catalog.metrics_route(sample.ws)["metrics"]:
+        listed.setdefault(m["category"], []).append(m)
+    assert list(listed) == ["Sales", "Marketing", "Customers", "Currencies"]
+    for metrics in listed.values():
+        marks = [m["featured"] for m in metrics]
+        assert marks == sorted(marks, reverse=True)  # bookmarked ones first in their group
+        assert {m["categoryFrom"] for m in metrics} == {"tag"} and {m["featuredFrom"] for m in metrics} <= {"meta", None}
+    assert {m["name"] for metrics in listed.values() for m in metrics if m["featured"]} == {
+        "sales", "revenue", "cpa", "visits", "conversion_rate", "lifetime_value"}
+    assert {"predicted_sales", "predicted_revenue"} <= {m["name"] for m in listed["Sales"]}
+    text = (sample.root / "catalog.yml").read_text(encoding="utf-8")
+    assert "categories: [sales, marketing, customers, currencies]" in text
+    assert not any(f"{name}," in text or f"{name}]" in text for name in LABELS if name != "sales")
 
 
-def test_a_metrics_page_has_the_same_number_as_the_dashboard(store):
+def test_a_metrics_page_has_the_same_number_as_the_dashboard(sample):
     """compare in an explore answers the range's one number and its change, from the stat's own code."""
     asked = {"metrics": ["aov"], "dates": "last_90_days", "grain": "week", "compare": "previous_period"}
-    page = dashboard_api.explore(store.ws, asked)["headline"]
-    card = dashboard_api.block(store.ws, "overview", 2, {})
+    page = dashboard_api.explore(sample.ws, asked)["headline"]
+    card = dashboard_api.block(sample.ws, "transactions", 2, {"dates": "last_90_days"})
     assert page["value"] == card["value"] and page["compare"] == card["compare"] and page["range"] == card["range"]
-    assert "headline" not in dashboard_api.explore(store.ws, {k: v for k, v in asked.items() if k != "compare"})
+    assert "headline" not in dashboard_api.explore(sample.ws, {k: v for k, v in asked.items() if k != "compare"})
 
-    one = {**asked, "filters": {"brand__name": ["Fernbuddy"], "channel__name": {"op": "not_in", "values": ["Stores"]}}, "asOf": "2026-11-30"}
-    found = dashboard_api.explore(store.ws, one)["headline"]
-    [(value,)] = raw(store, """select sum(amount) / count(*) from main.fct_orders where brand_name = 'Fernbuddy' and channel_name <> 'Stores'
-        and order_date between date '2026-09-02' and date '2026-11-30'""")
+    one = {**asked, "filters": {"channel__name": ["Email"], "customer__plan": {"op": "not_in", "values": ["Team"]}}, "asOf": "2026-11-30"}
+    found = dashboard_api.explore(sample.ws, one)["headline"]
+    [(value,)] = raw(sample, """select sum(amount) / count(*) from main.fct_transactions t
+        join main.dim_channels using (channel_id) join main.dim_customers c on c.customer_id = t.customer_id
+        where channel_name = 'Email' and plan <> 'Team' and paid_on between date '2026-09-02' and date '2026-11-30'""")
     assert found["value"] == pytest.approx(float(value))
     with pytest.raises(dashboard_api.BadRequest, match="compare is one of"):
-        dashboard_api.explore(store.ws, {**asked, "compare": "yesterday"})
-
-
-def test_a_forecasts_page_reaches_the_days_ahead(store):
-    """An explore stops at today, except a forecast's: its days are the ones ahead."""
-    ahead = {"dates": f"between_{store.today}_{store.today.replace(year=store.today.year + 1, month=1, day=1)}", "grain": "day"}
-    forecast = dashboard_api.explore(store.ws, {"metrics": ["predicted_revenue"], **ahead, "compare": "previous_period"})
-    days = [row[0] for row in forecast["rows"]]
-    assert min(days)[:10] == store.today.isoformat() and max(days)[:10] == f"{store.today.year + 1}-01-01"
-    assert forecast["headline"]["compare"] is None and forecast["headline"]["value"] > 0
-    actual = dashboard_api.explore(store.ws, {"metrics": ["revenue"], **ahead})
-    assert [row[0][:10] for row in actual["rows"]] == [store.today.isoformat()]
+        dashboard_api.explore(sample.ws, {**asked, "compare": "yesterday"})

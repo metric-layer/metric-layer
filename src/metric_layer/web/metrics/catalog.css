@@ -322,6 +322,9 @@
 .ml .metric-lede { margin: 10px 0 0; font-size: 16px; line-height: 24px; color: var(--ink-2); max-width: 70ch; text-wrap: pretty; }
 .metric-facts { display: flex; flex-wrap: wrap; gap: 2px 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
 .metric-fact strong { font-weight: 500; color: var(--ink-2); }
+.file-link { position: relative; padding: 0; border: none; background: none; font: 500 13px var(--font); color: var(--accent-ink); text-align: left; overflow-wrap: anywhere; }
+.file-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.file-link::after { content: ""; position: absolute; inset: -8px -4px; }
 .metric-head .sample-note { margin: 12px 0 0; }
 .forecast-tag { display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border: 1px dashed var(--predicted-line); border-radius: 999px; font: 600 12px/1 var(--font); letter-spacing: 0; color: var(--predicted); white-space: nowrap; }
 .ml .crumbs > a:last-child { font-weight: 500; }
@@ -537,7 +540,7 @@ h1 .bookmark { position: relative; top: -2px; }
   .catalog-card > .table-wrap { margin: 0; }
   .ml .catalog-card th:first-child, .ml .catalog-card td:first-child, .ml .catalog-card th:last-child, .ml .catalog-card td:last-child { padding-left: 0; padding-right: 0; }
   /* Every link a finger taps is at least 44 px tall (ml.css's rule for the page's own links). */
-  .catalog-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .catalog-link, .file-link { display: inline-flex; align-items: center; min-height: 44px; }
   .pager-buttons { flex: 1 1 100%; }
   .pager-buttons > * { flex: 1 1 0; }
   .describe-row { grid-template-columns: 108px minmax(0, 1fr); }

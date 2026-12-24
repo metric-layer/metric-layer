@@ -75,8 +75,8 @@ To make a dashboard:
 2. list_dimensions for the metrics you want, to see what they can be split and filtered by;
    with values: true it also lists the values each one holds, so filters use values that exist.
 3. query_metrics to look at the numbers and check the dashboard will show something useful.
-   dates takes a phrase such as last_30_days, this_month, previous_quarter or
-   between_2026-01-01_2026-03-31.
+   dates takes a phrase such as last_30_days, this_month, previous_quarter,
+   last_12_months_and_next_2_months or between_2026-01-01_2026-03-31.
 4. save_dashboard with the dashboard's YAML and a short message saying what changed. If it has
    a problem, nothing is saved and you get the line and the fix; correct it and save again.
 Use list_dashboards and get_dashboard to see existing dashboards and copy their style.
@@ -84,7 +84,8 @@ Use list_dashboards and get_dashboard to see existing dashboards and copy their 
 Formats: count, number, currency, or percent (a fraction: 0.25 means 25%).
 A predicted metric (predicted: true) forecasts the metric named in `predicts`. Show it on a
 line block next to that metric, and use `dates: next_14_days` on a block to show only the
-days ahead. A metric with oneOf always shows one value of that dimension (like one currency):
+days ahead. In a version: 2 dashboard it shows as far as the page's dates look ahead: give them
+both ways, like `dates: last_90_days_and_next_30_days`. A metric with oneOf always shows one value of that dimension (like one currency):
 filter to the one you want, or it uses the default and says so in notes.
 """
 
@@ -237,7 +238,7 @@ def query_metrics(
     end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
     filters: Annotated[dict[str, list[str] | dict[str, Any]],
                        Field(description='Values to keep for each dimension or entity, like '
-                                         '{"brand__name": ["Moonmug"]} or {"brand": ["Moonmug"]}, or an operator, '
+                                         '{"brand__name": ["Acme"]} or {"brand": ["Acme"]}, or an operator, '
                                          'like {"channel__name": {"op": "not_in", "values": ["Stores"]}}.')
                        ] = {},  # noqa: B006
     where: Annotated[dict[str, Any] | None,
@@ -254,8 +255,8 @@ def query_metrics(
     last_10_weeks, this_month, previous_quarter, ytd or between_2026-01-01_2026-03-31;
     or give start and end, dates like 2026-01-31, both included. range says which days
     were read. filters keeps only some values of a dimension, like
-    {"brand__name": ["Moonmug", "Snackhound"]}, or some keys of an entity that names a thing, like
-    {"brand": ["Moonmug"]}: the values must exist in the data (list_dimensions with
+    {"brand__name": ["Acme", "Nova"]}, or some keys of an entity that names a thing, like
+    {"brand": ["Acme"]}: the values must exist in the data (list_dimensions with
     values: true lists them), and every metric in the query must have that dimension.
     where joins conditions with any or all. band adds each forecast's low and high band.
     notes say what was done for you, such as the one value a oneOf metric was kept to.
@@ -297,7 +298,8 @@ def query_metrics(
     picked = {**request.filters, **{name: values for name, values in given.items() if isinstance(values, list)}}
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise ProjectError(f"limit must be a whole number of rows, up to {MAX_ROWS}.")
-    first, last, shown, bounds = _dates(workspace, dates, start, end)
+    known = workspace.engine().metrics
+    first, last, shown, bounds = _dates(workspace, dates, start, end, ahead=any(m in known and known[m].predicted for m in metrics))
     clauses_all: list[str] = []
     clause_notes: list[str] = []
     nothing = False  # a metric condition let no value through (D13.5)
@@ -515,16 +517,18 @@ def _cursor(cursor: object) -> int:
     raise ProjectError("cursor is the one the last answer gave, like \"200\".")
 
 
-def _dates(workspace: Workspace, phrase: object, start: object, end: object) \
+def _dates(workspace: Workspace, phrase: object, start: object, end: object, *, ahead: bool = True) \
         -> tuple[date | None, date | None, dict | None, dict]:
     """The first and last day to read, the range the answer says it read, and the
-    engine options bounding a range of hours by its instants (Part 11, D11.6)."""
+    engine options bounding a range of hours by its instants (Part 11, D11.6). With no
+    forecast among the metrics (`ahead` False), dates that look ahead are read up to now."""
     if phrase not in (None, ""):
         if start not in (None, "") or end not in (None, ""):
             raise ProjectError("Give dates or start and end, not both.")
         if not isinstance(phrase, str):
             raise ProjectError(f"dates is a phrase like last_30_days. {ranges.EXAMPLES}")
         found = ranges.resolve(phrase, workspace.today(), now=workspace.now(), calendar=workspace.calendar)
+        found = found if ahead else found.past or found
         return found.start, found.end, {"phrase": found.phrase, "label": found.label, "start": _iso(found.start),
                                         "end": _iso(found.end), **ranges.extras(found)}, ranges.instants(found)
     first, last = _day(start, "start"), _day(end, "end")

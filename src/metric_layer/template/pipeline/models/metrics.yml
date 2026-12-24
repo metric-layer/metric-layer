@@ -1,72 +1,209 @@
 # Metrics, in dbt's current format: each model says what its columns mean, and
 # lists the metrics built on it. Every dashboard and prediction asks for metrics by
-# these names. "format" tells dashboards and ml query how to show the numbers.
+# these names. "label" is the name people see, so its capitals are yours to choose;
+# "format" says how to show the number and "good" which way is good. Its tag is the group it
+# is in on the Metrics page, and "featured: true" gives it the bookmark.
 version: 2
 models:
-  - name: fct_orders
-    semantic_model: {enabled: true, name: orders}
-    agg_time_dimension: ordered_at
+  - name: fct_transactions
+    semantic_model: {enabled: true, name: transactions}
+    agg_time_dimension: paid_at
     columns:
-      - name: order_id
-        entity: {type: primary, name: order}
-      - name: brand_name
-        entity: {type: foreign, name: brand}
-      - name: channel_name
+      - name: transaction_id
+        entity: {type: primary, name: transaction}
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
         entity: {type: foreign, name: channel}
-      - name: ordered_at
+      - name: paid_at
         granularity: hour
-        dimension: {type: time}
+        dimension: {type: time, label: Paid At}
+      - name: paid_on
+        granularity: day
+        dimension: {type: time, label: Paid On}
+      - name: transaction_type
+        dimension: {type: categorical, name: type, label: Type}
+      - name: status
+        dimension: {type: categorical, label: Status}
     metrics:
+      - name: sales
+        label: Sales
+        description: New subscriptions sold
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'New' then 1 else 0 end
+        agg_time_dimension: paid_on       # by the day, like traffic, which it is divided by
+        config: {tags: [sales], meta: {format: count, good: up, featured: true}}
       - name: revenue
         label: Revenue
         description: What customers paid, before refunds
         type: simple
         agg: sum
         expr: amount
-        config: {meta: {format: currency}}
+        config: {tags: [sales], meta: {format: currency, good: up, featured: true}}
       - name: orders
         label: Orders
-        description: Orders placed
+        description: Payments made, new, renewed and add-ons
         type: simple
         agg: count
-        expr: order_id
-        config: {meta: {format: count, good: up}}
+        expr: transaction_id
+        config: {tags: [sales], meta: {format: count, good: up}}
       - name: aov
-        label: Avg order value
+        label: Average Order Value
         description: Revenue divided by orders
         type: ratio
         numerator: revenue
         denominator: orders
-        config: {meta: {format: currency, good: up}}
+        config: {tags: [sales], meta: {format: currency, good: up}}
       - name: refunds
         label: Refunds
         description: What was paid back to customers
         type: simple
         agg: sum
         expr: refunded_amount
-        config: {meta: {format: currency}}
+        config: {tags: [sales], meta: {format: currency, good: down}}
       - name: refund_rate
-        label: Refund rate
+        label: Refund Rate
         description: Refunds divided by revenue
         type: ratio
         numerator: refunds
         denominator: revenue
-        config: {meta: {format: percent}}
+        config: {tags: [sales], meta: {format: percent, good: down}}
+      - name: renewals
+        label: Renewals
+        description: Customers who paid for another four weeks
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'Renewal' then 1 else 0 end
+        agg_time_dimension: paid_on
+        config: {tags: [customers], meta: {format: count, good: up}}
+      - name: subscription_revenue
+        label: Subscription Revenue
+        description: Revenue from plans, without add-ons
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'Add-on' then 0 else amount end
+        config: {tags: [sales], meta: {format: currency, good: up}}
 
-  - name: dim_brands
-    semantic_model: {enabled: true, name: brands}
+  - name: fct_traffic
+    semantic_model: {enabled: true, name: traffic}
+    agg_time_dimension: date_day
+    columns:
+      - name: traffic_id
+        entity: {type: primary, name: traffic}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: date_day
+        granularity: day
+        dimension: {type: time, label: Day}
+    metrics:
+      - name: impressions
+        label: Impressions
+        description: Times an ad, a post or a search result was shown
+        type: simple
+        agg: sum
+        expr: impressions
+        config: {tags: [marketing], meta: {format: count, good: up}}
+      - name: clicks
+        label: Clicks
+        description: Clicks on ads, posts and search results
+        type: simple
+        agg: sum
+        expr: clicks
+        config: {tags: [marketing], meta: {format: count, good: up}}
+      - name: click_through_rate
+        label: Click-Through Rate
+        description: Clicks divided by impressions
+        type: ratio
+        numerator: clicks
+        denominator: impressions
+        config: {tags: [marketing], meta: {format: percent, good: up}}
+      - name: visits
+        label: Visits
+        description: Traffic, counted as visits to the site from every channel
+        type: simple
+        agg: sum
+        expr: visits
+        config: {tags: [marketing], meta: {format: count, good: up, featured: true}}
+      - name: marketing_cost
+        label: Marketing Cost
+        description: What was spent on ads and referral fees
+        type: simple
+        agg: sum
+        expr: marketing_cost
+        config: {tags: [marketing], meta: {format: currency, good: neutral}}
+
+  - name: fct_cancellations
+    semantic_model: {enabled: true, name: cancellations}
+    agg_time_dimension: cancelled_on
+    primary_entity: cancellation
+    columns:
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: cancelled_on
+        granularity: day
+        dimension: {type: time, label: Cancelled On}
+    metrics:
+      - name: cancelled_customers
+        label: Cancelled Customers
+        description: Customers who left when their next payment was due
+        type: simple
+        agg: count
+        expr: customer_id
+        config: {tags: [customers], meta: {format: count, good: down}}
+
+  - name: dim_customers
+    semantic_model: {enabled: true, name: customers}
     derived_semantics:
       dimensions:
-        - {name: name, type: categorical, expr: brand_name, label: Brand}
+        - {name: name, type: categorical, expr: customer_name, label: Customer}
     columns:
-      - name: brand_name
-        entity: {type: primary, name: brand}
+      - name: customer_id
+        entity: {type: primary, name: customer}
+      - name: plan
+        dimension: {type: categorical, label: Plan}
+      - name: country
+        dimension: {type: categorical, label: Country}
 
   - name: dim_channels
     semantic_model: {enabled: true, name: channels}
     derived_semantics:
       dimensions:
         - {name: name, type: categorical, expr: channel_name, label: Channel}
+        - {name: medium, type: categorical, expr: medium, label: Medium}
     columns:
-      - name: channel_name
+      - name: channel_id
         entity: {type: primary, name: channel}
+
+# Metrics made from metrics of more than one model.
+metrics:
+  - name: conversion_rate
+    label: Conversion Rate
+    description: Sales divided by visits
+    type: ratio
+    numerator: sales
+    denominator: visits
+    config: {tags: [marketing], meta: {format: percent, decimals: 2, good: up, featured: true}}
+  - name: cpa
+    label: CPA
+    description: Cost per acquisition, marketing cost divided by sales
+    type: ratio
+    numerator: marketing_cost
+    denominator: sales
+    config: {tags: [marketing], meta: {format: currency, good: down, featured: true}}
+  - name: churn_rate
+    label: Churn Rate
+    description: Of the customers due to renew, the share who left
+    type: derived
+    expr: cancelled_customers / nullif(cancelled_customers + renewals, 0)
+    input_metrics: [cancelled_customers, renewals]
+    config: {tags: [customers], meta: {format: percent, good: down}}
+  - name: lifetime_value
+    label: Lifetime Value
+    description: What a customer pays before they leave, estimated as average order value divided by churn rate
+    type: derived
+    expr: aov / nullif(churn_rate, 0)
+    input_metrics: [aov, churn_rate]
+    config: {tags: [customers], meta: {format: currency, good: up, featured: true}}

@@ -27,6 +27,7 @@ What is here:
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -136,6 +137,9 @@ class Opened:
         return self.page
 
     def close(self):
+        # An answer a test edits (_edit) can still be on its way when the test ends: its error would land in the next one.
+        with contextlib.suppress(Exception):  # the page may be gone already
+            self.page.unroute_all(behavior="ignoreErrors")
         self.context.close()
 
 
@@ -301,12 +305,16 @@ def _grouped(value: float) -> str:
     return f"{round(value):,}"
 
 
+AHEAD = "growth?dates=last_90_days_and_next_14_days"  # a forecast shows only when the dates look ahead
+
+
 def test_growth_draws_what_the_boards_show(site, opened):
-    page = opened().dashboard(site, "growth")
+    page = opened().dashboard(site, AHEAD)
     stats = page.locator(".b-stat")
     assert stats.count() == 4
     first = stats.nth(0)
-    assert first.locator(".stat-head").inner_text().split("\n") == ["Gross adds", "20 Sep – 18 Dec"]
+    assert first.locator(".stat-head").text_content() == "Gross adds20 Sep – 18 Dec"
+    assert first.locator(".stat-head").inner_text() == "Gross adds"  # four in a row: the page's dates give way to the name
     total = _grouped(_served_value(page))
     assert first.locator(".stat-value").inner_text() == total
     assert first.locator("svg.spark path").count() == 1
@@ -372,7 +380,7 @@ def test_growth_draws_what_the_boards_show(site, opened):
 
 def test_tooltips_and_the_legend_on_a_time_chart(site, opened):
     o = opened()
-    page = o.dashboard(site, "growth")
+    page = o.dashboard(site, AHEAD)
     card = page.locator(".b-line")
     chart = card.locator(".chart")
 
@@ -432,7 +440,7 @@ def test_partial_periods_and_stacks(site, opened):
     page = o.dashboard(site, "channels")
     area = page.locator(".b-area")
     # the week that holds today is marked, and the footer says what the mark means
-    assert area.locator(".card-foot .card-aside").inner_text() == "Open marker: week of 14 Dec, to date (5 of 7 days)"
+    assert area.locator(".card-foot .card-aside").inner_text() == "Open marker: week of 14 Dec so far (5 of 7 days)"
     hover(page, area.locator(".chart"), 0.985)
     tip = area.locator(".chart .tip")
     assert tip.locator(".tip-head").inner_text().split("\n") == ["14 – 20 Dec", "to date"]
@@ -448,7 +456,7 @@ def test_partial_periods_and_stacks(site, opened):
     # a 100% stack: shares in the tooltip, with the numbers behind them; legend: false hides the legend
     column = page.locator(".b-column")
     assert column.locator(".legend").count() == 0
-    assert column.locator(".card-foot .card-aside").inner_text() == "Lighter column: week of 14 Dec, to date (5 of 7 days)"
+    assert column.locator(".card-foot .card-aside").inner_text() == "Lighter column: week of 14 Dec so far (5 of 7 days)"
     hover(page, column.locator(".chart"), 0.5)
     values = column.locator(".chart .tip .tip-value").all_inner_texts()
     assert len(values) == 5 and all("%" in v and " · " in v for v in values)
@@ -636,7 +644,7 @@ def test_html_in_names_shows_as_text(html_site, opened, name):
     """A brand named <img src=x onerror=alert(1)> and a metric label with HTML show as typed in a
     tooltip, a legend, a table and a bar, and nothing is requested or run (contract 2.5.9)."""
     o = opened()
-    page = o.dashboard(html_site, name)
+    page = o.dashboard(html_site, AHEAD if name == "growth" else name)
     assert page.locator(".card[data-state=error]").count() == 0
     root = "document.getElementById('ml').shadowRoot"
 
@@ -674,7 +682,7 @@ def test_days_are_the_same_days_in_every_time_zone(site, opened, timezone):
     """Dates are read field by field (contract 2.4.7): a browser 14 hours ahead of UTC and one 8
     hours behind show the same days."""
     o = opened(timezone=timezone)
-    page = o.dashboard(site, "growth")
+    page = o.dashboard(site, AHEAD)
     assert page.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone") == timezone
     stats = page.locator(".b-stat")
     assert stats.nth(0).locator(".stat-note").inner_text() == "20 Sep – 18 Dec"
@@ -858,6 +866,36 @@ def test_the_custom_editor_spells_the_phrase_and_escape_cancels(site, opened):
     assert o.errors == []
 
 
+def test_empty_date_fields_say_what_goes_in_them_and_dates_picked_slowly_resolve(site, opened):
+    """An empty date field shows its own words where a browser would show today's date in grey,
+    and two dates picked one after the other, as a person picks them, end in a range to apply."""
+    o = opened()
+    page = o.dashboard(site, "growth")
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    # Include today belongs to Relative: it shows while that row is the chosen one
+    assert pop.get_by_text("Include today").is_visible()
+    dates = pop.locator(".date-row[data-mode=dates]")
+    dates.locator("input.radio").check()
+    assert pop.get_by_text("Include today").is_hidden()
+    covers = dates.locator(".date-day-empty")
+    assert covers.all_inner_texts() == ["First day", "Last day"] and covers.first.is_visible() and covers.last.is_visible()
+    assert pop.locator(".date-asof .date-day-empty").inner_text() == "Today"
+    # nothing is wrong yet: it is said plainly, not as an error, and there is nothing to apply
+    pop.locator(".date-preview-wait").wait_for()
+    assert pop.locator(".date-preview").inner_text() == "Pick both dates." and pop.locator(".date-preview-error").count() == 0
+    assert pop.get_by_role("button", name="Apply").is_disabled()
+    pop.get_by_label("First day").fill("2026-10-01")
+    page.wait_for_timeout(300)  # longer than the fields wait before asking: "Pick both dates." has been said again
+    assert covers.first.is_hidden() and covers.last.is_visible()
+    pop.get_by_label("Last day").fill("2026-10-31")
+    _phrase_is(page, "between_2026-10-01_2026-10-31")
+    assert covers.first.is_hidden() and covers.last.is_hidden()
+    assert pop.locator(".date-preview").inner_text().split("\n")[0] == "1 – 31 Oct 2026 31 days"
+    assert pop.get_by_role("button", name="Apply").is_enabled()
+    assert o.errors == []
+
+
 def test_the_grain_switch_redraws_and_says_why_a_grain_is_off(site, opened):
     o = opened()
     page = o.dashboard(site, "growth")
@@ -870,7 +908,7 @@ def test_the_grain_switch_redraws_and_says_why_a_grain_is_off(site, opened):
     assert query(page) == "?grain=week"
     assert page.get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Week"
     assert pixels(page, page.locator(".b-line")) != before
-    assert "partial weeks" in page.locator(".b-line .card-foot").inner_text()
+    assert page.locator(".b-line .card-aside").inner_text() == "Open marker: week of 14 Dec so far (5 of 7 days) · Week of 14 Sep (only 1 of 7 days) left out"
     # a range shorter than a month turns Month off, with the reason one hover or focus away
     page.goto(f"{site}/dashboards/growth?dates=last_7_days")
     settle(page)
@@ -1853,8 +1891,8 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
 
     # overlays: each chart, in registration order, with the option, the payload and the context
     found = seen()["overlay"]
-    assert found[0]["name"] == "first" and found[0]["block"] == "line" and found[0]["rows"] == 104 == found[0]["categories"]
-    assert found[0]["series"] >= 2 and found[0]["width"] > 600 and found[0]["theme"] == "light"
+    assert found[0]["name"] == "first" and found[0]["block"] == "line" and found[0]["rows"] == 90 == found[0]["categories"]
+    assert found[0]["series"] >= 1 and found[0]["width"] > 600 and found[0]["theme"] == "light"
     assert found[1] == {"name": "second", "sawFirst": True}
     # cells: a column kind the page doesn't know, in every row and in the Total row
     cells = seen()["cell"]
@@ -2162,8 +2200,8 @@ def test_download_csv_saves_the_rows_the_block_shows(site, opened):
         body["rows"][2]["gross_adds"] = -5  # a number: never touched
         body["rows"][3]["brand__name"] = "-Bolt"
     _edit(page, "**/api/dashboards/growth/blocks/5", table)
-    o.dashboard(site, "growth")
-    api = page.evaluate("fetch('/api/dashboards/growth/blocks/5', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}).then((r) => r.json())")
+    o.dashboard(site, AHEAD)
+    api = page.evaluate("fetch('/api/dashboards/growth/blocks/5', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({dates: 'last_90_days_and_next_14_days'})}).then((r) => r.json())")
 
     name, data = _download_csv(page, page.locator(".b-table"))
     assert name == "growth-by-brand-2026-09-20_2026-12-18.csv"
@@ -2292,7 +2330,7 @@ def test_full_screen_opens_and_closes(site, opened):
     assert full.get_attribute("aria-modal") == "true" and full.locator("h2").inner_text() == "Gross adds, actual and predicted"
     big = full.locator(".chart").bounding_box()
     assert big["width"] > small["width"] and big["height"] > 2 * small["height"]
-    assert full.locator(".legend button:not(.reset)").count() == 2 and "104 rows" in full.locator(".status").inner_text()
+    assert "90 rows" in full.locator(".status").inner_text()
     assert full.locator(".chart").get_attribute("aria-label") == chart.locator(".chart").get_attribute("aria-label")
     assert _focused(page) == "Close"  # focus moves in, and stays in
     for _ in range(6):
@@ -2966,7 +3004,7 @@ def test_the_servers_period_labels_are_used_everywhere_a_period_is_named(site, o
     tip = card.locator(".chart .tip").inner_text().split("\n")
     assert re.fullmatch(r"P\d+ FY27", tip[0]), tip
     assert any(re.fullmatch(rf"{re.escape(tip[0])}: 5 of 7 days \(14 – 18 Dec\)", line) for line in tip), tip
-    assert re.search(r": P\d+ FY27 \(5 of 7 days\)$|: P\d+ FY27, to date \(5 of 7 days\)$", card.locator(".card-aside").inner_text())
+    assert re.search(r": P\d+ FY27 so far \(5 of 7 days\)", card.locator(".card-aside").inner_text())
     page.mouse.move(0, 0)
 
     # the explorer: a fiscal grain's time column is metric_time__fiscal_quarter
@@ -3366,4 +3404,111 @@ def test_registered_events_come_on_the_pages_one_stream(own_site, opened):
     assert {"name": "growth", "root": "ml", "apiBase": "/api"} in page.evaluate("window.events")
     page.wait_for_function(DRAWN, timeout=30_000)  # the page's own handler for the same event still redraws
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
+    assert o.errors == []
+
+
+def _phrase_is(page, phrase: str) -> None:
+    page.wait_for_function("(phrase) => { const root = document.getElementById('ml').shadowRoot; const node = root.querySelector('.date-preview:not(.loading) .phrase');"
+                           " return node && node.textContent === phrase; }", arg=phrase)
+
+
+def test_look_ahead_adds_days_after_today_to_the_range(site, opened):
+    """The date popover looks both ways: "Look ahead" adds to whichever range is picked, a preset
+    keeps it, and a range that looks ahead opens with both parts filled."""
+    o = opened()
+    page = o.dashboard(site, "growth")  # it shows a forecast, so there is something ahead to see
+    trigger = page.locator(".date-trigger")
+    trigger.click()
+    pop = page.get_by_role("dialog", name="Dates")
+    ahead = pop.get_by_role("group", name="Look ahead")
+    names = ahead.locator(".seg").all_inner_texts()
+    assert names == ["Off", "2 weeks", "1 month", "2 months", "3 months", "Other"]
+    assert [ahead.locator(".seg").nth(i).get_attribute("aria-pressed") for i in range(6)] == ["true", "false", "false", "false", "false", "false"]
+    assert ahead.locator(".date-ahead-note").is_hidden() and ahead.locator(".date-ahead-fields").is_hidden()
+    # turned on: the preview asks the server, and Apply applies it
+    ahead.get_by_role("button", name="2 months").click()
+    _phrase_is(page, "last_90_days_and_next_2_months")
+    assert pop.locator(".date-preview strong").inner_text() == "Last 90 days and next 2 months"
+    assert pop.locator(".preset.on").inner_text().split("\n")[0] == "Last 90 days"  # the range up to today is still the preset's
+    assert query(page) == ""
+    pop.get_by_role("button", name="Apply").click()
+    settle(page)
+    assert query(page) == "?dates=last_90_days_and_next_2_months"
+    trigger = page.locator(".date-trigger")
+    assert trigger.text_content().startswith("Last 90 days + next 2 months")  # shorter on the button
+    assert trigger.get_attribute("aria-label").startswith("Dates: Last 90 days and next 2 months")  # in full for a screen reader
+    # opened again on a two-way range, both parts are filled; a preset keeps the look-ahead
+    trigger.click()
+    pop = page.get_by_role("dialog", name="Dates")
+    ahead = pop.get_by_role("group", name="Look ahead")
+    assert ahead.get_by_role("button", name="2 months").get_attribute("aria-pressed") == "true"
+    assert pop.locator(".date-row.on .stepper-value").input_value() == "90" and pop.locator(".preset.on").inner_text().split("\n")[0] == "Last 90 days"
+    pop.locator(".preset", has_text="Last 10 weeks").click()
+    _phrase_is(page, "last_10_weeks_and_next_2_months")
+    assert ahead.get_by_role("button", name="2 months").get_attribute("aria-pressed") == "true"
+    assert pop.locator(".preset.on").inner_text().split("\n")[0] == "Last 10 weeks"
+    # any count and unit: Other, typed
+    ahead.get_by_role("button", name="Other").click()
+    count = ahead.get_by_label("Ahead by")
+    count.fill("5")
+    ahead.get_by_label("Ahead in").select_option("weeks")
+    _phrase_is(page, "last_10_weeks_and_next_5_weeks")
+    count.press("ArrowUp")
+    _phrase_is(page, "last_10_weeks_and_next_6_weeks")
+    assert page.evaluate("document.getElementById('ml').shadowRoot.activeElement.getAttribute('aria-label')") == "Ahead by"
+    ahead.get_by_role("button", name="Off").click()
+    _phrase_is(page, "last_10_weeks")
+    assert ahead.locator(".date-ahead-fields").is_hidden()
+    assert o.errors == []
+
+
+def test_look_ahead_opens_filled_and_is_off_for_dates_that_end_before_today(site, opened):
+    o = opened()
+    page = o.dashboard(site, "growth?dates=last_90_days_and_next_5_weeks")
+    assert page.locator(".date-trigger").get_attribute("aria-label").startswith("Dates: Last 90 days and next 5 weeks")
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    ahead = pop.get_by_role("group", name="Look ahead")
+    assert ahead.get_by_role("button", name="Other").get_attribute("aria-pressed") == "true"
+    assert ahead.get_by_label("Ahead by").input_value() == "5" and ahead.get_by_label("Ahead in").input_value() == "weeks"
+    assert pop.locator(".date-row.on .stepper-value").input_value() == "90"
+    assert pop.locator(".date-preview .phrase").inner_text() == "last_90_days_and_next_5_weeks"
+    # the previous month ends before today: nothing to add to, and the part says why
+    pop.get_by_label("Which period").select_option("previous")
+    _phrase_is(page, "previous_month")
+    assert ahead.locator(".seg:disabled").count() == 6 and ahead.locator(".seg.on").inner_text() == "Off"
+    assert ahead.locator(".date-ahead-note").inner_text() == "Pick dates that run to today to look ahead."
+    assert ahead.locator(".date-ahead-fields").is_hidden()
+    # back on a range that runs to today, what was picked is there again
+    pop.get_by_label("Which period").select_option("this")
+    _phrase_is(page, "this_month_and_next_5_weeks")
+    assert ahead.locator(".seg:disabled").count() == 0 and ahead.get_by_role("button", name="Other").get_attribute("aria-pressed") == "true"
+    assert o.errors == []
+
+
+def test_look_ahead_is_left_out_where_nothing_is_forecast(site, opened):
+    o = opened()
+    page = o.dashboard(site, "channels")
+    page.locator(".date-trigger").click()
+    pop = page.get_by_role("dialog", name="Dates")
+    pop.locator(".date-row").first.wait_for()
+    assert pop.locator(".date-ahead").count() == 0
+    assert "null" not in pop.inner_text()  # nothing is written where the part would be
+    assert o.errors == []
+
+
+def test_look_ahead_on_a_phone_gives_its_reason_in_place_of_choices_that_are_off(site, opened):
+    o = opened(width=390, height=844)
+    page = o.dashboard(site, "growth?dates=previous_month")
+    page.locator(".date-trigger").click()
+    sheet = page.get_by_role("dialog", name="Dates")
+    ahead = sheet.get_by_role("group", name="Look ahead")
+    # the previous month ends before today: the reason is there, and the six choices take no room
+    assert ahead.locator(".date-ahead-note").inner_text() == "Pick dates that run to today to look ahead."
+    assert ahead.locator(".seg:disabled").count() == 6 and ahead.locator(".seg").first.is_hidden()
+    # a range that runs to today brings them back
+    sheet.locator(".preset", has_text="This month").click()
+    ahead.locator(".seg").first.wait_for()
+    assert ahead.locator(".seg:disabled").count() == 0 and ahead.locator(".date-ahead-note").is_hidden()
+    assert page.evaluate(SHORT) == []
     assert o.errors == []

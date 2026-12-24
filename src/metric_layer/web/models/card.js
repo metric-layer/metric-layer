@@ -153,7 +153,7 @@ export async function renderModel(main, view, name, sections = []) {
   const { basePath } = view.settings;
   const plain = inData(view); // ml dev's own frame: a table of Data
   if (plain) dataTitle(view, "/models", model.name);
-  else if (view.settings.chrome === "full") document.title = `${model.name} · Models · ml`;
+  else if (view.settings.chrome === "full") document.title = `${model.name} · Models`;
   const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
 

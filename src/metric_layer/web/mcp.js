@@ -212,7 +212,7 @@ export function renderMcpPage(root, ctx) {
   const top = el("div", { class: "mcp-top" }, el("p", { class: "mcp-sub" }, "Loading…"));
   const host = el("div", { class: "mcp-playground-host" });
   const own = view.settings.chrome === "full"; // ml dev's own frame: the sidebar calls this page Connect AI
-  if (own) document.title = "Connect AI · ml";
+  if (own) document.title = "Connect AI";
   const page = el("div", { class: "mcp-page" },
     el("div", { class: "mcp-head" },
       el("h1", {}, own ? "Connect AI" : "MCP"),

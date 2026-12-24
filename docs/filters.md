@@ -30,7 +30,7 @@ filters:
       - {dimension: channel__name, in: [Mobile app]}
       - {dimension: order__amount, op: ">=", value: 250}
       - all:
-          - {dimension: brand__name, in: [Moonmug]}
+          - {dimension: brand__name, in: [Acme]}
           - {dimension: channel__name, not_in: [Stores]}
 
 blocks:
@@ -126,7 +126,7 @@ One JSON shape everywhere: a block's request, the explorer, `query_metrics` and 
 
 ```json
 {"filters": {
-   "brand__name": ["Moonmug", "Snackhound"],
+   "brand__name": ["Acme", "Nova"],
    "channel__name": {"op": "not_in", "values": ["Stores"]},
    "order__amount": {"op": "between", "values": [100, null]},
    "brand__region": {"op": "is_null"}},
@@ -155,7 +155,7 @@ One JSON shape everywhere: a block's request, the explorer, `query_metrics` and 
 
 ```
 ml query orders --filter "order__amount>=100" --filter "channel__name!=Stores" --filter "brand__region=null"
-ml query orders --filter "brand__name=Moonmug,null"          # Moonmug or blank
+ml query orders --filter "brand__name=Acme,null"          # Acme or blank
 ml query orders --where '{"any": [{"dimension": "channel__name", "op": "in", "values": ["Mobile app"]}, {"dimension": "order__amount", "op": ">=", "values": [250]}]}'
 ```
 

@@ -683,11 +683,14 @@ def flat(text: str) -> str:
 
 
 def test_the_ecb_attribution_is_where_the_terms_ask():
-    """2.2: the source file's docstring, the dashboard (its footnote; in version 1 its
-    header comment) and the docs. The template README is P5-rest's."""
-    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", TEMPLATE / "dashboards" / "revenue_by_currency.yml",
-                 Path(__file__).parents[1] / "docs" / "ingestion.md"):
+    """2.2: the source file's docstring, the models that show the rates and the docs; and on the page
+    of each metric made from them, in its description."""
+    fx = TEMPLATE / "pipeline" / "models" / "fx.yml"
+    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", fx, Path(__file__).parents[1] / "docs" / "ingestion.md"):
         assert ATTRIBUTION in flat(path.read_text(encoding="utf-8")), path
+    metrics = [m for model in yaml.safe_load(fx.read_text(encoding="utf-8"))["models"] for m in model.get("metrics", ())]
+    assert {m["name"] for m in metrics} == {"exchange_rate", "revenue_converted"}
+    assert all("European Central Bank reference rates via Frankfurter (frankfurter.dev)" in m["description"] for m in metrics)
 
 
 @pytest.mark.skip(reason="Version 2 dashboards arrive with P1-api; branch p3-v2 puts this text in the template "

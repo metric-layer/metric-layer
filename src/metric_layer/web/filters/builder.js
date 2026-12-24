@@ -66,8 +66,8 @@ function fail(text) {
 }
 const has = (node, key) => Object.prototype.hasOwnProperty.call(node, key);
 const capitalFirst = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
-// "Channel group" -> "channel group"; "ID" stays "ID".
-const lowerFirst = (text) => (String(text).length < 2 || /^.[a-z]/.test(text) ? String(text).charAt(0).toLowerCase() + String(text).slice(1) : String(text));
+// "Channel group" -> "channel group"; "ID" and "Channel Group", a name in capitals, stay (the engine's rule).
+const lowerFirst = (text) => (/^.\p{Lu}|\s\p{Lu}/u.test(text) ? String(text) : String(text).charAt(0).toLowerCase() + String(text).slice(1));
 
 // ---- trees ----
 

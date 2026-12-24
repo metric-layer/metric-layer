@@ -42,20 +42,47 @@ export function sparkline(points, partial = {}, { width = 132, height = 36, labe
     svg.setAttribute("aria-hidden", "true");
   }
   if (found.length < 2) return svg;
+  const open = cut(found[found.length - 1], partial);
+  svg.append(el("svg:path", {}), el("svg:circle", { r: 3, class: open ? "" : "whole" }));
+  SHAPES.set(svg, { found, partial, height, tip });
+  shape(svg, width);
+  if (tip) {
+    svg.classList.add("live"); // a finger slides along it; the page still scrolls up and down (ml.css)
+    if (tabindex != null) svg.setAttribute("tabindex", String(tabindex));
+  }
+  return svg;
+}
+
+// Draws a line's path and marker for a width, and what its tooltip reads.
+const SHAPES = new WeakMap(); // the line -> {found, partial, height, tip}
+function shape(svg, width) {
+  const { found, partial, height, tip } = SHAPES.get(svg);
   const values = found.map((p) => Number(p[1]));
   const low = Math.min(...values), high = Math.max(...values);
   const pad = 5; // room for the marker
   const x = (i) => pad + (i * (width - 2 * pad)) / (found.length - 1);
   const y = (v) => (high === low ? height / 2 : pad + (1 - (v - low) / (high - low)) * (height - 2 * pad));
-  svg.append(el("svg:path", { d: values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" ") }));
-  const open = cut(found[found.length - 1], partial);
-  svg.append(el("svg:circle", { cx: x(found.length - 1).toFixed(1), cy: y(values[values.length - 1]).toFixed(1), r: 3, class: open ? "" : "whole" }));
-  if (tip) {
-    DRAWN.set(svg, { ...tip, found, partial, width, height, xs: values.map((_, i) => x(i)), ys: values.map(y) });
-    svg.classList.add("live"); // a finger slides along it; the page still scrolls up and down (ml.css)
-    if (tabindex != null) svg.setAttribute("tabindex", String(tabindex));
-  }
-  return svg;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.querySelector("path").setAttribute("d", values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join(" "));
+  const marker = svg.querySelector("circle");
+  marker.setAttribute("cx", x(found.length - 1).toFixed(1));
+  marker.setAttribute("cy", y(values[values.length - 1]).toFixed(1));
+  if (tip) DRAWN.set(svg, { ...tip, found, partial, width, height, xs: values.map((_, i) => x(i)), ys: values.map(y) });
+}
+
+// Keeps a line as wide as the room its card gives it, at one height: drawn again for each width,
+// so a wide one isn't a tall one. Returns what stops it.
+export function fitSparkline(svg) {
+  if (!SHAPES.has(svg) || typeof ResizeObserver !== "function") return () => {};
+  let drawn = 0;
+  const watch = new ResizeObserver(([entry]) => {
+    const width = Math.round(entry.contentRect.width);
+    if (width < 24 || width === drawn) return;
+    drawn = width;
+    shape(svg, width);
+  });
+  watch.observe(svg);
+  return () => watch.disconnect();
 }
 
 // ---- reading a line point by point --------------------------------------------------------

@@ -90,10 +90,10 @@ def test_category_precedence_and_order():
     assert placed(found, "spend")[2:] == ("Money", "catalog")  # the first category in file order among patterns
     assert placed(found, "spend_eur")[2:] == ("Ratios", "catalog")  # an exact name wins over patterns
     assert placed(found, "cpa")[2:] == ("Ratios", "catalog")
-    assert placed(found, "churn")[2:] == ("Growth team", "group")  # a dbt group, made readable
+    assert placed(found, "churn")[2:] == ("Growth Team", "group")  # a dbt group, made readable
     assert placed(found, "misc")[2:] == ("Later", "override")
     # catalog.yml's order, then the others A to Z, then Other; a category nobody is in isn't shown.
-    assert found.categories == ("Money", "Ratios", "Growth", "Growth team", "Later")
+    assert found.categories == ("Money", "Ratios", "Growth", "Growth Team", "Later")
     assert placed(resolved([entry("x")]), "x")[2:] == ("Other", None)
     assert resolved([entry("x")]).categories == ("Other",)
     # The list's order: categories in that order; inside one, catalog.yml's listing, then the project's.
@@ -103,9 +103,44 @@ def test_category_precedence_and_order():
     assert listed.categories == ("Second", "First", "Other")
 
 
+def test_a_metrics_tag_is_its_category_with_no_file_at_all():
+    entries = [entry("mrr", tags=["sales"]), entry("nps", tags=["customer_success"]), entry("tickets", tags=["customerSuccess"]),
+               entry("churn", tags=["customer-success"]), entry("misc"), entry("owned", tags=["sales"], group="finance_team"),
+               entry("own", tags=["sales"], metaCategory="Board")]
+    found = resolved(entries)
+    assert placed(found, "mrr")[2:] == ("Sales", "tag")
+    assert {placed(found, name)[2] for name in ("nps", "tickets", "churn")} == {"Customer Success"}  # however it is written
+    assert placed(found, "owned")[2:] == ("Finance Team", "group") and placed(found, "own")[2:] == ("Board", "meta")
+    assert found.categories == ("Board", "Customer Success", "Finance Team", "Sales", "Other")  # by name, Other last
+
+
+def test_which_of_several_tags():
+    entries = [entry("mrr", tags=["nightly", "finance", "sales"]), entry("cpa", tags=["nightly", "marketing"]), entry("x", tags=["nightly"])]
+    first = resolved(entries)
+    assert placed(first, "mrr")[2] == "Finance" and placed(first, "cpa")[2] == "Marketing"  # not the tag all of them have
+    assert placed(first, "x")[2] == "Nightly"  # the only one it has
+    # a list puts them in order, and says which of a metric's tags counts
+    listed = resolved(entries, "version: 1\ncategories: [Marketing, sales]\n")
+    assert placed(listed, "mrr")[2:] == ("Sales", "tag") and listed.categories == ("Marketing", "Sales", "Nightly")
+    # a mapping decides everything: a tag it doesn't name makes no category
+    mapped = resolved(entries, "version: 1\ncategories:\n  Ads: [tag:marketing]\n")
+    assert placed(mapped, "cpa")[2:] == ("Ads", "catalog") and placed(mapped, "mrr")[2:] == ("Other", None)
+
+
+def test_a_forecast_sits_beside_the_metric_it_predicts():
+    entries = [entry("sales", tags=["sales"], metaFeatured=True), entry("cpa", tags=["marketing"]), entry("predicted_sales", predicts="sales"),
+               entry("predicted_cpa", predicts="cpa", metaCategory="Plans")]
+    found = resolved(entries)
+    assert placed(found, "predicted_sales") == (False, None, "Sales", "tag")  # its group, not its bookmark
+    assert placed(found, "predicted_cpa")[2:] == ("Plans", "meta")  # unless it says otherwise
+    by_name = resolved(entries, "version: 1\ncategories:\n  Money: [sales]\n  Later: [predicted_*]\n")
+    assert placed(by_name, "predicted_sales")[2:] == ("Later", "catalog")
+    assert placed(resolved(entries, "version: 1\ncategories:\n  Money: [sales]\n"), "predicted_sales")[2:] == ("Money", "catalog")
+
+
 def test_category_names_from_groups():
-    assert curation.readable("growth_team") == "Growth team"
-    assert curation.readable("finance-ops") == "Finance ops"
+    assert curation.readable("growth_team") == "Growth Team"
+    assert curation.readable("finance-ops") == "Finance Ops"
     assert curation.readable("x" * 60) == "X" + "x" * 39
 
 
@@ -119,7 +154,10 @@ def test_category_names_from_groups():
     ("version: 1\ncategories:\n  Growth!!: [gross_adds]\n",
      'catalog.yml, line 3\n"Growth!!" isn\'t a category name. Use letters, digits, spaces and & - / , (at most 40).'),
     ("version: 1\ncategories:\n  " + "A" * 41 + ": [x]\n", 'catalog.yml, line 3\n"' + "A" * 41 + '" isn\'t a category name.'),
-    ("version: 1\ncategories: [Growth]\n", "catalog.yml, line 2\ncategories maps each category to its metrics"),
+    ("version: 1\ncategories: Growth\n", "catalog.yml, line 2\ncategories maps each category to its metrics"),
+    ("version: 1\ncategories: [sales, 7]\n", "catalog.yml, line 2\ncategories lists tags in the order to show them, like [sales, marketing]."),
+    ("version: 1\ncategories:\n  - customer_success\n  - Customer Success\n",
+     "catalog.yml, line 4\nCustomer Success is in categories twice, on lines 3 and 4. Keep one."),
     ("version: 1\ncategories:\n  Growth: gross_adds\n", "catalog.yml, line 3\nGrowth is a list of metrics and patterns"),
     ("version: 1\nfeatured: [gross_adds, 3]\n", "catalog.yml, line 2\nfeatured lists metric names and patterns as text"),
     ("version: 1\nfeatured:\n  - gross_adds\n  - colour:red\n",

@@ -102,7 +102,8 @@ shows the variable's name instead.
 
 ```yaml
 version: 1
-name: jaffle_shop
+name: jaffle_shop               # in addresses and the terminal
+title: Jaffle Shop              # what people see at the top of the page
 timezone: America/Los_Angeles
 
 pipeline: ./                    # your dbt project

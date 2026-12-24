@@ -242,7 +242,7 @@ def test_a_small_project_is_just_the_list(site, opened):
     assert set(marks.evaluate_all("(all) => all.map((each) => each.closest('.mrow').dataset.name)")) == FEATURED
     assert set(marks.evaluate_all("(all) => all.map((each) => each.getAttribute('aria-label'))")) == {"Featured"}
     mark = page.locator(".mrow[data-name='gross_adds'] .bookmark")
-    assert mark.get_attribute("role") == "img" and mark.get_attribute("title") == "Featured: set in catalog.yml"
+    assert mark.get_attribute("role") == "img" and mark.get_attribute("title") == "Bookmarked in catalog.yml"
     assert mark.evaluate("(node) => node.tagName") == "SPAN"  # an indicator, not a button
     assert page.locator(".mrow[data-name='gross_billings']").get_by_role("img").count() == 0
     assert page.locator(".mlist .star").count() == 0 and page.locator(".mlist svg path").count() == 4

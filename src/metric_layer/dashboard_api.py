@@ -38,11 +38,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
-from . import __version__, chartopts, summary
+from . import __version__, chartopts, grainwords, summary
 from . import ranges as _ranges
 from .dashboards import (
-    Block, Dashboard, FileError, Filter, check_dashboard, columns_of, filter_kind, limit_of, min_version,
-    parse_dashboard, sort_of, stack_of,
+    Block, Dashboard, FileError, Filter, check_dashboard, columns_of, date_column, filter_kind, limit_of, min_version,
+    parse_dashboard, sort_of, stack_of, spark_periods,
 )
 from .project import ProjectError
 from .workspace import Workspace, read_text
@@ -295,6 +295,7 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
         offered["exports"] = True
     return {
         "name": ws.name,
+        "title": ws.title,  # for people: the sidebar and the menus; `name` is the one in addresses
         "mlVersion": __version__,
         "target": target,
         "built": built,
@@ -309,6 +310,7 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
         "dataRange": {"first": data.get("first"), "last": data.get("last")} if data else None,
         "samples": _samples(info.get("ingestion")),
         "git": {key: (info.get("git") or {}).get(key) for key in ("repo", "sha", "branch")},
+        "files": dict(ws.files),  # where a bookmark and a forecast are set
         "features": offered,
         "platform": {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"),
         "units": _ranges.units(ws, _ranges.available_grains(ws)),
@@ -409,7 +411,7 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
                               for m in [*(getattr(b, "metrics", ()) or ()), getattr(b, "sublabel", None)] if m))
     now, calendar = ws.now(), ws.calendar
     page = _page_range(dashboard, None, today, now=now, calendar=calendar)
-    followed = any(_follows_grain(b) for b in dashboard.blocks)
+    followed = any(_follows_grain(dashboard, b) for b in dashboard.blocks)
     available = set(_ranges.available_grains(ws, used))
     grains = [g for g in dashboard.grains if g in available]  # Hour where a metric is stored by hour (D11.1)
 
@@ -586,8 +588,11 @@ def _describe_block(ws: Workspace, engine, dashboard: Dashboard, block: Block, i
         compare = _stat_compare(block, dashboard.compare) if block.type == "stat" else "none"
         metric = engine.metrics.get(block.metrics[0]) if block.type == "stat" and block.metrics else None
         if metric is not None and metric.predicted and not block.dates:  # a predicted stat shows the days ahead
-            block_range = _days_ahead(*forecast_window(ws, engine, block.metrics[0], today), today) or block_range
+            ahead = _ahead_of(ws, engine, dashboard, block, block_range, today, opened=True)
+            block_range = _days_ahead(*window_ahead(ws, engine, block.metrics[0], today, ahead), today) or block_range
             compare = "none" if block.compare in (None, "page") else compare
+        elif not any(engine.metrics[m].predicted for m in block.metrics if m in engine.metrics):
+            block_range = block_range.past or block_range
         compared = _ranges.compare(block_range, compare, today, now=now, calendar=calendar) \
             if compare != "none" else None
         from . import filters as filtering
@@ -626,10 +631,15 @@ def _by_label(engine, by: object) -> str | list[str] | None:
     return None
 
 
-def _column_payload(engine, column: dict) -> dict:
+def _column_payload(engine, column: dict, spark: Mapping | None = None) -> dict:
+    """A table's column. `spark` is what a sparkline column shows when that isn't what the
+    file says: its grain, periods, and label in the words of that grain."""
+    column = {**column, **(spark or {})}
     kind = column.get("kind")
     metric = column.get("metric")
     info = engine.metrics.get(metric) if metric else None
+    if kind == "sparkline" and info is not None and not column.get("label"):
+        column["label"] = grainwords.auto_label(info.label, column["grain"])
     found = {"key": column["key"], "kind": kind, "metric": metric,
              "label": column.get("label") or (info.label if info else column["key"])}
     if kind == "sparkline":
@@ -808,7 +818,7 @@ class Settings:
     today: date  # the as-of date, or today
     as_of: date | None
     range: _ranges.DateRange  # the block's range: pinned, or the page's
-    grain: str  # the block's grain: pinned, or the page's
+    grain: str  # the block's grain: the one picked, else its own, else the page's
     compare: str  # none, previous_period or previous_year: the stat's own, or the page's
     filters: dict[str, object]  # the page filters that apply to this block, with their picks
     changed: frozenset[str]  # filters whose pick isn't the file's default
@@ -816,6 +826,8 @@ class Settings:
     now: datetime | None = None  # now in the project's zone: hours count from it (Part 11, D11)
     calendar: Any = None  # the project's calendar.Calendar: fiscal periods (Part 11, D11)
     request: Any = None  # filters.FilterRequest: where, conditions and segments too (D13.3)
+    picked: str | None = None  # the grain somebody picked, when this block follows it (_follows_grain)
+    ahead: _ranges.DateRange | None = None  # the dates as given, when they go past today; only forecasts use those days
 
 
 @dataclass
@@ -957,7 +969,33 @@ def _execute(run: BlockRun) -> dict:
         result["planner"] = run.planner
     if run.settings is not None and "summary" not in result and isinstance(block, Block):
         result["summary"] = _summary(run)
+    if run.settings is not None and run.settings.picked and isinstance(block, Block):
+        titles = _titles(run, result)
+        if titles:
+            result["titles"] = titles
     return result
+
+
+def _titles(run: BlockRun, result: Mapping) -> dict:
+    """The file's title and subtitle in the words of the grain a block shows, when somebody
+    picked another one than they name: "Orders by week" is "Orders by quarter". Only what
+    changed, so an answer without `titles` keeps the file's."""
+    block = run.block
+    if block.type in chartopts.TIME_CHARTS and result.get("grain"):
+        was, now = block.grain or run.dashboard.grain, result["grain"]
+    elif columns := _spark_columns(block):
+        was = columns[0]["grain"]
+        now = next((c["grain"] for c in result.get("columns", ()) if c.get("key") == columns[0]["key"]), was)
+    else:
+        return {}
+    names = _names_of(run.ws.engine(), block.metrics)
+    said = {key: grainwords.follow(getattr(block, key), was, now, names) for key in ("title", "subtitle")}
+    return {key: text for key, text in said.items() if text != getattr(block, key)}
+
+
+def _names_of(engine, metrics: Iterable[str]) -> list[str]:
+    """The metrics' names and labels: words a title borrows from them stay (grainwords.follow)."""
+    return [text for m in metrics for text in (m, engine.metrics[m].label if m in engine.metrics else "")]
 
 
 def _summary(run: BlockRun) -> str:
@@ -966,13 +1004,16 @@ def _summary(run: BlockRun) -> str:
     s = run.settings
     engine = run.ws.engine()
     compared = None
-    if run.block.type == "stat" and s.compare != "none" and run.shown is None:
+    if run.block.type == "stat" and s.compare != "none" and run.shown is None and not _shows_ahead(run, run.block.metrics[0]):
         try:
             compared = _ranges.compare(s.range, s.compare, s.today, now=s.now, calendar=s.calendar)
         except _ranges.RangeError:
             compared = None
     try:
-        return summary.block_summary(engine, run.block, range=run.shown or s.range, grain=s.grain, compare=compared,
+        ahead = s.ahead if any(engine.metrics[m].predicted for m in run.block.metrics if m in engine.metrics) else None
+        if ahead is not None and ahead.phrase == s.range.phrase:  # version 1: the file's words
+            ahead = None
+        return summary.block_summary(engine, run.block, range=run.shown or ahead or s.range, grain=s.grain, compare=compared,
                                      filters=s.filters, where=filtering.summary_tree(run.ws, run.dashboard, run.block,
                                                                                      s.request), as_of=s.as_of)
     except ProjectError:
@@ -1100,13 +1141,41 @@ def _stat_compare(block: Any, page: str) -> str:
     return page if own in (None, "page") else own
 
 
-def _follows_grain(block: Any) -> bool:
-    """Whether a block shows the page's grain: a time chart, or a stat's
-    sparkline, without a grain of its own."""
-    if getattr(block, "grain", None) is not None:
+def _follows_grain(dashboard: Dashboard, block: Any) -> bool:
+    """Whether the page's grain switch changes a block: a chart over time, or a stat or a
+    table with sparklines. A grain the file gives a block is where it starts; it doesn't
+    hold the block there."""
+    if _keeps_grain(dashboard, block):
         return False
     chart = getattr(block, "chart", None) or {}
-    return getattr(block, "type", None) in chartopts.TIME_CHARTS and chartopts.x_dimension(chart) is None
+    if getattr(block, "type", None) in chartopts.TIME_CHARTS and chartopts.x_dimension(chart) is None:
+        return True
+    return bool(getattr(block, "sparkline", None)) or bool(_spark_columns(block))
+
+
+def _keeps_grain(dashboard: Dashboard, block: Any) -> bool:
+    """A block that also pins its dates stands apart from the page's time controls, so it
+    keeps the grain the file gives it. So do version 1's lines, which never had the switch."""
+    own = getattr(block, "grain", None) or getattr(block, "sparkline", None) or _spark_columns(block)
+    return bool(own) and (getattr(block, "dates", None) is not None or dashboard.version == 1)
+
+
+def _spark_columns(block: Any) -> list[dict]:
+    return [c for c in getattr(block, "columns", None) or () if isinstance(c, dict) and c.get("kind") == "sparkline"]
+
+
+def _ahead_of(ws: Workspace, engine, dashboard: Dashboard, block: Any, found: _ranges.DateRange, today: date, *,
+              opened: bool) -> _ranges.DateRange | None:
+    """A block's dates when they go past today, for its forecasts; None when they stop at today.
+    Version 1 has no words for looking ahead, so its dashboards open with the whole forecast, as
+    they always did (`opened`: nobody has picked dates)."""
+    if found.end is not None and found.end > today:
+        return found
+    if dashboard.version == 1 and opened and not getattr(block, "dates", None) and (found.end is None or found.end == today):
+        predicted = [m for m in getattr(block, "metrics", None) or () if m in engine.metrics and engine.metrics[m].predicted]
+        if lasts := [last for m in predicted if (last := forecast_window(ws, engine, m, today)[1])]:
+            return replace(found, end=max(lasts), end_at=None, past=found)
+    return None
 
 
 def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: dict) -> Settings:
@@ -1118,13 +1187,18 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
         block_range = _ranges.resolve(pinned, today, now=now, calendar=calendar) if pinned else page
     except _ranges.RangeError as error:  # the file's pinned range: its error, on the block's line
         raise FileError(dashboard.file, getattr(block, "line", 1), str(error)) from None
+    # Dates both ways: numbers, totals and comparisons read the part up to today, forecasts the rest.
+    ahead = _ahead_of(ws, engine, dashboard, block, block_range, today, opened=request.get("dates") is None)
+    block_range = block_range.past or block_range
     grain = request.get("grain")
     if grain is None:
         grain = dashboard.grain
     elif grain not in dashboard.grains:
         close = difflib.get_close_matches(str(grain), dashboard.grains, n=1)
         raise BadRequest(f"{dashboard.name} offers the grains {', '.join(dashboard.grains)}, not {shown(grain)}.", close)
-    grain = getattr(block, "grain", None) or grain
+    # The grain somebody picked wins over the block's own; the file's default is no pick.
+    picked = grain if grain != dashboard.grain and not _keeps_grain(dashboard, block) else None
+    grain = picked or getattr(block, "grain", None) or grain
     compare = request.get("compare")
     if compare is None:
         compare = dashboard.compare
@@ -1139,7 +1213,7 @@ def _settings(ws: Workspace, engine, dashboard: Dashboard, block: Any, request: 
 
     parsed = filtering.parse_request({key: request.get(key) for key in ("where", "conditions", "segments")}, dashboard)
     return Settings(today, as_of, block_range, grain, _stat_compare(block, compare), picks, frozenset(changed),
-                    request.get("refresh") is True, now, calendar, parsed)
+                    request.get("refresh") is True, now, calendar, parsed, picked, ahead)
 
 
 def _picked(filters: object, dashboard: Dashboard, request: Mapping | None = None) \
@@ -1293,7 +1367,44 @@ def _actual_end(found: _ranges.DateRange, today: date) -> date | None:
 
 
 def _forecast_window(run: BlockRun, metric: str) -> tuple[date | None, date | None]:
-    return forecast_window(run.ws, run.ws.engine(), metric, run.settings.today)
+    """The predicted days this block shows: the ones its dates reach, and none when they stop at today."""
+    return window_ahead(run.ws, run.ws.engine(), metric, run.settings.today, run.settings.ahead)
+
+
+def window_ahead(ws: Workspace, engine, metric: str, today: date,
+                 dates: _ranges.DateRange | None) -> tuple[date | None, date | None]:
+    """forecast_window inside a range that goes past today; (None, None) for one that doesn't.
+    A forecast by week or month keeps its whole periods only."""
+    if dates is None or dates.end is None or dates.end <= today:
+        return None, None
+    first, last = forecast_window(ws, engine, metric, today)
+    if first is None or last is None:
+        return None, None
+    if last > dates.end:
+        last = _ranges.period_start(dates.end + timedelta(days=1), _forecast_grain(ws, engine, metric)) - timedelta(days=1)
+    if dates.past is None and dates.start is not None:  # next_month: its own first day
+        first = max(first, dates.start)
+    return (first, last) if first <= last else (None, None)
+
+
+def _forecast_grain(ws: Workspace, engine, metric: str) -> str:
+    info = engine.metrics.get(metric)
+    grain = _forecast_info(ws, metric).get("grain") or (info.base_grain if info is not None else "day")
+    return grain if grain in _ranges.GRAINS else "day"
+
+
+def _nothing_ahead(run: BlockRun, metric: str) -> None:
+    """Why a forecast shows nothing, said on the block."""
+    label, s = run.ws.engine().metrics[metric].label, run.settings
+    if s.ahead is None:
+        run.added_notes.append(f"{label} shows when the dates look ahead, like {_look_ahead(s.range)}.")
+    else:
+        run.added_notes.append(f"{label} has no days ahead of {_ranges.span(s.today, s.today)}.")
+
+
+def _look_ahead(found: _ranges.DateRange) -> str:
+    phrase = found.phrase if found.phrase.startswith(("last_", "this_")) and found.unit not in _ranges.SUBDAY else "last_90_days"
+    return _ranges.parse(f"{phrase}_and_next_30_days").phrase
 
 
 def forecast_window(ws: Workspace, engine, metric: str, today: date) -> tuple[date | None, date | None]:
@@ -1302,9 +1413,7 @@ def forecast_window(ws: Workspace, engine, metric: str, today: date) -> tuple[da
     weekly prediction sums whole weeks ahead, never the held-out week holding
     today. (None, None) when nothing is predicted after today."""
     entry = _forecast_info(ws, metric)
-    info = engine.metrics.get(metric)
-    grain = entry.get("grain") or (info.base_grain if info is not None else "day")
-    grain = grain if grain in _ranges.GRAINS else "day"
+    grain = _forecast_grain(ws, engine, metric)
     last = _parse_day(entry.get("last")) or engine.last_day(metric)
     if last is None:
         return None, None
@@ -1354,6 +1463,13 @@ def _forecast_payload(run: BlockRun, metric: str, keys: Sequence[str]) -> dict:
     return {**{key: entry.get(names[key]) for key in keys}, "methodNote": method_words(entry.get("method"))}
 
 
+def _shows_ahead(run: BlockRun, metric: str) -> bool:
+    """Whether a number is a forecast's days ahead: a predicted metric's, unless the block pins
+    its own dates to one side of today."""
+    pinned = run.block.dates and not (run.settings.ahead is not None and run.settings.ahead.past is not None)
+    return run.ws.engine().metrics[metric].predicted and not pinned
+
+
 def _stat(run: BlockRun) -> dict:
     """One number for the range, its comparison and its sparkline (2.5.4)."""
     engine = run.ws.engine()
@@ -1362,11 +1478,11 @@ def _stat(run: BlockRun) -> dict:
     info = engine.metrics[metric]
     time = block.time or run.dashboard.time
     where = _where(run, [metric])
-    if info.predicted and not block.dates:
+    if _shows_ahead(run, metric):
         start, end = _forecast_window(run, metric)
         shown_range = _days_ahead(start, end, s.today)
-        if shown_range is None:  # its forecast ends before tomorrow (an asOf past it)
-            run.added_notes.append(f"{info.label} has no days ahead of {_ranges.span(s.today, s.today)}.")
+        if shown_range is None:  # the dates stop at today, or its forecast ends before tomorrow (an asOf past it)
+            _nothing_ahead(run, metric)
             return {"type": "stat", "range": dict(NOTHING_AHEAD), "value": None, "compare": None,
                     "sparkline": None, "rows": 0,
                     "forecast": _forecast_payload(run, metric, ("heldOutError", "heldOutTotalError", "method",
@@ -1454,37 +1570,62 @@ def _grain_for(engine, metrics: Sequence[str], grain: str, time: str) -> str:
     return shown
 
 
+MOST_POINTS = 90  # a sparkline is about 100 pixels wide: more points than this are noise
+
+
+def _spark_grain(run: BlockRun, metric: str, options: Mapping, time: str) -> str:
+    """The grain a sparkline shows: the one picked, else the file's, or the metric's own
+    when it is stored by a coarser one."""
+    return _grain_for(run.ws.engine(), [metric], run.settings.picked or options["grain"], time)
+
+
+def _spark_periods(run: BlockRun, options: Mapping, grain: str, start: date | None, end: date) -> int:
+    """How many periods a sparkline shows: what the file says, until somebody picks a grain.
+    Then it shows the page's range by that grain (the last 4 years by quarter: 16 or 17
+    quarters), never fewer than spark_periods or more than MOST_POINTS. A file that sets
+    `periods` itself keeps them."""
+    count = int(options["periods"])
+    if not run.settings.picked or options.get("fixed") or start is None or start > end:
+        return count
+    if grain in _ranges.SUBDAY:
+        held = ((end - start).days + 1) * {"hour": 24, "minute": 1440, "second": 86400}[grain]
+    else:
+        held, first = 1, _ranges.period_start(end, grain, run.settings.calendar)
+        while first > start and held < MOST_POINTS:
+            first, held = _ranges.shift(first, grain, -1, run.settings.calendar), held + 1
+    return max(spark_periods(grain), min(held, MOST_POINTS))
+
+
 def _sparkline(run: BlockRun, metric: str, options: Mapping, shown: _ranges.DateRange, where: dict, time: str,
                by: Sequence[str] = ()) -> Any:
-    """`periods` periods of `grain`, ending in the period holding the range's end:
-    {"grain", "points": [[period, value]], "partial": {...}}. With `by`, "points" is
-    a mapping from each row's values to its points."""
-    import pandas as pd
-
+    """A sparkline's periods, ending in the one holding the range's end: {"grain", "periods",
+    "points": [[period, value]], "partial": {...}}, and "labels" when the periods have names of
+    their own. With `by`, "points" is a mapping from each row's values to its points."""
     engine = run.ws.engine()
     s = run.settings
-    grain = _grain_for(engine, [metric], options["grain"], time)
+    grain = _spark_grain(run, metric, options, time)
     data = _data_range(run.ws)
     end = shown.end or (data[1] if data else s.today)
     if not engine.metrics[metric].predicted:
         end = min(end, s.today)
-    span = _ranges.periods_ending(end, grain, int(options["periods"]), s.today, now=s.now, calendar=s.calendar)
+    count = _spark_periods(run, options, grain, shown.start or (data[0] if data else None), end)
+    span = _ranges.periods_ending(end, grain, count, s.today, now=s.now, calendar=s.calendar)
     column = f"{time}__{grain}"
     frame = run.query("sparkline", [metric], [column, *by], start=span.start, end=end, where=where, time=time,
                       within=span)
-    partial = _partial(span, grain, s.today, now=s.now, calendar=s.calendar)
-    if not by:
-        points = [[_period(r[column], grain, run.ws), _number(r[metric])]
-                  for _, r in frame.sort_values(column).iterrows()] \
-            if len(frame) else []
-        return {"grain": grain, "points": points, "partial": partial}
+    found = {"grain": grain, "periods": count, "points": [],
+             "partial": _partial(span, grain, s.today, now=s.now, calendar=s.calendar)}
     rows: dict[tuple, list] = {}
     if len(frame):
         for _, r in frame.sort_values(column).iterrows():
             key = tuple(_text(r[d]) for d in by)
             rows.setdefault(key, []).append([_period(r[column], grain, run.ws), _number(r[metric])])
-    del pd
-    return {"grain": grain, "points": rows, "partial": partial}
+    found["points"] = rows if by else rows.get((), [])
+    labels = _ranges.labels({period for points in rows.values() for period, _ in points}, grain, s.calendar,
+                            run.ws.timezone)
+    if labels:
+        found["labels"] = labels
+    return found
 
 
 def _partial(span: _ranges.DateRange, grain: str, today: date, *, now: datetime | None = None,
@@ -1505,8 +1646,10 @@ def _period(value: object, grain: str, ws: Workspace) -> str | None:
 
 
 def _series_chart(run: BlockRun) -> dict:
-    """line, area and column: metrics over time (or along a dimension), split by
-    `by`, with predicted metrics running on to their last day and a right axis."""
+    """line, area and column: metrics over time (or along a dimension), split by `by`, with
+    a right axis. A predicted metric shows only when the dates look ahead, as far as they do:
+    by its own grain, with its held-out days beside the actuals; by a longer one, as whole
+    periods (_whole_periods)."""
     engine = run.ws.engine()
     block, s = run.block, run.settings
     chart = block.chart or {}
@@ -1520,10 +1663,20 @@ def _series_chart(run: BlockRun) -> dict:
     start = s.range.start or (data[0] if data else None)
     predicted = [m for m in block.metrics if engine.metrics[m].predicted]
     query_end = s.range.end
-    if predicted and (s.range.end is None or s.range.end == s.today):
+    if predicted and s.ahead is None and not block.dates:
+        if len(predicted) == len(block.metrics):  # nothing else to show: say why it is empty
+            _nothing_ahead(run, predicted[0])
+        left, right = ([m for m in side if m not in predicted] for side in (left, right))
+        predicted = []
+    if predicted and s.ahead is not None:
         lasts = [d for m in predicted if (d := _forecast_window(run, m)[1])]
         if lasts:
             query_end = max([*(d for d in [s.range.end] if d), *lasts])
+        for m in predicted:
+            last = forecast_window(run.ws, engine, m, s.today)[1]
+            if last is not None and last < s.ahead.end:
+                run.added_notes.append(f"{engine.metrics[m].label} ends on {_ranges.span(last, last, s.today)}, before the dates do.")
+    whole: dict[str, dict] = {}  # predicted metrics shown by a longer grain than theirs: {metric: _whole_periods' answer}
     actual_end = _actual_end(s.range, s.today)
     rows: dict[str, dict] = {}
     series: list[dict] = []
@@ -1545,10 +1698,20 @@ def _series_chart(run: BlockRun) -> dict:
             end = query_end if info.predicted else actual_end
             column = f"{time}__{grain}"
             where = _where(run, [metric])
+            if info.predicted and _by_longer(run, metric, grain):
+                whole[metric] = found = _whole_periods(run, metric, grain, time, where, split, bool(stack))
+                for value in found["values"]:
+                    key = f"{metric}|{value}" if split else metric
+                    series.append({"key": key, "metric": metric, "label": value if split else "Predicted" if len(predicted) == 1 else info.label,
+                                   **({"value": value} if split else {}), "predicted": True, "axis": axis, "type": kind, "stack": stack})
+                    for period, number in found["rows"][value].items():
+                        rows.setdefault(period, {})[key] = number
+                continue
             if split:
                 values = _top_values(run, metric, split, start, end, where, time, limit_of(block) or 10)
                 frame = run.query("rows", [metric], [column, split], start=start, end=end, where=where, time=time)
-                for value in values:
+                held = {_text(r[split]) for _, r in frame.iterrows() if _number(r[metric]) is not None} if len(frame) else set()
+                for value in (v for v in values if v in held or not held):  # a value with no number has no line, nor a name in the legend
                     key = f"{metric}|{value}"
                     series.append({"key": key, "metric": metric, "label": value, "value": value,
                                    "predicted": info.predicted, "axis": axis, "type": kind, "stack": stack})
@@ -1571,6 +1734,9 @@ def _series_chart(run: BlockRun) -> dict:
     max_rows = run.ws.limits.max_rows
     truncated = len(ordered) > max_rows
     partial = {}
+    if whole and set(whole) == set(predicted):  # whole periods only: none of them is cut by the end of the dates
+        lasts = [found["last"] for found in whole.values() if found["last"]]
+        query_end = max([*lasts, *(d for d in [s.range.end] if d)], default=query_end)
     for grain in sorted(grains_used, key=_ranges.RANK.__getitem__):
         actual_last = actual_end or (data[1] if data else None)
         if start is not None and actual_last is not None and start <= actual_last:
@@ -1596,10 +1762,79 @@ def _series_chart(run: BlockRun) -> dict:
     labels = _ranges.labels(rows, result["grain"], s.calendar, run.ws.timezone)
     if labels:
         result["labels"] = labels
-    if predicted:
+    if predicted and any(entry["predicted"] for entry in series):
         result["forecast"] = _forecast_payload(run, predicted[0], ("heldOutError", "heldOutFirst", "aheadFirst", "last"))
+        if s.ahead is not None and result["forecast"]["last"]:
+            result["forecast"]["last"] = min(result["forecast"]["last"], _iso(query_end) or result["forecast"]["last"])
+        if whole:
+            result["forecast"].update(whole=True, heading=next((f["heading"] for f in whole.values() if f["heading"]), None),
+                                      soFar={(f"{m}|{v}" if v is not None else m): n for m, f in whole.items() for v, n in f["so_far"].items()})
     result["rowCount"] = len(ordered[:max_rows])  # the status line's count: rows here are the periods
     return result
+
+
+def _by_longer(run: BlockRun, metric: str, grain: str) -> bool:
+    """Whether a daily forecast is shown by a longer grain and can be added up into it."""
+    info = run.ws.engine().metrics[metric]
+    base = run.ws.engine().metrics.get(info.predicts or "")
+    return run.settings.ahead is not None and run.settings.ahead.past is not None and base is not None and _adds(base) \
+        and _forecast_grain(run.ws, run.ws.engine(), metric) == "day" and _ranges.RANK[grain] > _ranges.RANK["day"]
+
+
+def _whole_periods(run: BlockRun, metric: str, grain: str, time: str, where: dict, split: str | None, stacked: bool) -> dict:
+    """A daily forecast by week, month, quarter or year: only the periods it fills. The one we
+    are in is what happened so far plus what is predicted for the rest, today's too ("where this
+    quarter is heading"); a period the forecast covers in part would read as a fall, so it is left out.
+    {"values": [None] or the split's, "rows": {value: {period: number}}, "heading": the period we
+    are in when it is shown, "so_far": {value: its actual part}, "last": the last day shown}."""
+    engine, s = run.ws.engine(), run.settings
+    first, last = _forecast_window(run, metric)
+    empty = {"values": [], "rows": {}, "heading": None, "so_far": {}, "last": None}
+    current = _ranges.period_start(s.today, grain, s.calendar)
+    ends = _ranges.period_end(s.today, grain, s.calendar)
+    if first is None:
+        _nothing_ahead(run, metric)
+        return empty
+    # The days left of this period are all predicted, and the dates hold the ones already gone.
+    joins = last >= ends and (first == s.today + timedelta(days=1) or ends == s.today) and (s.range.start is None or s.range.start <= current)
+    column, by = f"{time}__{grain}", [split] if split else []
+    frame = run.query("forecast", [metric], [column, *by], start=first, end=last, where=where, time=time)
+    rows: dict[str | None, dict] = {}
+    so_far: dict[str | None, float] = {}
+    shown_to = None
+    for _, r in frame.iterrows() if len(frame) else ():
+        period, value, number = _period(r[column], grain, run.ws), _text(r[split]) if split else None, _number(r[metric])
+        day = date.fromisoformat(period[:10])
+        until = _ranges.period_end(day, grain, s.calendar)
+        if until > last or (day == current and not joins) or number is None or (split and value is None):
+            continue
+        rows.setdefault(value, {})[period] = number
+        shown_to = max(shown_to or until, until)
+    heading = current.isoformat() if joins and any(current.isoformat() in found for found in rows.values()) else None
+    if heading:
+        base = engine.metrics[metric].predicts
+        gone = _ranges.resolve(f"between_{current}_{s.today}", s.today, now=s.now, calendar=s.calendar)  # up to now, as the actuals are
+        actual = run.query("so_far", [base], by, start=current, end=s.today, where=where, time=time, within=gone)
+        def by_value(found, name: str) -> dict:
+            pairs = {_text(r[split]) if split else None: _number(r[name]) for _, r in found.iterrows()} if len(found) else {}
+            return {value: number for value, number in pairs.items() if number is not None}
+
+        # Today isn't over: what its own prediction still expects of it counts as to come.
+        today = {"start": s.today, "end": s.today, "where": where, "time": time}
+        now = by_value(run.query("so_far", [base], by, within=_ranges.resolve("today", s.today, now=s.now), **today), base)
+        expected = by_value(run.query("so_far", [metric], by, **today), metric)
+        for value, number in by_value(actual, base).items():
+            if heading in rows.get(value, {}):
+                so_far[value] = number
+                left = max(0, expected.get(value, 0) - now.get(value, 0))
+                rows[value][heading] += left if stacked else left + number  # stacked, the actual part is under it
+    if not rows:
+        name = grain.replace("_", " ")
+        run.added_notes.append(f"No forecast by {name} yet: these dates end before this {name} does. Look further ahead, or show "
+                               "it by day.")
+        return empty
+    order = sorted(rows, key=lambda v: -sum(float(n) for n in rows[v].values()))[:limit_of(run.block) or 10]
+    return {"values": order, "rows": rows, "heading": heading, "so_far": so_far, "last": shown_to}
 
 
 def _by_the_hour(run: BlockRun, metrics: Sequence[str]) -> bool:
@@ -1679,7 +1914,7 @@ def _table(run: BlockRun) -> dict:
     by = block.by if isinstance(block.by, list) else [block.by] if block.by else []
     columns = columns_of(block)
     metric_columns = [c for c in columns if c["kind"] == "metric"]
-    actual = [c["metric"] for c in metric_columns if not engine.metrics[c["metric"]].predicted or block.dates]
+    actual = [c["metric"] for c in metric_columns if not _shows_ahead(run, c["metric"])]
     ahead = [c["metric"] for c in metric_columns if c["metric"] not in actual]
     sort = sort_of(block)
     key = sort.lstrip("-") if sort else None
@@ -1687,6 +1922,11 @@ def _table(run: BlockRun) -> dict:
     limit = limit_of(block) or 100
     max_rows = run.ws.limits.max_rows
     end = _actual_end(s.range, s.today)
+    dates = {d: found[1] for d in by if (found := date_column(d))}  # {metric_time__day: day}
+
+    def split(r, d: str) -> str | None:
+        return _period(r[d], dates[d], run.ws) if d in dates else _text(r[d])
+
     rows: dict[tuple, dict] = {}
     order: list[tuple] = []
     truncated = False
@@ -1694,27 +1934,30 @@ def _table(run: BlockRun) -> dict:
         options = {}
         if key in actual or key in by:
             options = {"order_by": [sort], "limit": min(limit, max_rows) + 1}
+            if date_column(key):  # many rows share a day: the other columns settle their order, so it never changes
+                options["order_by"] += [f"{'-' * descending}{d}" for d in by if d != key]
         frame = run.query("rows", actual, by, start=s.range.start, end=end, where=_where(run, actual), time=time,
                           **options)
         for _, r in frame.iterrows() if len(frame) else ():
-            ident = tuple(_text(r[d]) for d in by)
-            rows[ident] = {d: _text(r[d]) for d in by} | {m: _number(r[m]) for m in actual}
+            ident = tuple(split(r, d) for d in by)
+            rows[ident] = dict(zip(by, ident)) | {m: _number(r[m]) for m in actual}
             order.append(ident)
     windows = {}
     for metric in ahead:
         start, last = _forecast_window(run, metric)
         windows[metric] = (start, last)
         if start is None:
-            run.added_notes.append(f"{engine.metrics[metric].label} has no days ahead of "
-                                   f"{_ranges.span(s.today, s.today)}.")
+            _nothing_ahead(run, metric)
+            for row in rows.values():
+                row[metric] = None
             continue
         frame = run.query("forecast", [metric], by, start=start, end=last, where=_where(run, [metric]), time=time)
         for _, r in frame.iterrows() if len(frame) else ():
-            ident = tuple(_text(r[d]) for d in by)
+            ident = tuple(split(r, d) for d in by)
             if ident not in rows:
                 if actual:
                     continue  # rows are the actuals' rows; a value with no actuals isn't added
-                rows[ident] = {d: _text(r[d]) for d in by}
+                rows[ident] = dict(zip(by, ident))
                 order.append(ident)
             rows[ident][metric] = _number(r[metric])
     found = [rows[i] for i in dict.fromkeys(order)]
@@ -1725,14 +1968,16 @@ def _table(run: BlockRun) -> dict:
         found = present + missing
     truncated = len(found) > min(limit, max_rows)
     found = found[: min(limit, max_rows)]
-    partials: dict[str, dict] = {}
-    for column in columns:
-        if column["kind"] == "sparkline" and (found or run.sql):
-            metric = column["metric"]
-            options = {"grain": column["grain"], "periods": column["periods"]}
-            spark = _sparkline(run, metric, options, s.range, _where(run, [metric]), time, by=by)
+    sparks: dict[str, dict] = {}  # what each sparkline column shows: its grain, periods, label, partial periods
+    for column in _spark_columns(block):
+        metric, grain = column["metric"], _spark_grain(run, column["metric"], column, time)
+        shown = sparks[column["key"]] = {"grain": grain}
+        if s.picked:
+            shown["label"] = grainwords.follow(column["label"], column["grain"], grain, _names_of(engine, [metric]))
+        if found or run.sql:
+            spark = _sparkline(run, metric, column, s.range, _where(run, [metric]), time, by=by)
             points = spark["points"] if by else {(): spark["points"]}
-            partials[column["key"]] = spark["partial"]
+            shown.update({key: spark[key] for key in ("periods", "partial", "labels") if key in spark})
             for row in found:
                 row[column["key"]] = points.get(tuple(row.get(d) for d in by), [])
     totals = None
@@ -1748,14 +1993,15 @@ def _table(run: BlockRun) -> dict:
                 continue
             frame = run.query("totals", [metric], [], start=start, end=last, where=_where(run, [metric]), time=time)
             totals[metric] = _number(frame[metric].iloc[0]) if len(frame) else None
-    payload_columns = [{"key": d, "kind": "dimension", "label": engine.dimension_label(d)} for d in by]
+    payload_columns = [{"key": d, "kind": "dimension", "label": engine.dimension_label(d)} if d not in dates else
+                       {"key": d, "kind": "time", "grain": dates[d], "labels": _ranges.labels({r[d] for r in found}, dates[d], s.calendar, run.ws.timezone)
+                        if dates[d] in _ranges.FISCAL else None,
+                        "label": "Date" if _ranges.RANK[dates[d]] <= _ranges.RANK["day"] else grain_label(dates[d])} for d in by]
     for column in columns:
-        entry = _column_payload(engine, column)
+        entry = _column_payload(engine, column, sparks.get(column["key"]))
         if column["metric"] in windows:
             start, last = windows[column["metric"]]
             entry["range"] = {"start": _iso(start), "end": _iso(last)} if start else None
-        if column["key"] in partials:
-            entry["partial"] = partials[column["key"]]
         payload_columns.append(entry)
     return {"type": "table", "range": _range_payload(s.range), "by": by, "columns": payload_columns, "rows": found,
             "totals": totals, "sort": {"key": key, "descending": descending} if key else None,
@@ -1772,10 +2018,11 @@ def _bar(run: BlockRun) -> dict:
     sort = sort_of(block)
     limit = min(limit_of(block) or 20, run.ws.limits.max_rows)
     info = engine.metrics[metric]
-    start, end = (_forecast_window(run, metric) if info.predicted and not block.dates
+    forward = _shows_ahead(run, metric)
+    start, end = (_forecast_window(run, metric) if forward
                   else (s.range.start, _actual_end(s.range, s.today)))
-    if info.predicted and not block.dates and start is None:
-        run.added_notes.append(f"{info.label} has no days ahead of {_ranges.span(s.today, s.today)}.")
+    if forward and start is None:
+        _nothing_ahead(run, metric)
         return {"type": "bar", "range": dict(NOTHING_AHEAD), "by": by, "rows": [], "rowCount": 0, "truncated": False}
     order = {"desc": [f"-{metric}"], "asc": [metric], "label": [by]}[sort]
     frame = run.query("rows", [metric], [by], start=start, end=end, where=_where(run, [metric]), time=time,
@@ -2051,6 +2298,9 @@ def _explore_request(ws: Workspace, body: object) -> dict:
     today, as_of = _today(ws, body)
     phrase = _phrase(body["dates"]) if body.get("dates") is not None else _ranges.parse("last_90_days")
     found = _ranges.resolve(phrase, today, now=ws.now(), calendar=ws.calendar)
+    known = _engine(ws).metrics
+    if not any(m in known and known[m].predicted for m in metrics):  # what happened is read up to now
+        found = found.past or found
     order = body.get("orderBy") or []
     order = [order] if isinstance(order, str) else order
     if not isinstance(order, list) or not all(isinstance(o, str) for o in order):

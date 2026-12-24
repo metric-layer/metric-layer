@@ -44,10 +44,10 @@ function counts(view, tabs) {
   return found;
 }
 
-// "Tables · Data · ml", or "fct_orders · Tables · Data · ml".
+// "Tables · Data", or "fct_orders · Tables · Data".
 export function dataTitle(view, path, name = null) {
   const tab = DATA_TABS.find((each) => each.path === path);
-  if (view.settings.chrome === "full") document.title = [name, tab && tab.label, "Data", "ml"].filter(Boolean).join(" · ");
+  if (view.settings.chrome === "full") document.title = [name, tab && tab.label, "Data"].filter(Boolean).join(" · ");
 }
 
 // Data's title, its one line, and its tabs with `path`'s one lit: [head, tabs].

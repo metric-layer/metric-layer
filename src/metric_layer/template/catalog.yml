@@ -1,8 +1,6 @@
-# How the Metrics page lists metrics: the featured set and the categories.
-# A metric's own config.meta (featured, category) wins over this file. Reference: docs/catalog.md
+# Optional: the order of the groups on the Metrics page. Without this file they follow by name.
+# A metric says the rest itself, where it is defined (pipeline/models/): its tag is its group
+# (tags: [customer_success] shows as Customer Success), and featured: true in its config.meta
+# bookmarks it. Reference: docs/catalog.md
 version: 1
-featured: [revenue, orders, aov, refund_rate]
-categories:
-  Sales: [revenue, orders, aov, predicted_revenue]
-  Refunds: [refunds, refund_rate]
-  Currencies: [revenue_converted, exchange_rate]
+categories: [sales, marketing, customers, currencies]

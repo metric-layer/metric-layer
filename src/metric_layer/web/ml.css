@@ -266,6 +266,8 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .b-stat { --ml-type-span: 3; padding: 18px 20px 14px; gap: 10px; }
 .b-table { --ml-type-span: 8; }
 .b-bar { --ml-type-span: 4; }
+/* A table leaves room for one bar beside it; with none, or under a row of bars, it takes the row. */
+.b-table:not(:has(+ .b-bar)):not(.b-bar + .b-table), .b-bar + .b-bar + .b-table:not(:has(+ .b-bar)) { --ml-type-span: 12; }
 .b-footnote { background: none; border: none; box-shadow: none; padding: 4px 0 0; }
 @media (max-width: 900px) {
   .top { padding: 10px 16px; }
@@ -366,14 +368,20 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .b-stat.predicted { border: 1px dashed var(--predicted-line); box-shadow: none; }
 .stat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .stat-note { font-size: 12px; font-weight: 400; text-align: right; }
+/* Four cards in a row have no room for a long name and the dates. The page's own dates are in
+   the control above, so they give way to the name; dates of the card's own always show. */
+@container (min-width: 837px) and (max-width: 1400px) { .stat-note.page-dates { display: none; } }
 .stat-main { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; min-height: 36px; }
 .stat-value { font-size: 32px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spark { display: block; flex: none; overflow: visible; }
-/* In a stat it gives way to a wide number, so every card in a row keeps its line beside its
-   number; it drops under the number only when less than 72px is left. Where some cards would
-   have the room and others not, they all drop. */
-.stat-main .spark { flex: 1 1 72px; min-width: 0; max-width: 132px; height: auto; margin-left: auto; }
-@container (min-width: 837px) and (max-width: 1080px) { .stat-main .spark { flex-basis: 132px; } }
+/* In a stat it sits beside the number while the card has room for both. In a narrower card every
+   line drops under its number and fills the row, so the cards of a row look the same. It is
+   drawn again for the width it gets, always at one height (sparkline.js, fitSparkline). */
+.stat-main { container: stat / inline-size; }
+.stat-main .spark { flex: 1 1 72px; width: 72px; min-width: 0; max-width: 132px; height: 36px; margin-left: auto; }
+@container stat (max-width: 218px) { .stat-main .spark { flex: 1 1 100%; max-width: none; } }
+/* There the change may use some of the card's edge before it takes a second line. */
+@container (min-width: 837px) and (max-width: 1080px) { .stat-line:has(> .change) { margin-right: -14px; } }
 .spark path { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .spark circle { fill: var(--card); stroke: var(--chart-accent); stroke-width: 1.5; }
 .spark circle.whole { fill: var(--chart-accent); }
@@ -420,6 +428,16 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 
 /* ---- table ---- */
 .table-wrap { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+/* Beside the sidebar on a small laptop, a table with many columns sits closer. */
+@container (min-width: 837px) and (max-width: 1000px) { .ml:not([data-print]) .b-table :is(th, td):not(:first-child) { padding-left: 8px; padding-right: 8px; } }
+/* A long table: it scrolls inside its card, between its header and its Total (table.js). */
+.ml:not([data-print]) .table-wrap.tall { max-height: min(640px, 75vh); overflow-y: auto; }
+.ml:not([data-print]) .table-wrap.tall thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.ml:not([data-print]) .table-wrap.tall :is(tfoot th, tfoot td) { position: sticky; bottom: 0; z-index: 1; background: var(--card); }
+/* Many columns: the numbers set their width, not the names above them. */
+.table-wrap.many thead th:not(.text) button { max-width: 92px; white-space: normal; text-align: right; line-height: 1.3; }
+.table-wrap.many :is(th, td):not(:first-child) { padding-left: 9px; padding-right: 9px; }
+th.text.when, td.text.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 14px; font-variant-numeric: tabular-nums; }
 th, td { padding: 11px 12px; border-bottom: 1px solid var(--hair); text-align: right; white-space: nowrap; }
 th:first-child, td:first-child { padding-left: 0; }
@@ -492,16 +510,28 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .seg:focus-visible { z-index: 2; }
 /* Beside the sidebar a dashboard's usual controls (dates, five grains, compare, two filters and
    + Filter) stay on one row: a little closer together on a laptop, and on a small one the
-   dates' days give way (every card says them, and so do the button's label and its popover). */
-@media (min-width: 768px) and (max-width: 1520px) {
+   dates' days give way (the button's tooltip, its label and its popover say them). */
+@media (min-width: 768px) { /* on a wide window too: the page stops growing at 1264px */
   .ml[data-chrome="full"]:not([data-embed]) .controls { gap: 12px 10px; }
   .ml[data-chrome="full"]:not([data-embed]) .controls .seg { padding: 0 12px; }
   .ml[data-chrome="full"]:not([data-embed]) .controls :is(.control-compare, .control-filter[data-dimension]) .trigger { min-width: 104px; }
+  /* A range that looks ahead is two ranges long, and a third filter takes their room: the days give way sooner. */
+  .ml[data-chrome="full"]:not([data-embed]) .controls:has(> :nth-child(6)) .trigger-ahead ~ .trigger-range,
+  .ml[data-chrome="full"]:not([data-embed]) .controls:has(> :nth-child(7)) .trigger-range { display: none; }
 }
 @media (min-width: 768px) and (max-width: 1400px) {
   .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls { gap: 12px 8px; }
   .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls .seg { padding: 0 9px; }
   .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-range { display: none; }
+  /* Two ranges on a small laptop: "Last 12 months + 2 months", no calendar, and the last letters
+     give way before the row takes a second line. */
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-next,
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) > svg:first-child { display: none; }
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) { max-width: max(240px, calc(100vw - 1040px)); }
+  /* A third filter (seven controls), or dates that look ahead: the calendar goes, and the grains and filters sit a little tighter. */
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(7)) .date-trigger > svg:first-child { display: none; }
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .seg { padding: 0 7px; }
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .control-filter[data-dimension] .trigger { min-width: 88px; }
 }
 
 /* ---- popovers: under their button; a full-screen sheet on a phone ---- */
@@ -522,20 +552,36 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .menu-error svg { flex: none; margin-top: 2px; }
 
 /* The date popover: the file's presets on the left, the custom editor on the right. */
-.date-pop { width: min(736px, calc(100vw - 16px)); }
+.date-pop { width: min(848px, calc(100vw - 16px)); }
 .date-body { display: grid; grid-template-columns: 252px minmax(0, 1fr); }
 .date-presets { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px 12px 12px; border-right: 1px solid var(--line); max-height: 520px; overflow-y: auto; }
 .preset > span:first-child { white-space: nowrap; }
-.preset { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 0 10px; border: none; border-radius: 8px; background: none; text-align: left; font-size: 14px; font-weight: 500; color: var(--ink); }
-.preset:hover { background: var(--sunken); }
+.preset { display: flex; flex-wrap: wrap; align-items: center; align-content: center; justify-content: space-between; gap: 0 12px; min-height: 44px; padding: 3px 10px; border: none; border-radius: 8px; background: none; text-align: left; font-size: 14px; font-weight: 500; color: var(--ink); }
+@media (hover: hover) { .preset:hover { background: var(--chip); } } /* a finger leaves no hover behind on the row under it */
 .preset.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
 .preset-days { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pop-empty { padding: 10px; font-size: 13px; }
-.date-custom { display: flex; flex-direction: column; gap: 4px; padding: 12px 12px 12px 8px; min-width: 0; }
+.date-custom { display: flex; flex-direction: column; gap: 2px; padding: 12px 12px 12px 8px; min-width: 0; }
 .date-rows { display: flex; flex-direction: column; gap: 2px; }
 .date-row { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: start; gap: 0 4px; padding: 4px 10px; border-radius: 10px; }
-.date-row.on { background: var(--accent-bg); }
-.date-row-name { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 500; cursor: pointer; }
+/* The chosen row is tinted grey, not violet: the preset beside it already says it in violet. */
+.date-row.on { background: var(--chip); }
+.date-row-name { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.date-row.on .date-row-name { color: var(--ink); font-weight: 600; }
+/* The other rows wait quietly: their fields still work, and choosing one picks its row. */
+.date-row:not(.on) :is(.field, .stepper-button) { color: var(--muted); border-color: var(--line); }
+.date-row:not(.on):is(:hover, :focus-within) :is(.field, .stepper-button) { color: var(--ink-2); border-color: var(--control-line); }
+.date-row:not(.on):hover .date-row-name { color: var(--ink); }
+.date-row:not(.on) .check-row { display: none; }
+.date-pop .radio { appearance: none; -webkit-appearance: none; margin: 0; border: 1.5px solid var(--faint); border-radius: 50%; background: var(--card); }
+.date-pop .radio:checked { border: 6px solid var(--accent); }
+/* An empty date field: its words cover the browser's own text (dates.js, dayInput). */
+.date-day { position: relative; display: flex; min-width: 0; }
+.date-day > .field { flex: 1 1 auto; width: 100%; height: 44px; -webkit-appearance: none; appearance: none; } /* Safari on a phone draws its own, shorter field otherwise */
+.date-day > .field::-webkit-date-and-time-value { text-align: left; }
+.date-day-empty { display: none; position: absolute; inset: 1px; align-items: center; justify-content: space-between; gap: 8px; padding: 0 9px; border-radius: 7px; background: var(--card); color: var(--muted); white-space: nowrap; overflow: hidden; pointer-events: none; }
+.date-day-empty svg { flex: none; color: var(--faint); }
+.date-day.unset:not(:focus-within) > .date-day-empty { display: flex; }
 .date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
 .date-row-note { grid-column: 2; padding-bottom: 4px; font-size: 12px; color: var(--muted); }
 .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; flex-basis: 100%; cursor: pointer; }
@@ -545,12 +591,41 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .stepper-button:last-child { border-radius: 0 8px 8px 0; }
 .stepper-value { width: 60px; text-align: center; border-radius: 0; margin: 0 -1px; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; position: relative; }
 .stepper-value:focus-visible { z-index: 1; }
-.date-asof { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding: 12px 10px 0; border-top: 1px solid var(--line); }
-.date-asof-label { display: flex; align-items: center; gap: 12px; font-weight: 500; }
-.date-asof .hint { flex: 1 1 180px; }
-.date-preview { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; font-variant-numeric: tabular-nums; }
+.date-rows { margin-bottom: 8px; }
+.date-asof { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: auto; padding: 10px 10px 0; border-top: 1px solid var(--line); }
+.date-asof-label { display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.date-asof .date-day { width: 140px; }
+.date-asof .date-day.unset .field { border-color: var(--line); }
+.date-asof .hint { flex: 1 1 180px; text-wrap: pretty; }
+/* Look ahead: under both columns, since it adds to whichever range is picked. */
+.date-ahead { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px 16px; padding: 10px 22px; border-top: 1px solid var(--line); }
+.date-ahead-name { font-weight: 500; line-height: 44px; }
+.date-ahead-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.date-ahead .seg { padding: 0 9px; }
+.date-ahead .stepper-value { width: 56px; margin: 0; border-radius: 8px; }
+.date-ahead .seg:disabled { color: var(--faint); background: var(--sunken); cursor: default; }
+.date-ahead.off .seg.on { color: var(--muted); border-color: var(--control-line); }
+.date-ahead-note { grid-column: 2; }
+.date-ahead-fields { display: flex; align-items: center; gap: 8px; }
+.trigger-ahead { font-weight: 500; }
+.date-pop .pop-foot { padding: 12px 22px; }
+.date-preview { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; font-variant-numeric: tabular-nums; }
+.date-preview .phrase { padding: 0; background: none; color: var(--muted); }
 .date-preview.loading { opacity: 0.6; }
 .date-preview-error { color: var(--error); font-size: 13px; }
+.date-preview-wait { color: var(--muted); }
+/* Where the popover has its full width, the fields stand in three columns, so every row ends on
+   the same lines. Narrower, they wrap as they come. */
+@media (min-width: 864px) {
+  .date-body { grid-template-columns: 296px minmax(0, 1fr); }
+  .date-fields { display: grid; grid-template-columns: 104px repeat(2, minmax(0, 1fr)); }
+  .date-fields .stepper-value { flex: 1 1 0; width: 0; }
+  .date-row[data-mode="todate"] .field { grid-column: span 2; }
+  .date-fields :is(.check-row, .hint) { grid-column: 1 / -1; }
+  .date-asof-label { display: grid; grid-template-columns: 104px 140px; gap: 0 4px; }
+  .date-ahead { grid-template-columns: auto auto minmax(0, 1fr); align-items: center; }
+  .date-ahead-note { grid-column: auto; }
+}
 
 /* The category control's popover. */
 .filter-pop { width: 300px; max-width: calc(100vw - 16px); }
@@ -716,16 +791,34 @@ thead.plain-head th { padding-bottom: 10px; }
   .date-pop .sheet-tabs { display: flex; margin: 0 16px 8px; }
   .date-body { display: block; flex: 1 1 auto; overflow-y: auto; }
   .date-body[data-tab="presets"] .date-custom, .date-body[data-tab="custom"] .date-presets { display: none; }
-  .date-presets { border-right: none; max-height: none; padding: 4px 12px; }
+  .date-presets { border-right: none; max-height: none; padding: 4px 6px; }
   .date-presets .pop-heading, .date-custom .pop-heading { display: none; }
   .preset { min-height: 48px; }
-  .date-custom { padding: 4px 12px 12px; }
+  .date-custom { padding: 4px 6px 12px; }
   .date-row { grid-template-columns: minmax(0, 1fr); }
   .date-row:not(.on) .date-fields, .date-row-note { display: none; }
   .date-row.on .date-fields { padding-bottom: 6px; }
+  /* The open row's fields fill its width: one line where they fit, halves for two of a kind. */
+  .date-row[data-mode="relative"] select:first-child { flex: 0 0 84px; }
+  .date-row[data-mode="relative"] .stepper + select { flex: 1 1 96px; }
+  .date-row[data-mode="period"] .field, .date-row[data-mode="dates"] .date-day { flex: 1 1 0; }
+  .date-row:is([data-mode="todate"], [data-mode="dates"]) select { flex: 1 1 100%; }
+  .date-asof .date-day { width: auto; }
   .date-row-note { grid-column: 1; }
   .date-asof { flex-direction: column; align-items: stretch; }
   .date-asof-label { flex-direction: column; align-items: stretch; gap: 6px; }
+  /* Under both tabs, three choices to a row. */
+  .date-ahead { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 16px 12px; }
+  .date-ahead-name { font-size: 12px; line-height: inherit; color: var(--muted); }
+  .date-ahead-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex: 1 1 100%; }
+  .date-ahead .seg, .date-ahead .seg:first-child, .date-ahead .seg:last-child { margin: 0 0 -1px -1px; border-radius: 0; }
+  .date-ahead .seg:nth-child(3n + 1) { margin-left: 0; }
+  .date-ahead .seg:first-child { border-top-left-radius: 8px; }
+  .date-ahead .seg:nth-child(3) { border-top-right-radius: 8px; }
+  .date-ahead .seg:nth-last-child(3) { border-bottom-left-radius: 8px; }
+  .date-ahead .seg:last-child { border-bottom-right-radius: 8px; }
+  .date-ahead-note { grid-column: 1; }
+  .date-ahead.off .date-ahead-set { display: none; } /* off, with its reason: the six choices would only take room */
   .filter-pop .pick-list { max-height: none; flex: 1 1 auto; }
   .card-tools { margin-left: 0; }
   .sql-meta { margin-left: 0; }

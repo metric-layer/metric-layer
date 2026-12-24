@@ -2,6 +2,7 @@
 # Reference: docs/dbt-cloud.md
 version: 1
 name: __NAME__
+title: __TITLE__   # what people see at the top of the page
 timezone: __TIMEZONE__   # "today" for date ranges
 
 dashboards: ./dashboards

@@ -22,41 +22,45 @@ dashboards/sales.yml, line 9
 compare needs version: 2. Change the first line to version: 2 (needs ml 0.2 or later).
 ```
 
+The name at the top of the page is the project's `title:` in `ml.yml`, like `title: My Store`. Without
+one it is the project's `name` made readable: `my-store` shows as `My Store`.
+
 ## A whole example
 
 ```yaml
 version: 2
-title: Store overview
-description: How the store is doing, and where revenue is heading.
+title: Company Overview
+description: How sales are going, what they cost, and which channels bring them.
 
 filters:
-  - brand__name                     # a dimension: people pick values, All to start
+  - channel__medium                 # a dimension: people pick values, All to start
   - dimension: channel__name
     label: Channel
-    default: [Website, Mobile app]
+    default: [Search, Social]
 
 dates:
-  default: last_90_days
-  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, year_to_date, all]
+  default: last_90_days_and_next_30_days   # and how far ahead forecasts show
+  presets: [last_7_days, last_30_days, last_90_days, last_12_months, year_to_date, all]
 grain:
   default: day
-  options: [day, week, month]
+  options: [day, week, month, quarter, year]
 compare: previous_period
 
 blocks:
-  - stat: revenue
-    sparkline: week
-  - line: [revenue, predicted_revenue]
-    title: Revenue, actual and predicted
+  - stat: sales
+    sparkline: day
+  - line: [sales, predicted_sales]
+    title: Sales
   - table:
-      - {sparkline: revenue, label: Weekly revenue}
+      - {sparkline: sales, grain: day}   # named by its grain: Daily Sales
+      - sales
       - revenue
-      - orders
-      - aov
-    by: brand__name
-    sort: -revenue
-  - bar: revenue
+      - visits
+      - cpa
     by: channel__name
+    sort: -sales
+  - bar: revenue
+    by: customer__plan
   - footnote: Small arrows compare each number with the period before.
 ```
 
@@ -72,6 +76,7 @@ Weeks start on Monday. A range that runs to the current period ends today.
 | `previous_10_weeks` | 5 Oct – 13 Dec: 10 whole weeks before this one |
 | `next_14_days` | 19 Dec – 1 Jan |
 | `next_3_months_incl` | 1 Dec – 28 Feb: three months starting with this one |
+| `last_12_months_and_next_2_months` | 1 Jan 2026 – 28 Feb 2027: both ways from today |
 | `this_month`, `previous_month`, `next_week` | 1 – 18 Dec, 1 – 30 Nov, 21 – 27 Dec |
 | `today`, `yesterday`, `tomorrow` | |
 | `on_2026-07-01`, `before_2026-07-01`, `after_2026-07-01` | one day; open ends |
@@ -84,13 +89,36 @@ to 2199-12-31. Looser spellings are fine: `Last 10 weeks`, `last_30_days_incl`, 
 suggests one that does. `as_of` (on the page) and `ml query --as-of` resolve ranges as if
 another day were today.
 
+**Both ways.** A range that runs to today (`last_…`, `this_…`, `all`) can also look ahead:
+`last_90_days_and_next_30_days`. On the page it is the **Look ahead** part of the dates. Only
+forecasts use the days after today. Everything else reads the part up to today, so a predicted
+number never counts in a total or a comparison.
+
 ## The grain and comparisons
 
 `grain` is the page's switch: `day`, `week`, `month`, `quarter`, `year`, limited by
-`options`. A grain is disabled when the range is shorter than one period of it. A metric
-stored by week is shown by week, with a note. Every number is exact to the day: when a
-range cuts a week or a month, that bucket is marked partial (`16 – 22 Nov: 4 of 7 days`),
-never widened, so stats, lines and tables always agree.
+`options`. It changes every chart over time and every sparkline on the page. A grain is
+disabled when the range is shorter than one period of it. A metric
+stored by week is shown by week, with a note. Every number is exact to the
+day: a week or a month that the dates cut is never widened, so stats and tables always agree.
+
+**A chart draws whole periods, plus the one we are in so far.** The one we are in has an open
+marker (a lighter column), joined by a lighter line, and the axis says it: `Dec so far`. A
+period the dates cut short isn't drawn, since the last 5 days of September beside a whole
+October read as a fall. The footer says so (`Sep 2026 (only 5 of 30 days) left out`), and the
+download keeps it. This is the same for every metric and every kind of chart.
+
+**A block's own grain is where it starts.** `grain: week` on a chart, or `sparkline: week`, is
+what the page opens with. When somebody picks another grain, the block shows that one, and goes
+back to its own when they pick the page's default again. Two exceptions: a block that also pins
+its `dates:` keeps its own grain, and a metric stored by week is never shown by day.
+
+- A sparkline then covers the page's dates by the grain picked: the last 4 years by quarter are
+  its quarters. It shows at least 12 periods (28 days, so a week's shape shows) and at most 90. With `periods` in the file it keeps
+  that number.
+- Words in the file follow too. `Weekly revenue` reads `Quarterly revenue`, and `Orders by week`
+  reads `Orders by quarter`, in a title, a subtitle and a sparkline column's label. A metric
+  that is itself called `Weekly active users` keeps its name.
 
 `compare` is `none`, `previous_period` or `previous_year`. Whole periods compare with whole
 periods (`previous_month` with the month before); a range that runs to today compares the
@@ -120,12 +148,24 @@ that identify single rows (`fact`) and dates can't be filters; `dates:` covers t
 | `stat` | one metric | `sparkline` (`true`, a grain, or `{grain, periods}`; it leaves out the period still under way), `compare` (`page`, `none`, `previous_period`, `previous_year`), `note`, `label` |
 | `line` | a metric or a list | `by`, `y_zero`, `forecast_style` (`dashed`, `area`), `limit` |
 | `area`, `column` | a metric or a list | `by`, `stack` (`true`, `false`, `percent`), `limit` |
-| `table` | columns: metric names, `{metric, label}`, `{sparkline, label, grain, periods}` | `by` (one or a list), `totals`, `sort`, `limit` |
+| `table` | columns: metric names, `{metric, label}`, `{sparkline, label, grain, periods}` (without a label: `Weekly Revenue`, by its grain) | `by` (one or a list), `totals`, `sort`, `limit` |
 | `bar` | one metric | `by` (required), `sort` (`desc`, `asc`, `label`), `limit`, `sublabel` |
 | `footnote` | text | `forecast_note` |
 
-Every block takes `title`, `subtitle`, `dates` and `grain` (pinned), `time` (another time
-dimension) and `filters`. Without a title a block is titled from its metrics. `by` on a
+A table's `by` can include a date with its grain, `metric_time__day` or `metric_time__hour`, and an
+entity that names single rows. That makes a list of single things, such as every payment:
+
+```yaml
+  - table: revenue
+    by: [metric_time__hour, transaction, customer__name, customer__plan]
+    sort: -metric_time__hour
+    limit: 200
+```
+
+A date column keeps its own grain. Tables of more than 25 rows scroll inside their card.
+
+Every block takes `title`, `subtitle`, `dates` (pinned), `grain` (where it starts, see above),
+`time` (another time dimension) and `filters`. Without a title a block is titled from its metrics. `by` on a
 chart splits one metric, one series per value, the largest `limit` (10) values.
 
 Charts also take `legend`, `grid`, `axes`, `labels`, `decimals`, `ticks`, `opacity` and
@@ -136,8 +176,23 @@ Charts also take `legend`, `grid`, `axes`, `labels`, `decimals`, `ticks`, `opaci
 
 ## Predicted metrics
 
-A predicted metric continues past today in a line, to its last predicted day; in a stat
-or a table column it shows the days ahead unless the block pins `dates:`. The held-out days
+A prediction is an entry in `predictions/predictions.yml`, which says what to predict, by which
+grain and how far ahead (`horizon`). The metric's page names the file and opens it.
+
+A predicted metric shows when the dates look ahead (`last_90_days_and_next_30_days`), and only as
+far as they do. When they stop at today, a chart leaves it out. A chart, stat, bar or column with
+nothing but a forecast then says how to see it. A block can also pin its own days ahead:
+`dates: next_14_days`.
+
+A `version: 1` file has no words for looking ahead, so it opens with its whole forecast.
+
+- **In a line, by day**, it starts with its held-out days, beside what happened.
+- **By week, month, quarter or year** each point is a whole period. The first is the one we are in:
+  what came in so far plus what is predicted for the rest, so it shows where the period is heading.
+  A period that the dates or the forecast don't fill is left out, since a part of one would read as a fall.
+- **In a stat, a bar or a table column** it is the days ahead.
+
+The held-out days
 come from a fit trained before them, so their error says how good the forecast was; the
 days ahead come from a fit trained on all the data. A footnote adds a line per predicted
 metric: `Predicted revenue: each day is the average of the same weekday over the last 6 weeks. It
@@ -168,7 +223,7 @@ and `exchange_rate` stays neutral. A predicted metric takes its metric's.
 ml query revenue orders --by brand__name --dates last_30_days
 ml query revenue --dates last_10_weeks --grain week
 ml query orders revenue --by brand__name --order=-orders --limit 3 --format csv
-ml query revenue --filter brand__name=Moonmug --filter brand__name=Snackhound --format json --output revenue.json
+ml query revenue --filter brand__name=Acme --filter brand__name=Nova --format json --output revenue.json
 ```
 
 `--format csv` and `json` put only the data on stdout; `--output` writes it to a UTF-8 file.

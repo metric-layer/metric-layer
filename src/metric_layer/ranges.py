@@ -11,6 +11,8 @@ Canonical forms (lowercase, `_` between parts, safe in URLs):
     previous_<n>_<units>     n complete units before the current one
     next_<n>_<units>         n units after the current one
     next_<n>_<units>_incl    n units starting with the current one
+    <range>_and_next_<n>_<units>   both ways from today: a range that runs to today
+                             (last_…, this_…, all), and n units after the current one
     today, yesterday, tomorrow
     this_<unit>, previous_<unit>, next_<unit>
     on_<date>, before_<date>, after_<date>, between_<date>_<date>
@@ -38,6 +40,11 @@ today compares the same days of the earlier periods, clamped to their last day.
 day and week ranges back 364 days, so weekdays line up. Hours move back by the
 range's length, or 364 days at the same time of day; fiscal periods compare whole
 periods with whole periods, and to-date ones day by day (Part 11, D11.7).
+
+A range both ways (`last_12_months_and_next_2_months`) runs from the first part's
+first day to the second part's last. Its `past` is the part that runs to today: what
+happened is read, totalled and compared over that part alone, and only forecasts use
+the days after it, so a predicted number never counts in an actual total.
 
 Imports nothing heavy: the cloud's API and the page's routes use it directly.
 """
@@ -115,6 +122,7 @@ class Spec:
     start_time: datetime | None = None  # absolute times (12.2.11): wall clock, an offset when written
     end_time: datetime | None = None
     precision: str | None = None  # "minute" or "second": how a written time was given
+    ahead: Spec | None = None  # both ways: the part after today; the other fields are the part before
 
 
 @dataclass(frozen=True)
@@ -131,6 +139,7 @@ class DateRange:
     start_at: datetime | None = None
     end_at: datetime | None = None
     fiscal: str | None = None  # the fiscal period's name when the range is within one: "Q4 FY27"
+    past: DateRange | None = None  # both ways: the part that runs to today; None for every other range
 
     def describe(self, data_range: tuple[date, date] | None = None) -> str:
         """The label and the dates: "Last 30 days · 19 Nov – 18 Dec", or the times
@@ -279,6 +288,10 @@ def parse(text: str) -> Spec:
         raise RangeError(f'"{text[:40]}…" isn\'t a date range. {EXAMPLES}')
     words = _normalize(text)
 
+    match = re.fullmatch(r"(.+?)_(?:and|plus)_(?:the_)?((?:next|following)_.+)", words)
+    if match:
+        return _both_ways(parse(match.group(1)), parse(match.group(2)), text)
+
     if words in ("all", "all_dates", "all_time"):
         return Spec("all", "all", None, None, None, None, None)
     if words == "today":
@@ -343,6 +356,26 @@ def parse(text: str) -> Spec:
     raise RangeError(f'"{text}" isn\'t a date range.{hint} {EXAMPLES}', found)
 
 
+def _both_ways(back: Spec, ahead: Spec, text: str) -> Spec:
+    """last_12_months and next_2_months as one range around today."""
+    if back.kind not in ("last", "this", "all") or back.unit in SUBDAY or back.ahead is not None:
+        raise RangeError(f'"{text}": only a range of days or longer that runs to today can look ahead too, like '
+                         "last_12_months_and_next_2_months.")
+    if ahead.unit in SUBDAY or ahead.ahead is not None:
+        raise RangeError(f'"{text}" looks ahead by {_unit_text(ahead.unit, 2) or "two ranges"}. Look ahead by days, weeks, '
+                         "months, quarters or years, like last_12_months_and_next_2_months.")
+    if ahead.include_current:  # next_2_months_incl starts with this month, which the first part already holds
+        raise RangeError(f'"{text}": the first part already runs to today, so leave out _incl.')
+    if ahead.phrase in ("tomorrow", "next_day"):
+        ahead = replace(ahead, phrase="next_1_day")
+    return replace(back, phrase=f"{back.phrase}_and_{ahead.phrase}", ahead=ahead)
+
+
+def looks_ahead(phrase: str | Spec) -> bool:
+    """Whether a phrase goes both ways: last_90_days_and_next_30_days."""
+    return (phrase if isinstance(phrase, Spec) else parse(phrase)).ahead is not None
+
+
 def _relative(how: str, count: int, unit: str, incl: bool) -> Spec:
     if how == "last":
         if count == 1:
@@ -372,7 +405,7 @@ def needs(phrase: str) -> set[str]:
     found = set()
     if spec.unit in SUBDAY or spec.start_time is not None:
         found.add("now")
-    if spec.unit in FISCAL:
+    if spec.unit in FISCAL or (spec.ahead is not None and spec.ahead.unit in FISCAL):
         found.add("calendar")
     return found
 
@@ -517,6 +550,10 @@ def resolve(phrase_or_spec: str | Spec, today: date, *, now: datetime | None = N
     spec = phrase_or_spec if isinstance(phrase_or_spec, Spec) else parse(phrase_or_spec)
     _check_today(today)
     label = _label(spec)
+    if spec.ahead is not None:
+        past = resolve(replace(spec, phrase=spec.phrase.split("_and_next_")[0], ahead=None), today, now=now, calendar=calendar)
+        ahead = resolve(spec.ahead, today, now=now, calendar=calendar)
+        return DateRange(spec.phrase, label, past.start, ahead.end, past.unit, True, today, past.start_at, ahead.end_at, past=past)
     if spec.kind == "all":
         return DateRange(spec.phrase, label, None, None, None, True, today)
     if spec.start_time is not None:
@@ -635,6 +672,9 @@ def _wall_length(start_at: datetime, end_at: datetime) -> timedelta:
 
 
 def _label(spec: Spec) -> str:
+    if spec.ahead is not None:
+        ahead = _label(replace(spec.ahead, phrase="next")) if spec.ahead.count != 1 else f"next {_unit_text(spec.ahead.unit)}"
+        return f"{_label(replace(spec, ahead=None, phrase=spec.phrase.split('_and_next_')[0]))} and {ahead[:1].lower()}{ahead[1:]}"
     if spec.kind == "all":
         return "All dates"
     if spec.phrase in ("today", "yesterday", "tomorrow"):
@@ -718,6 +758,8 @@ def compare(range: DateRange, how: str, today: date, *, now: datetime | None = N
         close = difflib.get_close_matches(str(how), COMPARE, n=1)
         hint = f" Did you mean {close[0]}?" if close else ""
         raise RangeError(f"compare must be one of: {', '.join(COMPARE)}, not {str(how)[:40]}.{hint}", close)
+    if range.past is not None:  # the days ahead have nothing to compare: what happened is
+        range = range.past  # noqa: A001
     if how == "none" or range.start is None or range.end is None:
         return None
     _check_today(today)
@@ -1254,13 +1296,20 @@ _VOCABULARY = (
     "this_fiscal_month", "this_fiscal_quarter", "this_fiscal_year", "previous_fiscal_quarter", "previous_fiscal_year",
     "next_fiscal_quarter", "next_fiscal_year", "last_N_fiscal_quarters", "last_N_fiscal_years",
     "previous_N_fiscal_quarters", "previous_N_fiscal_years",
+    "last_N_days_and_next_N_days", "last_N_months_and_next_N_months",
 )
 
 
 def suggest(text: str) -> list[str]:
     """Close canonical phrases for a phrase that doesn't parse."""
     words = _normalize(str(text)[:200])
-    number = re.search(r"\d+", words)
-    shape = re.sub(r"\d+", "N", words, count=1) if number else words
-    found = difflib.get_close_matches(shape, _VOCABULARY, n=3, cutoff=0.6)
-    return [f.replace("N", number.group(0)) if number else f for f in found if "N" not in f or number]
+    numbers = re.findall(r"\d+", words)
+    shape = re.sub(r"\d+", "N", words, count=2 if "_and_" in words else 1)
+    found = [f for f in difflib.get_close_matches(shape, _VOCABULARY, n=3, cutoff=0.6) if f.count("N") <= len(numbers)]
+    return [_filled(f, numbers) for f in found]
+
+
+def _filled(shape: str, numbers: list[str]) -> str:
+    for number in numbers[:shape.count("N")]:
+        shape = shape.replace("N", number, 1)
+    return shape

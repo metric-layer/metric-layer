@@ -27,8 +27,8 @@ NUMBER_OPS = {">=": "is at least", "<=": "is at most", ">": "is more than", "<":
 
 
 def _lower_first(label: str) -> str:
-    """'Gross adds' -> 'gross adds', but 'CPA' stays 'CPA' (the engine's rule)."""
-    if len(label) > 1 and label[1].isupper():
+    """'Gross adds' -> 'gross adds', but 'CPA' and 'Net Revenue' stay as they are (the engine's rule)."""
+    if len(label) > 1 and label[1].isupper() or any(word[:1].isupper() for word in label.split()[1:]):
         return label
     return label[:1].lower() + label[1:]
 
@@ -67,6 +67,8 @@ def _either(words: Sequence[str], last: str = "or") -> str:
 
 
 def _dimension(engine, name: str) -> str:
+    if name.startswith("metric_time__"):  # a table's date column
+        return "date"
     return _lower_first(engine.dimension_label(name))
 
 

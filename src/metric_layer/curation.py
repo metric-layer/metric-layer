@@ -4,9 +4,18 @@ What the Metrics page, every metric picker, `ml metrics` and the AI see first. I
 is presentation only: it never changes a number or a query, and every metric
 stays queryable by name.
 
-Two places say it, with one order (Q-CC2): a metric's own `config.meta`
-(`featured: true`, `category: Growth`), then catalog.yml at the project root
-(ml.yml's `catalog:` key can move it):
+A metric says it itself, where it is defined, so renaming it breaks nothing: its dbt
+tag is its category (`tags: [customer_success]` shows under Customer Success), and
+`featured: true` in its `config.meta` bookmarks it. That needs no other file.
+
+catalog.yml at the project root (ml.yml's `catalog:` key can move it) is for what a
+metric can't say. A list puts the categories in order:
+
+    version: 1
+    categories: [sales, marketing]              # tags; the others follow by name
+
+A mapping decides everything about them instead: their names and what is in each. Then
+only what it lists, a metric's own meta or its dbt group makes a category, and a tag doesn't:
 
     version: 1
     featured: [gross_adds, spend, cpa]          # all; a list of patterns; or {include, exclude}
@@ -18,8 +27,9 @@ A pattern is a metric's name, a glob (spend*, *_rate), tag:<tag>, group:<group>
 or kind:<kind>. Which value wins: a cloud override ("Apply now", while it
 exists), the metric's own meta, catalog.yml (exact names before patterns,
 exclude before include), then not featured. Categories: an override, the meta,
-catalog.yml (an exact name anywhere before patterns; among patterns the first
-category in the file), the metric's dbt group made readable, then Other. A
+catalog.yml's mapping (an exact name anywhere before patterns; among patterns the
+first category in the file), for a forecast the category of the metric it predicts,
+the metric's dbt group made readable, its tag made readable (_tag_of), then Other. A
 hidden metric is never featured.
 
 `resolve(ws)` is read when asked, never at build, so an edit to catalog.yml shows
@@ -59,7 +69,7 @@ class Placement:
     featured: bool = False
     featured_from: str | None = None  # "override", "meta", "catalog" or None
     category: str = OTHER
-    category_from: str | None = None  # "override", "meta", "catalog", "group" or None
+    category_from: str | None = None  # "override", "meta", "catalog", "group", "tag" or None
 
 
 @dataclass(frozen=True)
@@ -104,6 +114,7 @@ class Settings:
     include: tuple[Pattern, ...] = ()
     exclude: tuple[Pattern, ...] = ()
     categories: tuple[tuple[str, int, tuple[Pattern, ...]], ...] = ()  # (name, line, patterns), in file order
+    order: tuple[tuple[str, int], ...] = ()  # categories as a list: (tag or category, line), in the order to show them
 
 
 NONE = Settings()
@@ -136,11 +147,13 @@ def parse(text: str, file: str = "catalog.yml") -> Settings:
     if "featured" in data:
         featured_all, include, exclude = _featured(data["featured"], _child(root, "featured"), file,
                                                    lines.get("featured", 1))
-    categories = []
-    if "categories" in data:
+    categories, order = [], []
+    if isinstance(data.get("categories"), list):
+        order = _order(data["categories"], _child(root, "categories"), file, lines.get("categories", 1))
+    elif "categories" in data:
         categories = _categories(data["categories"], _child(root, "categories"), file, lines.get("categories", 1))
     return Settings(file=file, featured_all=featured_all, include=tuple(include), exclude=tuple(exclude),
-                    categories=tuple(categories))
+                    categories=tuple(categories), order=tuple(order))
 
 
 def _node(text: str, file: str):
@@ -232,13 +245,28 @@ def _featured(value: object, node, file: str, line: int) -> tuple[bool, list[Pat
     raise FileError(file, line, FEATURED_SHAPE)
 
 
+def _order(value: list, node, file: str, line: int) -> list[tuple[str, int]]:
+    """categories as a list: tags (or the categories' names) in the order the page shows them."""
+    found: list[tuple[str, int]] = []
+    for item, item_line in zip(value, _item_lines(node, len(value), line)):
+        if not isinstance(item, str) or not item.strip():
+            raise FileError(file, item_line, "categories lists tags in the order to show them, like [sales, marketing].")
+        first = next((at for name, at in found if _same(name, item)), None)
+        if first is not None:
+            raise FileError(file, item_line, f"{item.strip()} is in categories twice, on lines {first} and {item_line}. Keep one."
+                            if first != item_line else f"{item.strip()} is in categories twice. Keep one.")
+        found.append((item.strip(), item_line))
+    return found
+
+
 def _categories(value: object, node, file: str, line: int) -> list[tuple[str, int, tuple[Pattern, ...]]]:
     import yaml
 
     from .files import items
 
     if not isinstance(value, dict):
-        raise FileError(file, line, "categories maps each category to its metrics, like Growth: [gross_adds, spend].")
+        raise FileError(file, line, "categories maps each category to its metrics, like Growth: [gross_adds, spend]. Or it "
+                                    "lists the metrics' tags in the order to show them, like [sales, marketing].")
     lines = value.get("__lines__", {})
     # Each name as written and its line, from the nodes: YAML makes 2025 a number and On true.
     written = [(k.value, k.start_mark.line + 1) for k, _ in node.value] if isinstance(node, yaml.MappingNode) else []
@@ -376,14 +404,21 @@ def _resolve_all(catalog: Any, settings: Settings, overrides: Any) -> Curation:
             if pattern.exact and pattern.text not in exact_category:
                 exact_category[pattern.text] = (name, position)
     every = overrides.get("*") or {}
+    by_name = {entry["name"]: entry for entry in entries}
+    shared = _shared_tags(entries)
     for entry in entries:
         metric = entry["name"]
         own = {**every, **(overrides.get(metric) or {})}
         featured, featured_from = _featured_of(entry, own, settings)
-        category, category_from = _category_of(entry, own, settings, exact_category)
+        category, category_from = _category_of(entry, own, settings, exact_category, shared)
+        predicts = by_name.get(entry.get("predicts") or "")
+        if predicts is not None and category_from in (None, "group", "tag"):  # nobody placed the forecast: beside its metric
+            category, category_from = _category_of(predicts, {**every, **(overrides.get(predicts["name"]) or {})}, settings,
+                                                   exact_category, shared)
         placements[metric] = Placement(featured, featured_from, category, category_from)
     used = {p.category for m, p in placements.items() if not (catalog.metric(m) or {}).get("hidden")}
     ordered = list(dict.fromkeys(name for name, _, _ in settings.categories if name in used))
+    ordered += [c for name, _ in settings.order for c in sorted(used) if _same(name, c) and c not in ordered]
     ordered += sorted(c for c in used if c not in ordered and c != OTHER)
     if (OTHER in used and OTHER not in ordered) or not ordered:  # catalog.yml may place Other itself
         ordered.append(OTHER)
@@ -416,7 +451,24 @@ def _featured_of(entry: dict, own: dict, settings: Settings) -> tuple[bool, str 
     return False, None
 
 
-def _category_of(entry: dict, own: dict, settings: Settings, exact: dict) -> tuple[str, str | None]:
+def _shared_tags(entries: list[dict]) -> set[str]:
+    """Tags every metric has, like one set for the whole project in dbt_project.yml: they group nothing."""
+    tags = [{str(tag) for tag in entry.get("tags") or []} for entry in entries if not entry.get("predicts")]
+    return set.intersection(*tags) if len(tags) > 1 else set()
+
+
+def _tag_of(entry: dict, settings: Settings, shared: set[str]) -> str | None:
+    """The tag that is a metric's category: the first of catalog.yml's list that it has, else its
+    first tag that not every metric has, else its first."""
+    tags = [str(tag) for tag in entry.get("tags") or [] if str(tag).strip()]
+    for name, _ in settings.order:
+        for tag in tags:
+            if _same(name, tag):
+                return tag
+    return next((tag for tag in tags if tag not in shared), tags[0] if tags else None)
+
+
+def _category_of(entry: dict, own: dict, settings: Settings, exact: dict, shared: set[str] = frozenset()) -> tuple[str, str | None]:
     if isinstance(own.get("category"), str) and own["category"].strip():
         return own["category"].strip(), "override"
     if isinstance(entry.get("metaCategory"), str) and entry["metaCategory"].strip():
@@ -429,13 +481,20 @@ def _category_of(entry: dict, own: dict, settings: Settings, exact: dict) -> tup
     group = entry.get("group")
     if isinstance(group, str) and group.strip():
         return readable(group), "group"
-    return OTHER, None
+    tag = None if settings.categories else _tag_of(entry, settings, shared)
+    return (readable(tag), "tag") if tag else (OTHER, None)
 
 
-def readable(group: str) -> str:
-    """A dbt group's name as a category: growth_team -> Growth team."""
-    text = re.sub(r"[_\-]+", " ", group).strip()
-    return (text[:1].upper() + text[1:])[:40] if text else OTHER
+def readable(name: str) -> str:
+    """A tag or a dbt group as a category: growth_team, growth-team and growthTeam are Growth Team."""
+    from .project import friendly_title
+
+    return friendly_title(name.strip())[:40] if name.strip(" _-") else OTHER
+
+
+def _same(one: str, other: str) -> bool:
+    """Whether two spellings are one category: customer_success and "Customer Success"."""
+    return readable(one).lower() == readable(other).lower()
 
 
 # ---- checks (NEW-5.3, NEW-14.4) -------------------------------------------------------------------------
@@ -474,6 +533,10 @@ def problems(project: Project, engine: Any) -> list[str]:
     settings = parse(text, name)
     names = list(by_name)
     printed = []
+    said = [text for e in entries for text in (*(e.get("tags") or []), e.get("group"), e.get("metaCategory")) if text]
+    for listed, line in settings.order:
+        if not any(_same(listed, str(text)) for text in said) and not _same(listed, OTHER):
+            printed.append(f"  ! {name}, line {line}: no metric has the tag {listed}.")
     seen_in: dict[str, tuple[str, int]] = {}
     groups = [("featured", p) for p in (*settings.include, *settings.exclude)] + \
         [(category, p) for category, _, patterns in settings.categories for p in patterns]

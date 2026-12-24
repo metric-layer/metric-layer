@@ -149,7 +149,7 @@ def test_the_nav_and_a_card_for_each_export(exports_site, opened):
     tab = tabs.nth(2)
     assert tab.get_attribute("aria-current") == "page" and tab.get_attribute("href") == "/exports"
     assert page.locator("h1").inner_text() == "Data"
-    assert page.title() == "Exports · Data · ml"
+    assert page.title() == "Exports · Data"
 
     # "Written" is the build's time, the one This computer's menu shows
     page.get_by_role("button", name="This computer").click()

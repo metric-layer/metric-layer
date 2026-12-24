@@ -1,0 +1,49 @@
+# Every payment, one row each. Reference: docs/dashboards.md
+version: 2
+title: Transactions
+description: Every payment, newest first.
+
+filters:
+  - customer__plan
+  - transaction__type
+  - channel__name
+
+dates:
+  default: last_30_days
+  presets: [today, last_7_days, last_30_days, last_90_days, last_12_months, this_month, previous_month, year_to_date, last_4_years, all]
+grain:
+  default: day
+  options: [day, week, month, quarter, year]
+compare: previous_period
+
+blocks:
+  - stat: revenue
+    sparkline: day
+  - stat: orders
+    sparkline: day
+  - stat: aov
+    sparkline: day
+  - stat: refund_rate
+    sparkline: day
+
+  - column: revenue
+    by: transaction__type
+    title: Revenue by Type
+
+  - bar: revenue
+    by: customer__plan
+    title: Revenue by Plan
+
+  - bar: revenue
+    by: channel__name
+    title: Revenue by Channel
+
+  - bar: revenue
+    by: customer__country
+    title: Revenue by Country
+
+  - table: revenue                    # one row per payment: the date, then what each payment has
+    by: [metric_time__hour, transaction, customer__name, customer__plan, transaction__type, channel__name, customer__country, transaction__status]
+    title: All Transactions
+    sort: -metric_time__hour
+    limit: 200

@@ -1,0 +1,4 @@
+plan_id,plan,price,churn,from_percent,to_percent
+1,Starter,12,0.085,0,55
+2,Pro,29,0.060,55,88
+3,Team,79,0.035,88,100

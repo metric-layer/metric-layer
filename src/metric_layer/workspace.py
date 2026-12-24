@@ -36,6 +36,7 @@ from . import oscompat
 from .dialects import quote_alias
 from .files import MAX_TEXT_FILE, NAME_RULE, FileError, ProjectError, safe_segment, suggestion
 from .planner import DIMENSION_NAME, UNSAFE, is_name
+from .project import friendly_title
 from .warehouse import DuckDbWarehouse, ServingLimits, Warehouse, open_bundle_warehouse, open_warehouse
 
 if TYPE_CHECKING:
@@ -336,6 +337,18 @@ MetricOverrides.EMPTY = MetricOverrides()
 # ---- the workspace ---------------------------------------------------------------
 
 
+def project_files(project: Project) -> dict[str, Path]:
+    """Where a bookmark and a forecast are set, wherever ml.yml puts the two files."""
+    return {"catalog": Path(project.catalog_file), "predictions": Path(project.predictions) / "predictions.yml"}
+
+
+def _inside(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 class _State:
     """What workspaces made by with_*() share: the engine and its caches."""
 
@@ -415,6 +428,14 @@ class Workspace:
         self._build_info_file: Path | None = None
         self._not_built: str | None = None
         self._state = _State()
+        self._title = ""
+        # The files a metric's page names (GET /project's `files`), as paths in the project's folder.
+        self.files = {"catalog": "catalog.yml", "predictions": "predictions/predictions.yml"}
+
+    @property
+    def title(self) -> str:
+        """The project's name as the page shows it: ml.yml's title:, else the name made readable."""
+        return self._title or friendly_title(self.name or "")
 
     @classmethod
     def for_project(cls, project: Project, target: Target | None = None, locked: bool = False) -> Workspace:
@@ -434,6 +455,8 @@ class Workspace:
         workspace = cls(metrics, warehouse, FileStore(project.dashboards, label), project.name,
                         locked=locked, timezone=zone, kind=target.type, credentials=credentials,
                         calendar=project.calendar)
+        workspace._title = project.title
+        workspace.files = {key: _inside(project.root, path) for key, path in project_files(project).items()}
         workspace._build_info_file = target.folder / "sync.json" if target.type == "dbt_cloud" else target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."

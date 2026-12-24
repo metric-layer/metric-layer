@@ -2,38 +2,31 @@
 //
 // The bookmark: filled, in the second colour, means featured. It is an indicator here, not a
 // button: changing the set is CC2's flow (NEW-6), which will make it one. Its title says where
-// the setting comes from. The Metrics list and the picker leave the place empty for a metric
-// that isn't featured; a metric's own title shows an outline that says how to feature it.
+// it is set (origin.js): catalog.yml, or the metric's own definition. The Metrics list and the
+// picker leave the place empty for a metric that isn't featured.
 //
 // The switch (`All metrics 8 · Featured 4`, two buttons with aria-pressed) is the shared
 // picker's: it opens on Featured, and has no switch when the project features nothing. The
 // Metrics list has Featured in its side list instead (search.js).
 
 import { el } from "../dom.js";
+import { bookmarkOrigin, originText } from "./origin.js";
 import { num } from "./tiles.js";
 
 const BOOKMARK = "M5 2.5h8a1 1 0 0 1 1 1v12l-5-3.4-5 3.4v-12a1 1 0 0 1 1-1z";
 
-// Where a metric's featured setting comes from (featuredFrom), in words.
-const FROM = {
-  override: "applied in the cloud, over the files",
-  meta: "set in the metric's own definition (config.meta.featured)",
-  catalog: "set in catalog.yml",
-};
-
-export function featuredTitle(metric) {
-  const from = FROM[metric.featuredFrom];
-  if (metric.featured) return `Featured${from ? `: ${from}` : ""}`;
-  return `Not featured${from ? `: ${from}` : ". catalog.yml, or featured: true in the metric's definition, features it"}`;
+export function featuredTitle(metric, view = null) {
+  if (metric.featured) return originText(bookmarkOrigin(metric, view)) || "Featured";
+  return "Not featured. List it under featured: in catalog.yml to bookmark it";
 }
 
 // The bookmark beside a metric: a picture with a name for screen readers and a title on hover.
 //   off   what a metric that isn't featured gets: "outline" (the default), or "space", an
 //         empty place of the same size, so the names in a list stay in line.
-export function bookmark(metric, { size = 18, off = "outline" } = {}) {
+export function bookmark(metric, { size = 18, off = "outline", view = null } = {}) {
   const on = Boolean(metric.featured);
   if (!on && off === "space") return el("span", { class: "bookmark none", "aria-hidden": "true" });
-  return el("span", { class: `bookmark${on ? " on" : ""}`, role: "img", "aria-label": on ? "Featured" : "Not featured", title: featuredTitle(metric) },
+  return el("span", { class: `bookmark${on ? " on" : ""}`, role: "img", "aria-label": on ? "Featured" : "Not featured", title: featuredTitle(metric, view) },
     el("svg:svg", { width: size, height: size, viewBox: "0 0 18 18", "aria-hidden": "true" }, el("svg:path", { d: BOOKMARK })));
 }
 

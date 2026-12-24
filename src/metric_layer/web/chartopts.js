@@ -46,13 +46,13 @@ export function base(t, { top = 12, right = 8, bottom = 0, left = 0 } = {}) {
 
 // The horizontal axis: one category per period or value. `band` leaves room for
 // columns; lines and areas run edge to edge.
-export function categoryAxis(t, d, { categories, label, band = false, width = 0 }) {
-  // About one label per 96 px, the first period always among them.
+export function categoryAxis(t, d, { categories, label, band = false, width = 0, named = 0 }) {
+  // About one label per 96 px, the period at `named` always among them (the first, unless said).
   const step = Math.max(1, Math.ceil(categories.length / Math.max(2, Math.floor((width || 880) / 96))));
   return {
     type: "category",
     data: categories,
-    boundaryGap: band,
+    boundaryGap: band || categories.length === 1, // one period alone sits in the middle
     axisLine: { show: d.axes.x, lineStyle: { color: t.axis } },
     axisTick: { show: false },
     axisLabel: {
@@ -60,9 +60,10 @@ export function categoryAxis(t, d, { categories, label, band = false, width = 0 
       ...text(t),
       margin: 10,
       hideOverlap: true,
-      interval: (index) => index % step === 0,
+      interval: (index) => (index - named) % step === 0,
       formatter: (value) => label(value),
-      ...(band ? {} : { alignMinLabel: "left", alignMaxLabel: "right" }),
+      ...(!band ? { alignMinLabel: "left", alignMaxLabel: "right" }
+        : named > 0 && named === categories.length - 1 && step > 1 ? { alignMaxLabel: "right" } : {}), // narrow columns: "24 Dec so far" would run off the edge
     },
     splitLine: { show: d.grid.x, lineStyle: { color: t.grid } },
     axisPointer: { label: { show: false } },

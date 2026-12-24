@@ -1,50 +1,56 @@
 # A dashboard is a list of blocks, each naming metrics from pipeline/models/.
 # Save the file and the page updates. Reference: docs/dashboards.md
 version: 2
-title: Store overview
-description: How the store is doing, and where revenue is heading.
+title: Company Overview
+description: How sales are going, what they cost, and which channels bring them.
 
 filters:
-  - brand__name
   - channel__name
+  - channel__medium
 
 dates:
-  default: last_90_days
-  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, last_12_months, this_month, previous_month, year_to_date, all]
+  default: last_90_days_and_next_month   # what happened, and how far ahead forecasts show
+  presets: [last_7_days, last_30_days, last_90_days, last_12_months, this_month, previous_month, year_to_date, last_4_years, all]
 grain:
   default: day
   options: [day, week, month, quarter, year]
 compare: previous_period
 
 blocks:
+  - stat: sales
+    sparkline: day
   - stat: revenue
-    sparkline: week
-  - stat: orders
-    sparkline: week
-  - stat: aov
-    sparkline: week
-  - stat: refund_rate
-    sparkline: week
+    sparkline: day
+  - stat: marketing_cost
+    sparkline: day
+  - stat: cpa
+    sparkline: day
+  - stat: visits
+    sparkline: day
+  - stat: conversion_rate
+    sparkline: day
+  - stat: churn_rate
+    sparkline: day
+  - stat: lifetime_value
+    sparkline: day
 
-  - line: [revenue, predicted_revenue]
-    title: Revenue, and the next 14 days
-    subtitle: The dashed line is the forecast. It starts 14 days back, so you can see how close it was.
+  - line: [sales, predicted_sales]
+    title: Sales
 
-  - line: refund_rate
-    by: brand__name
-    grain: week
-    title: Refund rate by brand
-
-  - bar: revenue
+  - line: cpa
     by: channel__name
-    title: Revenue by channel
+    title: CPA by Channel
 
   - table:
-      - {sparkline: revenue, label: Weekly revenue}
+      - {sparkline: sales, grain: day}
+      - sales
       - revenue
-      - orders
-      - aov
-      - refund_rate
-    by: brand__name
-    title: By brand
-    sort: -revenue
+      - impressions
+      - click_through_rate
+      - visits
+      - conversion_rate
+      - marketing_cost
+      - cpa
+    by: [channel__name, channel__medium]
+    title: Channels
+    sort: -sales

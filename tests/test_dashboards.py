@@ -150,7 +150,7 @@ def test_the_new_template_dashboards_read():
         ("version: 2\nblocks:\n  - bar: spend\n    by: brand__name\n    sort: biggest\n", 5, "A bar's sort is one of: desc, asc, label."),
         ("version: 2\nblocks:\n  - table: [spend]\n    by: brand__name\n    limit: 0\n", 5, "limit must be a whole number from 1 to 1000."),
         ("version: 2\nblocks:\n  - table: [spend, spend]\n    by: brand__name\n", 3, "spend is in this table twice."),
-        ("version: 2\nblocks:\n  - table: [spend]\n    by: [a, b, c, d]\n", 4, "A table splits by at most 3 dimensions."),
+        ("version: 2\nblocks:\n  - table: [spend]\n    by: [a, b, c, d, e, f, g, h, i, j, k, l, m]\n", 4, "A table splits by at most 12 dimensions."),
         ("version: 2\nblocks:\n  - line: spend\n    forecast_style: dots\n", 4, "forecast_style is one of: dashed, area."),
         ("version: 2\ndates: last 30 dayz\nblocks:\n  - stat: spend\n", 2, "Did you mean last_30_days?"),
         ("version: 2\ndates: {default: last_30_days, presets: [last_7_days, nope]}\nblocks:\n  - stat: spend\n", 2,
@@ -270,7 +270,8 @@ def test_template_dashboards_pass_the_checks_against_the_built_metrics(project, 
         ("filters: [brand__nam]\nblocks:\n  - stat: spend\n", "No metric on this dashboard can be filtered by brand__nam."),
         ("filters:\n  - {dimension: brand__name, default: [Aurorra]}\nblocks:\n  - stat: spend\n",
          "Default Aurorra isn't a value of brand__name. Did you mean Aurora?"),
-        ("blocks:\n  - table: [spend]\n    by: metric_time__week\n", "metric_time__week is a date. Split by time with grain:"),
+        ("blocks:\n  - table: [spend]\n    by: metric_time\n", "metric_time is a date. As a column of a table it needs its grain, like metric_time__day."),
+        ("blocks:\n  - bar: spend\n    by: metric_time__week\n", "metric_time__week is a date. Split by time with grain:"),
     ],
 )
 def test_checks_against_the_metrics(workspace, text, words):

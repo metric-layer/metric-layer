@@ -3,10 +3,18 @@
 # the result and adds the new metric, which dashboards and ml query can use.
 version: 1
 predictions:
-  predicted_revenue:
-    metric: revenue            # the metric to predict
-    by: [brand]                # one series per brand; every brand dimension applies
+  predicted_sales:
+    metric: sales              # the metric to predict
+    by: [channel]              # one series per channel; every channel dimension applies
     grain: day                 # day, week or month
-    horizon: 14                # days to predict after the last actual day
+    horizon: 92                # days to predict after the last actual day: enough for the next two months
     holdout: 14                # last actual days also predicted, to show accuracy
     method: recent_weekday_average   # or weekday_average, recent_average, or a file here like my_forecast.py
+
+  predicted_revenue:
+    metric: revenue
+    by: [channel]
+    grain: day
+    horizon: 92
+    holdout: 14
+    method: recent_weekday_average

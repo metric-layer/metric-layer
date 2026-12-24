@@ -1321,21 +1321,23 @@ def test_stats_lines_and_tables_agree_through_the_api(client):
     assert [r["brand__name"] for r in rows] == ["Aurora"] and rows[0]["gross_adds"] == one
 
 
+AHEAD = "last_10_weeks_and_next_14_days"  # a forecast shows only when the dates look ahead (test_look_ahead.py)
+
+
 def test_predicted_metrics_see_ahead(client):
-    stat = client.post("/api/dashboards/growth/blocks/3", json={}).json()
+    stat = client.post("/api/dashboards/growth/blocks/3", json={"dates": AHEAD}).json()
     assert stat["range"]["phrase"] == "next_14_days" and stat["compare"] is None
     assert set(stat["forecast"]) == {"heldOutError", "heldOutTotalError", "method", "methodNote", "heldOutTrainedThrough",
                                      "trainedThrough"}
-    line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_10_weeks", "grain": "week"}).json()
+    line = client.post("/api/dashboards/growth/blocks/4", json={"dates": AHEAD}).json()
     assert line["range"]["queryEnd"] == "2027-01-01" and line["today"] == "2026-12-18"
     assert [s["key"] for s in line["series"]] == ["gross_adds", "predicted_gross_adds"]
     assert line["series"][1]["label"] == "Predicted" and line["series"][1]["predicted"] is True
     actual = [r["period"] for r in line["rows"] if r["gross_adds"] is not None]
     ahead = [r["period"] for r in line["rows"] if r["predicted_gross_adds"] is not None]
-    assert actual[-1] == "2026-12-14" and ahead[-1] == "2026-12-28"  # actuals stop at today's week
-    assert line["partial"]["2026-12-14"]["toDate"] and line["partial"]["2026-12-28"] == {"days": 5, "of": 7,
-                                                                                          "toDate": False}
-    table = client.post("/api/dashboards/growth/blocks/5", json={}).json()
+    assert actual[-1] == "2026-12-18" and ahead[-1] == "2027-01-01"  # actuals stop at today
+    assert ahead[0] == "2026-12-05"  # and the forecast starts with the days it was tried on
+    table = client.post("/api/dashboards/growth/blocks/5", json={"dates": AHEAD}).json()
     column = next(c for c in table["columns"] if c["key"] == "predicted_gross_adds")
     assert column["predicted"] is True and column["range"] == {"start": "2026-12-19", "end": "2027-01-01"}
     assert table["totals"]["predicted_gross_adds"] == pytest.approx(stat["value"])
@@ -1702,13 +1704,16 @@ def test_f2_a_weekly_prediction_shows_whole_weeks_ahead(weekly_project):
         weekly = next(n for n, m in engine.metrics.items() if m.base_grain == "week" and m.predicted)
         (weekly_project.dashboards / "ahead.yml").write_text(
             f"version: 2\nblocks:\n  - stat: {weekly}\n  - table: [{weekly}]\n    by: brand__name\n", encoding="utf-8")
-        stat = dashboard_api.block(ws, "ahead", 0, {})
+        dates = {"dates": "last_90_days_and_next_12_weeks"}
+        stat = dashboard_api.block(ws, "ahead", 0, dates)
         assert stat["range"]["start"] == "2026-12-21"  # the Monday after today, not the held-out week of 14 Dec
         end = date.fromisoformat(stat["range"]["end"])
         assert end.weekday() == 6  # a whole week
         ahead = engine.query([weekly], [], start=date(2026, 12, 21), end=end)[weekly].iloc[0]
         assert stat["value"] == pytest.approx(ahead)
-        table = dashboard_api.block(ws, "ahead", 1, {})
+        cut = dashboard_api.block(ws, "ahead", 0, {"dates": "last_90_days_and_next_12_days"})["range"]
+        assert cut["end"] == "2026-12-27"  # dates that end on Wednesday 30 Dec: the whole weeks before it
+        table = dashboard_api.block(ws, "ahead", 1, dates)
         assert table["totals"][weekly] == pytest.approx(ahead)
         assert next(c for c in table["columns"] if c["key"] == weekly)["range"] == {"start": "2026-12-21",
                                                                                    "end": end.isoformat()}
@@ -1756,7 +1761,8 @@ def test_f6_operators_wait_for_the_filters_module(client, project_copy):
 def test_f7_partial_flags_follow_the_actuals_then_the_forecast(client):
     line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_10_weeks", "grain": "week"}).json()
     assert line["partial"]["2026-12-14"] == {"days": 5, "of": 7, "toDate": True}  # 2.5.4's example
-    assert line["partial"]["2026-12-28"] == {"days": 5, "of": 7, "toDate": False}  # cut by the forecast's last day
+    ahead = client.post("/api/dashboards/growth/blocks/4", json={"dates": AHEAD, "grain": "week"}).json()
+    assert ahead["partial"] == line["partial"]  # the forecast's own periods are whole ones
     past = client.post("/api/dashboards/growth/blocks/4",
                        json={"dates": "all", "asOf": "2026-10-31", "grain": "week"}).json()
     assert past["partial"]["2026-10-26"] == {"days": 6, "of": 7, "toDate": True}
@@ -1790,9 +1796,10 @@ def test_f9_nan_and_infinity_are_not_json(client):
 def test_f10_describe_says_what_each_block_says(client):
     described = client.get("/api/dashboards/growth").json()["blocks"]
     assert "compared with" not in described[5]["summary"]  # only stats compare (2.4.3)
-    assert described[3]["summary"].startswith("Predicted gross adds, next 14 days (19 Dec 2026 – 1 Jan 2027)")
     block = client.post("/api/dashboards/growth/blocks/3", json={}).json()
     assert block["summary"] == described[3]["summary"]
+    ahead = client.post("/api/dashboards/growth/blocks/3", json={"dates": AHEAD}).json()
+    assert ahead["summary"].startswith("Predicted gross adds, next 14 days (19 Dec 2026 – 1 Jan 2027)")
 
 
 def test_f11_a_version_one_line_split_by_a_dimension_reads_and_ignores_it(project_copy):
@@ -1804,13 +1811,14 @@ def test_f11_a_version_one_line_split_by_a_dimension_reads_and_ignores_it(projec
 
 
 def test_f12_a_predicted_stat_past_its_forecast(client):
-    for as_of in ("2027-01-05", "2199-12-31"):
-        answer = client.post("/api/dashboards/growth/blocks/3", json={"asOf": as_of})
-        assert answer.status_code == 200, as_of
+    for request, says in (({"asOf": "2027-01-05", "dates": "last_30_days_and_next_7_days"}, "Predicted gross adds has no days ahead of"),
+                          ({"asOf": "2199-12-31"}, "Predicted gross adds shows when the dates look ahead")):
+        answer = client.post("/api/dashboards/growth/blocks/3", json=request)
+        assert answer.status_code == 200, request
         found = answer.json()
         assert found["value"] is None and found["range"] == {"phrase": None, "label": "No days ahead", "start": None,
                                                               "end": None}
-        assert found["notes"][0].startswith("Predicted gross adds has no days ahead of")
+        assert found["notes"][0].startswith(says)
 
 
 def test_f13_dates_in_a_file_that_cant_resolve_name_the_line(project_copy):

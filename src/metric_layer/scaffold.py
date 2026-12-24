@@ -22,8 +22,8 @@ NAMED_FILES = ("ml.yml", "README.md")
 
 
 def create_project(target: Path, zone: str | None = None, template: Path | None = None) -> Path:
-    """Copies `template` (TEMPLATE, the sample store, when none is given) into a new folder."""
-    from .project import computer_zone
+    """Copies `template` (TEMPLATE, the sample business, when none is given) into a new folder."""
+    from .project import computer_zone, friendly_title
 
     target = Path(target).resolve()
     if target.exists() and any(target.iterdir()):
@@ -41,8 +41,11 @@ def create_project(target: Path, zone: str | None = None, template: Path | None 
     for name in NAMED_FILES:
         path = target / name
         # In ml.yml the name is quoted, so names YAML reads otherwise (on, null, 2026-12-18) stay names.
-        project_name = json.dumps(target.name) if name == "ml.yml" else target.name
-        text = path.read_text(encoding="utf-8").replace("__NAME__", project_name).replace("__TIMEZONE__", zone or computer_zone())
+        quoted = json.dumps if name == "ml.yml" else str
+        text = path.read_text(encoding="utf-8")
+        for mark, value in (("__NAME__", quoted(target.name)), ("__TITLE__", quoted(friendly_title(target.name))),
+                            ("__TIMEZONE__", zone or computer_zone())):
+            text = text.replace(mark, value)
         path.write_text(text, encoding="utf-8", newline="\n")
     return target
 
@@ -63,9 +66,9 @@ def run(args) -> None:
         return
     root = create_project(Path(args.name))
     print(f"\n  New ml project in {root.name}/")
-    print("    A made-up online store: four brands, their orders, and the metrics on them.")
+    print("    A made-up small business: its traffic, sales and payments, and the metrics on them.")
     print("    ml.yml        the warehouse, and where each part lives")
-    print("    pipeline/     dbt: the orders, and revenue, orders, average order value, refunds and refund rate")
-    print("    predictions/  a 14-day forecast of revenue")
-    print("    dashboards/   the store overview, sales by channel, today by hour, and other currencies")
+    print("    pipeline/     dbt: the data, and metrics such as sales, revenue, CPA, churn and lifetime value")
+    print("    predictions/  forecasts of sales and revenue, 92 days ahead")
+    print("    dashboards/   Company Overview, and Transactions: every payment")
     print(f"\n  Next: cd {args.name} && ml build\n")

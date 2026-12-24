@@ -55,7 +55,7 @@ from starlette.websockets import WebSocketClose
 from .. import dashboard_api, web
 from ..dashboard_api import ROUTES, clip, error_body
 from ..project import Project, ProjectError
-from ..workspace import Workspace
+from ..workspace import Workspace, project_files
 from . import dashboards, events, mcp, react, scheduler
 
 MODULES = (dashboards, events, mcp, scheduler, react)  # W-2, W-5: each serves its own routes and lifespan
@@ -242,8 +242,9 @@ class OpenFailed(ProjectError):
 
 
 def _open(ctx: Context):
-    """POST /open {"dashboard": "growth"} or {"metric": "gross_adds"}: names go
-    through the store or the metrics, so no path from the browser is ever opened."""
+    """POST /open {"dashboard": "growth"}, {"metric": "gross_adds"} or {"file": "catalog"}:
+    names go through the store, the metrics or the two files a metric's page names, so no
+    path from the browser is ever opened."""
 
     async def open_file(request: Request) -> Response:
         from starlette.concurrency import run_in_threadpool
@@ -262,10 +263,15 @@ def _open(ctx: Context):
 
 
 def _file_for(ctx: Context, body: object) -> Path:
-    if not isinstance(body, dict) or len([k for k in body if k in ("dashboard", "metric")]) != 1 or \
-            set(body) - {"dashboard", "metric"}:
-        raise dashboard_api.BadRequest('Send {"dashboard": "growth"} or {"metric": "gross_adds"}.')
+    if not isinstance(body, dict) or len(body) != 1 or set(body) - {"dashboard", "metric", "file"}:
+        raise dashboard_api.BadRequest('Send {"dashboard": "growth"}, {"metric": "gross_adds"} or {"file": "catalog"}.')
     ws = ctx.workspace
+    if "file" in body:
+        files = project_files(ctx.project) if ctx.project is not None else {}
+        path = files.get(body["file"]) if isinstance(body["file"], str) else None
+        if path is None or not path.is_file():
+            raise dashboard_api.NotFound(f"There is no {dashboard_api.clip(body['file'])} file here to open.")
+        return path
     if "dashboard" in body:
         name = body["dashboard"]
         if not isinstance(name, str) or name not in ws.store.names():

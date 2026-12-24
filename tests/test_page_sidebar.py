@@ -54,7 +54,7 @@ def test_the_sidebar_holds_the_places_and_the_dashboards(site, opened):  # noqa:
     assert 1 < len(listed) <= 8
     # no top bar: the sidebar is 240 px down the left, with the mark and the project's name
     assert page.locator(".top").count() == 0 and _side_width(page) == 240
-    assert page.locator(".side .brand").inner_text().split("\n") == ["demo"]
+    assert page.locator(".side .brand").inner_text().split("\n") == ["Demo"]
     main = page.get_by_role("navigation", name="Main")
     expected = (["Dashboards", *listed, "Metrics"] + (["Explore"] if features.get("explore") else [])
                 + ["Data"] + (["Runs"] if features.get("jobs") else []))
@@ -92,7 +92,7 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     page = o.page
     page.goto(f"{site}/models")
     page.locator(".data-table tbody tr").first.wait_for()
-    assert page.locator("h1").inner_text() == "Data" and page.title() == "Tables · Data · ml"
+    assert page.locator("h1").inner_text() == "Data" and page.title() == "Tables · Data"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
     page.wait_for_function(f"() => {ROOT}.querySelector('.line-tab-count').textContent !== ''")
@@ -117,21 +117,21 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     page.goto(f"{site}/models/fct_marketing")
     page.locator(".crumbs").wait_for()
     assert page.locator(".crumbs").inner_text().replace("\n", " ").split() == ["Data", "Tables", "fct_marketing"]
-    assert page.title() == "fct_marketing · Tables · Data · ml" and page.locator("h1 .type-chip").inner_text() == "FACT"
+    assert page.title() == "fct_marketing · Tables · Data" and page.locator("h1 .type-chip").inner_text() == "FACT"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     page.locator(".crumbs").get_by_role("link", name="Tables").click()
     page.wait_for_function("() => location.pathname === '/models'")
     # Links: the map, with its buttons
     page.get_by_role("navigation", name="Data").get_by_role("link", name="Links").click()
     page.locator(".rel-layout").wait_for()
-    assert page.url.endswith("/relationships") and page.title() == "Links · Data · ml"
+    assert page.url.endswith("/relationships") and page.title() == "Links · Data"
     assert page.locator("h1").inner_text() == "Data" and page.locator(".crumbs").count() == 0
     assert page.get_by_role("button", name="Link two tables").is_visible() and page.get_by_role("button", name="Add a table").is_visible()
     assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Links"
     # Exports: the cards and the how-to cards
     page.get_by_role("navigation", name="Data").get_by_role("link", name="Exports").click()
     page.locator(".exports-item").first.wait_for()
-    assert page.url.endswith("/exports") and page.title() == "Exports · Data · ml"
+    assert page.url.endswith("/exports") and page.title() == "Exports · Data"
     assert page.locator("h1").inner_text() == "Data"
     assert page.get_by_role("link", name="Download CSV").count() >= 1 and "Read them anywhere" in page.locator(".exports-side").inner_text()
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
@@ -161,12 +161,12 @@ def test_jobs_is_runs_and_mcp_is_connect_ai(site, opened):  # noqa: F811
     page.locator(".jobs").wait_for()
     features = _features(page)
     assert features.get("jobs") and features.get("mcp")
-    assert page.locator("h1").inner_text() == "Runs" and page.title() == "Runs · ml"
+    assert page.locator("h1").inner_text() == "Runs" and page.title() == "Runs"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Runs"
     assert "jobs.yml" in page.locator(".jobs-head").inner_text()  # the file keeps its name
     page.locator(".side-foot").get_by_role("link", name="Connect AI").click()
     page.locator(".mcp-page").wait_for()
-    assert page.url.endswith("/mcp") and page.locator("h1").inner_text() == "Connect AI" and page.title() == "Connect AI · ml"
+    assert page.url.endswith("/mcp") and page.locator("h1").inner_text() == "Connect AI" and page.title() == "Connect AI"
     assert page.locator(".side-foot [aria-current=page]").inner_text() == "Connect AI"
     assert o.errors == []
 
@@ -345,7 +345,7 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
     inside = lambda selector: page.evaluate(  # noqa: E731
         "(selector) => document.getElementById('ml').shadowRoot.activeElement?.closest(selector) !== null", selector)
     bar = page.locator(".phone-bar")
-    assert bar.is_visible() and bar.inner_text().split("\n") == ["demo"] and page.locator(".side").is_hidden()
+    assert bar.is_visible() and bar.inner_text().split("\n") == ["Demo"] and page.locator(".side").is_hidden()
     assert bar.evaluate("(node) => getComputedStyle(node).position") == "sticky"
     opener = page.get_by_role("button", name="Open menu")
     assert opener.get_attribute("aria-expanded") == "false"
@@ -392,7 +392,7 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
     page.locator(".mlist .mrow").first.wait_for(state="attached")
     # the page has come, and the menu is still open
     assert page.get_by_role("dialog", name="Menu").get_by_role("link", name="Metrics").inner_text() == "Metrics"
-    assert page.get_by_role("dialog", name="Menu").bounding_box()["width"] == 300
+    assert page.get_by_role("dialog", name="Menu").bounding_box()["width"] == pytest.approx(300)
     assert o.errors == []
 
 

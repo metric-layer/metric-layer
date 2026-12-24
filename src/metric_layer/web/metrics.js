@@ -45,6 +45,7 @@ import { grainLabel, grainSwitch } from "./controls/switches.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { calculationCard } from "./metrics/calculation.js";
 import { moreCard } from "./metrics/more.js";
+import { bookmarkOrigin, forecastOrigin, originFact, originText } from "./metrics/origin.js";
 import { catalogStyles } from "./metrics/tiles.js";
 
 export const SECTIONS = metricSections();
@@ -124,7 +125,7 @@ async function listPage(main, view) {
     const text = query.toString();
     return `${href(basePath, { page: "metrics" })}${text ? `?${text}` : ""}`;
   };
-  if (view.settings.chrome === "full") document.title = "Metrics · ml";
+  if (view.settings.chrome === "full") document.title = "Metrics";
 
   const input = el("input", { type: "search", class: "field search-field", placeholder: "Name, label or description", "aria-label": "Search metrics", autocomplete: "off", spellcheck: "false" });
   input.value = query.get("search") || "";
@@ -259,13 +260,15 @@ async function detailPage(main, view, name) {
   const { basePath } = view.settings;
   const [metric] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main)]);
   if (view.stale()) return;
-  if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics · ml`;
+  if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics`;
   const explorer = el("div", { class: "explore-area" });
   const buttons = actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label));
   const synonyms = (Array.isArray(metric.synonyms) ? metric.synonyms : []).filter(Boolean);
   const facts = [
     synonyms.length ? el("span", { class: "metric-fact" }, "Also called ", el("strong", {}, joined(synonyms.map(String)))) : null,
     metric.owner ? el("span", { class: "metric-fact" }, "Owner ", el("strong", {}, String(metric.owner))) : null,
+    // Where its bookmark and its forecast are set. In a host's frame the marks' tooltips say it.
+    ...(view.settings.chrome === "full" ? [bookmarkOrigin(metric, view), forecastOrigin(metric, view)] : []).map((origin) => originFact(origin, view)),
   ].filter(Boolean);
   const category = metric.category
     ? link(view, `${href(basePath, { page: "metrics" })}?${new URLSearchParams({ category: metric.category })}`, metric.category) : null;
@@ -287,7 +290,7 @@ async function detailPage(main, view, name) {
       el("div", { class: "head-text" },
         el("h1", {}, el("span", { class: "metric-title" }, metric.label || metric.name),
           ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean),
-          metric.predicted ? el("span", { class: "forecast-tag" }, "Forecast") : null),
+          metric.predicted ? el("span", { class: "forecast-tag", title: originText(forecastOrigin(metric, view)) }, "Forecast") : null),
         metric.description ? el("p", { class: "description metric-lede" }, metric.description) : null,
         facts.length ? el("p", { class: "metric-facts" }, facts) : null,
         sampleNote(metric.samples, view, "metric")),

@@ -20,8 +20,8 @@ Everything comes from the files you already have. A metric's `config.meta` can s
             owner: finance-team                  # else the owner of its dbt group
             certified: true                      # a Certified badge; wins ties in search
             hidden: false                        # true: left out of lists and search, still queryable by name
-            featured: true                       # shown first everywhere (see catalog.yml)
-            category: Sales                      # its heading on the Metrics page
+            featured: true                       # the bookmark: shown first everywhere
+            category: Sales                      # its group on the Metrics page, instead of its tag's
 ```
 
 dbt's own `tags` and `group` count too. A dbt model can say what kind of table it is:
@@ -34,27 +34,55 @@ models:
         table_type: fact          # fact, dimension or other
 ```
 
-## catalog.yml: the featured set and the categories
+## Bookmarks and groups
 
-A file at the project root (ml.yml's `catalog:` key can move it) says which metrics show first and
-under which headings. New projects get this one:
+A metric says both itself, where it is defined, so renaming it breaks nothing:
 
 ```yaml
-# How the Metrics page lists metrics: the featured set and the categories.
-# A metric's own config.meta (featured, category) wins over this file. Reference: docs/catalog.md
+- name: cpa
+  label: CPA
+  config:
+    tags: [marketing]          # its group on the Metrics page: Marketing
+    meta: {featured: true}     # the bookmark: shown first
+```
+
+**A metric's dbt tag is its group**, made readable: `customer_success`, `customer-success` and
+`customerSuccess` are all Customer Success. It needs no other file. For a name that doesn't come out
+right (`cpa` makes Cpa), write the tag as it should read (`CPA`), or set `category: CPA` in `config.meta`.
+
+- With several tags, the first one counts. A tag that every metric has, like one set for the whole
+  project in `dbt_project.yml`, is skipped.
+- A forecast is in the group of the metric it predicts.
+- In a group, bookmarked metrics come first, then the others, in the order your files define them.
+
+## catalog.yml: order, and more control
+
+This file at the project root is optional (ml.yml's `catalog:` key can move it). A list puts the groups
+in order; the ones it doesn't name follow A to Z. It also settles which of a metric's tags counts: the
+first on the list. New projects have this one:
+
+```yaml
 version: 1
-featured: [revenue, orders, aov, refund_rate]
+categories: [sales, marketing, customers, currencies]
+```
+
+A mapping decides everything instead: the names, and what is in each. Then a tag makes a group only
+where the mapping names it. Use it for groups that don't follow the tags. Listing metrics by name works
+too, but then renaming a metric means changing this file as well.
+
+```yaml
+version: 1
+featured: [revenue, "*_rate"]
 categories:
-  Sales: [revenue, orders, aov, predicted_revenue]
-  Refunds: [refunds, refund_rate]
-  Currencies: [revenue_converted, exchange_rate]
+  Sales: ["tag:sales", revenue]
+  Refunds: ["refund*"]
 ```
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
 | `version` | `1` | required | |
-| `featured` | `all`; a list of patterns; or `{include: all \| [patterns], exclude: [patterns]}` | nothing featured | `exclude` wins over `include`. `featured: []` features nothing. |
-| `categories` | a mapping of category name to a list of patterns | none | The order is the page's order. Names: 1 to 40 characters, letters, digits, spaces and `& - / ,`. |
+| `featured` | `all`; a list of patterns; or `{include: all \| [patterns], exclude: [patterns]}` | what the metrics say | `exclude` wins over `include`. `featured: []` adds nothing. |
+| `categories` | a list of tags in order; or a mapping of category name to a list of patterns | the metrics' tags, A to Z | The order is the page's order. Names: 1 to 40 characters, letters, digits, spaces and `& - / ,`. |
 
 **Patterns** are a metric's name (`revenue`), a glob (`refund*`, `*_rate`), `tag:<tag>` (dbt
 tags included), `group:<group>` (the dbt group) or `kind:<kind>` (`simple`, `ratio`, `derived`,
@@ -66,8 +94,13 @@ tags included), `group:<group>` (the dbt group) or `kind:<kind>` (`simple`, `rat
   `config.meta.featured`; catalog.yml (an exact name in `exclude`, then in `include`; then patterns
   in `exclude`, then in `include`); otherwise not featured. A hidden metric is never featured.
 - *Category:* a cloud override; the metric's own `config.meta.category`; catalog.yml (an exact
-  name anywhere wins over patterns; among patterns, the first category in the file); the metric's
-  dbt group made readable (`growth_team` becomes `Growth team`); otherwise **Other**.
+  name anywhere wins over patterns; among patterns, the first category in the file); for a forecast,
+  the category of the metric it predicts; the metric's dbt group made readable (`growth_team` becomes
+  `Growth Team`); its tag, unless the file has a mapping; otherwise **Other**.
+
+So to bookmark a metric, write `featured: true` in its `config.meta`; take it out to remove the
+bookmark. The page says which one it was: hover the
+bookmark, or open the metric, where `Bookmarked in catalog.yml` opens the file in `ml dev`.
 
 The file is read when asked, not at build: save it while `ml dev` runs and the page redraws at once.
 A bundle carries it as the last build saw it, so the cloud shows what was built.
@@ -77,6 +110,7 @@ A bundle carries it as the last build saw it, so the cloud shows what was built.
 | Mistake | What you see |
 |---|---|
 | A name that matches no metric | `catalog.yml, line 4` / `No metric named revenu. Did you mean revenue?` (the build fails, like a dashboard naming a missing metric) |
+| A tag in the list that no metric has | `! catalog.yml, line 2: no metric has the tag salse.` (printed; the build goes on) |
 | A pattern that matches nothing | `! catalog.yml, line 7: tag:finance matches no metric.` (printed; the build goes on) |
 | A hidden metric featured by name | `catalog.yml, line 3` / `old_revenue is hidden (pipeline/models/metrics.yml), so it can't be featured. Remove it here, or unhide it.` |
 | One name in two categories | `catalog.yml, line 9` / `orders is in Sales (line 6) and Refunds (line 7). Keep one.` |
@@ -146,7 +180,9 @@ metric's own definition, so there is nothing to write twice.
 
 - **What it is.** Its category (a link to the list narrowed to it), its name, a bookmark when it is
   featured, a **Certified** badge, the description, and, when it has them, what else it is called
-  and who owns it. A predicted metric is tagged **Forecast**.
+  and who owns it. A predicted metric is tagged **Forecast**. In `ml dev` this is also where the
+  page says `Bookmarked in catalog.yml` and `Forecast set up in predictions/predictions.yml`; a
+  click on the file's name opens it.
 - **How it's calculated.** The formula above.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
   the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Split by

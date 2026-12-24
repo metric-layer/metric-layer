@@ -210,7 +210,9 @@ function developers(metric, view, { extras, recents }) {
         metric.owner ? ["Owner", metric.owner, true] : null,
         list(metric.tags).length ? ["Tags", chips(list(metric.tags)), true] : null,
         metric.group ? ["Group", metric.group, true] : null,
-        typeof metric.featured === "boolean" ? ["Featured", metric.featured ? "Yes" : "No", true] : null,
+        // ml dev's own page says a bookmark and where it is set at the top (origin.js).
+        typeof metric.featured === "boolean" && !(metric.featured && view.settings.chrome === "full")
+          ? ["Featured", metric.featured ? "Yes" : "No", true] : null,
         metric.certified ? ["Certified", "Yes", true] : null,
       ]),
       dimensions.length ? el("section", { class: "dev-part dev-wide" }, el("h3", {}, "Dimensions", counts),

@@ -87,7 +87,7 @@ def test_at_rest_a_line_is_the_same_picture(site, opened):
     cell = page.locator(".b-table tbody svg.spark").first
     assert cell.evaluate("(svg) => [svg.getBoundingClientRect().width, svg.getBoundingClientRect().height]") == [96, 28]
     stat = page.locator(".b-stat svg.spark").first
-    assert stat.get_attribute("viewBox") == "0 0 132 36" and stat.get_attribute("role") == "img"
+    assert stat.get_attribute("viewBox") == "0 0 190 36" and stat.get_attribute("role") == "img"  # its row, at this size
     assert stat.evaluate("(svg) => getComputedStyle(svg).touchAction") == "pan-y"  # the page still scrolls from it
     assert o.errors == []
 
@@ -389,3 +389,28 @@ def test_print_mode_keeps_the_plain_line(site, opened):
     spark = page.locator("#host .b-stat svg.spark").first
     hover(page, spark, 0.5)
     assert page.locator("#host .tip.follow").count() == 0 and page.locator("#host .spark-mark").count() == 0
+
+
+CARDS = """() => [...document.getElementById("ml").shadowRoot.querySelectorAll(".b-stat")].map((card) => {
+  const box = (name) => card.querySelector(name)?.getBoundingClientRect();
+  const row = box(".stat-main"), line = box(".spark"), number = box(".stat-value");
+  return line && { row: Math.round(row.width), line: Math.round(line.width), height: Math.round(line.height), under: line.top >= number.bottom - 1,
+    left: Math.round(line.left - row.left), view: card.querySelector(".spark").getAttribute("viewBox") };
+}).filter(Boolean)"""
+
+
+@pytest.mark.parametrize("width, under", [(1230, True), (1440, False), (1000, False), (390, False)])
+def test_a_line_fills_its_row_when_it_drops_under_the_number(site, opened, width, under):  # noqa: F811
+    """Beside the number it keeps to the right; under it, it takes the whole row. All the cards of a
+    row do the same, at one height, and the line is drawn for the width it has."""
+    page = opened(width=width).dashboard(site, "growth")
+    page.wait_for_timeout(100)
+    cards = page.evaluate(CARDS)
+    assert len(cards) == 3 and all(card["under"] is under and card["height"] == 36 for card in cards), cards
+    for card in cards:
+        assert card["view"] == f"0 0 {card['line']} 36"
+        if under:
+            assert card["left"] == 0 and card["line"] == card["row"]
+        else:
+            assert card["line"] <= 132 and card["left"] + card["line"] == pytest.approx(card["row"], abs=1)
+    assert "1 row" not in page.locator(".b-stat").first.inner_text()  # one number is always one row

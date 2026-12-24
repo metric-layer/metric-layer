@@ -68,11 +68,19 @@ DEFAULT_DATES = "last_90_days"
 DEFAULT_LIMITS = {"table": 100, "bar": 20, "series": 10, "x": 20}
 MAX_LIMIT = 1000
 MAX_PICKS = 200
-MAX_BY = 3  # dimensions a table splits by
+MAX_BY = 12  # columns a table splits by: a list of payments names who, what and when
 STAT_COMPARE = ("page", *ranges.COMPARE)
 BAR_SORTS = ("desc", "asc", "label")
 FORECAST_STYLES = ("dashed", "area")
-SPARKLINE = {"grain": "week", "periods": 12}
+SPARKLINE = {"grain": "week", "periods": 12}  # a file that sets periods itself adds "fixed": True
+
+
+def spark_periods(grain: str) -> int:
+    """How many periods a sparkline shows when nothing says: 12, and four weeks of days, since
+    12 days start and end anywhere in a week and hide its shape."""
+    return 28 if grain == "day" else SPARKLINE["periods"]
+
+
 UPGRADE = "curl -LsSf https://metric-layer.github.io/install.sh | sh"
 # Keys a later ml adds, known by name so a file that uses one is told which ml it
 # needs instead of "Unknown setting" (Part 11's 11.6.5 item 18). The user chose one
@@ -718,6 +726,8 @@ def _by(block: Block, item: dict, kind: str, version: int, need: Callable, fail:
         if len(value) > 1:
             need("by", "A table split by several dimensions")
         block.by = list(dict.fromkeys(value)) if len(value) > 1 else value[0]
+        if any(date_column(v) for v in value):
+            need("by", "A table with a date column")
         return
     block.by = _name(value, "by", fail)
     if kind == "line" and version == 1:
@@ -726,18 +736,26 @@ def _by(block: Block, item: dict, kind: str, version: int, need: Callable, fail:
         need("by", "by on a line")
 
 
+def date_column(name: str) -> tuple[str, str] | None:
+    """A date as a column of a table, metric_time__day: (the time dimension, the grain). The
+    grain is the column's own: the page's grain switch doesn't change it."""
+    time, _, grain = name.rpartition("__")
+    return (time, grain) if time and grain in GRAINS else None
+
+
 def _stat(block: Block, item: dict, fail: Fail) -> None:
     spark = item.get("sparkline", False)
     if spark is True:
         block.sparkline = dict(SPARKLINE)
     elif isinstance(spark, str):
-        block.sparkline = {"grain": _grain(spark, "sparkline", fail), "periods": SPARKLINE["periods"]}
+        block.sparkline = {"grain": _grain(spark, "sparkline", fail), "periods": spark_periods(spark)}
     elif isinstance(spark, dict):
         check_keys(spark, ("grain", "periods"), lambda k, m: fail("sparkline", m))
-        periods = spark.get("periods", SPARKLINE["periods"])
+        periods = spark.get("periods", spark_periods(spark.get("grain", "week")))
         if isinstance(periods, bool) or not isinstance(periods, int) or not 2 <= periods <= 52:
             fail("sparkline", "A sparkline shows 2 to 52 periods.")
-        block.sparkline = {"grain": _grain(spark.get("grain", "week"), "sparkline", fail), "periods": periods}
+        block.sparkline = {"grain": _grain(spark.get("grain", "week"), "sparkline", fail), "periods": periods,
+                           **({"fixed": True} if "periods" in spark else {})}
     elif spark is not False:
         fail("sparkline", "sparkline is true, a grain like week, {grain: week, periods: 12}, or false.")
     if "compare" in item:
@@ -822,12 +840,13 @@ def _columns(value: object, item: dict, file: str, kind: str, need: Callable, fa
         if "sparkline" in entry:
             check_keys(entry, ("sparkline", "label", "grain", "periods"), fail_here)
             metric = _name(entry["sparkline"], "sparkline", fail_here, "a metric, like gross_adds")
-            periods = entry.get("periods", SPARKLINE["periods"])
+            periods = entry.get("periods", spark_periods(entry.get("grain", "week")))
             if isinstance(periods, bool) or not isinstance(periods, int) or not 2 <= periods <= 52:
                 fail_here("periods", "A sparkline shows 2 to 52 periods.")
             columns.append({"kind": "sparkline", "key": f"spark:{metric}", "metric": metric,
                             "label": _text(entry.get("label"), "label", fail_here),
-                            "grain": _grain(entry.get("grain", "week"), "grain", fail_here), "periods": periods})
+                            "grain": _grain(entry.get("grain", "week"), "grain", fail_here), "periods": periods,
+                            **({"fixed": True} if "periods" in entry else {})})
         elif "metric" in entry:
             check_keys(entry, ("metric", "label"), fail_here)
             metric = _name(entry["metric"], "metric", fail_here, "a metric, like gross_adds")
@@ -889,7 +908,14 @@ def check_block(block: Block, engine: Engine, dashboard: Dashboard | None = None
         except ProjectError as error:
             fail(str(error))
         if dimension in engine.time_dimensions or dimension.startswith("metric_time"):
+            if block.type == "table":
+                if date_column(dimension) is not None:
+                    continue
+                fail(f"{dimension} is a date. As a column of a table it needs its grain, like {dimension}__day.")
             fail(f"{dimension} is a date. Split by time with grain: instead.")
+    if block.type == "table" and any(c.get("kind") == "sparkline" for c in block.columns or ()) \
+            and any(date_column(d) for d in (block.by if isinstance(block.by, list) else [block.by] if block.by else [])):
+        fail("A table with a date column has a row for each date, so it takes no sparklines. Remove one or the other.")
     grains = [g for g in (block.grain, (block.sparkline or {}).get("grain")) if g]
     grains += [c["grain"] for c in block.columns or () if c.get("kind") == "sparkline"]
     for grain in grains:

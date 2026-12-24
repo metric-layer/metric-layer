@@ -203,7 +203,7 @@ $ ml run daily
   ✓ exchange_rates   rates: 90 new rows, 2,580 in all · 1.2 s
   ── 2/2  ml build
   ✓ 1/3  pipeline     8 models, 3 sample tables
-  ✓ 2/3  predictions  predicted_revenue (112 rows, held-out error 7.4%)
+  ✓ 2/3  predictions  predicted_sales (848 rows, held-out error 3.2%)
   ✓ 3/3  check        8 metrics run, 4 dashboards valid
 
   Job daily passed in 9.4 s.

@@ -215,7 +215,7 @@ def test_sample_data_synonyms_and_owner_are_said_under_the_description(site, ope
 
     changed(page, "cpa", change)
     go(page, site, "cpa")
-    assert squash(page.locator(".metric-facts").inner_text()) == "Also called cost per signup and acquisition cost Owner growth-team"
+    assert squash(page.locator(".metric-facts").inner_text()) == "Also called cost per signup and acquisition cost Owner growth-team Bookmarked in catalog.yml"
     note = page.locator(".metric-head .sample-note")
     assert note.get_attribute("role") == "note" and "This metric shows sample data for exchange rates" in note.inner_text()
     assert fits(o)
@@ -472,7 +472,7 @@ def test_for_developers_holds_everything_the_old_cards_showed(site, opened):
         "Filter": "None", "Format": "Currency", "Change": "Down is good (guessed from the name)",
         "Table": "fct_marketing", "Semantic model": "marketing", "Relation": detail["model"]["relation"], "Base grain": "day",
         "Grains": "day, week, month, quarter, year", "Dashboards": "channels growth",
-        "Category": "Marketing", "Featured": "Yes",
+        "Category": "Marketing",
     }
     assert body.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
     assert body.get_by_role("link", name="growth", exact=True).get_attribute("href") == "/dashboards/growth"

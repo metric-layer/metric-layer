@@ -185,7 +185,8 @@ def test_server_filters_only_with_real_values(project):
 
 
 def test_filters_that_do_not_apply_are_reported(project):
-    result = dashboard_api.block(Workspace.for_project(project), "growth", 3, {"filters": {"channel__group_name": "Social"}})
+    result = dashboard_api.block(Workspace.for_project(project), "growth", 3, {
+        "filters": {"channel__group_name": "Social"}, "dates": "last_90_days_and_next_14_days"})
     assert result["notes"] == ["Channel group doesn't apply to Predicted gross adds."]
     assert result["range"]["phrase"] == "next_14_days"  # a predicted stat shows the days ahead (2.4.2 rule 3)
 

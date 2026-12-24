@@ -48,7 +48,7 @@ export async function showDashboard(view, name) {
   const info = view.settings.embed ? partOf(described, view.settings.embed) : described;
   if (view.stale()) return;
   const metrics = info.metrics || {};
-  if (view.settings.chrome === "full") document.title = `${info.title} · ml`;
+  if (view.settings.chrome === "full") document.title = info.title;
 
   const { state, rest, dropped } = readUrl(view.route.query, info);
   // The server resolves the range: its label and days for the date button, and the grains it
@@ -232,6 +232,7 @@ function controlsRow(page) {
   } else if (!(info.dates && info.dates.hidden)) row.append(dateControl(ctx, {
     range, asOf: state.asOf, presets: (info.dates && info.dates.presets) || [], units: project.units || [],
     today: info.today, dataRange: info.dataRange, file: info.file,
+    ahead: Object.values(info.metrics || {}).some((metric) => metric && metric.predicted === true),
     onApply: (picked) => change(page, { dates: picked.phrase, asOf: picked.asOf }, { range: picked.range, focus: ".control-dates .trigger" }),
   }));
   if ((grain.options || []).length > 1 && grain.followed !== false) {
@@ -617,7 +618,8 @@ function syncFull(page) {
   }
 }
 
-async function drawBlock(page, api, card, block, index, { fresh = false } = {}) {
+async function drawBlock(page, api, card, described, index, { fresh = false } = {}) {
+  let block = described; // the file's title and subtitle, until the answer says them for the grain picked
   const top = () => head(block, page);
   const again = card.dataset.state === "drawn" && typeof card.redraw === "function";
   let kind = null;
@@ -631,6 +633,7 @@ async function drawBlock(page, api, card, block, index, { fresh = false } = {}) 
     if (fresh) sent.refresh = true;
     const path = `/dashboards/${encodeURIComponent(page.info.name)}/blocks/${index}`;
     const data = await api.post(path, sent);
+    if (data.titles) block = { ...described, ...data.titles }; // "Orders by week", by quarter
     card.dispose?.();
     let dispose = () => {};
     card.dispose = () => {
@@ -645,7 +648,7 @@ async function drawBlock(page, api, card, block, index, { fresh = false } = {}) 
       // Refresh this block: run it again, skipping any kept result.
       again: () => {
         page.rechecking = null;
-        return drawBlock(page, page.client(page.run), card, block, index, { fresh: true });
+        return drawBlock(page, page.client(page.run), card, described, index, { fresh: true });
       },
     };
     card.drawn = drawn;

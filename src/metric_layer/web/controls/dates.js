@@ -10,6 +10,12 @@
 //
 // A preset fills the editor and waits for Apply (board 2). Apply or Enter
 // applies; Cancel, Escape or a press outside closes with nothing changed.
+//
+// A range can look ahead too: "last_12_months_and_next_2_months". The part after
+// "_and_" is the popover's "Look ahead", which sits under both the presets and
+// the custom editor because it adds to whichever of them is picked. It shows
+// when the caller says there is something ahead to see (`ahead: true`, a
+// forecast) or the range already looks ahead.
 
 import { el } from "../dom.js";
 import { dayLabel, plural, rangeLabel } from "../format.js";
@@ -22,20 +28,39 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const single = (unit) => unit.replace(/s$/, "");
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
+// "last_90_days_and_next_30_days" -> the range up to today and what follows it. One of a unit
+// has no count: next_month, next_week (and next_1_day).
+const AHEAD = /^(.+)_and_next_(?:(\d+)_)?([a-z_]+)$/;
+function splitPhrase(text) {
+  const found = AHEAD.exec(text || "");
+  if (!found) return { back: text, ahead: null };
+  const unit = found[3].endsWith("s") ? found[3] : `${found[3]}s`;
+  return { back: found[1], ahead: { n: Number(found[2] || 1), unit } };
+}
+const aheadPhrase = ({ n, unit }) => (n === 1 ? (unit === "days" ? "next_1_day" : `next_${single(unit)}`) : `next_${n}_${unit}`);
+// Only a range that runs to today can look ahead, and only one counted in days or longer.
+const runsToToday = (back) => /^(last_\d+_[a-z_]+|this_[a-z_]+|today|all)$/.test(back || "") && !/(hour|minute|second)s?$/.test(back);
+const QUICK = [{ n: 2, unit: "weeks" }, { n: 1, unit: "months" }, { n: 2, unit: "months" }, { n: 3, unit: "months" }];
+
 // The days a range covers, as the button and the lists show them. An open or
 // unlimited range borrows the data's first and last days.
 export function rangeDays(range, { today, dataRange }) {
   const data = dataRange || {};
   if (range.phrase === "all" || (range.start == null && range.end == null)) return data.first && data.last ? rangeLabel(data.first, data.last, today) : "";
   if (range.times) return range.times; // hours, minutes and seconds: "14:16 – 14:30" (the payload's, 12.2.11)
-  return rangeLabel(range.start, range.end, today);
+  // "All dates and next 2 quarters" starts at the data's first day.
+  return rangeLabel(range.start == null && data.first ? data.first : range.start, range.end, today);
 }
 
 // What the button says: "Last 10 weeks · 12 Oct – 18 Dec". A fixed range's label is its days already.
+// A range that looks ahead says so apart (`ahead`: "next 30 days"), so the button can say it shorter.
 export function rangeWords(range, about) {
   const days = rangeDays(range, about);
   const fixed = /^(on|between)_/.test(range.phrase || "");
-  return { label: range.label || range.phrase, days: fixed || !days || days === range.label ? "" : days };
+  const label = range.label || range.phrase;
+  const at = AHEAD.test(range.phrase || "") ? label.lastIndexOf(" and next ") : -1;
+  return { label, days: fixed || !days || days === range.label ? "" : days,
+    back: at > 0 ? label.slice(0, at) : label, ahead: at > 0 ? label.slice(at + 5) : "" };
 }
 
 function select(label, options, value, onChange) {
@@ -50,11 +75,24 @@ function select(label, options, value, onChange) {
   return node;
 }
 
-function dayInput(label, value, onChange) {
+// An empty date field says what goes in it ("First day", "Today"). Safari shows today's date in an
+// empty one, in grey, which reads as a day already picked: the words cover the browser's own
+// text until the field is in use. Returns the field's box; the <input> is inside it.
+function dayInput(label, value, onChange, empty = label) {
   const node = el("input", { type: "date", "aria-label": label, class: "field", min: FIRST_DAY, max: LAST_DAY });
   node.value = value || "";
-  node.addEventListener("input", () => onChange(DAY.test(node.value) ? node.value : null));
-  return node;
+  const box = el("span", { class: "date-day" }, node,
+    el("span", { class: "date-day-empty", "aria-hidden": "true" }, el("span", {}, empty), icon("calendar", 15)));
+  // A day half typed has no value yet, and is not empty either.
+  const mark = () => box.classList.toggle("unset", !node.value && !node.validity.badInput);
+  node.addEventListener("input", () => {
+    mark();
+    onChange(DAY.test(node.value) ? node.value : null);
+  });
+  node.addEventListener("change", mark);
+  node.addEventListener("blur", mark);
+  mark();
+  return box;
 }
 
 // The file's ranges as a plain menu, for a web page that embeds a dashboard and has no answers
@@ -71,7 +109,8 @@ export function presetMenu(presets, { range, onPick, signal, ...about }) {
 }
 
 // dateControl(ctx, options) -> the .control element.
-//   ctx: {api, signal};  options: {range, asOf, presets, units, today, dataRange, file, onApply({phrase, asOf, range})}
+//   ctx: {api, signal};  options: {range, asOf, presets, units, today, dataRange, file, ahead, onApply({phrase, asOf, range})}
+//   `ahead`: something on the page has days after today to show (a forecast), so the popover offers "Look ahead".
 export function dateControl(ctx, options) {
   const { range, today, dataRange } = options;
   const about = { today, dataRange };
@@ -79,11 +118,15 @@ export function dateControl(ctx, options) {
   const asOfText = options.asOf ? `as of ${dayLabel(options.asOf, today, { year: true })}` : "";
   const button = el("button", { type: "button", class: "trigger date-trigger", "aria-haspopup": "dialog", "aria-expanded": "false" },
     icon("calendar", 15),
-    el("span", { class: "trigger-text" }, el("strong", {}, words.label),
+    // "Last 90 days + next 30 days": the label's "and" is a plus here, and the label reads it in full.
+    el("span", { class: "trigger-text" }, el("strong", {}, words.back),
+      words.ahead ? el("span", { class: "trigger-ahead" }, " + ", /^next \d/.test(words.ahead) // "+ 30 days" reads without its "next"; "+ month" would not
+        ? [el("span", { class: "trigger-next" }, "next "), words.ahead.slice(5)] : words.ahead) : null,
       words.days ? el("span", { class: "trigger-days trigger-range" }, ` · ${words.days}`) : null,
       asOfText ? el("span", { class: "trigger-days" }, ` · ${asOfText}`) : null),
     icon("chevron", 14));
   button.setAttribute("aria-label", `Dates: ${[words.label, words.days, asOfText].filter(Boolean).join(", ")}`);
+  button.title = [words.label, words.days].filter(Boolean).join(" · "); // the button may say it shorter
   let pop = null;
   button.addEventListener("click", () => {
     if (pop && pop.isOpen()) pop.close();
@@ -107,17 +150,37 @@ function openEditor(ctx, button, options, about) {
     punit: named(usable, "months", usable[2] || usable[0]), tunit: named(toDate, "months", toDate[1] || toDate[0]),
     op: "between", d1: null, d2: null };
   let phrase = options.range.phrase;
+  // Look ahead: `back` is the range up to today, `ahead` what follows it ({n, unit}, or null for
+  // off). `other` is the count and unit typed by hand, shown while `typing`.
+  const started = splitPhrase(phrase);
+  let back = started.back;
+  let ahead = started.ahead;
+  const aheadShown = Boolean(options.ahead || started.ahead);
+  const aheadUnits = units.filter((unit) => !["seconds", "minutes", "hours"].includes(unit.unit));
+  const quick = QUICK.filter((choice) => aheadUnits.some((unit) => unit.unit === choice.unit && unit.available !== false));
+  const isQuick = (value) => Boolean(value) && quick.some((choice) => choice.n === value.n && choice.unit === value.unit);
+  const other = ahead && !isQuick(ahead) ? { ...ahead }
+    : { n: 6, unit: (aheadUnits.find((unit) => unit.unit === "months" && unit.available !== false) || aheadUnits.find((unit) => unit.available !== false) || { unit: "days" }).unit };
+  let typing = Boolean(ahead) && !isQuick(ahead);
   let asOf = options.asOf || null;
   // The preview knows what it resolved (`key`: the phrase and the as-of day), so Apply never
   // applies the range before the one that is typed.
   const keyOf = (text) => `${text}|${asOf || ""}`;
   let preview = { state: "ok", range: options.range, key: `${options.range.phrase}|${options.asOf || ""}` };
+  // The last range the server resolved. A preview that failed ("Pick both dates.") has no range of
+  // its own, so the next one shows this one, dimmed, while it waits.
+  let resolved = options.range;
   let asked = 0;
   let timer = null;
   let applying = false; // Apply was pressed before the preview caught up: apply when it does
 
   // ---- the phrase the editor describes, and the editor a phrase fills ----
   function phraseOf() {
+    const wanted = backOf();
+    if (!wanted) return null;
+    return ahead && aheadShown && runsToToday(wanted) ? `${wanted}_and_${aheadPhrase(ahead)}` : wanted;
+  }
+  function backOf() {
     if (form.mode === "relative") {
       const n = Math.min(999, Math.max(1, Math.round(Number(form.n)) || 1));
       if (form.dir === "last") return `${form.include ? "last" : "previous"}_${n}_${form.unit}`;
@@ -134,9 +197,10 @@ function openEditor(ctx, button, options, about) {
       return form.op === "between" ? `between_${form.d1}_${form.d2}` : `${form.op}_${form.d1}`;
     }
     if (form.mode === "all") return "all";
-    return phrase;
+    return back;
   }
   function fill(text) {
+    back = text;
     const has = (unit) => units.some((each) => each.unit === unit);
     let found = /^(last|previous|next)_(\d+)_([a-z]+?)(_incl)?$/.exec(text);
     if (found && has(found[3])) {
@@ -166,7 +230,7 @@ function openEditor(ctx, button, options, about) {
     }
     form.mode = text === "all" ? "all" : null;
   }
-  fill(phrase);
+  fill(back);
 
   // ---- the popover ----
   const pop = openPopover(button, { label: "Dates", className: "date-pop", signal: ctx.signal });
@@ -193,18 +257,20 @@ function openEditor(ctx, button, options, about) {
     const wanted = phraseOf();
     if (!wanted) {
       applying = false;
-      preview = { state: "error", message: form.op === "between" ? "Pick both dates." : "Pick a date." };
+      // Nothing is wrong yet: the dates are still to pick, so this is said plainly, not as an error.
+      preview = { state: "error", waiting: true, message: form.op === "between" ? "Pick both dates." : "Pick a date." };
       sync();
       return;
     }
     phrase = wanted;
     const call = ++asked;
     const key = keyOf(wanted);
-    preview = { state: "loading", range: preview.range };
+    preview = { state: "loading", range: preview.range || resolved };
     sync();
     const query = `phrase=${encodeURIComponent(wanted)}${asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""}`;
     ctx.api.get(`/ranges?${query}`).then((found) => {
       if (call !== asked || !pop.isOpen()) return;
+      resolved = found;
       preview = { state: "ok", range: found, asked: wanted, key };
       sync();
       if (applying) apply();
@@ -227,8 +293,11 @@ function openEditor(ctx, button, options, about) {
     const node = el("button", { type: "button", class: "preset" },
       el("span", {}, preset.label), el("span", { class: "preset-days" }, rangeDays(preset, about)));
     node.addEventListener("click", () => {
-      fill(preset.phrase);
-      phrase = preset.phrase;
+      // A preset is the range up to today: what Look ahead says stays, unless the preset says its own.
+      const own = splitPhrase(preset.phrase);
+      fill(own.back);
+      if (own.ahead) setAhead(own.ahead);
+      phrase = phraseOf();
       rebuild();
       ask();
     });
@@ -240,11 +309,12 @@ function openEditor(ctx, button, options, about) {
 
   // The custom editor: one row per way of saying a range.
   const rows = el("div", { class: "date-rows", role: "radiogroup", "aria-label": "Custom range" });
-  const asOfInput = dayInput("As of", asOf, (value) => {
+  const asOfBox = dayInput("As of", asOf, (value) => {
     asOf = value;
     clearTimeout(timer);
     timer = setTimeout(ask, 120);
-  });
+  }, "Today");
+  const asOfInput = asOfBox.querySelector("input");
   asOfInput.addEventListener("change", () => {
     if (!asOfInput.value) asOf = null;
   });
@@ -253,7 +323,7 @@ function openEditor(ctx, button, options, about) {
     el("div", { class: "pop-heading" }, "Custom range"),
     rows,
     el("div", { class: "date-asof" },
-      el("label", { class: "date-asof-label" }, el("span", {}, "As of"), asOfInput),
+      el("label", { class: "date-asof-label" }, el("span", {}, "As of"), asOfBox),
       el("span", { class: "hint" }, `Empty means today, ${todayText}. Relative ranges resolve as if this day were today.`)));
 
   function row(mode, name, fields, note = null) {
@@ -261,7 +331,7 @@ function openEditor(ctx, button, options, about) {
     const radio = el("input", { type: "radio", name: "ml-date-mode", class: "radio" });
     radio.checked = on;
     radio.addEventListener("change", () => edited(mode));
-    return el("div", { class: `date-row${on ? " on" : ""}` },
+    return el("div", { class: `date-row${on ? " on" : ""}`, "data-mode": mode },
       el("label", { class: "date-row-name" }, radio, el("span", {}, name)),
       el("div", { class: "date-fields" }, fields),
       note ? el("div", { class: "date-row-note" }, note) : null);
@@ -347,6 +417,86 @@ function openEditor(ctx, button, options, about) {
     });
   };
 
+  // Look ahead: off, a few lengths, or a count and a unit. Built once, so the focus stays where it is.
+  const aheadNote = el("span", { class: "hint date-ahead-note", id: "ml-date-ahead-note" }, "Pick dates that run to today to look ahead.");
+  const aheadNumber = el("input", { type: "text", inputmode: "numeric", class: "field stepper-value", "aria-label": "Ahead by", maxlength: "3" });
+  const aheadUnit = select("Ahead in", aheadUnits.map((unit) => ({ value: unit.unit, label: unit.label || unit.unit, disabled: unit.available === false })),
+    other.unit, (value) => {
+      other.unit = value;
+      aheadEdited();
+    });
+  const aheadFields = el("div", { class: "date-ahead-fields" }, aheadNumber, aheadUnit);
+  const aheadEdited = () => {
+    ahead = typing ? { ...other } : ahead;
+    sync();
+    clearTimeout(timer);
+    timer = setTimeout(ask, 120);
+  };
+  function setAhead(value) {
+    ahead = value ? { ...value } : null;
+    typing = Boolean(value) && !isQuick(value);
+    if (typing) Object.assign(other, value);
+  }
+  const aheadStep = (by) => {
+    other.n = Math.min(999, Math.max(1, other.n + by));
+    aheadNumber.value = String(other.n);
+    aheadEdited();
+  };
+  // No stepper buttons here, to keep this to one row: the arrow keys step instead.
+  aheadNumber.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    aheadStep(event.key === "ArrowUp" ? 1 : -1);
+  });
+  aheadNumber.value = String(other.n);
+  aheadNumber.addEventListener("input", () => {
+    const n = Number(aheadNumber.value.replace(/\D/g, ""));
+    if (n < 1) return;
+    other.n = Math.min(999, n);
+    ahead = { ...other };
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      sync();
+      ask();
+    }, 250);
+  });
+  aheadNumber.addEventListener("blur", () => { aheadNumber.value = String(other.n); });
+  const aheadName = (choice) => plural(choice.n, single(unitLabel(choice.unit)));
+  const aheadChoices = [
+    { label: "Off", is: () => !ahead, pick: () => { ahead = null; typing = false; } },
+    ...quick.map((choice) => ({ label: aheadName(choice), is: () => !typing && isQuick(ahead) && ahead.n === choice.n && ahead.unit === choice.unit,
+      pick: () => { ahead = { ...choice }; typing = false; } })),
+    { label: "Other", is: () => typing && Boolean(ahead), pick: () => { typing = true; ahead = { ...other }; } },
+  ].map((choice) => {
+    const node = el("button", { type: "button", class: "seg" }, choice.label);
+    node.addEventListener("click", () => {
+      choice.pick();
+      aheadEdited();
+    });
+    return { ...choice, node };
+  });
+  const aheadPart = aheadShown ? el("div", { class: "date-ahead", role: "group", "aria-labelledby": "ml-date-ahead-name" },
+    el("span", { class: "date-ahead-name", id: "ml-date-ahead-name" }, "Look ahead"),
+    el("div", { class: "date-ahead-set" }, el("div", { class: "segmented date-ahead-choices" }, aheadChoices.map((choice) => choice.node)), aheadFields),
+    aheadNote) : null;
+  function syncAhead() {
+    if (!aheadPart) return;
+    const can = runsToToday(backOf());
+    aheadChoices.forEach((choice, index) => {
+      const on = can ? choice.is() : index === 0;
+      choice.node.classList.toggle("on", on);
+      choice.node.setAttribute("aria-pressed", String(on));
+      choice.node.disabled = !can;
+    });
+    aheadPart.classList.toggle("off", !can);
+    if (can) aheadPart.removeAttribute("aria-describedby");
+    else aheadPart.setAttribute("aria-describedby", "ml-date-ahead-note");
+    aheadNote.hidden = can;
+    aheadFields.hidden = !(can && typing && ahead);
+    if (aheadNumber.getRootNode().activeElement !== aheadNumber) aheadNumber.value = String(other.n);
+    aheadUnit.value = other.unit;
+  }
+
   // The preview and the buttons, at the bottom of the popover or the sheet.
   const previewText = el("div", { class: "date-preview", "aria-live": "polite" });
   const applyButton = el("button", { type: "button", class: "primary", onclick: apply }, "Apply");
@@ -354,14 +504,17 @@ function openEditor(ctx, button, options, about) {
     el("div", { class: "pop-buttons" }, el("button", { type: "button", class: "plain", onclick: cancel }, "Cancel"), applyButton));
 
   function sync() {
+    syncAhead();
+    // The preset that is on: the whole phrase's, or else the one for its range up to today.
+    const whole = presets.some((preset) => preset.phrase === phrase);
     presetButtons.forEach((node, index) => {
-      const on = presets[index].phrase === phrase && preview.state !== "error";
+      const on = presets[index].phrase === (whole ? phrase : splitPhrase(phrase).back) && preview.state !== "error";
       node.classList.toggle("on", on);
       node.setAttribute("aria-pressed", String(on));
     });
     applyButton.disabled = preview.state !== "ok";
     if (preview.state === "error") {
-      previewText.replaceChildren(el("span", { class: "date-preview-error" }, preview.message));
+      previewText.replaceChildren(el("span", { class: preview.waiting ? "date-preview-wait" : "date-preview-error" }, preview.message));
       return;
     }
     const shown = preview.range;
@@ -369,7 +522,7 @@ function openEditor(ctx, button, options, about) {
     const count = typeof shown.days === "number" ? plural(shown.days, "day") : "";
     previewText.classList.toggle("loading", preview.state === "loading");
     previewText.replaceChildren(
-      el("div", {}, el("strong", {}, words.label), [words.days, count].filter(Boolean).length ? el("span", { class: "muted" }, ` ${[words.days, count].filter(Boolean).join(" · ")}`) : null),
+      el("div", { class: "date-preview-words" }, el("strong", {}, words.label), [words.days, count].filter(Boolean).length ? el("span", { class: "muted" }, ` ${[words.days, count].filter(Boolean).join(" · ")}`) : null),
       el("code", { class: "phrase" }, shown.phrase));
   }
 
@@ -384,14 +537,14 @@ function openEditor(ctx, button, options, about) {
     body.dataset.tab = index === 0 ? "presets" : "custom";
   };
   tabs.forEach((tab, index) => tab.addEventListener("click", () => showTab(index)));
-  showTab(presets.some((preset) => preset.phrase === phrase) || !presets.length ? 0 : 1);
+  showTab(presets.some((preset) => preset.phrase === phrase || preset.phrase === back) || !presets.length ? 0 : 1);
   if (!presets.length) showTab(1);
 
   pop.node.append(
     el("div", { class: "sheet-head" }, el("h2", {}, "Dates"),
       el("button", { type: "button", class: "icon-button", "aria-label": "Close", onclick: cancel }, icon("x", 16))),
     el("div", { class: "segmented sheet-tabs", role: "tablist", "aria-label": "Presets or a custom range" }, tabs),
-    body, foot);
+    body, ...(aheadPart ? [aheadPart] : []), foot);
   pop.node.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.target.closest("button, select")) return;
     event.preventDefault();

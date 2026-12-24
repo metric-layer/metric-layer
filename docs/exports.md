@@ -13,13 +13,13 @@ on the current build, and `ml dev`'s **Exports** page downloads each one as CSV.
 ```yaml
 saved_queries:
   - name: kpis_by_week
-    label: Weekly KPIs by brand
-    description: Revenue, orders, average order value and refund rate by week and brand, for spreadsheets and BI tools.
+    label: Weekly KPIs by Channel
+    description: Sales, revenue, marketing cost and CPA by week and channel, for spreadsheets and BI tools.
     query_params:
-      metrics: [revenue, orders, aov, refund_rate]
+      metrics: [sales, revenue, marketing_cost, cpa]
       group_by:
         - "TimeDimension('metric_time', 'week')"
-        - "Dimension('brand__name')"
+        - "Dimension('channel__name')"
     exports:
       - name: kpis_weekly
         config:
@@ -46,7 +46,7 @@ $ ml build
   Building my-project
 
   ✓ 1/4  pipeline     8 models, 3 sample tables
-  ✓ 2/4  predictions  predicted_revenue (112 rows, held-out error 7.4%)
+  ✓ 2/4  predictions  predicted_sales (848 rows, held-out error 3.2%)
   ✓ 3/4  check        8 metrics run, 4 dashboards valid
   ✓ 4/4  exports      1 table: exports.kpis_weekly (52 rows)
 

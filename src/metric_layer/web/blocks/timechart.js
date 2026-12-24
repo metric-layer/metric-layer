@@ -9,14 +9,18 @@
 // category labels, never parsed as dates by the chart (2.4.7).
 //
 // How things are drawn:
-// - A partial period (a week the range cuts short, the period that holds today)
-//   gets an open marker. When the metric adds up (revenue, orders) no line runs to it,
-//   since a total of three days next to whole weeks reads as a fall; a rate's, an
-//   average's or a prediction's is joined by a lighter line. The tooltip says how many days it covers.
-//   Today itself is one when its metric is stored by the hour (`now`).
-// - A predicted series is dashed orange (forecast_style: area adds a faint fill).
-//   Its held-out days overlap the actuals, so you can see how it tracks them; the
-//   Today marker and the tinted days ahead show where the actuals stop.
+// - Whole periods, plus the one we are in so far: one rule for every metric and every kind of chart.
+//   The one we are in has an open marker (a lighter column), joined by a lighter line, and
+//   the axis says it in words: "Dec so far". Today itself is one when its metric is stored
+//   by the hour (`now`). A period the dates cut short (the last 5 days of September) isn't
+//   drawn: beside whole ones its total reads as a fall. The footer says it was left out, the
+//   download still has it, and it is drawn after all when there is nothing else to draw.
+// - A predicted series is dashed orange (forecast_style: area adds a faint fill). It is
+//   there only when the page's dates look ahead. By day its held-out days overlap the
+//   actuals, so you can see how it tracks them. By a longer grain (`forecast.whole`) every
+//   point is a whole period, and the first is the one we are in: what came in so far plus
+//   the days left, joined to the last whole actual period, so the line shows where it is
+//   heading. The Today marker and the tinted days ahead show where the actuals stop.
 
 import { el } from "../dom.js";
 import { mountChart } from "../charts.js";
@@ -31,9 +35,23 @@ import { chip, emptyState, testedText } from "./frame.js";
 const MARKERS_UP_TO = 40; // more points than this and only partial periods get a marker
 const GHOST = "\u0000partial";
 
-export function timeChart(card, block, data, page, slots) {
+// The rows a chart draws, and the periods it leaves out because the dates cut them short. The
+// period that holds today isn't one of those: it is cut by the calendar, not by the dates.
+function wholePeriods(data) {
+  const partial = (!data.x && data.partial) || {};
+  const short = (row) => {
+    const p = partial[row.period];
+    return Boolean(p) && p.days < p.of && !p.toDate;
+  };
+  const all = data.rows || [];
+  const rows = all.filter((row) => !short(row));
+  return rows.length ? { rows, left: all.filter(short).map((row) => row.period) } : { rows: all, left: [] };
+}
+
+export function timeChart(card, block, answer, page, slots) {
+  const { rows, left } = wholePeriods(answer);
+  const data = { ...answer, rows }; // what the overlays read too
   const series = data.series || [];
-  const rows = data.rows || [];
   const byDimension = Boolean(data.x);
   const grain = data.grain || "day";
   const today = data.today || page.info.today;
@@ -59,11 +77,21 @@ export function timeChart(card, block, data, page, slots) {
   const partial = byDimension ? {} : data.partial || {};
   // The first held-out day, when it falls inside a period: that period holds only
   // part of the prediction (a week grain's first predicted week).
-  const heldOutFirst = !byDimension && data.forecast ? data.forecast.heldOutFirst || null : null;
+  const whole = Boolean(!byDimension && data.forecast && data.forecast.whole);
+  const heldOutFirst = !byDimension && data.forecast && !whole ? data.forecast.heldOutFirst || null : null;
   const startsInside = (period, s) => Boolean(s.predicted && heldOutFirst && grain !== "day" && period < heldOutFirst);
   const isPartial = (period, s) => {
+    if (whole && s.predicted) return false;
     const p = partial[period];
     return startsInside(period, s) || (Boolean(p) && (p.days < p.of || (p.toDate && (grain !== "day" || Boolean(p.now)) && !s.predicted)));
+  };
+  // The last whole actual period before a forecast by whole periods: where its line starts.
+  // It is only drawn from; the tooltip and the CSV read the rows, which don't have it.
+  const joinAt = (s) => {
+    if (!whole || !s.predicted || s.type === "column" || s.stack) return null;
+    const at = rows.findIndex((row) => row[s.key] != null) - 1;
+    const actual = series.find((each) => !each.predicted && each.metric === infoOf(s).predicts && (each.value ?? null) === (s.value ?? null));
+    return at >= 0 && actual && rows[at][actual.key] != null && !isPartial(categories[at], actual) ? { at, value: rows[at][actual.key] } : null;
   };
   const percentSide = (side) => onSide(side).some((s) => s.stack === "percent");
   // A value as the chart plots it: a share of its row in a 100% stack.
@@ -76,7 +104,14 @@ export function timeChart(card, block, data, page, slots) {
     return whole ? (100 * value) / whole : null;
   };
   const text = (value, s, compact = false) => fmt(value, infoOf(s), { decimals: d.decimals(s.axis || "left"), compact });
-  const labelFor = (period) => (byDimension ? period : periodLabel(period, grain, { labels: data.labels, today }));
+  // The period we are in, when something actual is drawn for it: the axis says "so far".
+  const current = byDimension || ["hour", "minute", "second"].includes(grain) ? -1
+    : rows.findIndex((row) => (partial[row.period] || {}).toDate && series.some((s) => !s.predicted && !s.compare && row[s.key] != null && isPartial(row.period, s)));
+  const labelFor = (period) => {
+    if (byDimension) return period;
+    const name = periodLabel(period, grain, { labels: data.labels, today });
+    return current >= 0 && period === categories[current] ? `${name} so far` : name;
+  };
 
   // ---- what the tooltip says for one period or value ----
   function tooltip(index, colors) {
@@ -102,6 +137,11 @@ export function timeChart(card, block, data, page, slots) {
     if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today, data.labels));
     else if (p && p.now && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${p.now}.`);
     else if (p && p.toDate && grain !== "day" && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${dayLabel(today, today)}.`);
+    const coming = whole && data.forecast.heading === period ? series.filter((s) => s.predicted && !s.stack && row[s.key] != null && (data.forecast.soFar || {})[s.key] != null) : [];
+    if (coming.length === 1) {
+      const [s] = coming, sofar = data.forecast.soFar[s.key];
+      notes.push(`Predicted: ${text(sofar, s)} so far, ${text(row[s.key] - sofar, s)} still to come.`);
+    } else if (coming.length) notes.push("Predicted adds the days left to what came in so far.");
     if (series.some((s) => row[s.key] != null && startsInside(period, s))) notes.push(`Predicted from ${dayLabel(heldOutFirst, today)}.`);
     for (const overlay of overlays()) {  // what overlays add (D12.1: a comparison's values and change)
       if (typeof overlay.apply.tooltipNotes === "function") notes.push(...(overlay.apply.tooltipNotes(data, index, page) || []));
@@ -129,7 +169,7 @@ export function timeChart(card, block, data, page, slots) {
   function build(t, width) {
     const colorOf = (s) => shade(t, s);
     const option = base(t, { top: d.labels ? 24 : 12 });
-    option.xAxis.push(categoryAxis(t, d, { categories, label: labelFor, band, width }));
+    option.xAxis.push(categoryAxis(t, d, { categories, label: labelFor, band, width, named: Math.max(0, current) }));
     for (const side of sides.length ? sides : ["left"]) {
       const first = onSide(side)[0];
       option.yAxis.push(valueAxis(t, d, {
@@ -183,17 +223,18 @@ export function timeChart(card, block, data, page, slots) {
         width: s.type === "area" && stack ? 1 : 2, symbols: markers && !(s.type === "area" && stack), format: labelText,
         z: s.type === "area" ? 1 : 3,
       };
-      option.series.push({ ...lineSeries(t, d, spec), id: s.key, data: values.map((value, i) => (cut[i] ? null : value)) });
+      const join = joinAt(s);
+      option.series.push({ ...lineSeries(t, d, spec), id: s.key,
+        data: values.map((value, i) => (join && join.at === i ? { value: join.value, symbol: "none", label: { show: false } } : cut[i] ? null : value)) });
       if (ghost) {
         const pale = mix(color, t.card, 0.55);
-        const joined = s.predicted || !infoOf(s).adds;
         option.series.push({
           ...lineSeries(t, d, { ...spec, color: pale, stack: stack ? `${stack}${GHOST}` : null, area: area == null ? null : s.predicted ? area : area * 0.45, symbols: false, quiet: true }),
           id: `${s.key}${GHOST}`,
           data: values.map((value, i) => {
             if (value == null) return null;
             if (cut[i]) return { value, ...openMarker(t, color) };
-            return joined && (cut[i - 1] || cut[i + 1]) ? { value, symbol: "none" } : null;
+            return cut[i - 1] || cut[i + 1] ? { value, symbol: "none" } : null;
           }),
         });
       }
@@ -210,10 +251,12 @@ export function timeChart(card, block, data, page, slots) {
         const next = categories[index + 1];
         const span = grain === "day" ? 1 : next ? diffDays(categories[index], next) : (partial[categories[index]] || {}).of || 7;
         const at = index + (grain === "day" ? 0 : Math.min(1, diffDays(categories[index], today) / span));
-        const marker = todayMarker(t, { at, count: categories.length, band });
-        option.grid.top = Math.max(option.grid.top, 26);
-        option.xAxis.push(marker.axis);
-        option.series.push(marker.series);
+        if (at < (band ? categories.length - 0.5 : categories.length - 1)) { // else we are in the last period: no days ahead to set apart
+          const marker = todayMarker(t, { at, count: categories.length, band });
+          option.grid.top = Math.max(option.grid.top, 26);
+          option.xAxis.push(marker.axis);
+          option.series.push(marker.series);
+        }
       }
     }
     // What other modules add (a comparison line, a band, a target), in the order they registered.
@@ -268,18 +311,24 @@ export function timeChart(card, block, data, page, slots) {
   slots.onDispose(() => handle.dispose());
   slots.chart?.(handle, groups);
 
-  // What the lighter marks mean, in the footer.
+  // What the lighter marks mean, and what was left out, in the footer.
+  const said = [];
   const cutPeriods = categories.filter((period) => partial[period] && series.some((s) => isPartial(period, s)));
   if (cutPeriods.length) {
     const mark = band && series.every((s) => s.type === "column") ? "Lighter column" : "Open marker";
     if (cutPeriods.length === 1) {
       const p = partial[cutPeriods[0]];
       const days = p.days < p.of ? ` (${p.days} of ${p.of} days)` : "";
-      slots.aside(`${mark}: ${periodName(cutPeriods[0], grain, today, data.labels)}${p.toDate ? ", to date" : ""}${days}`);
+      said.push(`${mark}: ${periodName(cutPeriods[0], grain, today, data.labels)}${p.toDate ? " so far" : ""}${days}`);
     } else {
-      slots.aside(`${mark}s: partial ${grain}s`);
+      said.push(`${mark}s: partial ${grain}s`);
     }
   }
+  if (left.length) {
+    const short = left.map((period) => `${periodName(period, grain, today, data.labels)} (only ${partial[period].days} of ${partial[period].of} days)`).join(" and ");
+    said.push(`${short.charAt(0).toUpperCase()}${short.slice(1)} left out`);
+  }
+  if (said.length) slots.aside(said.join(" \u00b7 "));
 }
 
 // Download CSV. Over time: Period (and Partial, like "4 of 7 days"), then one column per

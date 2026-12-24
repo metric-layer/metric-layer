@@ -18,7 +18,7 @@ filters:
     default: Facebook
 
 dates:
-  default: last_10_weeks
+  default: last_10_weeks_and_next_2_weeks   # both ways: the forecasts below show the days ahead
   presets: [last_7_days, last_30_days, last_10_weeks, previous_month, this_quarter, year_to_date, all]
 grain:
   default: week

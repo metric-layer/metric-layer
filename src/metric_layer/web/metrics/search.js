@@ -34,6 +34,7 @@ import { allowed, metricActions } from "../registry.js";
 import { OTHER, categoryCounts, categoryHeading, grouped, hasCategories } from "./categories.js";
 import { FILTERS, activeFilters, canFilter, clearChip, filterButton, filterWords } from "./facets.js";
 import { bookmark, featuredCounts } from "./featured.js";
+import { forecastOrigin, originText } from "./origin.js";
 import { PAGE_SIZE, catalogStyles, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
 
 const SMALL = 20; // a project with up to this many metrics gets the list alone
@@ -48,8 +49,8 @@ export const certifiedBadge = (metric) => (metric.certified ? el("span", { class
 export const planBadge = (metric) => (metric.plan ? el("span", { class: "badge plan", title: typeof metric.plan === "string" ? `A plan: ${metric.plan}` : "A plan" }, "Plan") : null);
 
 // The small dashed tag of everything predicted.
-const forecastTag = (metric) => (metric.predicted
-  ? el("span", { class: "forecast-tag", title: `A forecast${metric.predicts ? ` of ${metric.predicts}` : ""}` }, "Forecast") : null);
+const forecastTag = (metric, view) => (metric.predicted
+  ? el("span", { class: "forecast-tag", title: originText(forecastOrigin(metric, view)) }, "Forecast") : null);
 
 // The words of a search as the server splits them: lower case, on spaces, punctuation and
 // "_", a plural s dropped.
@@ -99,7 +100,7 @@ export async function renderMetricsList(main, view) {
   if (view.stale()) return;
   const { basePath, apiBase } = view.settings;
   const query = new URLSearchParams(view.route.query);
-  if (view.settings.chrome === "full") document.title = "Metrics · ml";
+  if (view.settings.chrome === "full") document.title = "Metrics";
   const actions = metricActions().filter((action) => allowed(view, action.action));
 
   const input = el("input", { type: "search", class: "field search-field", placeholder: "Search metrics", "aria-label": "Search metrics", autocomplete: "off", spellcheck: "false" });
@@ -490,11 +491,11 @@ export async function renderMetricsList(main, view) {
     const about = marked(description, words, inDescription);
     const node = el("div", { class: "mrow", role: "row" },
       el("div", { class: "m-name", role: "rowheader" },
-        bookmark(metric, { size: 16, off: "space" }),
+        bookmark(metric, { size: 16, off: "space", view }),
         el("div", { class: "m-main" },
           el("div", { class: "m-title" },
             pageLink(view, metricPath(view, metric.name), el("span", {}, name), { class: "metric-link" }),
-            forecastTag(metric), certifiedBadge(metric), planBadge(metric)),
+            forecastTag(metric, view), certifiedBadge(metric), planBadge(metric)),
           words.length ? whyMatched(metric, inLabel.any, inDescription.any) : null),
         menu),
       el("div", { class: "m-desc", role: "cell" }, description ? el("span", { class: "clamp", title: description }, about) : null),

@@ -268,7 +268,7 @@ export function numberInputs({ label, pick, onEnter = null, onInput = null, onBl
   let op = pick.op;
   let typed = pick.values.map((value) => value ?? "");
   let inputs = [];
-  const lower = String(label).charAt(0).toLowerCase() + String(label).slice(1);
+  const lower = /\s\p{Lu}/u.test(label) ? String(label) : String(label).charAt(0).toLowerCase() + String(label).slice(1);
 
   const mark = (bad = []) => inputs.forEach((input, at) => {
     const wrong = bad.includes(at);

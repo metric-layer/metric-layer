@@ -436,7 +436,7 @@ def test_predicted_series_never_get_a_comparison(project):
         dashboard = parse_dashboard(PREDICTED, "predicted", "dashboards/predicted.yml")
 
         def run(index: int, **request) -> dict:
-            return dashboard_api.run_block(ws, dashboard, dashboard.blocks[index], {"dates": "last_30_days", **request},
+            return dashboard_api.run_block(ws, dashboard, dashboard.blocks[index], {"dates": "last_30_days_and_next_14_days", **request},
                                            index)
 
         line = run(0)

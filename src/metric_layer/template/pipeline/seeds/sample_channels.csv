@@ -1,5 +1,9 @@
-channel_id,channel_name,share_of_orders
-1,Website,0.46
-2,Mobile app,0.27
-3,Marketplace,0.18
-4,Stores,0.09
+channel_id,channel_name,medium,impressions,click_rate,visits,conversion,cost_per_click,cost_per_sale
+1,Search,Paid,13000,0.036,,0.0220,0.85,
+2,Search,Organic,24000,0.024,,0.0125,,
+3,Social,Paid,43000,0.012,,0.0145,0.55,
+4,Social,Organic,31000,0.007,,0.0050,,
+5,Video,Paid,42000,0.010,,0.0170,0.42,
+6,Email,Organic,,,150,0.0360,,
+7,Referral,Paid,,,125,0.0400,,18
+8,Direct,Organic,,,420,0.0120,,

@@ -40,7 +40,7 @@ export async function renderModelsList(main, view) {
   const unit = plain ? "table" : "model";
   const names = plain ? HOLDS : TYPE_LABELS;
   if (plain) dataTitle(view, "/models");
-  else if (view.settings.chrome === "full") document.title = "Models · ml";
+  else if (view.settings.chrome === "full") document.title = "Models";
 
   const input = el("input", { type: "search", class: "field search-field", placeholder: plain ? "Find a table" : "Name or semantic model", "aria-label": plain ? "Search tables" : "Search models", autocomplete: "off", spellcheck: "false" });
   input.value = query.get("search") || "";

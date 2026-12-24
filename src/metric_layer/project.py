@@ -32,7 +32,7 @@ from .files import (
 if TYPE_CHECKING:
     from .targets import Target
 
-__all__ = ["CONFIG_FILE", "Project", "ProjectError", "find_project", "load_project", "computer_zone"]
+__all__ = ["CONFIG_FILE", "Project", "ProjectError", "find_project", "friendly_title", "load_project", "computer_zone"]
 
 CONFIG_FILE = "ml.yml"
 LOCK_FILE = "ml.lock"
@@ -40,7 +40,7 @@ OWN_MODELS = "ml_generated"  # the models ml writes in a dbt project people alre
 # The parts of a project; each is a folder here, or a mapping naming another git repository (D21).
 FOLDERS = ("pipeline", "predictions", "dashboards", "ingestion", "queries")
 TOP_LEVEL = (
-    "version", "name", "timezone", "warehouse", "targets", "target", "profiles", *FOLDERS,
+    "version", "name", "title", "timezone", "warehouse", "targets", "target", "profiles", *FOLDERS,
     "formats", "catalog", "plans", "calendar", "dbt",
 )
 DUCKDB_KEYS = ("type", "path", "threads", "extensions", "settings", "sources_from", "profile")
@@ -99,8 +99,11 @@ class Project:
     calendar: Any = None  # calendar.Calendar (D11): the calendar year unless ml.yml sets fiscal years
     parts: Mapping[str, Any] = field(default_factory=dict, compare=False)  # part -> parts.ResolvedPart (D21)
     dbt: Mapping[str, Any] = field(default_factory=dict, compare=False)  # dbt: target, vars, version_check (ml init)
+    title: str = ""  # what people see on the page: ml.yml's title:, else the name made readable
 
     def __post_init__(self) -> None:
+        if not self.title:
+            object.__setattr__(self, "title", friendly_title(self.name))
         if self.catalog_file is None:
             object.__setattr__(self, "catalog_file", self.root / "catalog.yml")
         if self.plans is None:
@@ -187,6 +190,15 @@ class Project:
         from zoneinfo import ZoneInfo
 
         return datetime.now(ZoneInfo(self.zone(env))).date()
+
+
+def friendly_title(name: str) -> str:
+    """A name from code as a person would write it: "my-store" is "My Store", and so are my_store
+    and myStore. A word that already has a capital stays as it is ("acme-BI" is "Acme BI",
+    "YouTube" is "YouTube")."""
+    words = [part for word in re.split(r"[\s_-]+", name) if word
+             for part in (re.findall(r"[A-Z]?[a-z0-9]+", word) if re.fullmatch(r"[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+", word) else [word])]
+    return " ".join(word if word != word.lower() else word[:1].upper() + word[1:] for word in words) or name
 
 
 def today_override(env: Mapping[str, str]) -> date | None:
@@ -289,6 +301,9 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
         fail("name", 'Put the name in quotes, like name: "on". YAML reads on, off, yes, no and null as other values.')
     if not isinstance(name, (str, int, float, date)) or not str(name).strip():
         fail("name", "name is the project's name, like my-project.")
+    title = config.get("title")
+    if title is not None and (isinstance(title, bool) or not isinstance(title, (str, int, float, date)) or not str(title).strip()):
+        fail("title", "title is the project's name as people read it, like My Store.")
     timezone = config.get("timezone")
     if timezone is not None and not is_zone(timezone):
         fail("timezone", f"Unknown time zone {timezone}.{zone_suggestion(str(timezone))}")
@@ -402,6 +417,7 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
         calendar=fiscal,
         parts=resolved,
         dbt=dbt,
+        title="" if title is None else str(title).strip(),
     )
 
 

@@ -29,6 +29,7 @@ from typing import Any, Mapping
 
 from . import dbtprofile, existing
 from .files import ProjectError, UsageError
+from .project import friendly_title
 
 DOCS = "https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md"
 CONFIG = "ml.yml"
@@ -202,6 +203,7 @@ def config_text(plan: Plan, zone: str, *, pipeline: str | None = None, sources: 
         f"# What each setting does: {DOCS}",
         "version: 1",
         f"name: {_scalar(plan.name)}",
+        f"title: {_scalar(friendly_title(plan.name))}   # what people see at the top of the page",
         f"timezone: {zone}   # \"today\" for date ranges",
         "",
         f"pipeline: {_scalar(pipeline or _folder(plan.folder, plan.home))}   # your dbt project",

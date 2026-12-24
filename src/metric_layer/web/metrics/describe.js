@@ -45,4 +45,4 @@ export function exampleQuery(metric) {
 
 export const certifiedBadge = (metric, view) => (metric.certified ? styled(certified(metric), view) : null);
 
-export const featuredBadge = (metric, view) => (metric.featured === true ? styled(bookmark(metric, { size: 20 }), view) : null);
+export const featuredBadge = (metric, view) => (metric.featured === true ? styled(bookmark(metric, { size: 20, view }), view) : null);
