@@ -862,6 +862,22 @@ def test_a_killed_ingest_leaves_no_child_running(project_copy, http, tmp_path):
     assert not list(rawstore.building_folder(project_copy.target()).glob("raw-*"))
 
 
+def test_a_child_that_ends_slowly_after_its_last_report_still_worked():
+    """On a busy computer the child's last steps take a while. The parent, which has every report by then,
+    must not cut its lifeline meanwhile: the load would count as failed (exit code 3) and be thrown away."""
+    code = ("import os, time\nfrom metric_layer import ingest\ningest._watch_lifeline()\n"
+            "print('reported', flush=True)\ntime.sleep(1)\nos._exit(0)\n")
+    child = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             encoding="utf-8")
+    try:
+        assert child.stdout.readline() == "reported\n"
+        assert ingest._finish(child) == 0
+    finally:
+        child.kill()
+        child.stdin.close()
+        child.stdout.close()
+
+
 def test_a_thread_a_source_leaves_running_doesnt_hang_ml_ingest(project_copy, http):
     write(project_copy.ingestion / "sticky.py", '''
         import threading, time

@@ -41,7 +41,7 @@ Set-Location -LiteralPath $Work
 Invoke-Step 'ml setup demo' { ml setup demo }
 Set-Location -LiteralPath (Join-Path $Work 'demo')
 Invoke-Step 'ml build' { ml build }
-Invoke-Step 'ml query revenue --by brand__name --last 30' { ml query revenue --by brand__name --last 30 }
+Invoke-Step 'ml query revenue --by channel__name --last 30' { ml query revenue --by channel__name --last 30 }
 Invoke-Step 'ml run build --events ..\events.jsonl' { ml run build --events (Join-Path $Work 'events.jsonl') }
 $events = @(Get-Content -LiteralPath (Join-Path $Work 'events.jsonl') -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json })
 if ($events.Count -lt 1) { throw 'ml run --events wrote no events.' }

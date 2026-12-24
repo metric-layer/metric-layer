@@ -1422,7 +1422,12 @@ class Scheduler:
         whole process tree) and waits for that, up to CANCEL_WAIT seconds. A run
         that has ended comes back as it is."""
         with self._lock:
-            run = next((r for r in [*self._queue, *([self._active] if self._active else [])] if r.id == run_id), None)
+            mine, deadline = self._mine.get(run_id), time.monotonic() + CANCEL_WAIT
+            while True:
+                run = next((r for r in [*self._queue, *([self._active] if self._active else [])] if r.id == run_id), None)
+                if run is not None or mine is None or mine.status not in ACTIVE or time.monotonic() >= deadline:
+                    break
+                self._changed.wait(0.1)  # out of the queue a moment ago: a newer run replaces it, or it starts
             if run is not None and run in self._queue and run is not self._active:
                 self._queue.remove(run)
                 queued = True

@@ -770,12 +770,9 @@ def _lines(lines: list[str]) -> str:
 
 
 def _finish(process: subprocess.Popen, grace: float = 30) -> int | None:
-    """Closes the lifeline and waits for the child; one that hangs (a thread a source
-    left running) is stopped."""
-    try:
-        process.stdin.close()
-    except (OSError, ValueError):
-        pass
+    """Waits for the child, which ends by itself after its last report; one that hangs is stopped.
+    Its lifeline stays open meanwhile: closed now, the child could end by it (exit code 3) before it
+    ends by itself, and a load that worked would count as failed."""
     try:
         return process.wait(timeout=grace)
     except subprocess.TimeoutExpired:

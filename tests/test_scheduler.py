@@ -1087,7 +1087,28 @@ def test_the_clock_and_the_page_never_deadlock(proj):
     for thread in threads:
         thread.join(15)
     assert [thread.name for thread in threads if thread.is_alive()] == [], f"deadlocked; counts {counts}"
-    assert errors == [] and all(counts.values()), counts
+    assert errors == []
+    assert all(counts.values()), counts
+
+
+def test_canceling_a_run_while_a_newer_one_replaces_it(proj, monkeypatch):
+    """The newer run takes it out of the queue, then ends it. A Cancel in between waits for that end;
+    it used to say that ml schedule runs it in another terminal."""
+    scheduler = Scheduler(proj, say=Lines())
+    first, end, between = scheduler.run_now("build"), scheduler._end, threading.Event()
+
+    def slowly(run, *args, **kwargs):
+        between.set()
+        time.sleep(0.5)
+        end(run, *args, **kwargs)
+
+    monkeypatch.setattr(scheduler, "_end", slowly)
+    newer = threading.Thread(target=scheduler.run_now, args=("build",), daemon=True)
+    newer.start()
+    assert between.wait(10)
+    assert scheduler.cancel(first.id).status == "canceled"
+    newer.join(10)
+    assert not newer.is_alive()
 
 
 def test_a_runs_last_record_is_never_taken_for_a_dead_ones(proj):

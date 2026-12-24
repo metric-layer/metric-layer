@@ -3,6 +3,15 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Fixed
+
+- `ml ingest` no longer calls a load that worked a failure on a busy or small computer. It could stop the loading
+  process a moment before it ended by itself (`the ingest process failed after its last source (exit code 3)`),
+  and then keep the old data.
+- Canceling a queued job while a newer run replaces it no longer says that it runs in another terminal.
+
 ## 0.4.0
 
 My Business is the sample, dates look ahead as well as back, one grain changes the whole page, and a chart's
