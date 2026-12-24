@@ -7,6 +7,9 @@ its GitHub release has its section here as the notes.
 
 ### Added
 
+- **Pick any set of series in a chart's legend**: the first click shows one alone, each click after that
+  adds one or takes one away, and Reset shows them all. The picks last through other dates, another
+  grain and full screen.
 - **A project has a name for people**: `title:` in `ml.yml` (`title: My Store`) is what the page shows
   at the top. Without it, the page makes `name` readable: `my-store` shows as `My Store`. `name` stays
   the one in addresses and the terminal. `ml setup` and `ml init` write both.

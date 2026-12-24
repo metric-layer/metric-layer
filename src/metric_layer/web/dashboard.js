@@ -16,6 +16,7 @@ import { theme } from "./colors.js";
 import { rangeLabel } from "./format.js";
 import { openFullscreen } from "./fullscreen.js";
 import { icon } from "./icons.js";
+import { picked as legendPicks } from "./legend.js";
 import { copyText, logsButton } from "./logs.js";
 import { ALL, defaultPick, isAll, pickRequest, pickText, samePick } from "./picks.js";
 import { dashboardBodies, filterControls, urlParams } from "./registry.js";
@@ -64,6 +65,7 @@ export async function showDashboard(view, name) {
   if (state.dates) state.dates = range.phrase; // the canonical phrase: "Last 10 weeks" becomes last_10_weeks
   const page = {
     ...view, info, rest, range,
+    picked: (view.picked ??= new Map()), // what each chart's legend shows (legend.js), by dashboard and block
     state: normal(state, info),
     metricLabel: (metric) => (metrics[metric] || {}).label || metric,
   };
@@ -519,6 +521,7 @@ function drawInto(page, target, block, kind, drawn, { chips = null, full = false
     onDispose,
     theme: () => theme(target),
     full,
+    picked: pickedFor(page, block),
     chart: (handle, legend) => { target.chartParts = { handle, legend }; },
     // Click to filter: {set, picked} when the dimension is a filter of the page.
     filterBy: (dimension) => (full ? null : filterBy(page, dimension)),
@@ -541,6 +544,12 @@ function drawInto(page, target, block, kind, drawn, { chips = null, full = false
 // ---- full screen ----
 
 const keyOf = (block, index) => String(block.key ?? block.index ?? index);
+
+function pickedFor(page, block) {
+  const name = `${page.info.name}/${keyOf(block, 0)}`;
+  if (!page.picked.has(name)) page.picked.set(name, legendPicks());
+  return page.picked.get(name);
+}
 
 // Opens a block full screen. push: the menu was used, so the link gains full=<key> and Back closes it.
 function openFull(page, card, { push = false } = {}) {

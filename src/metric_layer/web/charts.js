@@ -15,16 +15,16 @@ import { theme } from "./colors.js";
 // mountChart(host, build, options) -> handle
 //   host: an element with a height, already in the page.
 //   build(t, width): the chart for theme `t` (colors.js theme()) at `width` px:
-//     {option, tooltip(index) -> Node | null, names: [series name]}
+//     {option, tooltip(index, shown) -> Node | null, names: [series name]}
 //     `option` is an ECharts option without tooltip settings; `names` are the
-//     series the legend can highlight and isolate.
+//     series the legend can highlight and show or hide.
 //   options: {renderer: "canvas" | "svg", pointer: "line" | "shadow",
 //             still: true for a picture: no animation, no tooltip, no hover}
-// handle: {highlight(name), downplay(), isolate(name | null), isolated(),
+// handle: {highlight(name), downplay(), show([name] | null), shown() -> Set | null (all),
 //          chart, dispose()}
-export function mountChart(host, build, { renderer = "canvas", pointer = "line", still = false } = {}) {
+export function mountChart(host, build, { renderer = "canvas", pointer = "line", still = false, shown = null } = {}) {
   const chart = echarts.init(host, null, { renderer });
-  let isolated = null;
+  let only = shown ? new Set(shown) : null; // the names shown; null shows them all
   let names = [];
   let tooltip = () => null;
   let width = 0;
@@ -35,7 +35,7 @@ export function mountChart(host, build, { renderer = "canvas", pointer = "line",
     const built = build(t, width);
     names = built.names || [];
     tooltip = built.tooltip || (() => null);
-    const selected = Object.fromEntries(names.map((name) => [name, isolated === null || name === isolated]));
+    const selected = Object.fromEntries(names.map((name) => [name, only === null || only.has(name)]));
     chart.setOption({
       ...built.option,
       ...(still ? { animation: false } : {}),
@@ -53,7 +53,7 @@ export function mountChart(host, build, { renderer = "canvas", pointer = "line",
           : { type: "line", lineStyle: { color: t.muted, width: 1, type: "solid" } },
         formatter: (params) => {
           const first = Array.isArray(params) ? params[0] : params;
-          return first ? tooltip(first.dataIndex) || "" : "";
+          return first ? tooltip(first.dataIndex, only) || "" : "";
         },
       },
     }, { notMerge: true });
@@ -82,14 +82,14 @@ export function mountChart(host, build, { renderer = "canvas", pointer = "line",
     downplay() {
       chart.dispatchAction({ type: "downplay", seriesName: names });
     },
-    // Shows one series alone; null shows them all again.
-    isolate(name) {
-      isolated = name;
+    // Shows only the series named; null shows them all again.
+    show(wanted) {
+      only = wanted === null ? null : new Set(wanted);
       for (const each of names) {
-        chart.dispatchAction({ type: name === null || each === name ? "legendSelect" : "legendUnSelect", name: each });
+        chart.dispatchAction({ type: only === null || only.has(each) ? "legendSelect" : "legendUnSelect", name: each });
       }
     },
-    isolated: () => isolated,
+    shown: () => only,
     redraw: draw,
     dispose() {
       cancelAnimationFrame(frame);

@@ -174,6 +174,10 @@ Charts also take `legend`, `grid`, `axes`, `labels`, `decimals`, `ticks`, `opaci
 `right_stack`. Colours are tokens (`series-1` to `series-8`, `accent`, `ok`, `bad`,
 `muted`), `#RRGGBB`, or `{light: …, dark: …}`, and must reach 3:1 on the card in each theme.
 
+**A chart's legend picks what it shows.** With everything on, a click shows that series alone. From
+there each click adds one or takes one away, so you can compare any set; Reset shows them all. The
+tooltip and Download PNG follow, and the picks last through other dates, another grain and full screen.
+
 ## Predicted metrics
 
 A prediction is an entry in `predictions/predictions.yml`, which says what to predict, by which

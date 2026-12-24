@@ -50,8 +50,8 @@ ml refuses, on the line of `compare`:
 ## What the page shows
 
 - **Lines, areas and columns:** a dashed, lighter line in the metric's own colour, on
-  the metric's axis. The legend names it, `Revenue · previous 10 weeks`, and clicking
-  it hides or isolates it like any series. A column chart gets the same dashed line over
+  the metric's axis. The legend names it, `Revenue · previous 10 weeks`, and picks
+  it or takes it away like any series. A column chart gets the same dashed line over
   its columns. When a partner period is cut short by the comparison range (or holds
   today), its point is an open marker, as partial periods are on the metric's own line.
 - **Bars:** a thin dashed tick at each bar's previous value, named in the key under the

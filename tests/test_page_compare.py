@@ -214,6 +214,7 @@ def test_a_compared_line_is_dashed_lighter_and_in_the_legend(site, opened):
     page.wait_for_timeout(200)
     assert previous.get_attribute("aria-pressed") == "true" and actual.get_attribute("aria-pressed") == "false"
     assert page.evaluate(OPTION, ".b-line .chart")["selected"] == {"gross_adds": False, "gross_adds@previous": True}
+    card.locator(".legend .reset").click()
     actual.click()
     page.mouse.move(5, 5)
     page.wait_for_timeout(200)

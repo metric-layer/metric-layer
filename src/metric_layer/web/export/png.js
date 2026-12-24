@@ -33,13 +33,15 @@ export async function chartImage(card) {
   const made = card.chartParts;
   if (!made || !made.handle) throw new Error("This block has no chart to save.");
   const chart = made.handle.chart;
+  const shown = made.handle.shown();
   const t = themeOf(card);
   const image = await decode(chart.getDataURL({ type: "png", pixelRatio: SCALE, backgroundColor: t.card }));
   const width = chart.getWidth();
   const height = chart.getHeight();
   return {
     width, height,
-    legend: (made.legend || []).flatMap((group) => group.items.map((item) => ({ label: group.label ? `${item.label} (${group.label})` : item.label, color: item.color, shape: item.shape }))),
+    // Only what the picture shows: the legend's own picks.
+    legend: (made.legend || []).flatMap((group) => group.items.filter((item) => !shown || shown.has(item.name)).map((item) => ({ label: group.label ? `${item.label} (${group.label})` : item.label, color: item.color, shape: item.shape }))),
     draw: (ctx, x, y) => ctx.drawImage(image, x, y, width, height),
   };
 }

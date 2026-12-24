@@ -26,6 +26,7 @@ import { el } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
 import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
 import { icon } from "./icons.js";
+import { picked as legendPicks } from "./legend.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
 import { allowed, explorerControls, metricActions, metricBadges, metricSections, metricsList } from "./registry.js";
 import { href } from "./router.js";
@@ -385,6 +386,7 @@ async function explore(area, view, metric, page = {}) {
   let range = null;
   let run = null;
   let dispose = () => {};
+  const legendShows = legendPicks(); // kept while the dates, the grain or the split change
   let listed = [];
 
   const urlFor = () => {
@@ -599,7 +601,7 @@ async function explore(area, view, metric, page = {}) {
     else if (show === "table") result.append(pivot(data, grain));
     else {
       timeChart(result, { type: "line", metrics: [metric.name], yZero: metric.kind !== "ratio" }, data, pageInfo, {
-        chips: el("div", {}), aside: (text) => { aside = text; }, onDispose: (fn) => disposers.push(fn), theme: () => themeOf(result),
+        chips: el("div", {}), aside: (text) => { aside = text; }, onDispose: (fn) => disposers.push(fn), theme: () => themeOf(result), picked: legendShows,
       });
     }
     const count = (found.rows || []).length;

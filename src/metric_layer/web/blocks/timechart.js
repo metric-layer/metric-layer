@@ -27,7 +27,7 @@ import { mountChart } from "../charts.js";
 import { base, categoryAxis, columnSeries, display, lighter, lineSeries, openMarker, todayMarker, valueAxis } from "../chartopts.js";
 import { inkOn, mix, resolve, seriesColors, valueColors } from "../colors.js";
 import { BLANK, dayLabel, diffDays, fmt, partialText, periodLabel, periodName, periodTitle, share } from "../format.js";
-import { legend } from "../legend.js";
+import { legend, picked, pickedOf } from "../legend.js";
 import { overlays } from "../registry.js";
 import { tipNode } from "../tooltip.js";
 import { chip, emptyState, testedText } from "./frame.js";
@@ -114,13 +114,15 @@ export function timeChart(card, block, answer, page, slots) {
   };
 
   // ---- what the tooltip says for one period or value ----
-  function tooltip(index, colors) {
+  // It lists the series the legend shows (`shown`: their keys, or null for all of them).
+  function tooltip(index, colors, shown = null) {
     const row = rows[index];
     if (!row) return null;
+    const on = (s) => shown === null || shown.has(s.key);
     const period = categories[index];
     const p = partial[period];
     const groups = sides.map((side) => {
-      const list = onSide(side).filter((s) => row[s.key] != null);
+      const list = onSide(side).filter((s) => row[s.key] != null && on(s));
       if (list.some((s) => s.value != null)) list.sort((a, b) => row[b.key] - row[a.key]);
       return {
         label: sides.length > 1 ? axisLabel(side) : null,
@@ -137,7 +139,7 @@ export function timeChart(card, block, answer, page, slots) {
     if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today, data.labels));
     else if (p && p.now && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${p.now}.`);
     else if (p && p.toDate && grain !== "day" && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${dayLabel(today, today)}.`);
-    const coming = whole && data.forecast.heading === period ? series.filter((s) => s.predicted && !s.stack && row[s.key] != null && (data.forecast.soFar || {})[s.key] != null) : [];
+    const coming = whole && data.forecast.heading === period ? series.filter((s) => on(s) && s.predicted && !s.stack && row[s.key] != null && (data.forecast.soFar || {})[s.key] != null) : [];
     if (coming.length === 1) {
       const [s] = coming, sofar = data.forecast.soFar[s.key];
       notes.push(`Predicted: ${text(sofar, s)} so far, ${text(row[s.key] - sofar, s)} still to come.`);
@@ -270,7 +272,7 @@ export function timeChart(card, block, answer, page, slots) {
     return {
       option,
       names: series.map((s) => s.key),
-      tooltip: (index) => tooltip(index, { t, of: colorOf }),
+      tooltip: (index, shown) => tooltip(index, { t, of: colorOf }, shown),
     };
   }
 
@@ -279,6 +281,7 @@ export function timeChart(card, block, answer, page, slots) {
   if (forecast && typeof forecast.heldOutError === "number") slots.chips.append(chip(testedText(forecast.heldOutError), forecast.methodNote || null));
 
   let handle = null;
+  const memory = slots.picked || picked();
   const t = slots.theme();
   let groups = [];
   if (d.legend && !each && (series.length > 1 || series[0].predicted)) {
@@ -296,7 +299,9 @@ export function timeChart(card, block, answer, page, slots) {
         })),
       };
     });
-    card.append(legend(groups, () => handle));
+    const node = legend(groups, () => handle, memory);
+    slots.onDispose(node.dispose);
+    card.append(node);
   }
   if (forecast && forecast.last && !byDimension) {
     card.append(el("div", { class: "regions", "aria-hidden": "true" },
@@ -307,7 +312,8 @@ export function timeChart(card, block, answer, page, slots) {
   card.append(host);
   // In print mode (a report's picture or PDF) charts are SVG: sharp at any size.
   const print = Boolean(host.closest(".ml[data-print]"));
-  handle = mountChart(host, build, { pointer: band ? "shadow" : "line", renderer: print ? "svg" : "canvas", still: print });
+  handle = mountChart(host, build, { pointer: band ? "shadow" : "line", renderer: print ? "svg" : "canvas", still: print,
+    shown: groups.length ? pickedOf(memory, series.map((s) => s.key)) : null });
   slots.onDispose(() => handle.dispose());
   slots.chart?.(handle, groups);
 
