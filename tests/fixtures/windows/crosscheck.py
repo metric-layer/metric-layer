@@ -3,8 +3,8 @@
     python crosscheck.py REFERENCE BUNDLE [BUNDLE ...]
 
 Each bundle is read with read_bundle(verify=True), served with
-`ml dev --bundle` on a free port, and asked for the first block of the sample's
-sales_by_channel dashboard over all dates. Every bundle's answer must equal the reference's (a bundle
+`ml dev --bundle` on a free port, and asked for the table by channel of the
+sample's overview dashboard over all dates. Every bundle's answer must equal the reference's (a bundle
 built on Linux with the same ML_TODAY): a bundle built on Windows means the
 same thing as one built on Linux (rule 17).
 """
@@ -50,7 +50,7 @@ def first_block(folder: Path) -> dict:
             except OSError:
                 assert time.monotonic() < deadline, "ml dev --bundle didn't start"
                 time.sleep(0.2)
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/dashboards/sales_by_channel/blocks/0",
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/dashboards/overview/blocks/10",
                                          data=json.dumps({"dates": "all"}).encode("utf-8"),
                                          headers={"Content-Type": "application/json"}, method="POST")
         with urllib.request.urlopen(request, timeout=60) as response:
