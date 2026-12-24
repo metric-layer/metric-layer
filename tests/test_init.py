@@ -983,6 +983,8 @@ def test_a_snowflake_project_is_read_without_signing_in(existing_dbt, monkeypatc
     pytest.importorskip("dbt.adapters.snowflake")
     for name in [name for name in os.environ if name.startswith("SNOWFLAKE_")]:
         monkeypatch.delenv(name)
+    # On Windows the connector refuses a home folder with no AppData, which this file's made-up one is.
+    monkeypatch.setenv("SNOWFLAKE_HOME", str(existing_dbt.parent / "snowflake"))
     (existing_dbt / "models" / "metricflow_time_spine.sql").write_text("select current_date as date_day\n", encoding="utf-8")
     write(existing_dbt, {"profiles.yml": (
         "shop:\n  target: dev\n  outputs:\n    dev: {type: snowflake, account: acme, user: frank, role: R, warehouse: W,"
