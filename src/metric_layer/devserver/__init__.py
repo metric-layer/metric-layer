@@ -326,7 +326,8 @@ def _print_start(app, port: int, bundle: Path | None) -> None:
         folders: list[str] = []
         for ctx in watched:
             own = ["dashboards/"] if getattr(ctx.workspace, "kind", None) == "dbt_cloud" else \
-                ["dashboards/", "pipeline/", "predictions/", "ingestion/"]
+                ["your dbt project,", "dashboards/", "predictions/", "ingestion/"] if getattr(ctx.project, "adopted", False) \
+                else ["dashboards/", "pipeline/", "predictions/", "ingestion/"]
             folders += [folder for folder in own if folder not in folders]
         lines.append(f"  Watching    {' '.join(folders)}")
     for ctx in contexts:

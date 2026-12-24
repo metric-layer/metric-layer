@@ -198,12 +198,43 @@ def _skipped(relative: str) -> bool:
     if relative in WATCHED_FILES or fnmatch.fnmatch(relative, "data/targets/*/sync.json") \
             or fnmatch.fnmatch(relative, "data/targets/*/build.json"):
         return False
+    if "/ml_generated/" in f"{relative}/":  # a dbt project people already had (Project.generated)
+        return True
     return any(relative == folder or relative.startswith(folder + "/") for folder in GENERATED_FOLDERS)
 
 
-def snapshot(root: Path, also: tuple[str, ...] = ()) -> dict[str, tuple[int, int]]:
+# Where dbt reads a project's files from, and the folder each defaults to.
+DBT_PATHS = (("model-paths", "models"), ("seed-paths", "seeds"), ("macro-paths", "macros"), ("snapshot-paths", "snapshots"),
+             ("test-paths", "tests"))
+DBT_FILES = ("dbt_project.yml", "packages.yml", "dependencies.yml")
+
+
+def moved_pipeline(project) -> dict[str, Path]:
+    """Where to look when ml.yml's `pipeline:` isn't ./pipeline, as in a project `ml init` set up,
+    whose dbt project is often the folder ml.yml is in: only the folders and files dbt reads,
+    each by the name the rules know it by ({"pipeline/models": …}). {} otherwise."""
+    if project is None or getattr(project, "pipeline", None) is None or "pipeline" in (getattr(project, "parts", None) or {}):
+        return {}
+    folder = Path(project.pipeline)
+    if folder.resolve() == (project.root / "pipeline").resolve():
+        return {}
+    from ..dbtsteps import _project_yaml
+
+    config, found = _project_yaml(project), {}
+    for key, default in DBT_PATHS:
+        value = config.get(key) or [default]
+        for name in value if isinstance(value, list) else [value]:
+            path = (folder / str(name)).resolve()
+            if path != folder.resolve():  # a project that keeps its models at its root isn't watched whole
+                found[f"pipeline/{Path(str(name)).as_posix().strip('./')}"] = path
+    return {**found, **{f"pipeline/{name}": folder / name for name in DBT_FILES}}
+
+
+def snapshot(root: Path, also: tuple[str, ...] = (), pipeline: dict[str, Path] | None = None) -> dict[str, tuple[int, int]]:
     """Each watched file's modification time and size, by path relative to the
-    project (with /). `also` adds files by such a path: where ml.yml moved one."""
+    project (with /). `also` adds files by such a path: where ml.yml moved one.
+    `pipeline` (moved_pipeline) is where the dbt project's files are when they
+    aren't in ./pipeline; they count as pipeline/ all the same."""
     found: dict[str, tuple[int, int]] = {}
     for name in (*WATCHED_FILES, *also):
         _stat(root, name, found)
@@ -212,26 +243,32 @@ def snapshot(root: Path, also: tuple[str, ...] = ()) -> dict[str, tuple[int, int
         for folder in sorted(targets.iterdir()):
             for name in ("sync.json", "build.json"):
                 _stat(root, f"data/targets/{folder.name}/{name}", found)
-    for top in WATCHED_FOLDERS:
-        base = root / top
+    places = {top: root / top for top in WATCHED_FOLDERS if not (pipeline and top == "pipeline")}
+    for top, base in {**places, **(pipeline or {})}.items():
+        if base.is_file():
+            _stat_file(base, top, found)
         if not base.is_dir():
             continue
         for current, folders, files in os.walk(base):
-            relative_dir = Path(current).relative_to(root).as_posix()
+            relative_dir = (Path(top) / Path(current).relative_to(base)).as_posix()
             folders[:] = [f for f in folders if f not in SKIPPED_NAMES and not f.startswith(".")
                           and not _skipped(f"{relative_dir}/{f}")]
             for name in files:
                 if name.startswith(".") or name in SKIPPED_NAMES:
                     continue
-                _stat(root, f"{relative_dir}/{name}", found)
+                _stat_file(Path(current) / name, f"{relative_dir}/{name}", found)
                 if len(found) > MAX_FILES:
                     return found
     return found
 
 
 def _stat(root: Path, relative: str, found: dict) -> None:
+    _stat_file(root / relative, relative, found)
+
+
+def _stat_file(path: Path, relative: str, found: dict) -> None:
     try:
-        info = (root / relative).stat()
+        info = path.stat()
     except OSError:
         return
     found[relative] = (info.st_mtime_ns, info.st_size)
@@ -258,14 +295,16 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         if path.startswith("dashboards/") and path.endswith(".yml") and "/" not in path[len("dashboards/"):]:
             hub.send("dashboard-changed", {"name": path[len("dashboards/"):-4], "file": path, "at": _now()})
             say(ctx, f"{path} changed", "reloaded")
-    groups = (("pipeline/", "pipeline/ changed. Run ml build to apply.", "run ml build to apply"),
+    dbt = "your dbt project" if getattr(ctx.project, "adopted", False) else "pipeline/"
+    groups = (("pipeline/", f"{dbt[0].upper() + dbt[1:] if dbt != 'pipeline/' else dbt} changed. Run ml build to apply.",
+               "run ml build to apply"),
               ("predictions/", "predictions/ changed. Run ml build to apply.", "run ml build to apply"),
               ("ingestion/", "ingestion/ changed. Run ml ingest, then ml build.", "run ml ingest, then ml build"))
     for prefix, message, outcome in groups:
         found = [p for p in plain if p.startswith(prefix) and not _skipped(p)]
         if found:
             _needs_build(ctx, hub, found, message)
-            say(ctx, f"{prefix} changed", outcome)
+            say(ctx, f"{dbt if prefix == 'pipeline/' else prefix} changed", outcome)
     raw = ctx.project is None or (ctx.project.root / "data" / "raw.duckdb").exists()
     if "data/raw.duckdb" in paths and raw and not (build_paths or synced) \
             and not _quiet(ctx, "data/raw.duckdb"):  # a build makes an empty one first
@@ -314,12 +353,13 @@ class Watcher(threading.Thread):
         self.stopped = threading.Event()
         self.root = ctx.project.root
         self.also = tuple(moved(ctx))  # where ml.yml put formats.yml and catalog.yml (fixed until a restart)
+        self.pipeline = moved_pipeline(ctx.project)  # and the dbt project
 
     def run(self) -> None:
-        last = snapshot(self.root, self.also)
+        last = snapshot(self.root, self.also, self.pipeline)
         while not self.stopped.wait(INTERVAL):
             try:
-                now = snapshot(self.root, self.also)
+                now = snapshot(self.root, self.also, self.pipeline)
             except OSError:
                 continue
             found = changes(last, now)

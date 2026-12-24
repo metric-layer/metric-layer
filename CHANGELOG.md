@@ -5,6 +5,27 @@ its GitHub release has its section here as the notes.
 
 ## Unreleased
 
+### Added
+
+- **`ml init`, for a dbt project you already have**: run it in the project's folder, then `ml build` and
+  `ml dev`, and see your own metrics. It reads `dbt_project.yml` and `profiles.yml` as dbt does, writes
+  `ml.yml` beside the project and changes none of its files; `--dashboards` adds a first dashboard. It
+  works with DuckDB and Snowflake profiles and with both of dbt's metric formats, and says so plainly
+  for a warehouse ml doesn't support. If a time spine or metrics are missing, it offers to write them.
+  Snowflake has not been tried on a real account.
+  ([dbt projects](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md))
+- **Builds of such a project** read its raw tables from its own DuckDB file, which ml never writes to,
+  leave out a metric that doesn't work instead of failing, and give metrics a number format and
+  dimensions a label when they have none.
+- **`ml.yml`** takes `dbt:` (`target`, `vars`, `version_check`), and `sources_from` and `profile` under a
+  DuckDB target.
+- `method: recent_weekday_average` for predictions: the same weekday over the last 6 weeks, so a
+  forecast follows a metric that grows or has seasons.
+- **The small lines can be read**: hover, tap or use the arrow keys on a stat's or a table's sparkline
+  for each period and its value.
+- `mount()` takes `embed` (some of a dashboard's blocks and controls, for a web page) and `fetch`
+  (the page's calls answered by the host).
+
 ### Changed
 
 - **The sample project is an online store**: four made-up brands (Moonmug coffee, Snackhound dog
@@ -42,15 +63,9 @@ its GitHub release has its section here as the notes.
 - **Sample data is said where it shows**: a dashboard or metric that reads a source still on the sample
   it shipped with says so, and how to load the real data, instead of a banner on every page.
 - The sample's dashboards offer day, week, month, quarter and year.
-
-### Added
-
-- `method: recent_weekday_average` for predictions: the same weekday over the last 6 weeks, so a
-  forecast follows a metric that grows or has seasons.
-- **The small lines can be read**: hover, tap or use the arrow keys on a stat's or a table's sparkline
-  for each period and its value.
-- `mount()` takes `embed` (some of a dashboard's blocks and controls, for a web page) and `fetch`
-  (the page's calls answered by the host).
+- A secret written out under a DuckDB target's `settings:` in `ml.yml` is refused, with its line, as it
+  already was for Snowflake. Read it from a variable: `"{{ env_var('S3_SECRET') }}"`.
+- `ml dev` notices changes in a dbt project that isn't in `pipeline/`.
 
 ### Fixed
 

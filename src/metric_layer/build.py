@@ -60,7 +60,7 @@ from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 from . import buildinfo, ingest, lineage
 from .dashboards import check_dashboard, parse_dashboard
 from .dbt import run_dbt
-from .files import ProjectError, UsageError
+from .files import FileError, ProjectError, UsageError
 from .lock import project_lock
 from .models import discover, run_models
 from .predictions import SOURCE, load_predictions, run_predictions, write_dbt_files
@@ -235,7 +235,7 @@ def _steps(project, target, context: BuildContext, select, exclude, say, env, st
 
 
 def _run_steps(project, target, context: BuildContext, select, exclude, env, started, test, steps: _Steps) -> dict:
-    from . import calendar, catalog, curation, dbtsteps, exports, parts, plans, react
+    from . import calendar, catalog, curation, dbtsteps, existing, exports, parts, plans, react
     from .engine import Engine
     from .warehouse import DatabaseError
 
@@ -260,9 +260,16 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     context.vars = {**context.vars, **calendar.dbt_vars(project)}
 
     # 3. dbt: the pipeline
-    (project.dbt_target / "partial_parse.msgpack").unlink(missing_ok=True)
+    if not getattr(context, "parsed", False):  # an adopted project was read a moment ago, by prepare_pipeline
+        (project.dbt_target / "partial_parse.msgpack").unlink(missing_ok=True)
     selection = ["--select", *select] if select else []
-    counts = run_dbt(context, ["build", *selection, "--exclude", *AFTER_PREDICTIONS, *exclude, SNAPSHOTS, *NO_SNAPSHOTS])
+    seeds = [existing.SEED.format(name) for name in getattr(context, "seeds", ())]  # loaded already: an adopted project's sources
+    counts = run_dbt(context, ["build", *selection, "--exclude", *AFTER_PREDICTIONS, *exclude, *seeds, SNAPSHOTS, *NO_SNAPSHOTS])
+    counts.update(getattr(context, "seeded", {}))
+    if seeds:  # their tests, which leaving them out of the build left out too
+        counts.update(run_dbt(context, ["test", "--select", *seeds]))
+    if project.adopted:
+        existing.keep_readable(project, target, context, say)
     dbt_manifest = _read_json(project.dbt_target / "manifest.json")
     ingest.check_pipeline(project, target, dbt_manifest)
     # The later steps that apply, counted now so every line shows the same total;
@@ -299,6 +306,8 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     # The models that read predictions belong to this step: one per prediction is
     # generated (it makes the prediction a metric), and any others are the project's own.
     counts = run_dbt(context, ["build", "--select", *AFTER_PREDICTIONS, "--exclude", SNAPSHOTS, *NO_SNAPSHOTS])
+    if project.adopted:
+        existing.keep_readable(project, target, context, say)
     own = counts.get("model", 0) - len(predictions)
     if own > 0:
         written.append(f"{own} pipeline model{'' if own == 1 else 's'} built on them")
@@ -308,6 +317,8 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     # 5. lineage and the catalog, then 6. the check, on a locked connection over the new build
     steps.start(3, "check")
     engine = Engine(project.dbt_manifest, context.serving_connection())
+    if project.adopted:
+        engine = _settled(project, engine, dbt_manifest, context, say)
     lineage.write(project, target, dbt_manifest)
     catalog.write(project, target, dbt_manifest, engine)
     metrics, data, dashboards = _check(project, context, engine, dbt_manifest)
@@ -373,6 +384,24 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     return info
 
 
+def _settled(project: Project, engine, dbt_manifest: dict, context: BuildContext, say: Callable[[str], None]):
+    """The engine over the metrics of a dbt project people already had, once the ones that
+    don't work are left out and the rest have number formats (existing.settle_metrics)."""
+    from . import existing
+    from .engine import Engine
+
+    built = _read_json(project.dbt_manifest)
+    engine.ranges, engine.left_out = {}, {}
+    if not existing.settle_metrics(project, engine, built, dbt_manifest, say):
+        return engine
+    project.dbt_manifest.write_text(json.dumps(built), encoding="utf-8", newline="\n")
+    if dbt_manifest:
+        (project.dbt_target / "manifest.json").write_text(json.dumps(dbt_manifest), encoding="utf-8", newline="\n")
+    settled = Engine(project.dbt_manifest, context.serving_connection())
+    settled.ranges, settled.left_out = engine.ranges, engine.left_out
+    return settled
+
+
 class _Lazy:
     """An engine made on first use, so a build that doesn't need one never parses
     the metrics for it."""
@@ -406,7 +435,8 @@ def _check(project: Project, context: BuildContext, engine=None, dbt_manifest: d
     metrics, first, last = [], None, None
     for name, info in engine.metrics.items():
         try:
-            found = engine.time_range(name)
+            ran = getattr(engine, "ranges", {})  # an adopted project's metrics have just been run
+            found = ran[name] if name in ran else engine.time_range(name)
         except DatabaseError as error:  # a metric dbt never runs: a typo in expr, a bad cast
             raise ProjectError(f"{_metric_file(project, dbt_manifest, name)}: {name} fails when it runs. "
                                f"{_first_line(error)}") from None
@@ -431,7 +461,14 @@ def _check(project: Project, context: BuildContext, engine=None, dbt_manifest: d
         file = _shown(project, path)
         raw = read_dashboard_file(path, file)  # read once: what is checked is what build.json's hash names
         dashboard = parse_dashboard(raw.decode("utf-8"), path.stem, file)
-        check_dashboard(dashboard, engine, workspace=workspace)
+        try:
+            check_dashboard(dashboard, engine, workspace=workspace)
+        except FileError as error:
+            gone = next((name for name in getattr(engine, "left_out", ()) if f"No metric named {name}." in error.message), None)
+            if gone is None:
+                raise
+            raise FileError(error.file, error.line, f"{gone} is one of the metrics ml left out, because it doesn't work. "
+                                                    "Take it off this dashboard, or fix it in your dbt project.") from None
         dashboards.append((dashboard, hashlib.sha256(raw).hexdigest()))
     data = {"first": first.isoformat(), "last": last.isoformat()} if first else None
     return metrics, data, dashboards

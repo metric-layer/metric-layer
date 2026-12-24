@@ -91,6 +91,9 @@ the warehouse, so they would be lost), and `ml snapshot` keeps them with the raw
 | DuckDB | `data/raw.duckdb`, schema `main_snapshots` (the raw store each cloud run carries forward) |
 | Snowflake | `<SCHEMA>_SNAPSHOTS`, which builds never replace |
 
+A dbt project you already had (`ml init`, [dbt.md](dbt.md)) keeps its snapshots where they are: your
+own `dbt snapshot` takes them, and builds read them from there.
+
 The template's `pipeline/dbt_project.yml` puts every snapshot there:
 
 ```yaml

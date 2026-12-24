@@ -283,7 +283,15 @@ def _file_for(ctx: Context, body: object) -> Path:
     file = engine.definition(name)["model"]["file"]
     if not file or ctx.project is None:
         raise ProjectError(f"ml can't tell which file defines {name}. Run ml build, then try again.")
-    return ctx.project.root / file
+    return _on_disk(ctx.project, file)
+
+
+def _on_disk(project, file: str) -> Path:
+    """A dbt file by the name the catalog gives it, pipeline/models/x.yml, where ml.yml's
+    `pipeline:` puts it: with `ml init`, that is often the folder ml.yml is in."""
+    if file.startswith("pipeline/"):
+        return Path(project.pipeline) / file.removeprefix("pipeline/")
+    return project.root / file
 
 
 def _editor(path: Path) -> None:

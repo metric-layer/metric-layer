@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 SNOWFLAKE = "snowflake"
 DUCKDB = "duckdb"
+DUCKDB_SETTINGS = ("threads", "extensions", "settings", "sources_from", "profile")  # the last two: ml init's
 DBT_CLOUD = "dbt_cloud"
 SNOWFLAKE_SETTINGS = (
     "account", "user", "role", "warehouse", "database", "schema", "authenticator",
@@ -360,7 +361,7 @@ def resolve_target(project: Project, name: str | None = None, env: Mapping[str, 
     else:
         folder = project.data / "targets" / chosen
         path = project.root / config.get("path", f"data/targets/{chosen}/warehouse.duckdb")
-    settings = {key: plain(value) for key, value in items(config) if key in ("threads", "extensions", "settings")}
+    settings = {key: plain(value) for key, value in items(config) if key in DUCKDB_SETTINGS}
     origins = {key: "ml.yml" for key in settings}
     return Target(chosen, DUCKDB, label, folder, path, project.data / "raw.duckdb", settings, origins)
 

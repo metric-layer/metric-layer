@@ -332,14 +332,17 @@ def run_for_build(project: Project, target: Target, ctx: BuildContext, engine: A
     all-or-nothing build: DuckDB writes into the building file, Snowflake into the
     build's schemas. `engine` reads this build. Returns the step's line ("1 table:
     exports.kpis_weekly (65 rows)"), or None for a project without exports."""
-    semantic = _read_json(project.dbt_manifest)
+    # A dbt project people already had: the metrics this build kept, without the ones that don't
+    # work (existing.settle_metrics), which --test's dbt has written back since.
+    semantic = _read_json(ctx.manifest if project.adopted else project.dbt_manifest)
     dbt_manifest = _read_json(project.dbt_target / "manifest.json")
     found = specs(semantic, dbt_manifest, project=project)
     if not found:
         return None
     if dbt_manifest is None:  # dbt build always writes it; without it an unset schema can't be told apart
         raise ProjectError("dbt didn't write pipeline/target/manifest.json, which exports read. Build again.")
-    _refuse(problems(found, dbt_manifest, target))
+    if not project.adopted:
+        _refuse(problems(found, dbt_manifest, target))
     views = None
     if getattr(ctx, "atomic", False) and any(spec.export_as == "view" for spec in found):
         from .engine import Engine
@@ -347,10 +350,29 @@ def run_for_build(project: Project, target: Target, ctx: BuildContext, engine: A
         # A view keeps its SQL, so it names the final schemas (D23's rewritten manifest, which
         # build.py wrote before this step): it stays right after the swap.
         views = Engine(ctx.manifest, ctx.warehouse())
-    planned = _plan_all(found, semantic, engine, views, today=ctx.today, zone=ctx.timezone, calendar=project.calendar)
+    if project.adopted:
+        planned = _plan_theirs(found, semantic, dbt_manifest, target, engine, views, ctx, project, say)
+    else:
+        planned = _plan_all(found, semantic, engine, views, today=ctx.today, zone=ctx.timezone, calendar=project.calendar)
     written = [_write(ctx, target, item, engine) for item in planned]
     ctx.exports.extend(written)
-    return _step_line(written)
+    return _step_line(written) if written else None
+
+
+def _plan_theirs(found: list[ExportSpec], semantic: dict | None, dbt_manifest: dict, target: Target, engine: Any, views: Any,
+                 ctx: BuildContext, project: Project, say: Callable[[str], None]) -> list[_Planned]:
+    """The exports of a dbt project people already had (`ml init`): one ml can't write is left
+    out, by name, rather than failing a build of everything else."""
+    planned, kept = [], []
+    for spec in found:
+        try:
+            _refuse(problems([*kept, spec], dbt_manifest, target))
+            planned += _plan_all([spec], semantic, engine, views, today=ctx.today, zone=ctx.timezone, calendar=project.calendar)
+        except ProjectError as error:
+            say(f"  ! the export {spec.name} is left out: {str(getattr(error, 'message', error)).splitlines()[0]}")
+            continue
+        kept.append(spec)
+    return planned
 
 
 def _refuse(errors: list[ProjectError]) -> None:

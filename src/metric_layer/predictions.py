@@ -12,7 +12,8 @@
 
 `ml build` then:
 1. before dbt runs, writes the dbt files that put the table on the semantic layer,
-   in pipeline/models/predictions/ (made fresh by every build, not committed);
+   in pipeline/models/predictions/ (made fresh by every build, not committed;
+   Project.generated says where in a dbt project people already had);
 2. after the dbt models, reads the metric per entity and period through the
    semantic layer, runs the method, and stores the result as predictions.<name>;
 3. builds the dbt model fct_<name> on that table, which makes the metric <name>.
@@ -193,6 +194,14 @@ def _prediction(name: str, entry: dict, file: str) -> Prediction:
 # ---- 1. dbt files, written before dbt runs --------------------------------------
 
 
+def _drop_empty(project: Project, folder: Path) -> None:
+    """Removes the folder around ml's generated ones (Project.generated) once it's empty."""
+    from .project import OWN_MODELS
+
+    if folder.name == OWN_MODELS and folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+
+
 def write_dbt_files(
     project: Project, predictions: list[Prediction], outputs: list[str] = (), target: Target | None = None
 ) -> None:
@@ -201,20 +210,24 @@ def write_dbt_files(
     The source lists every prediction and every @model output (`outputs`); each
     prediction also gets a model and a metric. The source's schema is the target's.
     """
-    folder = project.pipeline / GENERATED
+    folder = project.generated("predictions")
     if folder.exists():
         for path in folder.rglob("*"):
             if path.is_file() and not path.read_text(encoding="utf-8", errors="replace").startswith(HEADERS.get(path.suffix, NOTE)):
                 where = path.relative_to(project.root).as_posix()
-                raise ProjectError(f"{where} wasn't written by ml build. ml build owns {GENERATED}/: move your file elsewhere.")
+                raise ProjectError(f"{where} wasn't written by ml build. ml build owns that folder: move your file elsewhere.")
         shutil.rmtree(folder)
+        _drop_empty(project, folder.parent)
     if not predictions and not outputs:
         return
     folder.mkdir(parents=True)
     models = []
     for p in predictions:
         model = f"fct_{p.name}"
-        (folder / f"{model}.sql").write_text(f"{HEADERS['.sql']}select * from {{{{ source('{SOURCE}', '{p.name}') }}}}\n", encoding="utf-8", newline="\n")
+        # A table in a dbt project people already had, whatever its models are by default: a view
+        # couldn't follow an all-or-nothing Snowflake build's swap (snowswap.preflight).
+        table = "{{ config(materialized='table') }}\n" if project.adopted else ""
+        (folder / f"{model}.sql").write_text(f"{HEADERS['.sql']}{table}select * from {{{{ source('{SOURCE}', '{p.name}') }}}}\n", encoding="utf-8", newline="\n")
         metric = {"name": p.name, "type": "simple", "agg": "sum", "expr": "predicted"}
         if p.label:
             metric["label"] = p.label

@@ -25,6 +25,7 @@ from .files import (
     items,
     line_of,
     load_yaml,
+    plain,
     suggestion,
 )
 
@@ -35,13 +36,18 @@ __all__ = ["CONFIG_FILE", "Project", "ProjectError", "find_project", "load_proje
 
 CONFIG_FILE = "ml.yml"
 LOCK_FILE = "ml.lock"
+OWN_MODELS = "ml_generated"  # the models ml writes in a dbt project people already had
 # The parts of a project; each is a folder here, or a mapping naming another git repository (D21).
 FOLDERS = ("pipeline", "predictions", "dashboards", "ingestion", "queries")
 TOP_LEVEL = (
     "version", "name", "timezone", "warehouse", "targets", "target", "profiles", *FOLDERS,
-    "formats", "catalog", "plans", "calendar",
+    "formats", "catalog", "plans", "calendar", "dbt",
 )
-DUCKDB_KEYS = ("type", "path", "threads", "extensions", "settings")
+DUCKDB_KEYS = ("type", "path", "threads", "extensions", "settings", "sources_from", "profile")
+# dbt: how ml runs a dbt project people already had (`ml init`, docs/dbt.md).
+DBT_KEYS = ("target", "vars", "version_check")
+# What the rest of a dbt profile can't set under warehouse: profile:, because ml.yml has its own key for it.
+PROFILE_KEYS_ELSEWHERE = ("type", "path", "threads", "extensions", "settings")
 SNOWFLAKE_KEYS = (
     "type", "account", "user", "role", "warehouse", "database", "schema", "authenticator",
     "threads", "statement_timeout", "pool",
@@ -66,6 +72,7 @@ SECRETS = {
     "token": "SNOWFLAKE_TOKEN",
 }
 TARGET_NAME = re.compile(r"^[a-z0-9_-]+\Z")
+DBT_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")  # an output's name in a dbt profile
 # A Snowflake name that needs no quotes; the predictions schema adds _PREDICTIONS to it.
 SNOWFLAKE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,200}\Z")
 DEFAULT_WAREHOUSE = "data/warehouse.duckdb"
@@ -91,6 +98,7 @@ class Project:
     plans: Path | None = None  # plans/: targets and budgets as metrics (D26)
     calendar: Any = None  # calendar.Calendar (D11): the calendar year unless ml.yml sets fiscal years
     parts: Mapping[str, Any] = field(default_factory=dict, compare=False)  # part -> parts.ResolvedPart (D21)
+    dbt: Mapping[str, Any] = field(default_factory=dict, compare=False)  # dbt: target, vars, version_check (ml init)
 
     def __post_init__(self) -> None:
         if self.catalog_file is None:
@@ -115,8 +123,28 @@ class Project:
         return self.data / "semantic_manifest.json"
 
     @property
+    def adopted(self) -> bool:
+        """A dbt project people already had, which ml works beside (`ml init` writes
+        profiles: generate): ml writes nothing of its own among their files."""
+        return self.profiles == "generate"
+
+    def generated(self, kind: str) -> Path:
+        """Where a build writes the dbt models it makes (`kind`: predictions, ingestion):
+        pipeline/models/<kind>/, which is ml's in a project ml made. In a dbt project people
+        already had, such a folder may be theirs, so ml's are under one it can't be:
+        <their models folder>/ml_generated/<kind>/."""
+        if not self.adopted:
+            return self.pipeline / "models" / kind
+        from .dbtprofile import first_path
+
+        return self.pipeline / first_path(self.pipeline, "model-paths", "models") / OWN_MODELS / kind
+
+    @property
     def dbt_target(self) -> Path:
-        """dbt's target folder: what dbt writes while a build runs."""
+        """dbt's target folder: what dbt writes while a build runs. A project ml works
+        beside keeps its own target/ for its own dbt: ml's is data/dbt/target."""
+        if self.adopted:
+            return self.data / "dbt" / "target"
         return self.pipeline / dbt_target_path(self.pipeline)
 
     @property
@@ -230,6 +258,8 @@ def find_project(start: Path | None = None, fetch_parts: bool = False) -> Projec
     for folder in (here, *here.parents):
         if (folder / CONFIG_FILE).is_file():
             return load_project(folder, fetch_parts=fetch_parts)
+    if (here / "dbt_project.yml").is_file():
+        raise ProjectError("This is a dbt project without an ml.yml. Run ml init to use ml with it.")
     raise ProjectError(
         "No ml.yml here or in any folder above.\n"
         "Run `ml setup <name>` to create a project, or cd into one."
@@ -288,6 +318,7 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
     if profiles not in ("pipeline", "generate"):
         fail("profiles", "profiles must be pipeline (dbt reads pipeline/profiles.yml) or generate (ml writes one).")
 
+    dbt = _dbt_settings(config.get("dbt"), line_of(config, "dbt"), profiles)
     warehouse = config.get("warehouse")
     if warehouse is None:
         warehouse = {"__line__": line_of(config, "warehouse"), "__lines__": {}}
@@ -370,7 +401,47 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
         plans=root / config.get("plans", "./plans"),
         calendar=fiscal,
         parts=resolved,
+        dbt=dbt,
     )
+
+
+def _dbt_settings(settings: object, line: int, profiles: str) -> dict:
+    """ml.yml's dbt: for a dbt project people already had: the name models see as
+    target.name, the --vars of every build, and whether dbt checks its own version."""
+    if settings is None:
+        return {}
+    if not isinstance(settings, dict):
+        raise FileError(CONFIG_FILE, line, "dbt is a mapping, like:\n  dbt:\n    vars:\n      start_date: 2024-01-01")
+
+    def fail(key: str, message: str) -> None:
+        raise FileError(CONFIG_FILE, line_of(settings, key, line), message)
+
+    check_keys(settings, DBT_KEYS, fail)
+    if profiles != "generate":
+        raise FileError(CONFIG_FILE, line, "dbt: needs profiles: generate, which ml init writes for a dbt project you already have.")
+    target = settings.get("target")
+    if target is not None and (not isinstance(target, str) or not DBT_TARGET.match(target)):
+        fail("target", "target is the output's name in your dbt profile, like dev.")
+    variables = settings.get("vars")
+    if variables is not None and not isinstance(variables, dict):
+        fail("vars", "vars is a mapping, like vars: {start_date: 2024-01-01}.")
+    for key, value in items(variables or {}):
+        if key == "ml_today":
+            raise FileError(CONFIG_FILE, line_of(variables, key), "ml sets ml_today itself: today, in the project's time zone.")
+        _no_secret(variables, key, value, "vars")
+    if "version_check" in settings and not isinstance(settings["version_check"], bool):
+        fail("version_check", "version_check must be true or false.")
+    return {key: plain(value) for key, value in items(settings)}
+
+
+def _no_secret(mapping: dict, key: object, value: object, where: str) -> None:
+    """Refuses a secret written out in ml.yml, at its line, however deep it is."""
+    from .dbtprofile import without_secrets
+
+    _, found = without_secrets({str(key): plain(value)})
+    if found:
+        raise FileError(CONFIG_FILE, line_of(mapping, key), f"Don't write secrets in ml.yml: {where}.{found[0]} looks like one. "
+                        "Read it from a variable, like \"{{ env_var('MY_SECRET') }}\".")
 
 
 def _part_spec(key: str, mapping: dict, line: int):
@@ -449,8 +520,10 @@ def _check_duckdb(settings: dict, name: str) -> None:
         fail("path", "data/raw.duckdb holds ingested data. Build into another file, like data/warehouse.duckdb.")
     _check_number(settings, "threads", 1, 64, fail)
     extensions = settings.get("extensions")
-    if extensions is not None and (not isinstance(extensions, list) or not all(isinstance(e, str) and e for e in extensions)):
-        fail("extensions", "extensions is a list of DuckDB extension names, like [httpfs, spatial].")
+    if extensions is not None and (not isinstance(extensions, list) or not all(
+            isinstance(e, str) and e or isinstance(e, dict) and isinstance(e.get("name"), str) for e in extensions)):
+        fail("extensions", "extensions is a list of DuckDB extension names, like [httpfs, spatial], or of names with where "
+                           "each comes from, like {name: h3, repo: community}.")
     duck_settings = settings.get("settings")
     if duck_settings is not None:
         if not isinstance(duck_settings, dict):
@@ -458,6 +531,18 @@ def _check_duckdb(settings: dict, name: str) -> None:
         for key, value in items(duck_settings):
             if not isinstance(key, str) or isinstance(value, (dict, list)):
                 raise FileError(CONFIG_FILE, line_of(duck_settings, key), f"{key} needs one value, like memory_limit: 4GB.")
+            _no_secret(duck_settings, key, value, "settings")
+    sources = settings.get("sources_from")
+    if sources is not None and (not isinstance(sources, str) or not sources.strip()):
+        fail("sources_from", "sources_from is your own DuckDB file, which ml only reads, like jaffle_shop.duckdb.")
+    profile = settings.get("profile")
+    if profile is not None:
+        if not isinstance(profile, dict):
+            fail("profile", "profile holds other settings of your dbt profile, like profile: {schema: analytics}.")
+        for key, value in items(profile):
+            if key in PROFILE_KEYS_ELSEWHERE:
+                raise FileError(CONFIG_FILE, line_of(profile, key), f"{key} goes under {name}: itself, not under profile:.")
+            _no_secret(profile, key, value, "profile")
 
 
 def _check_snowflake(settings: dict, name: str) -> None:
