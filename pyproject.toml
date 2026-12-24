@@ -62,7 +62,7 @@ ml = "metric_layer.cli:main"
 metric-layer = "metric_layer.cli:main"  # the same command under its long name (U60): in a Visual Studio prompt, ml is MASM
 
 [dependency-groups]
-dev = ["pytest>=8", "responses>=0.25"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "responses>=0.25"]
 
 [build-system]
 requires = ["hatchling"]
@@ -88,11 +88,17 @@ exclude = ["__pycache__", "*.pyc", ".DS_Store", "*.duckdb", "*.duckdb.wal"]
 testpaths = ["tests"]
 # Browser tests need Playwright and Snowflake tests the extra: run them with -m browser or -m snowflake.
 # dist builds and installs the package; lake_ext needs DuckDB's lake extensions cached. windows and
-# git tests run by default and skip where Windows or git isn't there (tests/conftest.py).
+# git tests run by default and skip where Windows or git isn't there (tests/conftest.py). With -n, a
+# process per core, tests marked timed skip: run them after it with -m timed.
 addopts = "-m 'not browser and not snowflake and not dist and not lake_ext'"
+# A test that hangs fails by name after 10 minutes, with where each thread was, instead of holding a CI
+# job until its own limit. The slowest test takes about half a minute.
+faulthandler_timeout = 600
+faulthandler_exit_on_timeout = true
 markers = [
     "browser: Playwright tests of the page (uv run --with playwright pytest -m browser)",
     "snowflake: offline Snowflake tests, which need the snowflake extra (pytest -m snowflake)",
+    "timed: has a limit close to what it takes, so it needs the computer to itself: skipped with -n, run by -m timed",
     "windows: Windows-only tests (tests/test_windows.py); skipped elsewhere",
     "git: tests that run git (a bare repository from git_part_repo); skipped without git",
     "dist: builds and installs the wheel and sdist (uv run pytest -m dist tests/test_dist.py)",

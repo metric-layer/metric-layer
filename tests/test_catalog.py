@@ -107,6 +107,7 @@ def test_sections_add_their_keys(project_copy, monkeypatch, capsys):
         workspace.close()
 
 
+@pytest.mark.timed
 def test_v28_writing_the_catalog_of_500_metrics(big_catalog):
     """V28: catalog.write on a 500-metric project adds under a second to a build
     (0.4 s on the machine that wrote this; the faster of two writes counts)."""

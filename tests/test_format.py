@@ -328,6 +328,7 @@ def test_writes_are_atomic_utf8_and_keep_the_mode(tmp_path):
     assert not [p for p in path.parent.iterdir() if p.name != "spend.yml"]  # no partial file left
 
 
+@pytest.mark.timed
 def test_500_files_in_under_5_seconds(tmp_path):
     folder = tmp_path / "pipeline" / "models"
     folder.mkdir(parents=True)
@@ -531,6 +532,7 @@ def test_diff_names_a_change_of_line_endings(tmp_path):
     assert result.changes == ("line endings",) and "line endings only" in result.diff
 
 
+@pytest.mark.timed
 def test_500_realistic_files_in_under_5_seconds(tmp_path):
     from metric_layer.scaffold import create_project
 

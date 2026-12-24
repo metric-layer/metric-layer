@@ -100,7 +100,8 @@ Then ask for something like "a dashboard of conversion rate by channel and mediu
 
 ```bash
 uv sync
-uv run pytest        # builds sample projects and checks them end to end
+uv run pytest -n auto   # builds sample projects and checks them end to end, a process per core
+uv run pytest -m timed  # the few tests with a tight time limit, which need the computer to themselves
 ```
 
 | Module | Does |

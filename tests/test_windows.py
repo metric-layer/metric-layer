@@ -43,6 +43,7 @@ def test_ml_setup_git_makes_a_repository_with_git_for_windows(tmp_path):
     assert status.stdout == ""  # everything ml setup wrote is in the first commit, data/ ignored
 
 
+@pytest.mark.timed
 def test_ctrl_break_stops_ml_dev_within_2_seconds(tmp_path, free_port):
     assert ml("setup", "demo", cwd=tmp_path).returncode == 0
     process = subprocess.Popen([sys.executable, "-m", "metric_layer", "dev", "--port", str(free_port)],

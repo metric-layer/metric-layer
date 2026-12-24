@@ -47,15 +47,19 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
       # Browser and Snowflake tests are deselected by pyproject.toml; their own jobs run them.
-      - name: uv run pytest -q
+      # A process per core (pytest-xdist): nearly all the time goes to dbt, which uses one core. The few
+      # tests with a tight time limit skip there, so they run after it, alone.
+      - name: uv run pytest -q -n auto, then -m timed
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             # Part 11 rule 16: a text file opened without encoding="utf-8" fails here,
             # before it fails on Windows.
             export PYTHONWARNDEFAULTENCODING=1
-            uv run pytest -q -W error::EncodingWarning
+            uv run pytest -q -n auto --dist worksteal -W error::EncodingWarning
+            uv run pytest -q -m timed -W error::EncodingWarning
           else
-            uv run pytest -q
+            uv run pytest -q -n auto --dist worksteal
+            uv run pytest -q -m timed
           fi
 
   snowflake-offline:
@@ -302,7 +306,9 @@ jobs:
             exit 1
           fi
           status=0
-          uv run --with "$PLAYWRIGHT" pytest -q -rs -m browser || status=$?
+          # Two processes, not one per core: each has a Chromium and an ml dev beside it, and a page
+          # short of time asks the server between two of a test's key presses.
+          uv run --with "$PLAYWRIGHT" pytest -q -rs -n 2 --dist worksteal -m browser || status=$?
           # pytest exits 5 when it collects no test: expected only until P1-page's tests merge.
           if [ "$status" -eq 5 ] && [ ! -e tests/test_page.py ]; then
             echo "::notice title=browser::No test is marked browser yet (P1-page adds tests/test_page.py), so there was nothing to run."

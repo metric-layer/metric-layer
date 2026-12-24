@@ -406,6 +406,7 @@ from metric_layer.scaffold import TEMPLATE  # noqa: E402
 
 LOS_ANGELES = "America/Los_Angeles"
 MARKERS = {
+    "timed": "has a limit close to what it takes, so it needs the computer to itself: skipped with -n, run by -m timed",
     "windows": "Windows-only tests (tests/test_windows.py); skipped elsewhere",
     "git": "tests that run git (a bare repository from git_part_repo); skipped without git",
     "dist": "builds and installs the wheel and sdist (uv run pytest -m dist tests/test_dist.py)",
@@ -415,9 +416,13 @@ MARKERS = {
 
 
 def pytest_collection_modifyitems(config, items):
-    """windows tests run only on Windows; git tests only where git is installed."""
+    """windows tests run only on Windows; git tests only where git is installed; timed ones only
+    when nothing else runs beside them, so not in one of pytest-xdist's processes."""
     no_git = shutil.which("git") is None
+    beside_others = hasattr(config, "workerinput")
     for item in items:
+        if "timed" in item.keywords and beside_others:
+            item.add_marker(pytest.mark.skip(reason="it needs the computer to itself: pytest -m timed, without -n"))
         if "windows" in item.keywords and sys.platform != "win32":
             item.add_marker(pytest.mark.skip(reason="Windows only"))
         if "git" in item.keywords and no_git:

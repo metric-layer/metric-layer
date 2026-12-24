@@ -1024,6 +1024,7 @@ def test_ctrl_c_doesnt_wait_for_a_running_query(project):
             process.kill()
 
 
+@pytest.mark.timed
 @posix_signals
 @pytest.mark.parametrize("after", [0.3, 1.9, 2.05, 2.15])  # while uvicorn waits for the query, and as it stops
 def test_a_second_ctrl_c_stops_at_once(project, after):
