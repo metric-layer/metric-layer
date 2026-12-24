@@ -237,6 +237,7 @@ def test_list_metrics_past_200(big):
 SEARCH_LIMIT = 0.060 if sys.platform == "win32" or os.environ.get("CI") else 0.030
 
 
+@pytest.mark.timed
 def test_search_answers_5000_metrics_within_30_ms(monkeypatch, tmp_path):
     words = ["churn", "revenue", "customer", "order", "subscription", "refund", "ticket", "visit", "signup", "margin"]
     entries = []
