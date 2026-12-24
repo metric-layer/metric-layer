@@ -27,6 +27,8 @@ from metric_layer.project import load_project
 def no_profile_of_ours(tmp_path_factory, monkeypatch):
     """~/.dbt/profiles.yml on the computer running the tests is never read."""
     home = tmp_path_factory.mktemp("home")
+    for name in ("Roaming", "Local"):  # as every Windows home has: Snowflake's connector looks for its settings there
+        (home / "AppData" / name).mkdir(parents=True)
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     for name in ("DBT_PROFILES_DIR", "DBT_PROFILE", "DBT_TARGET"):
@@ -992,8 +994,6 @@ def test_a_snowflake_project_is_read_without_signing_in(existing_dbt, monkeypatc
     pytest.importorskip("dbt.adapters.snowflake")
     for name in [name for name in os.environ if name.startswith("SNOWFLAKE_")]:
         monkeypatch.delenv(name)
-    # On Windows the connector refuses a home folder with no AppData, which this file's made-up one is.
-    monkeypatch.setenv("SNOWFLAKE_HOME", str(existing_dbt.parent / "snowflake"))
     (existing_dbt / "models" / "metricflow_time_spine.sql").write_text("select current_date as date_day\n", encoding="utf-8")
     write(existing_dbt, {"profiles.yml": (
         "shop:\n  target: dev\n  outputs:\n    dev: {type: snowflake, account: acme, user: frank, role: R, warehouse: W,"
