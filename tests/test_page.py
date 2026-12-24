@@ -693,7 +693,8 @@ def test_days_are_the_same_days_in_every_time_zone(site, opened, timezone):
         return found
 
     assert "Fri 1 Jan 2027" in titles([0.985, 0.99])  # the last predicted day, at the right edge of the plot
-    assert "Sun 20 Sep" in titles([0.02, 0.025, 0.03, 0.035])  # the range's first day, at the left edge
+    # the range's first day, at the left edge of the plot: how wide the axis is there depends on the fonts
+    assert "Sun 20 Sep" in titles([0.02 + 0.005 * step for step in range(13)])
     hover(page, chart, 0.5)
     middle = chart.locator(".tip .tip-head").inner_text()
     assert middle in ("Sun 8 Nov", "Mon 9 Nov", "Tue 10 Nov", "Wed 11 Nov"), middle  # each weekday is that day's own
@@ -3342,6 +3343,7 @@ def test_a_mount_hook_runs_once_with_the_pages_ctx(site, opened):
     # another page, Refresh and Back are the same mount: the hook isn't called again
     page.locator(".side-nav").get_by_role("link", name="Metrics").click()
     page.wait_for_function("() => location.pathname === '/metrics'")
+    page.locator(".side-nav [aria-current=page]", has_text="Metrics").wait_for()  # its page has come, which closes an open menu
     page.locator(".side").get_by_role("button", name="This computer").click()
     page.get_by_role("button", name="Refresh the numbers").click()
     page.go_back()

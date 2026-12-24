@@ -583,8 +583,9 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
     // other modules (registerPage with nav: true); section: the item a page belongs to;
     // places: {data, runs}, each {href, on} or null, the pages this frame gives a name of its own.
     draw({ project, label, dashboards, route, current, features, pages = [], section = null, places = {} }) {
-      // Another page: an open menu or sheet closes. The same page drawn again (a saved file) leaves them.
-      const moved = !drawn || drawn.route.page !== route.page || drawn.route.name !== route.name || drawn.section !== section;
+      // Another page: an open menu or sheet closes. The same page drawn again (a saved file) leaves them, and so
+      // does the first page: on a slow connection the menu can be open before it arrives.
+      const moved = drawn && (drawn.route.page !== route.page || drawn.route.name !== route.name || drawn.section !== section);
       drawn = { project, label, dashboards, route, current, features, pages, section, places };
       if (moved) {
         pop?.close({ focus: false });

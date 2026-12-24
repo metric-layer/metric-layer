@@ -382,8 +382,15 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     # a remembered rail means nothing on a phone
     page.evaluate("localStorage.setItem('ml:/api:sidebar', 'collapsed')")
+    held, let_through = [], []
+    page.route("**/api/**", lambda route: route.continue_() if let_through else held.append(route))
     page.reload()
-    page.get_by_role("button", name="Open menu").click()
+    page.get_by_role("button", name="Open menu").click()  # before the page's own answers are in
+    let_through.append(True)
+    for route in held:
+        route.continue_()
+    page.locator(".mlist .mrow").first.wait_for(state="attached")
+    # the page has come, and the menu is still open
     assert page.get_by_role("dialog", name="Menu").get_by_role("link", name="Metrics").inner_text() == "Metrics"
     assert page.get_by_role("dialog", name="Menu").bounding_box()["width"] == 300
     assert o.errors == []

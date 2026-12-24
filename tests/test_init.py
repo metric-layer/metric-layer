@@ -13,6 +13,7 @@ import json
 import os
 from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -324,8 +325,6 @@ def test_ml_dev_watches_what_dbt_reads(shop):
 
 
 def test_the_page_opens_the_files_of_a_metric_and_a_model(shop, monkeypatch):
-    from types import SimpleNamespace
-
     from metric_layer import catalog
     from metric_layer.devserver import app
     from metric_layer.workspace import Workspace
@@ -604,10 +603,20 @@ def test_no_secret_of_a_profile_reaches_a_file_or_the_screen(tmp_path, capsys):
 def test_what_a_variable_holds_is_not_printed_in_dbt_s_errors(tmp_path, monkeypatch, capsys):
     folder = one_metric(tmp_path, "shop.duckdb", "      attach: [{path: \"{{ env_var('CRM_DSN') }}\", alias: crm}]\n")
     monkeypatch.setenv("CRM_DSN", "/nowhere/crm.duckdb?token=ENVSECRET9")
+    monkeypatch.delenv("PYTHONWARNDEFAULTENCODING", raising=False)  # CI's own: dbt's warnings would push its error out of sight
     code, said = ml(folder, "init", capsys=capsys)
     assert code == 0 and "ENVSECRET9" not in said, said
     code, said = ml(folder, "build", capsys=capsys)
     assert code == 1 and "$CRM_DSN" in said and "ENVSECRET9" not in said
+
+
+@pytest.mark.parametrize("shown", [
+    "/nowhere/crm.duckdb?token=ENVSECRET9", "C:\\nowhere\\crm.duckdb?token=ENVSECRET9", "'C:\\\\nowhere\\\\crm.duckdb?token=ENVSECRET9'"])
+def test_a_variables_value_is_hidden_however_windows_writes_it(monkeypatch, shown):
+    monkeypatch.setenv("CRM_DSN", "/nowhere/crm.duckdb?token=ENVSECRET9")
+    target = SimpleNamespace(settings={"profile": {"attach": [{"path": "{{ env_var('CRM_DSN') }}"}]}})
+    said = existing.masked(SimpleNamespace(project=SimpleNamespace(adopted=True), target=target), f"IO Error: Cannot open {shown}")
+    assert "ENVSECRET9" not in said and "nowhere" not in said and "$CRM_DSN" in said, said
 
 
 def test_first_metrics_have_names_dbt_takes(tmp_path, monkeypatch, capsys):

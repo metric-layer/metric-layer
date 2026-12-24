@@ -120,8 +120,17 @@ def masked(context: Any, text: str) -> str:
     names = set(VARIABLE.findall(json.dumps(plain(dict(target.settings)), default=str)))
     for name, value in sorted(((name, os.environ.get(name) or "") for name in names), key=lambda pair: -len(pair[1])):
         if len(value) >= 4:  # shorter ones, like 1 or dev, are in every line
-            text = text.replace(value, f"${name}")
+            for shown in _spellings(value):
+                text = text.replace(shown, f"${name}")
     return text
+
+
+def _spellings(value: str) -> list[str]:
+    """A value as an error may show it, longest first: as it is, as a path on Windows (a \\ for
+    each /) or with / for each \\, and each of those inside quotes, where a \\ is written twice."""
+    found = {value, value.replace("/", "\\"), value.replace("\\", "/")}
+    found |= {each.replace("\\", "\\\\") for each in found}
+    return sorted(found, key=len, reverse=True)
 
 
 def _external(node: Mapping) -> bool:

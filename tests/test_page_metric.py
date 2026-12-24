@@ -241,7 +241,8 @@ def test_the_number_and_its_change_are_the_dashboards_card(site, opened):
     assert headline["compare"]["label"] == "vs previous 90 days" and "vs previous 90 days" in mine[2]
     # the dashboard's stat card for the same days says the same
     page.goto(f"{site}/dashboards/growth?dates=last_90_days&compare=previous_period")
-    stat = page.locator(".b-stat").filter(has=page.locator(".stat-head", has_text="Gross adds")).first
+    # by its whole title: until this card is drawn, "Cost per gross add" would match a looser one
+    stat = page.locator(".b-stat").filter(has=page.locator(".stat-head", has_text=re.compile(r"^\s*Gross adds"))).first
     stat.locator(".change .figure").wait_for()
     assert [stat.locator(".stat-value").inner_text(), stat.locator(".change .figure").inner_text(), squash(stat.locator(".change .sr").inner_text())] == mine
 

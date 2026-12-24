@@ -422,6 +422,8 @@ def test_a_big_project_opens_on_featured_and_the_side_list_narrows(big_site, ope
     featured = api(big_site, "/metrics?featured=true")
     assert whole["all"] > 400 and 0 < featured["total"] < 20
     listed(page, featured["total"])
+    # the counts beside the list are asked for once it is drawn
+    page.wait_for_function(f"(n) => {ROOT}.querySelector('.rail-item')?.textContent.trim().endsWith(n)", arg=str(featured["total"]))
     assert names(page) == [metric["name"] for metric in featured["metrics"]]
     assert location(page) == "/metrics" and showing(page) == "Featured"
     assert page.locator(".mlist .bookmark.on").count() == featured["total"]
