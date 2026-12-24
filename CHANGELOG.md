@@ -3,7 +3,16 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
-## Unreleased
+## 0.3.0
+
+`ml init` for the dbt project you already have, a simpler local app, and an online store as the sample.
+Install or upgrade with the same line:
+`curl -LsSf https://metric-layer.github.io/install.sh | sh` on macOS and Linux,
+`powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"` on Windows.
+
+### Not proven yet
+
+Snowflake and dbt Cloud support were built and tested without a real account of either.
 
 ### Added
 
