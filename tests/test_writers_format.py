@@ -60,7 +60,7 @@ def test_relationships(project_copy):
               "to": {"model": "dim_customers", "column": "customer_id"}, "entity": "customer"}
     written = relationships.apply_to_text(text, change, "models")
     path = project_copy.root / "pipeline" / "models" / "orders.yml"
-    path.write_text(written, encoding="utf-8")
+    path.write_text(written, encoding="utf-8", newline="")  # as ml writes it: Windows would make every \n a \r\n
     assert_check_passes(project_copy.root, ["pipeline/models/orders.yml"])
 
 

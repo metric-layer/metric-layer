@@ -132,7 +132,10 @@ def test_a_build_that_cant_be_read_is_not_built(project, tmp_path, monkeypatch):
     text = project.manifest.read_text(encoding="utf-8")
     twice = json.loads(text)
     twice["metrics"].append(dict(twice["metrics"][0]))
-    cut, duplicate = text[:500].encode("utf-8"), json.dumps(twice).encode("utf-8")
+    # Cut inside a name: a cut at a fixed place falls on another part of the file wherever the disk
+    # lists the models in another order, and JSON's reader then says something else.
+    cut = text[:text.index('"node_relation"') + 5].encode("utf-8")
+    duplicate = json.dumps(twice).encode("utf-8")
     manifest = tmp_path / "semantic_manifest.json"
     for body, why in ((cut, "is cut short or isn't JSON (Unterminated string starting at: "),
                       (b"\xff\xfe{}", "isn't UTF-8 text ('utf-8' codec can't decode byte 0xff in position 0"),

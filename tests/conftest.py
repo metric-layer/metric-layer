@@ -246,10 +246,23 @@ def _launch(playwright):
 @pytest.fixture(scope="session")
 def browser():
     sync_api = pytest.importorskip("playwright.sync_api", reason="run with: uv run --with playwright pytest -m browser")
-    with sync_api.sync_playwright() as playwright:
-        chromium = _launch(playwright)
-        yield chromium
-        chromium.close()
+    close = sync_api.BrowserContext.close
+
+    def close_unrouted(context, *args, **kwargs):
+        """A page may still be loading when its test is done, with a request in a test's route handler:
+        closed under it, the handler's error would come out in whichever test asks Playwright next."""
+        for page in context.pages:  # none once it is closed: closing twice stays harmless
+            page.unroute_all(behavior="ignoreErrors")
+        return close(context, *args, **kwargs)
+
+    sync_api.BrowserContext.close = close_unrouted
+    try:
+        with sync_api.sync_playwright() as playwright:
+            chromium = _launch(playwright)
+            yield chromium
+            chromium.close()
+    finally:
+        sync_api.BrowserContext.close = close
 
 
 @pytest.fixture

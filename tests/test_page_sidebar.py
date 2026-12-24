@@ -392,7 +392,8 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
     page.locator(".mlist .mrow").first.wait_for(state="attached")
     # the page has come, and the menu is still open
     assert page.get_by_role("dialog", name="Menu").get_by_role("link", name="Metrics").inner_text() == "Metrics"
-    assert page.get_by_role("dialog", name="Menu").bounding_box()["width"] == pytest.approx(300)
+    # its own width: while it still slides in, the box on the screen can be 299.99998 wide
+    assert page.get_by_role("dialog", name="Menu").evaluate("(sheet) => sheet.offsetWidth") == 300
     assert o.errors == []
 
 

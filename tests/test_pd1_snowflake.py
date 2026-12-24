@@ -22,6 +22,7 @@ from test_hours import TICKS_SQL, TICKS_YML  # noqa: E402
 from test_snowflake_offline import (  # noqa: E402
     BASE,
     GUARD,
+    WINDOWS_BASICS,
     key,  # noqa: F401 (a fixture)
     method_env,
     prepare_like_ml_build,
@@ -57,7 +58,7 @@ def sf_time(tmp_path_factory, key):  # noqa: F811
                              atomic=False)
     guard = tmp_path_factory.mktemp("guard") / "dbt_guarded.py"
     guard.write_text(GUARD, encoding="utf-8")
-    child = dbt.dbt_env(context, base={**env, "PATH": "/usr/bin:/bin", "HOME": str(root),
+    child = dbt.dbt_env(context, base={**env, **WINDOWS_BASICS, "PATH": "/usr/bin:/bin", "HOME": str(root),
                                         "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"})
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-I", str(guard), "parse", "--no-partial-parse", *dbt.dbt_args(context)],

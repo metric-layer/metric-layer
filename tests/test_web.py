@@ -19,10 +19,11 @@ import socket
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -1559,35 +1560,56 @@ def test_the_watcher_turns_changes_into_events(project, capsys):
         events_module.WATCHES.pop()
 
 
+@contextmanager
+def events_stream(project):
+    """GET /api/events, open, from uvicorn as `ml dev` runs it. Not Starlette's TestClient: before
+    Starlette 1.0 it returns an answer only once it has ended, and this one never ends."""
+    import httpx
+    import uvicorn
+
+    port = free_port()
+    app = create_app(Workspace.for_project(project), project=project, port=port)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on",
+                                           timeout_graceful_shutdown=1))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(600):
+            if server.started:
+                break
+            time.sleep(0.05)
+        with httpx.stream("GET", f"http://127.0.0.1:{port}/api/events", timeout=30, trust_env=False) as stream:
+            yield stream
+    finally:
+        server.should_exit = True
+        thread.join(15)
+
+
 def test_the_events_stream_says_hello(project):
-    app = create_app(Workspace.for_project(project), project=project, port=4000)
-    with TestClient(app, base_url=BASE) as client:
-        with client.stream("GET", "/api/events") as stream:
-            assert stream.headers["content-type"].startswith("text/event-stream")
-            lines = stream.iter_lines()
-            assert next(lines) == "event: hello"
-            assert json.loads(next(lines)[len("data: "):])["builtAt"]
-            events_module.publish("mcp-call", {"tool": "list_metrics"}, project=project.name)
-            assert next(lines) == ""
-            assert next(lines) == "event: mcp-call"
+    with events_stream(project) as stream:
+        assert stream.headers["content-type"].startswith("text/event-stream")
+        lines = stream.iter_lines()
+        assert next(lines) == "event: hello"
+        assert json.loads(next(lines)[len("data: "):])["builtAt"]
+        events_module.publish("mcp-call", {"tool": "list_metrics"}, project=project.name)
+        assert next(lines) == ""
+        assert next(lines) == "event: mcp-call"
 
 
 def test_publish_refuses_what_the_stream_couldnt_write(project):
     """The stream writes UTF-8 JSON (ensure_ascii=False), so publish checks the same way: a lone
     surrogate passes json.dumps but can't be written, and is refused where it is published,
     before any page gets it. Text that isn't ASCII still goes through as it is."""
-    app = create_app(Workspace.for_project(project), project=project, port=4000)
-    with TestClient(app, base_url=BASE) as client:
-        with client.stream("GET", "/api/events") as stream:
-            lines = stream.iter_lines()
-            assert next(lines) == "event: hello"
-            next(lines)
-            for bad in ({"tool": "get\ud800"}, {"get\udfff": 1}, {"calls": [{"error": "No tool named \udc80."}]}):
-                with pytest.raises(UnicodeEncodeError):
-                    events_module.publish("mcp-call", bad, project=project.name)
-            events_module.publish("mcp-call", {"tool": "naïve ✓"}, project=project.name)
-            assert [next(lines), next(lines)] == ["", "event: mcp-call"]
-            assert json.loads(next(lines)[len("data: "):]) == {"tool": "naïve ✓"}
+    with events_stream(project) as stream:
+        lines = stream.iter_lines()
+        assert next(lines) == "event: hello"
+        next(lines)
+        for bad in ({"tool": "get\ud800"}, {"get\udfff": 1}, {"calls": [{"error": "No tool named \udc80."}]}):
+            with pytest.raises(UnicodeEncodeError):
+                events_module.publish("mcp-call", bad, project=project.name)
+        events_module.publish("mcp-call", {"tool": "naïve ✓"}, project=project.name)
+        assert [next(lines), next(lines)] == ["", "event: mcp-call"]
+        assert json.loads(next(lines)[len("data: "):]) == {"tool": "naïve ✓"}
 
 
 def test_ml_query_matches_the_pages_line(project, monkeypatch, capsys):
