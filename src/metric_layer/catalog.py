@@ -1395,10 +1395,13 @@ def open_model(ws: Workspace, name: str) -> dict:
     file = model.get("sqlFile")
     if root is None or not file or ":" in file:
         raise ProjectError(f"ml can't tell which file defines {name} here. Run ml build, then try again.")
-    found = (root / file).resolve()
-    if not found.is_relative_to(root.resolve()) or not found.is_file():
-        raise ProjectError(f"{file} isn't in this project any more. Run ml build, then try again.")
     from .devserver import app as devserver
+    from .project import load_project
+
+    project = load_project(root)
+    found = devserver._on_disk(project, file).resolve()
+    if not any(found.is_relative_to(Path(folder).resolve()) for folder in (root, project.pipeline)) or not found.is_file():
+        raise ProjectError(f"{file} isn't in this project any more. Run ml build, then try again.")
 
     try:
         devserver._editor(found)

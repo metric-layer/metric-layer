@@ -380,7 +380,6 @@ def test_stub_commands_say_they_are_not_built(tmp_path, monkeypatch, capsys):
     for argv, words in (
         (["dashboards"], "ml dashboards isn't built yet"),
         (["check"], "ml check isn't built yet"),
-        (["init"], "ml init isn't built yet"),
         (["setup", "x", "--empty"], "ml setup --empty isn't built yet"),
     ):
         assert main(argv) == 1, argv

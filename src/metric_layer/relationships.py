@@ -923,6 +923,7 @@ def _project_style(relationship_map: dict) -> str:
     return "semantic_models" if styles.get("semantic_models", 0) > styles.get("models", 0) else "models"
 
 
+OWN_MODELS = "ml_generated"  # project.OWN_MODELS
 GENERATED = ("predictions", "ingestion", "plans")  # pipeline/models/<these>/: ml writes them at each build
 
 
@@ -942,6 +943,8 @@ def _editable(path: str) -> str:
 
 def _generated(path: str | None) -> bool:
     parts = PurePosixPath(path or "").parts
+    if OWN_MODELS in parts:  # in a dbt project people already had
+        return True
     return len(parts) > 3 and parts[0] == "pipeline" and parts[1] == "models" and parts[2] in GENERATED
 
 

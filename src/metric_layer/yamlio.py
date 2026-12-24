@@ -83,7 +83,7 @@ KEY_ORDERS: Mapping[str, tuple[str, ...]] = MappingProxyType({
     "measure": ("name", "label", "description", "agg", "expr", "agg_params", "non_additive_dimension"),
     "dimension": ("name", "label", "description", "type", "type_params", "expr"),
     "saved_query": ("name", "label", "description", "query_params", "exports"),
-    "ml.yml": ("version", "name", "timezone", "warehouse", "targets", "target", "profiles", "pipeline", "predictions",
+    "ml.yml": ("version", "name", "timezone", "warehouse", "targets", "target", "profiles", "dbt", "pipeline", "predictions",
                "dashboards", "ingestion", "queries", "formats", "catalog", "plans", "calendar"),
     "job": ("title", "steps", "schedule", "timezone", "on_push", "after", "environments", "retries", "timeout"),
     "dashboard": ("version", "title", "description", "filters", "dates", "grain", "compare", "time", "refresh", "blocks"),

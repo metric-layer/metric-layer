@@ -54,6 +54,8 @@ SNAPSHOT_FIX_DEFAULTS = "leave out its database and schema; pipeline/dbt_project
 SNAPSHOT_FIX_VALUES = ("database \"{{ 'raw' if target.type == 'duckdb' else target.database }}\", target_schema "
                        "\"{{ var('ml_schema', target.schema) }}_snapshots\" (in a SQL snapshot's config: "
                        "database=ml_snapshot_database(), target_schema=ml_snapshot_schema()).")
+SNAPSHOTS_THEIRS = ("The snapshots of a dbt project you already had stay with your own dbt: take them with your own "
+                    "dbt snapshot. ml build reads them and never writes to them.")
 SNAPSHOT_UNTAKEN = "{name} hasn't been taken yet. Run ml snapshot first."
 SNAPSHOT_NEEDS_BUILD = ("{name} snapshots the model {model}, which needs a current build. Run ml build first; "
                         "snapshots of sources don't need one.")
@@ -169,11 +171,11 @@ class _Run:
 
 
 def _dbt(context, args: list[str], *, results: str | None = "run_results.json", output: str | None = None,
-         echo: bool = False) -> _Run:
+         echo: bool = False, fresh: bool = True) -> _Run:
     """Runs one dbt command in its own process, with the build's profile, --vars and
     environment, and returns its exit code, output and results file. `output` names
     another profile output (`snapshot`); `echo` passes dbt's output through instead
-    of keeping it."""
+    of keeping it; `fresh=False` reuses what dbt read a moment ago, in the same build."""
     from .dbt import dbt_args, dbt_env, dbt_executable, state_args
 
     project = context.project
@@ -184,7 +186,7 @@ def _dbt(context, args: list[str], *, results: str | None = "run_results.json", 
         base = _without(base, ("--target-path", "--target"))
     elif args[:1] == ["debug"]:  # nor does dbt debug take --target-path
         base = _without(base, ("--target-path",))
-    if args[:1] != ["deps"]:
+    if args[:1] != ["deps"] and fresh:
         # dbt's partial parsing can count a changed metric twice ("dbt found two metrics with the
         # name"), which is why builds delete its file before their first dbt command; so does
         # every dbt command here, hook 2's parse included (it runs before the build's delete).
@@ -200,7 +202,9 @@ def _dbt(context, args: list[str], *, results: str | None = "run_results.json", 
     else:
         done = subprocess.run(command, cwd=str(project.pipeline), env=dbt_env(context), capture_output=True,
                               text=True, encoding="utf-8", errors="replace")
-        lines = (done.stdout + done.stderr).strip().splitlines()
+        from .existing import masked
+
+        lines = masked(context, done.stdout + done.stderr).strip().splitlines()
     found: dict = {}
     if written is not None:
         try:
@@ -237,7 +241,8 @@ def _with_output(context, args: list[str], output: str) -> list[str]:
         outputs = document[name]["outputs"]
         chosen = dict(outputs[args[args.index("--target") + 1]])
         if output == "snapshot":
-            chosen["attach"] = [{**attach, "read_only": False} for attach in chosen.get("attach") or []]
+            chosen["attach"] = [{**attach, "read_only": False} if attach.get("alias") == "raw" else attach
+                                for attach in chosen.get("attach") or []]
         written = folder / output
         written.mkdir(parents=True, exist_ok=True)
         document[name] = {"target": output, "outputs": {output: chosen}}
@@ -348,6 +353,8 @@ def deps_needed(project: Project) -> bool:
     installed = _install_path(project)
     if not installed.is_dir():
         return True
+    if project.adopted:  # their packages, as they installed them: ml only fills in what isn't there
+        return False
     newest = max(path.stat().st_mtime for path in (packages, project.pipeline / "package-lock.yml") if path.exists())
     return installed.stat().st_mtime < newest
 
@@ -383,11 +390,18 @@ def ensure_deps(context, say: Callable[[str], None]) -> None:
         return
     started = time.monotonic()
     installed = _install_path(project)
+    lock = project.pipeline / "package-lock.yml"
+    before = lock.read_bytes() if lock.is_file() else None
     try:
         run = _dbt(context, ["deps"], results=None)
     except BaseException:
         shutil.rmtree(installed, ignore_errors=True)  # half installed: the next build runs deps again
         raise
+    finally:
+        if project.adopted and lock.is_file() and lock.read_bytes() != before:
+            # dbt writes a lock file, or writes over one another dbt made. In people's own
+            # project ml leaves it as it was.
+            lock.unlink() if before is None else lock.write_bytes(before)
     if run.code != 0:
         # dbt deps empties and remakes the folder before it installs: a newer, half-full folder
         # would look installed to deps_needed, so it goes, and the next build runs deps again.
@@ -436,6 +450,11 @@ def prepare_pipeline(project: Project, target: Target, ctx: BuildContext, say: C
     (D29.6), then, when the project has snapshots, where they are stored and whether
     the ones the build reads were taken (D29.4)."""
     ensure_deps(ctx, say)
+    if project.adopted and target.type == "duckdb":  # their snapshots are in their own file, read like sources
+        from . import existing
+
+        existing.prepare(project, target, ctx, say)
+        return
     if not _snapshot_files(project):
         return
     run = _dbt(ctx, ["parse"], results=None)
@@ -462,6 +481,8 @@ def snapshot_problems(project: Project, target: Target, manifest: dict) -> list[
 
             names = schema_names(target)
             ok = schema.upper() == names.snapshots and database.upper() == names.database
+            if project.adopted and not ok:  # a dbt project ml works beside takes its own, where it always did
+                ok = not (schema.upper() == names.main or schema.upper().startswith(f"{names.main}_"))
         else:
             ok = True
         if not ok:
@@ -621,9 +642,10 @@ def run_tests(context, select: Sequence[str] = (), exclude: Sequence[str] = ()) 
     return report
 
 
-def _untaken_with_tests(target: Target, manifest: dict) -> list[str]:
-    """Snapshots with tests that weren't taken yet (DuckDB: not in the raw store). Their
-    tests read a table that isn't there, so they wait for ml snapshot."""
+def _untaken_with_tests(project: Project, target: Target, manifest: dict) -> list[str]:
+    """Snapshots with tests that weren't taken yet (DuckDB: not in the raw store, nor in the
+    database of a dbt project ml works beside). Their tests read a table that isn't there,
+    so they wait for the snapshot."""
     nodes = {str(node.get("unique_id")): node for node in _snapshots(manifest)}
     if target.type != "duckdb" or not nodes:
         return []
@@ -631,14 +653,19 @@ def _untaken_with_tests(target: Target, manifest: dict) -> list[str]:
               for key in (node.get("depends_on") or {}).get("nodes") or [] if key in nodes}
     if not tested:
         return []
-    existing = _raw_tables(target.raw_path) if target.raw_path is not None and target.raw_path.exists() else set()
+    taken = _raw_tables(target.raw_path) if target.raw_path is not None and target.raw_path.exists() else set()
+    if project.adopted:
+        from . import existing
+
+        taken |= existing.their_tables(project, target)
     return sorted(str(nodes[key].get("name")) for key in tested
                   if (str(nodes[key].get("schema") or ""), str(nodes[key].get("alias") or nodes[key].get("name") or ""))
-                  not in existing)
+                  not in taken)
 
 
-def _untaken_note(name: str) -> str:
-    return f"  · {name} hasn't been taken yet, so its tests didn't run. Run ml snapshot."
+def _untaken_note(project: Project, name: str) -> str:
+    return (f"  · {name} hasn't been taken yet, so its tests didn't run. "
+            f"Run {'dbt snapshot in your own project' if project.adopted else 'ml snapshot'}.")
 
 
 def test_refusal(project: Project, target: Target) -> str | None:
@@ -653,9 +680,9 @@ def test_build(project: Project, target: Target, ctx: BuildContext, say: Callabl
     """Hook 7, `ml build --test`: dbt's tests on the new build before it is swapped in
     (DuckDB: the building file; Snowflake: where it builds). A failing test stops the
     build; warnings don't. Returns the step's line."""
-    untaken = _untaken_with_tests(target, _manifest(project))  # dbt build just wrote the manifest
+    untaken = _untaken_with_tests(project, target, _manifest(project))  # dbt build just wrote the manifest
     for name in untaken:
-        say(_untaken_note(name))
+        say(_untaken_note(project, name))
     report = run_tests(ctx, (), untaken)
     if not report.ok:
         details = "\n".join(report.failed + report.errors)
@@ -687,9 +714,9 @@ def run_test(args: Any) -> None:
             ensure_deps(context, _say)
             untaken: list[str] = []
             if target.type == "duckdb" and _snapshot_files(project) and _dbt(context, ["parse"], results=None).code == 0:
-                untaken = _untaken_with_tests(target, _manifest(project))
+                untaken = _untaken_with_tests(project, target, _manifest(project))
             for name in untaken:
-                _say(_untaken_note(name))
+                _say(_untaken_note(project, name))
             report = run_tests(context, select, [*exclude, *untaken])
         finally:
             _close(context)
@@ -801,6 +828,11 @@ def check_freshness(project: Project, target: Target, sources: Sequence[str] = (
             results = []  # dbt can't parse a model that reads a source with no data, so it isn't asked
         else:
             ensure_deps(context, say)
+            if project.adopted and target.type == "duckdb":  # sources in their own DuckDB file
+                from . import existing
+
+                if _dbt(context, ["parse"], results=None).code == 0:
+                    existing.link(project, target, context.warehouse_path, _manifest(project))
             selection = [f"source:{name}" for name in sources]
             skipped = [f"source:{name}" for name in unloaded]  # a sample's dates would say nothing
             run = _dbt(context, ["source", "freshness", *(["--select", *selection] if selection else []),
@@ -919,6 +951,10 @@ def take_snapshots(project: Project, target: Target, select: Sequence[str] = (),
     snapshot passed) or <SCHEMA>_SNAPSHOTS (Snowflake). Returns how many ran."""
     from . import rawstore
 
+    if project.adopted:
+        if _snapshot_files(project):
+            raise ProjectError(SNAPSHOTS_THEIRS)
+        return 0
     selection = [*(["--select", *select] if select else []), *(["--exclude", *exclude] if exclude else [])]
     if target.type == "dbt_cloud":
         _context(project, target, "snapshot", copy_build=False)  # says why not

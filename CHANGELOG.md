@@ -3,6 +3,29 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Added
+
+- **`ml init`, for a dbt project you already have**: run it in the project's folder, then `ml build` and
+  `ml dev`, and see your own metrics. It reads `dbt_project.yml` and `profiles.yml` as dbt does, writes
+  `ml.yml` beside the project and changes none of its files; `--dashboards` adds a first dashboard. It
+  works with DuckDB and Snowflake profiles and with both of dbt's metric formats, and says so plainly
+  for a warehouse ml doesn't support. If a time spine or metrics are missing, it offers to write them.
+  Snowflake has not been tried on a real account.
+  ([dbt projects](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md))
+- **Builds of such a project** read its raw tables from its own DuckDB file, which ml never writes to,
+  leave out a metric that doesn't work instead of failing, and give metrics a number format and
+  dimensions a label when they have none.
+- **`ml.yml`** takes `dbt:` (`target`, `vars`, `version_check`), and `sources_from` and `profile` under a
+  DuckDB target.
+
+### Changed
+
+- A secret written out under a DuckDB target's `settings:` in `ml.yml` is refused, with its line, as it
+  already was for Snowflake. Read it from a variable: `"{{ env_var('S3_SECRET') }}"`.
+- `ml dev` notices changes in a dbt project that isn't in `pipeline/`.
+
 ## 0.2.0
 
 The first public release, on GitHub. Install it with:

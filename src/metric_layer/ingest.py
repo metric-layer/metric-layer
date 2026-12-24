@@ -77,7 +77,6 @@ NAME_RULE = (
     f"starting with a letter, at most {MAX_SOURCE_NAME} characters, and not "
     f"{', '.join(RESERVED)}, pg_… or …_staging."
 )
-GENERATED = Path("models") / "ingestion"  # inside the pipeline folder; ml build owns it
 SOURCES_FILE = "_sources.yml"
 NOTE = "Written by ml build from the ingested data. Edit ingestion/, not this file.\n"
 HEADER = "# " + NOTE
@@ -1989,7 +1988,7 @@ def write_sources(project: Project, target: Target, held: dict) -> Path | None:
     or removes the folder when no source has data. ml build owns the folder: a file
     without ml's header is refused, never deleted. Hidden files (Finder's .DS_Store)
     go with the folder."""
-    folder = project.pipeline / GENERATED
+    folder = project.generated("ingestion")
     if folder.exists():
         for path in sorted(folder.rglob("*")):
             hidden = any(part.startswith(".") for part in path.relative_to(folder).parts)
@@ -1999,6 +1998,9 @@ def write_sources(project: Project, target: Target, held: dict) -> Path | None:
                     f"{_relative(project, folder)}/: move your file elsewhere."
                 )
         shutil.rmtree(folder)
+        from .predictions import _drop_empty
+
+        _drop_empty(project, folder.parent)
     from . import ingest_settings
 
     entries = [_source_entry(target, name, data, ingest_settings.load(project, name).freshness)

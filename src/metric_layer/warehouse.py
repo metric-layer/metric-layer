@@ -847,6 +847,132 @@ class DuckDbBuild(BuildContext):
             pass  # the next build deletes it
 
 
+# ---- a dbt project people already had (existing.py) -------------------------------
+
+
+def _columns_of(rows) -> set[tuple[str, str]]:
+    return {(str(schema).lower(), str(name).lower()) for schema, name in rows}
+
+
+def empty_warehouse() -> DuckDbWarehouse:
+    """A DuckDB in memory with nothing in it: enough to turn metrics into SQL without data."""
+    return DuckDbWarehouse.from_connection(duckdb.connect(":memory:"))
+
+
+def fails_on(own: Path, sql: str, catalog: str) -> str | None:
+    """Why a metric's SQL can't work on the tables in `own`, the project's own DuckDB file,
+    opened read-only under the name (`catalog`) the SQL uses; None when it runs, or when the
+    file can't tell (the model isn't built there, or is a view over something else)."""
+    with duckdb.connect(":memory:") as connection:
+        try:
+            path = own.resolve().as_posix().replace("'", "''")
+            connection.execute(f"ATTACH '{path}' AS {_quote(catalog)} (TYPE duckdb, READ_ONLY)")
+            connection.execute(f"select * from ({sql}) q limit 1").fetchall()
+        except (duckdb.BinderException, duckdb.ConversionException) as error:
+            return str(error).strip().splitlines()[0]
+        except duckdb.Error:
+            return None
+    return None
+
+
+def tables_in(own: Path) -> set[tuple[str, str]]:
+    """(schema, name) of every table and view in a DuckDB file, lower case, opened read-only."""
+    with _open_own(own) as connection:
+        found = set()
+        for kind in ("table", "view"):
+            found |= _columns_of(connection.execute(f"select schema_name, {kind}_name from duckdb_{kind}s() "
+                                                    "where database_name = current_database() and not internal").fetchall())
+        return found
+
+
+def describe_tables(own: Path, tables: Sequence[tuple[str, str]]) \
+        -> dict[tuple[str, str], tuple[dict[str, str], dict[str, int], str | None]]:
+    """For each of `tables` that is in the DuckDB file: its columns with their types, how many
+    values each text column has, and a column whose value is different on every row, if there is
+    one. Reads the file, never writes to it."""
+    found = {}
+    with _open_own(own) as connection:
+        for schema, name in tables:
+            relation = f"{_quote(schema)}.{_quote(name)}"
+            try:
+                columns = {str(row[0]): str(row[1]) for row in connection.execute(f"describe select * from {relation}").fetchall()}
+                text = [c for c, kind in columns.items() if kind.upper().startswith(("VARCHAR", "BOOL", "ENUM"))]
+                keys = [c for c in columns if c.lower() == "id" or c.lower().endswith("_id")]
+                counts = ", ".join(["count(*)", *(f"count(distinct {_quote(c)})" for c in [*text, *keys])])
+                rows, *distinct = connection.execute(f"select {counts} from {relation}").fetchone()
+            except duckdb.Error:  # not built yet, or a view over something that's gone
+                continue
+            unique = [key for key, count in zip(keys, distinct[len(text):]) if rows and count == rows]
+            found[(schema.lower(), name.lower())] = (columns, dict(zip(text, distinct)), unique[0] if unique else None)
+    return found
+
+
+def _open_own(own: Path) -> duckdb.DuckDBPyConnection:
+    try:
+        return duckdb.connect(str(own), read_only=True)
+    except duckdb.Error as error:
+        if "lock" in str(error).lower():
+            raise ProjectError(f"{own.name} is open in another program, which keeps ml from reading it. "
+                               "Close it there, then try again.") from None
+        raise ProjectError(f"{own.name} can't be read: {str(error).splitlines()[0]}") from None
+
+
+def link_tables(building: Path, own: Path, alias: str, built: set[tuple[str, str]], shown: str) -> set[tuple[str, str]]:
+    """A view in the file being built for each table of `own`, the project's own DuckDB file,
+    that dbt doesn't build itself (`built`, lower case). `own` is attached read-only, under the
+    alias dbt's profile gives it. Returns the (schema, table) names, lower case."""
+    linked: set[tuple[str, str]] = set()
+    with duckdb.connect(str(building)) as connection:
+        path = own.resolve().as_posix().replace("'", "''")
+        try:
+            connection.execute(f"ATTACH '{path}' AS {_quote(alias)} (TYPE duckdb, READ_ONLY)")
+        except duckdb.Error as error:
+            text = str(error)
+            if "lock" in text.lower():
+                raise ProjectError(f"{shown} is open in another program, which keeps ml from reading it. "
+                                   "Close it there, then run ml build again.") from None
+            raise ProjectError(f"{shown} can't be read: {text.splitlines()[0]}") from None
+        listed = "select schema_name, {0}_name from duckdb_{0}s() where database_name = ? and not internal"
+        theirs = [row for kind in ("table", "view") for row in connection.execute(listed.format(kind), [alias]).fetchall()]
+        mine = _columns_of(connection.execute(listed.format("table"), [building.stem]).fetchall())
+        for schema, name in sorted(theirs):
+            key = (schema.lower(), name.lower())
+            if key in built or key in mine or name.endswith(("__dbt_tmp", "__dbt_backup")):
+                continue
+            here = f"{_quote(building.stem)}.{_quote(schema)}"
+            try:
+                connection.execute(f"create schema if not exists {here}")
+                connection.execute(f"create or replace view {here}.{_quote(name)} as "
+                                   f"select * from {_quote(alias)}.{_quote(schema)}.{_quote(name)}")
+            except duckdb.Error:  # a view of theirs over something that's gone: only a problem if a model reads it
+                continue
+            linked.add(key)
+    return linked
+
+
+def unreadable_views(building: Path, relations: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Those of `relations` (schema, name) that are views and can't be read the way serving
+    reads: from this file alone, locked."""
+    if not relations:
+        return []
+    warehouse = DuckDbWarehouse(building, limits=None, locked=True)
+    try:
+        frame = warehouse.sql("select schema_name, view_name from duckdb_views() "
+                              f"where database_name = '{warehouse.catalog}' and not internal")
+        views = _columns_of(frame.itertuples(index=False))
+        found = []
+        for schema, name in relations:
+            if (schema.lower(), name.lower()) not in views:
+                continue
+            try:
+                warehouse.sql(f"select * from {_quote(schema)}.{_quote(name)} limit 0")
+            except (ProjectError, duckdb.Error):
+                found.append((schema, name))
+        return found
+    finally:
+        warehouse.close()
+
+
 def wal_of(path: Path) -> Path:
     """DuckDB's write-ahead log for a database file."""
     return path.with_name(path.name + ".wal")

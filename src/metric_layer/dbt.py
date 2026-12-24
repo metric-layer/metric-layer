@@ -96,6 +96,11 @@ def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dic
            if not is_flag_variable(k) and k not in SECRETS and not k.startswith("SNOWFLAKE_READER_")
            and k != "DBT_CLOUD_TOKEN"}
     env.update({"TZ": context.timezone, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"})
+    project = getattr(context, "project", None)
+    if getattr(project, "adopted", False):  # people's own dbt project: ml's logs stay out of it (ml init)
+        env["DBT_LOG_PATH"] = (project.data / "dbt" / "logs").as_posix()
+        if project.dbt.get("version_check") is False:
+            env["DBT_VERSION_CHECK"] = "false"
     if context.warehouse_path is not None:
         env["ML_WAREHOUSE_PATH"] = Path(context.warehouse_path).as_posix()
     if context.raw_path is not None:
@@ -111,14 +116,24 @@ def dbt_args(context: BuildContext) -> list[str]:
     project, target = context.project, context.target
     folder = project.pipeline.as_posix()  # paths handed to dbt use / everywhere (rule 17)
     args = ["--project-dir", folder, "--target-path", project.dbt_target.as_posix(), "--no-use-colors"]
+    if project.adopted:  # the profile ml writes, also when dbt_project.yml names none
+        args += ["--profile", profile_name(project)]
     if target.type == "duckdb" and project.profiles == "pipeline":
         args += ["--profiles-dir", folder]
     else:
         settings = getattr(context, "settings", None)
-        args += ["--profiles-dir", write_profile(project, target, settings).as_posix(), "--target", target.name]
-    # ml_today, plus what the build's hooks add (calendar.dbt_vars, D11), which never replaces it.
-    args += ["--vars", json.dumps({**(getattr(context, "vars", None) or {}), "ml_today": context.today.isoformat()})]
+        args += ["--profiles-dir", write_profile(project, target, settings).as_posix(), "--target", output_name(project, target)]
+    # ml_today, plus the project's own (ml.yml's dbt: vars) and what the build's hooks add
+    # (calendar.dbt_vars, D11), which never replace it.
+    variables = {**project.dbt.get("vars", {}), **(getattr(context, "vars", None) or {}), "ml_today": context.today.isoformat()}
+    args += ["--vars", json.dumps(variables, default=str)]  # str: a date YAML read as one
     return args
+
+
+def output_name(project: Project, target: Target) -> str:
+    """What the project's models see as target.name: ml's target, or the name their own
+    profile uses (ml.yml's dbt: target), so {% if target.name == 'dev' %} still holds."""
+    return str(project.dbt.get("target") or target.name)
 
 
 def _noted(context: BuildContext, flag: str) -> None:
@@ -156,6 +171,10 @@ def profile_name(project: Project) -> str:
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         config = {}
     name = config.get("profile") if isinstance(config, dict) else None
+    if isinstance(name, str) and "{{" in name:  # profile: "{{ env_var('DBT_PROFILE_NAME', 'shop') }}"
+        from .dbtprofile import render
+
+        name = render(name, os.environ, "dbt_project.yml")
     return str(name) if name else "ml"
 
 
@@ -167,7 +186,10 @@ def write_profile(project: Project, target: Target, settings: SnowflakeSettings 
         return _write_snowflake_profile(project, target, settings)
     if target.type != "duckdb":
         raise ProjectError(f"Building {target.type} targets isn't built yet in this branch.")
+    from . import existing
+
     output: dict[str, object] = {
+        **dict(target.settings.get("profile") or {}),  # the rest of the project's own profile (ml init)
         "type": "duckdb",
         "path": "{{ env_var('ML_WAREHOUSE_PATH') }}",
         "threads": target.settings.get("threads", 4),
@@ -175,8 +197,13 @@ def write_profile(project: Project, target: Target, settings: SnowflakeSettings 
     for key in ("extensions", "settings"):
         if target.settings.get(key):
             output[key] = target.settings[key]
-    output["attach"] = [{"path": "{{ env_var('ML_RAW_PATH') }}", "alias": "raw", "read_only": True}]
-    document = {profile_name(project): {"target": target.name, "outputs": {target.name: output}}}
+    output["attach"] = existing.attachments(project, target)
+    if project.adopted:  # models dbt-duckdb writes to files land in ml's folder, not over the project's own
+        external = project.data / "dbt" / "external"
+        external.mkdir(parents=True, exist_ok=True)
+        output["external_root"] = external.as_posix()
+    name = output_name(project, target)
+    document = {profile_name(project): {"target": name, "outputs": {name: output}}}
     folder = project.data / "dbt"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "profiles.yml").write_text(PROFILE_NOTE + yaml.safe_dump(document, sort_keys=False), encoding="utf-8", newline="\n")
@@ -198,7 +225,8 @@ def _write_snowflake_profile(project: Project, target: Target, settings: Snowfla
     from .targets import builder_settings
 
     settings = settings if settings is not None else builder_settings(target)
-    document = {profile_name(project): {"target": target.name, "outputs": {target.name: profile_output(settings)}}}
+    name = output_name(project, target)
+    document = {profile_name(project): {"target": name, "outputs": {name: profile_output(settings)}}}
     folder = project.data / "dbt"
     folder.mkdir(parents=True, exist_ok=True)
     text = PROFILE_HEADER + yaml.dump(document, Dumper=_ProfileDumper, sort_keys=False, width=200)
@@ -241,6 +269,9 @@ def run_dbt(context: BuildContext, args: list[str]) -> Counter:
             elif result.get("status") != "skipped":  # a table is replaced before its grants and hooks run
                 _noted(context, "maybe_wrote")
     if done.returncode != 0:
-        output = (done.stdout + done.stderr).strip().splitlines()
-        raise DbtError("dbt failed:\n" + "\n".join(output[-25:]))
+        from .existing import build_hint, masked
+
+        output = masked(context, done.stdout + done.stderr).strip().splitlines()
+        hint = build_hint("\n".join(output)) if project.adopted else ""
+        raise DbtError("dbt failed:\n" + "\n".join(output[-25:]) + hint)
     return Counter(r["unique_id"].split(".")[0] for r in results.get("results", []))

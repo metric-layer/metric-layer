@@ -72,8 +72,8 @@ from …
       - {name: fiscal_year_start}
 ```
 
-`ml_fiscal_columns` (in `pipeline/macros/ml_calendar.sql`, which `ml init` writes when
-it is missing) reads the calendar ml passes to dbt and writes each period's first
+`ml_fiscal_columns` (in `pipeline/macros/ml_calendar.sql`; for a dbt project you already
+had, copy that file from a new project made with `ml setup`) reads the calendar ml passes to dbt and writes each period's first
 day. Run with plain `dbt` (no calendar passed), the columns are calendar months,
 quarters and years, so the project still builds. A project with `calendar:` whose
 spine lacks the columns is refused when a fiscal grain is asked for:

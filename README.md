@@ -16,6 +16,8 @@ ml dev                       # http://localhost:4000
 
 That line is for macOS and Linux; on Windows, see [docs/windows.md](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md).
 
+**Already have a dbt project?** Run `ml init --dashboards` in its folder, then `ml build` and `ml dev`, to see your own metrics. It adds `ml.yml` beside your project and changes none of your files. It works with DuckDB, and with Snowflake, which hasn't been tried on a real account yet: [docs/dbt.md](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md).
+
 `ml setup` creates a project with sample marketing data for five brands. `ml build` runs it in three steps:
 
 1. **Pipeline**: the sample data, models and metrics in `pipeline/`.
@@ -98,6 +100,8 @@ uv run pytest        # builds the sample project and checks it end to end
 |---|---|
 | `cli.py` | the `ml` command |
 | `scaffold.py` | `ml setup`, from `template/` |
+| `init.py` | `ml init`: ml beside a dbt project you already have |
+| `dbtprofile.py`, `existing.py` | reading that project's `profiles.yml`, and what its builds need |
 | `build.py` | `ml build`: the pipeline, the predictions, the checks, then the file swap |
 | `dbt.py` | runs the dbt installed with ml, in its own process |
 | `engine.py` | compiles metrics with MetricFlow and runs them on DuckDB; locked, it reads no files |

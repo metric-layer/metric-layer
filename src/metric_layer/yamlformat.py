@@ -847,7 +847,7 @@ def _project_files(root: Path) -> list[tuple[Path, str | None]]:
         skipped = _dbt_output(pipeline)
         for path in _yaml_in(pipeline, recursive=True, skipped=skipped):
             relative = path.relative_to(pipeline).parts
-            if len(relative) > 2 and relative[0] == "models" and relative[1] in GENERATED_MODELS:
+            if "ml_generated" in relative or len(relative) > 2 and relative[0] == "models" and relative[1] in GENERATED_MODELS:
                 continue
             if path.name in DBT_SETTINGS:
                 continue
@@ -915,6 +915,7 @@ def _skipped(root: Path) -> set[Path]:
     if pipeline is not None:
         skipped |= _dbt_output(pipeline)
         skipped |= {(pipeline / "models" / name).absolute() for name in GENERATED_MODELS}
+        skipped |= {path.absolute() for path in pipeline.glob("*/ml_generated")}
     return skipped
 
 

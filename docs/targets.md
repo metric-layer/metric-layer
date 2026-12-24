@@ -26,6 +26,10 @@ target: local                   # the default; optional
 
 Target names use lowercase letters, digits, `_` and `-`; `local` is taken.
 
+A DuckDB target can also set `threads`, `extensions` and `settings`, which dbt gets, and two keys
+`ml init` writes for a dbt project you already had: `sources_from`, your own DuckDB file, which ml
+only reads, and `profile`, the rest of your dbt profile ([dbt.md](dbt.md)).
+
 ## Choosing one
 
 Every command that builds or serves takes `--target NAME` (`build`, `bundle`,

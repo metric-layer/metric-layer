@@ -87,9 +87,15 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("--git", action="store_true", help="also run git init and make a first commit")
     setup.add_argument("--dbt-cloud", action="store_true", help="a project that reads metrics from dbt Cloud")
 
-    init = command("init", "init:run", "use ml inside an existing dbt project")
-    init.add_argument("path", nargs="?", metavar="PATH", help="the dbt project folder (default: here)")
-    init.add_argument("--dashboards", action="store_true", help="also write dashboards/overview.yml")
+    init = command("init", "init:run", "use ml with a dbt project you already have")
+    init.add_argument("path", nargs="?", metavar="PATH", help="the dbt project's folder (default: here, or just below)")
+    init.add_argument("--dashboards", action="store_true", help="also write a first dashboard, dashboards/overview.yml")
+    init.add_argument("--duckdb", action="store_true", help="build on DuckDB, a file here, whatever the dbt profile says")
+    init.add_argument("--profiles-dir", metavar="DIR", help="the folder of profiles.yml (default: as dbt finds it)")
+    init.add_argument("--profile", metavar="NAME", help="the dbt profile to use (default: the one dbt_project.yml names)")
+    init.add_argument("--target", dest="dbt_target", metavar="NAME", help="the output of that profile to use, as in dbt")
+    init.add_argument("--vars", metavar="YAML", help="dbt vars to keep in ml.yml, like '{start_date: 2024-01-01}'")
+    init.add_argument("--yes", action="store_true", help="write a missing time spine or first metrics without asking")
 
     build = command("build", "build:run", "run the pipeline and the predictions, then check everything")
     build.add_argument("--bundle", metavar="DIR", help="then pack the build into DIR for hosting")
