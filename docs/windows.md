@@ -61,7 +61,7 @@ In a Visual Studio developer prompt, `ml` runs MASM, Microsoft's assembler. ml i
 under its long name, so use that there:
 
 ```powershell
-metric-layer --version     # ml 0.3.0
+metric-layer --version     # ml 0.4.0
 ml --version               # MASM prints "Microsoft (R) Macro Assembler ...": that isn't ml
 ```
 

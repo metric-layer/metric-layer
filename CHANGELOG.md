@@ -3,7 +3,19 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
-## Unreleased
+## 0.4.0
+
+My Business is the sample, dates look ahead as well as back, one grain changes the whole page, and a chart's
+legend picks any set of series. Install or upgrade with the same line:
+`curl -LsSf https://metric-layer.github.io/install.sh | sh` on macOS and Linux,
+`powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"` on Windows.
+
+**When you upgrade:** a dashboard with a forecast stops showing it until its dates look ahead. Give them a part
+ahead, like `default: last_90_days_and_next_30_days`.
+
+### Not proven yet
+
+Snowflake and dbt Cloud support were built and tested without a real account of either.
 
 ### Added
 
@@ -57,6 +69,12 @@ its GitHub release has its section here as the notes.
 - A split chart leaves out values with no numbers, in its legend too, and a table with no bar beside it
   takes the whole row.
 - **The browser's tab says only the page's name**: `Store Overview`, not `Store Overview · ml`.
+
+### Fixed
+
+- The first dashboard `ml dbt-cloud sync` writes is the same on every computer. It used to depend on the order
+  files were on the disk, and could open with an error.
+- Suggesting links between tables stays quick with hundreds of them: it no longer builds millions of pairs.
 
 ## 0.3.0
 
