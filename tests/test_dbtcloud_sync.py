@@ -61,7 +61,7 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
         "    lineage: semantic models page 1",
         "    lineage: models page 1",
         "  ✓ 4/4  lineage        8 semantic models, 8 measures, 10 models (Discovery API)",
-        "  Wrote dashboards/overview.yml with exchange_rate, spend_converted and gross_adds.",
+        "  Wrote dashboards/overview.yml with channel_count, cpa and exchange_rate.",
     ]
     assert re.fullmatch(r"  Synced in \d+\.\d s\. 8 metrics\.", lines[13]) and lines[14:] == ["  Next: ml dev", ""]
     target = acme.target()
@@ -77,8 +77,8 @@ def test_the_first_sync_says_each_step_and_writes_its_files(acme, server):
     assert [s["name"] for s in info["steps"]] == ["connect", "metrics", "saved queries", "lineage"]
     assert set(info["checked"]) == {"formats.yml"} and info["data"] is None and info["predictions"] == []
     overview = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
-    assert "  - stat: exchange_rate\n  - stat: spend_converted\n  - stat: gross_adds\n" in overview
-    assert '  - line: exchange_rate\n    title: "Exchange rate by week"\n    grain: week\n' in overview
+    assert "  - stat: channel_count\n  - stat: cpa\n  - stat: exchange_rate\n" in overview
+    assert '  - line: channel_count\n    title: "Channels by week"\n    grain: week\n' in overview
     [entry] = info["dashboards"]
     import hashlib
 
@@ -288,7 +288,7 @@ def test_jobs_take_ml_dbt_cloud_sync_as_a_step_and_never_ml_sync():
 
 
 def test_dbt_clouds_labels_are_quoted_in_the_first_overview(acme, server):
-    first = server.fake.metrics()[0]
+    first = min(server.fake.metrics(), key=lambda metric: metric["name"])
     label = first["label"]
     first["label"] = "Rate: per $1 # net\n    subtitle: injected"
     try:
@@ -300,7 +300,31 @@ def test_dbt_clouds_labels_are_quoted_in_the_first_overview(acme, server):
     text = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
     data = yaml.safe_load(text)
     line = data["blocks"][-1]
-    assert line == {"line": "exchange_rate", "title": "Rate: per $1 # net subtitle: injected by week", "grain": "week"}
+    assert line == {"line": "channel_count", "title": "Rate: per $1 # net subtitle: injected by week", "grain": "week"}
+
+
+def test_the_first_overview_is_the_same_whatever_order_dbt_cloud_lists_metrics_in(tmp_path, server, monkeypatch):
+    """dbt reads a project's files in the order its disk lists them, so the same project's metrics come
+    in another order from another computer: macOS and Linux wrote different first dashboards."""
+    listed = server.fake.metrics()
+    hourly_first = sorted(listed, key=lambda metric: metric["name"] != "visits")
+    written = set()
+    for index, order in enumerate((listed, listed[::-1], hourly_first)):
+        monkeypatch.setattr(server.fake, "_metrics", order)
+        project = fake.new_project(tmp_path / f"acme-{index}")
+        fake.synced(project, server)
+        written.add((project.root / "dashboards" / "overview.yml").read_text(encoding="utf-8"))
+    assert len(written) == 1 and "  - line: channel_count\n" in written.pop()
+
+
+def test_an_hourly_metric_gets_an_overview_ml_can_draw(acme, server, monkeypatch):
+    """A first metric stored by the hour was drawn by the hour over 90 days, which ml itself refuses."""
+    monkeypatch.setattr(server.fake, "_metrics", [m for m in server.fake.metrics() if m["name"] == "visits"])
+    result, lines = fake.synced(acme, server)
+    overview = (acme.root / "dashboards" / "overview.yml").read_text(encoding="utf-8")
+    assert '  - line: visits\n    title: "Site visits by week"\n    grain: week\n' in overview
+    assert "  Wrote dashboards/overview.yml with visits." in lines
+    assert not [line for line in (*lines, *result.warnings) if "needs a range" in line]
 
 
 def test_an_unreadable_dashboard_is_a_warning(acme, server):

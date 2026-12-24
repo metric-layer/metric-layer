@@ -273,7 +273,9 @@ def _steps(project: Project, target: Target, settings, steps: _Steps, say, env, 
 
         engine = DbtCloudEngine(building / snapshots.FILE, settings, client=client, check_environment=False,
                                 lineage=building / "lineage.json")
-        first = [m.get("name") for m in metrics if isinstance(m, dict) and m.get("name") in engine.metrics][:3]
+        # By name, as the app lists them. dbt Cloud's own order means nothing: dbt reads a project's files
+        # in the order its disk lists them, which differs from one computer to the next.
+        first = sorted(engine.metrics)[:3]
         overview = _overview_text(project, first, engine)
         dashboards, problems = _check_dashboards(project, engine, overview)
         warnings += problems
@@ -436,7 +438,9 @@ def _react(project: Project, target: Target, building: Path) -> str | None:
 
 def _overview_text(project: Project, metrics: list[str], engine) -> str | None:
     """The overview's new text when dashboards/overview.yml is still the
-    template's placeholder: the first three metrics found, as stats and a line."""
+    template's placeholder: the first three metrics by name, as stats and a line."""
+    from ..ranges import SUBDAY
+
     path = project.dashboards / OVERVIEW
     try:
         text = path.read_text(encoding="utf-8")
@@ -446,7 +450,7 @@ def _overview_text(project: Project, metrics: list[str], engine) -> str | None:
         return None
     first = metrics[0]
     base = engine.metrics[first].base_grain
-    grain = "week" if base in ("day", "week") else base
+    grain = "week" if base in (*SUBDAY, "day", "week") else base  # 90 days by the hour is more than ml draws
     lines = ["# Made by the first ml dbt-cloud sync from dbt Cloud's first metrics. Change it as you like.",
              "# Reference: docs/dashboards.md", "version: 2", "title: Overview",
              "description: The first metrics synced from dbt Cloud.", "", "dates: last_90_days", "", "blocks:"]

@@ -47,7 +47,7 @@ North America's `semantic-layer.cloud.getdbt.com`); elsewhere set it, or lineage
 
 `ml setup --dbt-cloud` writes no `pipeline/`: `ml.yml` with the target (its host and environment ID
 commented until you fill them in), `dashboards/overview.yml` (a placeholder the first sync fills with
-your first three metrics), `formats.yml` with formats guessed from names (currency for revenue,
+the first three metrics by name), `formats.yml` with formats guessed from names (currency for revenue,
 billings, price, cost and spend; percent for percent, percentage, `_rate`, `_ratio` and margin),
 `jobs.yml` with one job, `sync_dbt_cloud`, every 6 hours, a README, `.gitignore` and `.mcp.json`.
 
