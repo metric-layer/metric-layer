@@ -182,7 +182,7 @@ def list_metrics(
 
 def list_dimensions(
     workspace: Workspace,
-    metric: Annotated[str, Field(description="A metric name from list_metrics, like gross_adds.")],
+    metric: Annotated[str, Field(description="A metric name from list_metrics, like revenue.")],
     values: Annotated[bool, Field(description="Also list the values of each category dimension, to filter by.")] = False,
     dimension: Annotated[str | None, Field(description="With values, list only this dimension's values.")] = None,
     search: Annotated[str | None, Field(description="With values, only values containing this text.")] = None,
@@ -237,12 +237,12 @@ def query_metrics(
     end: Annotated[str | None, Field(description="Last date to include, like 2026-03-31.")] = None,
     filters: Annotated[dict[str, list[str] | dict[str, Any]],
                        Field(description='Values to keep for each dimension or entity, like '
-                                         '{"brand__name": ["Aurora"]} or {"brand": ["Aurora"]}, or an operator, '
-                                         'like {"channel__group_name": {"op": "not_in", "values": ["Display"]}}.')
+                                         '{"brand__name": ["Moonmug"]} or {"brand": ["Moonmug"]}, or an operator, '
+                                         'like {"channel__name": {"op": "not_in", "values": ["Stores"]}}.')
                        ] = {},  # noqa: B006
     where: Annotated[dict[str, Any] | None,
                      Field(description='Conditions joined by any or all, like {"any": [{"dimension": '
-                                       '"channel__group_name", "op": "in", "values": ["Social"]}, {"dimension": '
+                                       '"channel__name", "op": "in", "values": ["Website"]}, {"dimension": '
                                        '"order__amount", "op": ">=", "values": [250]}]}.')] = None,
     band: Annotated[bool, Field(description="Adds <metric>@low and <metric>@high columns for each metric that "
                                             "has a forecast band.", strict=True)] = False,
@@ -254,8 +254,8 @@ def query_metrics(
     last_10_weeks, this_month, previous_quarter, ytd or between_2026-01-01_2026-03-31;
     or give start and end, dates like 2026-01-31, both included. range says which days
     were read. filters keeps only some values of a dimension, like
-    {"brand__name": ["Aurora", "Bolt"]}, or some keys of an entity that names a thing, like
-    {"brand": ["Aurora"]}: the values must exist in the data (list_dimensions with
+    {"brand__name": ["Moonmug", "Snackhound"]}, or some keys of an entity that names a thing, like
+    {"brand": ["Moonmug"]}: the values must exist in the data (list_dimensions with
     values: true lists them), and every metric in the query must have that dimension.
     where joins conditions with any or all. band adds each forecast's low and high band.
     notes say what was done for you, such as the one value a oneOf metric was kept to.
@@ -411,22 +411,22 @@ def save_dashboard(
 
         version: 1
         title: Growth overview
-        filters: [brand__name, channel__group_name]   # optional: dimensions people pick values of
+        filters: [brand__name, channel__name]         # optional: dimensions people pick values of
         dates: last_90_days                           # last_30_days, last_90_days, next_14_days or all
         blocks:
-          - stat: gross_adds                          # one number for the date range
+          - stat: revenue                             # one number for the date range
             label: Gross adds                         # optional: replaces the metric's label
-          - stat: predicted_gross_adds
+          - stat: predicted_revenue
             label: Gross adds, next 14 days
             dates: next_14_days                       # a block can set its own date range
-          - line: [gross_adds, predicted_gross_adds]  # one or more metrics over time
+          - line: [revenue, predicted_revenue]     # one or more metrics over time
             grain: week                               # day (the default), week, month, quarter or year
             title: Gross adds per week
-          - table: [gross_adds, spend, cpa]           # metrics split by one dimension
+          - table: [revenue, orders, aov]             # metrics split by one dimension
             by: brand__name
             title: By brand
           - bar: spend                                # one metric split by one dimension
-            by: channel__group_name
+            by: channel__name
 
     Blocks are stat, line, table and bar. stat and bar show one metric; table and bar
     need `by`. Every name must come from list_metrics and list_dimensions. A filter
@@ -560,7 +560,7 @@ def _names(value: object, key: str) -> list[str]:
     """A name or a list of names, as a list, refusing anything else."""
     items = [value] if isinstance(value, str) else value if isinstance(value, list) else [] if value is None else None
     if items is None or not all(isinstance(item, str) for item in items):
-        raise ProjectError(f"{key} must be a list of names, like [\"gross_adds\"].")
+        raise ProjectError(f"{key} must be a list of names, like [\"revenue\"].")
     return list(items)
 
 

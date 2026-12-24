@@ -3,7 +3,7 @@
 // loading shimmer and the error card (contracts.md 2.4.5, 2.5.7).
 
 import { el } from "../dom.js";
-import { plural } from "../format.js";
+import { plural, share } from "../format.js";
 import { icon } from "../icons.js";
 import { logsButton } from "../logs.js";
 import { attachTip, tipNode } from "../tooltip.js";
@@ -21,7 +21,7 @@ export function titleOf(block, page) {
 }
 
 // The top of a card: {node, chips}. Chips are small facts about the block
-// ("Pinned: this month", "Held-out error 6.9% a day").
+// ("Pinned: this month", "Off by 6.9% a day when tested").
 export function head(block, page) {
   const chips = el("div", { class: "chips" });
   const titles = el("div", { class: "card-titles" },
@@ -31,7 +31,10 @@ export function head(block, page) {
   return { node: el("div", { class: "card-head" }, titles), chips };
 }
 
-export const chip = (text) => el("span", { class: "chip" }, text);
+export const chip = (text, title = null) => el("span", { class: "chip", ...(title ? { title } : {}) }, text);
+
+// How far off a forecast was on recent days it was tried on without having seen them.
+export const testedText = (error) => `Off by ${share(error)} a day when tested`;
 
 // "5 rows · 41 ms", plus "Showing the first 1,000 rows" when the block was cut.
 // The line is a button: hovering, focusing or tapping it lists each query with

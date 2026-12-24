@@ -1,4 +1,5 @@
-// The page's small icons: 16 px line drawings in the current colour.
+// The page's small icons: 16 px line drawings in the current colour. The sidebar's are drawn
+// on a 24 px box with a thinner line, as Metric Layer Cloud's sidebar draws its own.
 
 import { el } from "./dom.js";
 
@@ -30,7 +31,21 @@ const PATHS = {
   key: "M6 7.2 A2.6 2.6 0 1 0 6 12.4 A2.6 2.6 0 1 0 6 7.2 M8 8 L13 3 M11 5 L12.6 6.6",
 };
 
+const SIDEBAR = {
+  dashboards: "M4 3h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M15 3h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M15 12h5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1Z M4 16h5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z",
+  metrics: "M3 3v16a2 2 0 0 0 2 2h16 M18 17V9 M13 17V5 M8 17v-3",
+  data: "M3 5a9 3 0 1 0 18 0a9 3 0 1 0-18 0 M3 5v14a9 3 0 0 0 18 0V5 M3 12a9 3 0 0 0 18 0",
+  runs: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M10 8l6 4-6 4Z",
+  plug: "M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z",
+  compass: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M16.2 7.8l-2.1 6.3-6.3 2.1 2.1-6.3Z",
+  page: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M3 9h18 M9 21V9",
+  "panel-close": "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M9 3v18 M16 15l-3-3 3-3",
+  "panel-open": "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M9 3v18 M14 9l3 3-3 3",
+  laptop: "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9 M20 16H4 M20 16l1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16",
+};
+
 export function icon(name, size = 14) {
-  return el("svg:svg", { width: size, height: size, viewBox: "0 0 16 16", "aria-hidden": "true", class: "icon" },
-    el("svg:path", { d: PATHS[name], fill: "none", stroke: "currentColor", "stroke-width": name === "dots" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  const wide = name in SIDEBAR;
+  return el("svg:svg", { width: size, height: size, viewBox: wide ? "0 0 24 24" : "0 0 16 16", "aria-hidden": "true", class: "icon" },
+    el("svg:path", { d: wide ? SIDEBAR[name] : PATHS[name], fill: "none", stroke: "currentColor", "stroke-width": wide ? 1.5 : name === "dots" ? 2.2 : 1.4, "stroke-linecap": "round", "stroke-linejoin": "round" }));
 }

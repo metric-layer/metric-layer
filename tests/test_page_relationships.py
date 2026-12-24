@@ -170,10 +170,11 @@ def api(base: str, path: str) -> dict:
 def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(site, opened):
     page = opened.relationships(site)
     assert theme(page) == opened.scheme
-    assert page.title() == "Relationships · ml"
-    # a tab of Metrics, and Metrics stays lit in the bar
-    assert page.locator(".page-tabs .page-tab.on").inner_text() == "Relationships"
-    assert page.get_by_role("heading", name="8 semantic models, 8 links").is_visible()
+    assert page.title() == "Links · Data · ml"
+    # ml dev's own frame: the Links tab of Data, and Data is lit in the sidebar
+    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Links"
+    assert page.evaluate(f"{ROOT}.querySelector('.side-nav [aria-current=page]').textContent") == "Data"
+    assert page.get_by_role("heading", name="8 tables, 8 links").is_visible()
     boxes = page.locator(".rel-box")
     assert sorted(boxes.evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)")) == [
         "dim_brands", "dim_channels", "dim_currencies", "fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
@@ -760,7 +761,7 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     assert tabs.all_inner_texts() == ["Map", "Generate"]  # a page whose feature is off has no tab
     assert tabs.nth(0).get_attribute("aria-current") == "page" and tabs.nth(1).get_attribute("aria-current") is None
     assert tabs.nth(1).get_attribute("href") == "/relationships/generate"
-    assert "the models ml can write for you" in page.locator(".rel-page .description").inner_text()
+    assert "the models ml can write for you" in page.locator(".rel-page .data-bar .description").inner_text()
     if opened.phone:
         assert page.evaluate(SHORT) == []
     tabs.nth(1).click()
@@ -788,6 +789,7 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
 def test_a_metrics_page_says_what_its_model_joins_and_links_to_the_map(site, opened):
     page = opened.page
     page.goto(f"{site}/metrics/spend")
+    page.locator(".more-card .fold[data-fold=developers] .fold-head").click()  # joins are for developers
     card = page.locator(".rel-joins")
     card.wait_for()
     assert card.get_by_role("heading", name="Joins").is_visible()
@@ -801,7 +803,7 @@ def test_a_metrics_page_says_what_its_model_joins_and_links_to_the_map(site, ope
     assert opened.fits()
     if opened.phone:
         assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".rel-joins a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
-    card.get_by_role("link", name="See fct_marketing on the Relationships map").click()
+    card.get_by_role("link", name="See fct_marketing in Data, Links").click()
     page.locator(".rel-selected[data-model=fct_marketing]").wait_for()
     assert location(page) == "/relationships?table=fct_marketing"
     assert page.locator(".rel-box[aria-pressed=true]").get_attribute("data-model") == "fct_marketing"
@@ -818,7 +820,7 @@ def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened)
     froms = card.locator(".rel-join .rel-join-columns .rel-mono:first-child").all_inner_texts()
     assert froms == ["fct_marketing.brand_name", "fct_predicted_gross_adds.brand", "fct_site_visits.brand_name",
                      "fct_spend_fx.brand_name"]
-    assert card.get_by_role("link", name="See dim_brands on the Relationships map").get_attribute("href") == "/relationships?table=dim_brands"
+    assert card.get_by_role("link", name="See dim_brands in Data, Links").get_attribute("href") == "/relationships?table=dim_brands"
     assert opened.fits()
     # a fact: links out, none in
     page.goto(f"{site}/models/fct_spend_fx")
@@ -830,7 +832,7 @@ def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened)
     card = page.locator(".model-sections .rel-joins")
     card.wait_for()
     assert "This table isn't in the semantic layer yet, so it joins nothing." in card.inner_text()
-    assert card.get_by_role("link", name="Open Relationships").get_attribute("href") == "/relationships"
+    assert card.get_by_role("link", name="Open Links").get_attribute("href") == "/relationships"
     assert opened.errors == []
 
 

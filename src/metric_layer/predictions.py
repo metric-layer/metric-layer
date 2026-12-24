@@ -2,13 +2,13 @@
 
     version: 1
     predictions:
-      predicted_gross_adds:
-        metric: gross_adds       # the metric to predict
+      predicted_revenue:
+        metric: revenue          # the metric to predict
         by: [brand]              # one series per brand
         grain: day               # day, week or month
         horizon: 14              # periods to predict after the last actual one
         holdout: 14              # last actual periods also predicted, to show accuracy
-        method: weekday_average  # built in, or a file in predictions/ like my_forecast.py
+        method: recent_weekday_average  # built in, or a file in predictions/ like my_forecast.py
 
 `ml build` then:
 1. before dbt runs, writes the dbt files that put the table on the semantic layer,
@@ -40,7 +40,7 @@ import pandas as pd
 import yaml
 
 from .files import FileError, load_yaml, suggestion, unknown_setting
-from .methods import BUILT_IN
+from .methods import BUILT_IN, DAILY
 from .project import Project, ProjectError
 
 if TYPE_CHECKING:
@@ -137,7 +137,7 @@ def load_predictions(project: Project) -> list[Prediction]:
             continue
         line = entries["__lines__"][name]
         if not _NAME.match(name):
-            raise FileError(file, line, f"{name} must be lowercase letters, digits and _, like predicted_gross_adds.")
+            raise FileError(file, line, f"{name} must be lowercase letters, digits and _, like predicted_revenue.")
         if not isinstance(entry, dict):
             raise FileError(file, line, f"Give {name} its settings: metric, by, grain, horizon.")
         found.append(_prediction(name, entry, file))
@@ -155,7 +155,7 @@ def _prediction(name: str, entry: dict, file: str) -> Prediction:
             fail(key, unknown_setting(key, KEYS))
     metric = entry.get("metric")
     if not isinstance(metric, str) or not metric:
-        fail("metric", f"Name the metric that {name} predicts, like `metric: gross_adds`.")
+        fail("metric", f"Name the metric that {name} predicts, like `metric: revenue`.")
     by = entry.get("by") or []
     if isinstance(by, str):
         by = [by]
@@ -173,8 +173,8 @@ def _prediction(name: str, entry: dict, file: str) -> Prediction:
     method = entry.get("method", "weekday_average" if grain == "day" else "recent_average")
     if not isinstance(method, str) or not (method in BUILT_IN or method.endswith(".py")):
         fail("method", f"method is one of {', '.join(BUILT_IN)}, or a file in predictions/ like my_forecast.py.")
-    if method == "weekday_average" and grain != "day":
-        fail("method", "weekday_average works on daily data. Use recent_average, or grain: day.")
+    if method in DAILY and grain != "day":
+        fail("method", f"{method} works on daily data. Use recent_average, or grain: day.")
     return Prediction(
         name=name,
         metric=metric,

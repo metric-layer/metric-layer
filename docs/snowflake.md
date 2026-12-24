@@ -214,7 +214,7 @@ nothing, as on DuckDB:
 ```
   · copied ML_DEV and ML_DEV_PREDICTIONS (zero-copy clones) · 1.4 s
   ✓ 1/3  pipeline     7 models, 3 sample tables
-  ✓ 2/3  predictions  predicted_gross_adds (140 rows, held-out error 2.1%)
+  ✓ 2/3  predictions  predicted_revenue (112 rows, held-out error 7.4%)
   ✓ 3/3  check        6 metrics run, 2 dashboards valid
   · swapped in ML_DEV and ML_DEV_PREDICTIONS · 0.6 s; the previous build is kept as ML_DEV__ML_PREV
 ```
@@ -412,7 +412,7 @@ once (Time Travel still keeps it for the account's retention).
 | `Snowflake needs SNOWFLAKE_USER and SNOWFLAKE_PRIVATE_KEY_PATH (or SNOWFLAKE_PRIVATE_KEY).` | Set the variables named; `ml targets` shows what is set. |
 | `Can't read the Snowflake private key of ML_BUILD_SVC: SNOWFLAKE_PRIVATE_KEY_PASSPHRASE doesn't decrypt it.` | Check the passphrase. |
 | `Snowflake refused the sign-in as ML_READ_SVC to acme-analytics: …` | The rest of the line is Snowflake's reason: a wrong key, an expired token, a user without the role. |
-| `Snowflake refused to write ANALYTICS.ML_DEV_PREDICTIONS.PREDICTED_GROSS_ADDS: …` | The builder's role needs the grants above. |
+| `Snowflake refused to write ANALYTICS.ML_DEV_PREDICTIONS.PREDICTED_REVENUE: …` | The builder's role needs the grants above. |
 | `This query took longer than 300 s, so it was stopped.` | Narrow the dates or the split, or raise `statement_timeout`. |
 | `Snowflake cancelled this query: …` | Someone or something (a resource monitor, an admin) cancelled it in Snowflake; run it again. |
 | `The connection to Snowflake as ML_READ_SVC was lost: …` | The network, or a session Snowflake ended. `ml dev`, `ml query` and `ml mcp` have already tried once more on a new session; a build doesn't, so run it again. |
@@ -436,17 +436,17 @@ Nothing below has been run yet. Each step says what to expect.
 2. **Install** ml with the snowflake extra on Python 3.14 and on 3.12. Expect only the
    `secure-local-storage` warning.
 3. **Build** with the builder's variables (key pair from a file):
-   `ml setup demo && cd demo && ml build --target snowflake`. Expect the seeds, 4
+   `ml setup demo && cd demo && ml build --target snowflake`. Expect the seeds, 8
    models, the prediction and `3/3 check`. Then in Snowsight: `ANALYTICS.ML_DEV` and
    `ANALYTICS.ML_DEV_PREDICTIONS` exist, names are upper case, and
-   `PREDICTED_GROSS_ADDS` has 140 rows (5 brands × 28 days).
+   `PREDICTED_REVENUE` has 112 rows (4 brands × 28 days).
 4. **Query** with the reader's variables:
-   `ml query gross_adds --by brand__name --grain week --last 28`, then the same with
+   `ml query revenue --by brand__name --grain week --last 28`, then the same with
    `--sql`. Run that SQL in Snowsight and compare. Compare with a DuckDB build of the
    same template on the same day (`ML_TODAY` fixes the day): the data is deterministic,
    so the numbers should match.
 5. **Week starts:** every `metric_time__week` is a Monday.
-6. **`ml dev --target snowflake`:** open the growth dashboard, change the filters, try a
+6. **`ml dev --target snowflake`:** open the store overview, change the filters, try a
    value with a quote in it. In `QUERY_HISTORY`, the queries have `QUERY_TAG = 'ml'`
    and share a few sessions across the blocks.
 7. **The reader can't write:** as the reader, `create table` fails, and
@@ -481,20 +481,20 @@ variables and keep the reader's at hand.
    schema is left. Build again: `· copied … (zero-copy clones)` and
    `· swapped in …; the previous build is kept as ML_DEV__ML_PREV`.
 2. **A failing build changes nothing.** Break a model (`select 1/0` in
-   `pipeline/models/fct_marketing.sql`), build: it ends with
+   `pipeline/models/fct_orders.sql`), build: it ends with
    `Nothing was changed: ANALYTICS.ML_DEV still serves the build from …`, the tables in
    `ML_DEV` are as before (compare `select count(*)`), and no copy is left. Repeat with
    `ML_KEEP_FAILED_BUILD=1`: the copies stay, named in the message.
-3. **The reader still reads after a swap.** As the reader, `ml query gross_adds --last 7`
+3. **The reader still reads after a swap.** As the reader, `ml query revenue --last 7`
    works after each build, and `show grants on schema ANALYTICS.ML_DEV` lists its USAGE.
    Add a view that reads a table in its own schema
-   (`{{ config(materialized='view') }} select * from {{ ref('fct_marketing') }}`), build
+   (`{{ config(materialized='view') }} select * from {{ ref('fct_orders') }}`), build
    twice: the view reads the second build's rows (its SQL names `FCT_MARKETING` without
    a schema).
 4. **The previous build is kept.** After a build, `ML_DEV__ML_PREV` holds the build
    before it; `ML_DEV__ML_PREV` from two builds ago is gone. With
    `SNOWFLAKE_KEEP_PREVIOUS=false`, no `__ML_PREV` schema remains.
-5. **A partial build.** `ml build --target snowflake --select fct_marketing`: only that
+5. **A partial build.** `ml build --target snowflake --select fct_orders`: only that
    model reruns (dbt's output), every other table is still there after the swap, and
    the predictions and checks run in full.
 6. **`atomic: false` still works.** `SNOWFLAKE_ATOMIC=false ml build --target snowflake`:

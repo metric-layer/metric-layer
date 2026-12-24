@@ -277,7 +277,7 @@ def test_describe_a_metric(ws):
     assert {"name": "brand__name", "label": "Brand", "kind": "category", "type": None} in cpa["dimensions"]
     adds = catalog.describe(ws, "gross_adds")
     assert adds["predictedBy"] == ["predicted_gross_adds"] and "growth" in adds["dashboards"]
-    assert adds["definition"]["expression"] == "sum of gross_adds"
+    assert adds["definition"]["expression"] == "Sum of gross_adds"
     assert catalog.describe(ws, "predicted_gross_adds")["predicts"] == "gross_adds"
     assert catalog.describe(ws, "spend_converted")["sources"] == ["exchange_rates.rates"]
     assert catalog.example_command(cpa["example"]) == "ml query cpa --by brand__name --grain month --dates last_12_months"

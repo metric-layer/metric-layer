@@ -1,7 +1,7 @@
 # The metric catalog: search, featured metrics, categories and models
 
 With a few metrics, a list is enough. With hundreds, you need to find the right one, see why it
-matched, and know which ones to trust. The catalog is what `ml dev`'s Metrics and Models pages,
+matched, and know which ones to trust. The catalog is what `ml dev`'s Metrics page and its Data page's Tables,
 `ml metrics` and the AI tools read. It never changes a number or a query: every metric stays
 queryable by name.
 
@@ -10,18 +10,18 @@ queryable by name.
 Everything comes from the files you already have. A metric's `config.meta` can say more:
 
 ```yaml
-      - name: gross_adds
-        label: Gross adds
+      - name: revenue
+        label: Revenue
         config:
           meta:
-            format: count
-            synonyms: [signups, new customers]   # words people use for it
-            tags: [growth]                       # added to the metric's dbt tags
-            owner: growth-team                   # else the owner of its dbt group
+            format: currency
+            synonyms: [sales, takings]           # words people use for it
+            tags: [finance]                      # added to the metric's dbt tags
+            owner: finance-team                  # else the owner of its dbt group
             certified: true                      # a Certified badge; wins ties in search
             hidden: false                        # true: left out of lists and search, still queryable by name
             featured: true                       # shown first everywhere (see catalog.yml)
-            category: Growth                     # its heading on the Metrics page
+            category: Sales                      # its heading on the Metrics page
 ```
 
 dbt's own `tags` and `group` count too. A dbt model can say what kind of table it is:
@@ -43,11 +43,11 @@ under which headings. New projects get this one:
 # How the Metrics page lists metrics: the featured set and the categories.
 # A metric's own config.meta (featured, category) wins over this file. Reference: docs/catalog.md
 version: 1
-featured: [gross_adds, spend, cpa, predicted_gross_adds]
+featured: [revenue, orders, aov, refund_rate]
 categories:
-  Growth: [gross_adds, predicted_gross_adds, gross_billings]
-  Marketing: [spend, cpa, channel_count, visits]
-  Currencies: [spend_converted, exchange_rate]
+  Sales: [revenue, orders, aov, predicted_revenue]
+  Refunds: [refunds, refund_rate]
+  Currencies: [revenue_converted, exchange_rate]
 ```
 
 | Key | Type | Default | Rule |
@@ -56,7 +56,7 @@ categories:
 | `featured` | `all`; a list of patterns; or `{include: all \| [patterns], exclude: [patterns]}` | nothing featured | `exclude` wins over `include`. `featured: []` features nothing. |
 | `categories` | a mapping of category name to a list of patterns | none | The order is the page's order. Names: 1 to 40 characters, letters, digits, spaces and `& - / ,`. |
 
-**Patterns** are a metric's name (`gross_adds`), a glob (`spend*`, `*_rate`), `tag:<tag>` (dbt
+**Patterns** are a metric's name (`revenue`), a glob (`refund*`, `*_rate`), `tag:<tag>` (dbt
 tags included), `group:<group>` (the dbt group) or `kind:<kind>` (`simple`, `ratio`, `derived`,
 `cumulative`, `conversion`).
 
@@ -76,47 +76,101 @@ A bundle carries it as the last build saw it, so the cloud shows what was built.
 
 | Mistake | What you see |
 |---|---|
-| A name that matches no metric | `catalog.yml, line 4` / `No metric named gros_adds. Did you mean gross_adds?` (the build fails, like a dashboard naming a missing metric) |
+| A name that matches no metric | `catalog.yml, line 4` / `No metric named revenu. Did you mean revenue?` (the build fails, like a dashboard naming a missing metric) |
 | A pattern that matches nothing | `! catalog.yml, line 7: tag:finance matches no metric.` (printed; the build goes on) |
-| A hidden metric featured by name | `catalog.yml, line 3` / `spend_old is hidden (pipeline/models/metrics.yml), so it can't be featured. Remove it here, or unhide it.` |
-| One name in two categories | `catalog.yml, line 9` / `gross_adds is in Growth (line 6) and Marketing (line 9). Keep one.` |
-| A bad category name | `catalog.yml, line 8` / `"Growth!!" isn't a category name. Use letters, digits, spaces and & - / , (at most 40).` |
+| A hidden metric featured by name | `catalog.yml, line 3` / `old_revenue is hidden (pipeline/models/metrics.yml), so it can't be featured. Remove it here, or unhide it.` |
+| One name in two categories | `catalog.yml, line 9` / `orders is in Sales (line 6) and Refunds (line 7). Keep one.` |
+| A bad category name | `catalog.yml, line 8` / `"Sales!!" isn't a category name. Use letters, digits, spaces and & - / , (at most 40).` |
 | `featured: some` | `catalog.yml, line 3` / `featured is all, a list of metrics, or include and exclude lists.` |
-| `featured: "yes"` in a metric's meta | `pipeline/models/metrics.yml: featured on gross_adds must be true or false.` (YAML reads a bare `yes` as true) |
-| A key given twice | `catalog.yml, line 4` / `Growth is set twice, on lines 3 and 4. Keep one.` |
+| `featured: "yes"` in a metric's meta | `pipeline/models/metrics.yml: featured on revenue must be true or false.` (YAML reads a bare `yes` as true) |
+| A key given twice | `catalog.yml, line 4` / `Sales is set twice, on lines 6 and 7. Keep one.` |
 | `table_type: facts` on a model | `pipeline/models/marts.yml: table_type on mart_orders must be fact, dimension or other.` |
 
 The file is parsed, never run: no anchors, aliases or YAML tags.
 
 ## The Metrics page
 
-- **Search** ranks as you type, over names, labels, synonyms, tags, the dbt group, descriptions,
-  semantic models and dimensions. Small typos still match (`refnd` finds refunds) and so do word
-  beginnings (`renew` finds renewals). Each result says why it matched: `name`, `label`,
-  `synonym: new signups`, `tag: finance`, `dimension: Brand`. `/` jumps to the search box; the
-  arrows move through the results and Enter opens one. The count reads `812 metrics · 23 match
-  "churn"`, and results come 50 at a time.
-- **Facets** narrow the list: Category, Tags, Group, Semantic model, Format and Kind, each with its
-  counts, and three switches, Predicted, Plan and Certified. A facet's counts say what each of its
-  values would leave, so with one tag picked the others still show what picking them instead gives.
-- **Featured.** When the project features any metric, the list opens on Featured with a switch,
-  `Featured 4 · All metrics 8` (`?set=all` in the link). A star marks featured metrics everywhere.
-- **Kind tiles**, `All 8 · Simple 7 · Ratio 1`, filter by MetricFlow's metric type; their counts
-  follow the search and the other filters.
-- **Categories.** Without a search the list is grouped under the categories' headings, each with
-  its count; with a search, rows are ranked and show their category.
+The list is one table, the same for every project. Each row is a metric: its name (with a
+bookmark when it is featured, and the **Certified**, **Plan** and dashed **Forecast** tags), its
+description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be split by.
+**Split by** names the first two dimensions and then `+60`, which opens all of them with a box to
+search them; keys and time aren't counted. A long name wraps, a long description takes two lines
+(the whole text is on hover and on the metric's page), and a metric with no description shows
+none. A forecast nobody described says what its method does. The rows sit under the categories'
+headings, the featured metrics first in each, and a click anywhere on a row opens the metric.
 
-A metric's page adds **About** (synonyms, owner, tags, group, category and its model), **Related
-metrics** (its inputs, metrics made from it, metrics sharing its inputs, others in its semantic
-model), **Used by** (dashboards and plans) and an **Example query** to copy, for a terminal and as
-MCP arguments. Certified metrics have a badge beside their name.
+- **A small project** (up to 20 metrics) gets the list and nothing else.
+- **A big project** also gets what it takes to find one metric among hundreds:
+  - **Search** leads the page (`Search 800 metrics`) and always searches every metric. It ranks as
+    you type, over names, labels, synonyms, tags, the dbt group, descriptions, semantic models and
+    dimensions. Small typos still match (`refnd` finds refunds) and so do word beginnings (`renew`
+    finds renewals). The matched words are marked, and a result says why it matched when its name
+    doesn't show it: `Matches synonym: new signups`, `Matches tag: finance`. `/` jumps to the
+    search box; the arrows move through the results and Enter opens one. Results come 50 at a time.
+  - **A list down the side** has Featured, All metrics and every category with its count; one
+    click narrows the list, and the counts follow the search and the filters. In narrow space it
+    is one menu, `Showing: Featured`. The page opens on Featured when the project features
+    anything, and on every metric otherwise.
+  - **Filter**, one button, narrows by what the project's metrics have, in plain words: **Shown
+    as** (the format: money, counts, percentages, numbers), **How it's made** (the metric type:
+    counted from a table, one metric divided by another, a formula of metrics, a running total, a
+    conversion rate), **Table** (the semantic model), **Tags**, **Group**, and **Only show**
+    forecasts, certified metrics or plans. Each value shows what picking it would leave. What is
+    chosen sits under the search box as chips that each take their filter away.
 
-## The Models page
+Everything picked is in the link, so a reload and Back draw the same list:
+`/metrics?search=churn&category=Sales&tag=finance&format=currency&kind=ratio&model=orders&group=…&certified=true&predicted=true&plan=true&page=2`.
+`set=featured` is the featured metrics only and `set=all` every metric; a link with a search or a
+filter and no `set` means every metric. A small project whose link carries a search or a filter
+says `Showing 3 of 8 metrics`, with a chip for each and **Show all 8 metrics**. A bookmark marks
+featured metrics everywhere: on the list, beside a metric's title and in the metric picker.
 
-A tab of Metrics (`/models`): every dbt model and seed of the build, labelled **FACT**, **DIM** or
-**Other**, with its semantic model, materialization, `about 32,000 rows` (the warehouse's own
-estimate, no scan; views have none) and how many metrics and dimensions it holds. How a model is
-labelled, first rule first:
+**How a metric is calculated.** A metric's page leads with its formula in words, and each part opens
+to its own, down to the column, the table and the SQL that makes it:
+
+| Type | How it reads |
+|---|---|
+| simple | `Revenue = Sum of amount`, from the table `fct_orders` |
+| ratio | `Avg order value = Revenue ÷ Orders` |
+| derived | `Growth = (Orders − Orders 7 days earlier) ÷ Orders 7 days earlier`; the expression as you wrote it is one click away |
+| cumulative | `Running total of Revenue over the last 7 days`, `since the start of the month` or `since the first day of data` |
+| conversion | `Share of Visits followed by Orders within 7 days` |
+| predicted | `Forecast of Revenue`, with its method and how far off it was on recent days it hadn't seen |
+
+Filters are said in words too, `where Channel is Website`, whether they are on the metric, on one
+input or inside the SQL (`case when status = 'paid' then amount end` reads `Sum of amount, where
+status is paid`). A filter ml has no words for is shown as SQL. `ml` reads all of it from the
+metric's own definition, so there is nothing to write twice.
+
+**A metric's page** (`/metrics/<name>`) reads top to bottom, plainest first:
+
+- **What it is.** Its category (a link to the list narrowed to it), its name, a bookmark when it is
+  featured, a **Certified** badge, the description, and, when it has them, what else it is called
+  and who owns it. A predicted metric is tagged **Forecast**.
+- **How it's calculated.** The formula above.
+- **How it's doing.** The number for the last 90 days and its change against the 90 days before,
+  the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Split by
+  and filters change it, and the view lives in the link. The card's menu has what is used less:
+  Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
+  the rows and milliseconds), Download CSV and Recent explores.
+- **The rest, folded**, each row with a one-line summary: **Split it by** (every way to split it;
+  a click splits the chart, and past a dozen there is a search box), **Used in** (dashboards,
+  plans, forecasts), **Related metrics** (each with why: part of its calculation, calculated from
+  it, shares a part with it, from the same table) and **For developers** (the name to use in
+  queries, the file, the definition as written, the table and semantic model, grains, every
+  dimension's name, tags and group, an example query to copy for a terminal and as MCP arguments,
+  joins, and Recent explores). The rows you leave open stay open in that browser.
+
+## The tables: Data › Tables
+
+In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
+the build, with what it holds (*Things that happened*, *Things you split by*, or *Other*), its
+rows (the warehouse's own estimate, no scan; views have none), how many metrics are counted from
+it, and the file that makes it. Search by name, or pick one of the three kinds. A table's own page
+(Data › Tables › its name) adds the **FACT**, **DIM** or **Other** label, its semantic model, how
+it is materialized, its links, dimensions, metrics and columns. In Metric Layer Cloud the same
+list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
+rule first:
 
 | Rule | Label |
 |---|---|
@@ -127,7 +181,7 @@ labelled, first rule first:
 | Anything else | Other |
 
 A model's page shows its table, files (with **Open the file** in `ml dev`), semantic model,
-primary entity, links out (`→ brand · Brands (dim_brands) · many to one`) and in (`← marketing
+primary entity, links out (`→ brand · Brands (dim_brands) · many to one`) and in (`← orders
 links here through brand`), dimensions, the metrics defined on it with their aggregation, and its
 columns with their types.
 
@@ -136,23 +190,23 @@ columns with their types.
 ```
 $ ml metrics
   ml metrics · 8 metrics, 4 featured
-  Growth
-    ★ gross_adds             Gross adds                     count     simple
-    ★ predicted_gross_adds   Predicted gross adds           count     simple · predicts gross_adds
-      gross_billings         Gross billings                 currency  simple
-  Marketing
-    ★ spend                  Spend                          currency  simple
-    ★ cpa                    CPA                            currency  ratio
-      channel_count          Channels                       count     simple
+  Sales
+    ★ revenue             Revenue                          currency  simple
+    ★ orders              Orders                           count     simple
+    ★ aov                 Avg order value                  currency  ratio
+      predicted_revenue   Predicted revenue                currency  simple · predicts revenue
+  Refunds
+      refunds             Refunds                          currency  simple
+    ★ refund_rate         Refund rate                      percent   ratio
   Currencies
-      spend_converted        Spend in the chosen currency   currency  simple
-      exchange_rate          Exchange rate                  number    simple
+      revenue_converted   Revenue in the chosen currency   currency  simple
+      exchange_rate       Exchange rate                    number    simple
 
-$ ml metrics --search spend
-  ml metrics · 3 of 8 metrics match "spend"
-    ★ spend             Spend                          currency  simple  name
-      spend_converted   Spend in the chosen currency   currency  simple  name
-    ★ cpa               CPA                            currency  ratio   description
+$ ml metrics --search refund
+  ml metrics · 3 of 8 metrics match "refund"
+      refunds       Refunds       currency  simple  name
+    ★ refund_rate   Refund rate   percent   ratio   name
+    ★ revenue       Revenue       currency  simple  description
 ```
 
 `--search TEXT`, `--tag TAG` (several narrow together), `--featured`, `--category NAME` and
@@ -166,7 +220,7 @@ hundreds of metrics. Viewers reach them too.
 | Tool | Arguments | Result |
 |---|---|---|
 | `search_metrics` | `query` (words), `tags` (all must match), `limit` (1 to 50, default 20), `featured` (true or false), `category` | `{"query", "total", "metrics": [{"name", "label", "description" (at most 200 characters), "format", "kind", "tags", "predicted", "plan", "certified", "featured", "category", "matched"}], "facets": {"tags": [[tag, count]]}, "truncated"}` |
-| `describe_metric` | `name` | Its label, description, synonyms, tags, group, owner, certified, format, kind, the definition in words (`"expression": "Spend ÷ Gross adds"`, inputs, filter, window), base grain and grains, dimensions with their kind and type, semantic model, dbt model, relation, file, upstream sources, the dates its data covers, the dashboards and plans that use it, what it predicts or is predicted by, related metrics, an example query (`metrics`, `group_by`, `grain`, `dates`, as `query_metrics` takes them), and where the page puts it (`featured`, `featuredFrom`, `category`, `categoryFrom`) |
+| `describe_metric` | `name` | Its label, description, synonyms, tags, group, owner, certified, format, kind, the definition in words (`"expression": "Refunds ÷ Revenue"`, inputs, filter, window), base grain and grains, dimensions with their kind and type, semantic model, dbt model, relation, file, upstream sources, the dates its data covers, the dashboards and plans that use it, what it predicts or is predicted by, related metrics, an example query (`metrics`, `group_by`, `grain`, `dates`, as `query_metrics` takes them), and where the page puts it (`featured`, `featuredFrom`, `category`, `categoryFrom`) |
 
 `list_metrics` entries gain `tags`, `certified`, `featured` and `category`; past 200 metrics its
 `next` says to use `search_metrics`. The guide Claude reads adds: *In large projects, find metrics
@@ -185,7 +239,7 @@ tags, groups, owners or dates.
 
 Search runs in memory over that file, with no SQL: 5,000 metrics answer in a few milliseconds.
 Words are lower case, split on spaces, punctuation and `_`, with a plural `s` dropped (and a
-possessive `'s`: `spend's` is `spend`); every word of a search must match, and a word, even one
+possessive `'s`: `order's` is `order`); every word of a search must match, and a word, even one
 letter, also matches the words it begins. A match weighs 4 in the name or label, 3 in a synonym, 2 in a tag or the
 group, 1 in the description or semantic model and 0.5 in a dimension; a word's beginning counts for
 less, and a typo (within difflib's 0.85, for words of four letters or more) for less again. A search
@@ -195,10 +249,11 @@ equal to a metric's name or label adds 10. Certified metrics win ties, then name
 
 | Route | Answer |
 |---|---|
-| `GET /metrics?search=&tag=&group=&model=&kind=&format=&certified=&predicted=&plan=&featured=&category=&limit=&cursor=` | `{"metrics": [...each with score, matched, tags, group, owner, certified, synonyms, featured, featuredFrom, category, categoryFrom...], "total", "nextCursor", "facets": {"tags", "groups", "models", "formats", "kinds", "featured", "categories", "certified", "predicted", "plan"}, "all", "featured", "categories"}`; each facet's counts ignore its own filter |
-| `GET /metrics/{name}` | the metric with `synonyms`, `owner`, `certified`, `tags`, `group`, `related`, `dashboards`, `plans`, `example` (with its `ml query` line), `featured`, `category` |
+| `GET /metrics?search=&tag=&group=&model=&kind=&format=&certified=&predicted=&plan=&featured=&category=&limit=&cursor=` | `{"metrics": [...each with score, matched, tags, group, owner, certified, synonyms, featured, featuredFrom, category, categoryFrom, expression, and methodNote (what a forecast's method does, in a sentence; null otherwise)...], "total", "nextCursor", "facets": {"tags", "groups", "models", "formats", "kinds", "featured", "categories", "certified", "predicted", "plan"}, "all", "featured", "categories"}`; each facet's counts ignore its own filter |
+| `GET /metrics/{name}` | the metric with `synonyms`, `owner`, `certified`, `tags`, `group`, `related`, `dashboards`, `plans`, `example` (with its `ml query` line), `featured`, `category`, `expression` (`Revenue ÷ Orders`), `calculation` (`{"root", "metrics": {name: {"label", "formula", "words", "where", "notes", "source", "asWritten", "inputs"}}}`, the metric and all it is made of) and `samples` (the sources it reads that still hold sample data) |
 | `GET /models?search=&type=&limit=&cursor=` | `{"total", "models": [{"name", "semanticModel", "tableType", "tableTypeFrom", "materialized", "rowsAbout", "metrics", "dimensions", "description"}], "facets": {"tableTypes": [["fact", 4], ["dimension", 3], ["other", 4]]}, "nextCursor"}` |
 | `GET /models/{name}` | the row with `relation`, `file`, `primaryEntity`, `links` (`out`, `in`), `dimensions`, `metricsDefined`, `columns` |
+| `GET /models/{name}/sql` | `{"name", "file", "sql"}`: the model's file as its author wrote it, from the build |
 | `POST /models/{name}/open` | `ml dev` only: opens the model's SQL file in your editor |
 
 ### For extensions

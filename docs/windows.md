@@ -101,7 +101,7 @@ PowerShell's `>` re-encodes what it redirects, so `ml query ... --format csv > o
 accents. Let ml write the file in UTF-8:
 
 ```powershell
-ml query gross_adds --by brand__name --last 30 --format csv --output out.csv
+ml query revenue --by brand__name --last 30 --format csv --output out.csv
 ```
 
 ### Stopping ml
@@ -115,7 +115,7 @@ computer can reach it.
 
 ### Claude Desktop
 
-Claude Desktop reads `%APPDATA%\Claude\claude_desktop_config.json` on Windows. The MCP page in
+Claude Desktop reads `%APPDATA%\Claude\claude_desktop_config.json` on Windows. The Connect AI page in
 `ml dev` shows what to add, with the Windows paths.
 
 ### Scheduling without `ml dev`

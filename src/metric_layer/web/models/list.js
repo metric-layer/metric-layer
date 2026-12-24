@@ -3,17 +3,25 @@
 // one row for each dbt model or seed: its name and file, its semantic model, the FACT or DIM
 // label, how it is materialized, about how many rows it holds, and how many metrics and
 // dimensions it carries. What is picked lives in the link: /models?search=fct&type=fact&page=2.
+//
+// In ml dev's own frame the same list is Data's Tables tab (pages/data.js), in everyday words:
+// the table, what it holds, its rows and metrics, and the file that makes it. The FACT and DIM
+// labels stay on a table's own page.
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { el } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { PAGE_SIZE, catalogStyles, modelPath, num, pageLink, pageOf, pager, tiles } from "../metrics/tiles.js";
+import { dataHead, dataTitle, inData } from "../pages/data.js";
 
 // A table's type as the page writes it. FACT is a filled chip, DIM an outlined one and Other
 // plain words, so they differ by more than colour.
 export const TYPE_LABELS = { fact: "FACT", dimension: "DIM", other: "Other" };
 const TYPE_TITLES = { fact: "A fact table: it holds metrics", dimension: "A dimension table: other models link to it", other: "Neither a fact nor a dimension table" };
+
+// The same three, as Data's Tables tab says them.
+const HOLDS = { fact: "Things that happened", dimension: "Things you split by", other: "Other" };
 
 export function typeChip(type) {
   const known = type in TYPE_LABELS ? type : "other";
@@ -28,9 +36,13 @@ export async function renderModelsList(main, view) {
   if (view.stale()) return;
   const { basePath } = view.settings;
   const query = new URLSearchParams(view.route.query);
-  if (view.settings.chrome === "full") document.title = "Models · ml";
+  const plain = inData(view); // Data's Tables tab, in ml dev's own frame
+  const unit = plain ? "table" : "model";
+  const names = plain ? HOLDS : TYPE_LABELS;
+  if (plain) dataTitle(view, "/models");
+  else if (view.settings.chrome === "full") document.title = "Models · ml";
 
-  const input = el("input", { type: "search", class: "field search-field", placeholder: "Name or semantic model", "aria-label": "Search models", autocomplete: "off", spellcheck: "false" });
+  const input = el("input", { type: "search", class: "field search-field", placeholder: plain ? "Find a table" : "Name or semantic model", "aria-label": plain ? "Search tables" : "Search models", autocomplete: "off", spellcheck: "false" });
   input.value = query.get("search") || "";
   const count = el("p", { class: "description", "aria-live": "polite" });
   const tileSlot = el("div", { class: "tile-slot" });
@@ -85,24 +97,24 @@ export async function renderModelsList(main, view) {
     const snapshots = models.filter((each) => each.resourceType === "snapshot").length;
     const made = whole
       ? [plural(all - seeds - snapshots, "dbt model"), seeds ? plural(seeds, "seed") : null, snapshots ? plural(snapshots, "snapshot") : null].filter(Boolean).join(", ").replace(/, ([^,]*)$/, " and $1")
-      : plural(all, "model");
+      : plural(all, unit);
     count.textContent = search
-      ? `${plural(all, "model")} · ${num(total)} match${total === 1 ? "es" : ""} "${search}"`
-      : `${made}. FACT tables hold metrics; DIM tables are what they link to.`;
+      ? `${plural(all, unit)} · ${num(total)} match${total === 1 ? "es" : ""} "${search}"`
+      : plain ? `${made}.` : `${made}. FACT tables hold metrics; DIM tables are what they link to.`;
 
     const types = new Map((answer.facets && Array.isArray(answer.facets.tableTypes) ? answer.facets.tableTypes : []).map(([key, n]) => [String(key), Number(n) || 0]));
     tileSlot.replaceChildren(tiles({
-      label: "Table type", value: type,
-      items: ["fact", "dimension", "other"].filter((each) => types.has(each) || each === type).map((each) => ({ value: each, label: TYPE_LABELS[each], count: types.get(each) || 0 })),
+      label: plain ? "What a table holds" : "Table type", value: type,
+      items: ["fact", "dimension", "other"].filter((each) => types.has(each) || each === type).map((each) => ({ value: each, label: names[each], count: types.get(each) || 0 })),
       onChange: (to) => change({ type: to }),
     }));
-    showing.replaceChildren(el("span", {}, `Showing ${num(total)} of ${plural(all, "model")}`));
+    showing.replaceChildren(el("span", {}, `Showing ${num(total)} of ${plural(all, unit)}`));
     const page = pageOf(query);
-    pages.replaceChildren(...[pager({ page, total, shown: models.length, unit: "model", onPage: (to) => change({ page: to > 1 ? String(to) : null }) })].filter(Boolean));
+    pages.replaceChildren(...[pager({ page, total, shown: models.length, unit, onPage: (to) => change({ page: to > 1 ? String(to) : null }) })].filter(Boolean));
 
     if (!models.length) {
       if (!all) {
-        body.replaceChildren(emptyState("No models yet. Add one in pipeline/models/ and run ml build."));
+        body.replaceChildren(emptyState(plain ? "No tables yet. Add a model in pipeline/models/ and run ml build." : "No models yet. Add one in pipeline/models/ and run ml build."));
         return;
       }
       const clear = el("button", { type: "button", class: "plain" }, search ? "Clear search" : "Show all");
@@ -111,10 +123,32 @@ export async function renderModelsList(main, view) {
         change({ search: null, type: search ? type : null });
       });
       body.replaceChildren(el("div", { class: "empty with-action" },
-        el("span", {}, search ? `No model matches "${search}"${type ? ` among ${TYPE_LABELS[type] || type} tables` : ""}.` : `No ${TYPE_LABELS[type] || type} tables.`), clear));
+        el("span", {}, search ? `No ${unit} matches "${search}"${type ? (plain ? ` among "${names[type] || type}"` : ` among ${TYPE_LABELS[type] || type} tables`) : ""}.`
+          : plain ? `No tables under "${names[type] || type}".` : `No ${TYPE_LABELS[type] || type} tables.`), clear));
       return;
     }
     const number = (n) => el("span", { class: n ? "" : "zero" }, num(n));
+    if (plain) {
+      body.replaceChildren(el("section", { class: "card catalog-card", "aria-label": "Tables" },
+        el("div", { class: "table-wrap" }, el("table", { class: "models-table data-table" },
+          el("thead", {}, el("tr", {},
+            ["Table", "Holds"].map((text) => el("th", { scope: "col", class: "text" }, text)),
+            ["Rows", "Metrics"].map((text) => el("th", { scope: "col" }, text)),
+            el("th", { scope: "col", class: "text" }, "Made by"))),
+          el("tbody", {}, models.map((model) => {
+            const file = model.sqlFile ? String(model.sqlFile) : "";
+            const row = el("tr", {},
+              el("th", { scope: "row", class: "text model-cell" }, pageLink(view, modelPath(view, model.name), model.name, { class: "model-link" })),
+              el("td", { class: "text data-holds", "data-label": "Holds" }, HOLDS[model.tableType] || HOLDS.other),
+              el("td", { "data-label": "Rows", class: typeof model.rowsAbout === "number" ? "" : "muted" }, typeof model.rowsAbout === "number" ? num(model.rowsAbout) : "No estimate"),
+              el("td", { "data-label": "Metrics" }, model.metrics ? num(model.metrics) : el("span", { class: "sr" }, "None")),
+              el("td", { class: "text data-made", "data-label": "Made by", ...(file ? { title: file } : {}) }, file ? file.split("/").pop() : "—"));
+            row.dataset.name = model.name;
+            row.dataset.type = model.tableType || "other";
+            return row;
+          }))))));
+      return;
+    }
     body.replaceChildren(el("section", { class: "card catalog-card", "aria-label": "Models" },
       el("div", { class: "table-wrap" }, el("table", { class: "models-table" },
         el("thead", {}, el("tr", {},
@@ -143,6 +177,18 @@ export async function renderModelsList(main, view) {
   });
   view.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 
+  if (plain) {
+    count.className = "description";
+    main.replaceChildren(
+      ...dataHead(view, "/models"),
+      el("div", { class: "data-bar" },
+        el("label", { class: "control metrics-search" }, el("span", { class: "control-label" }, "Search tables"),
+          el("div", { class: "search-box" }, icon("search", 15), input)),
+        count),
+      tileSlot, showing, body, pages);
+    await load();
+    return;
+  }
   main.replaceChildren(
     el("div", { class: "head" },
       el("div", { class: "head-text" }, el("h1", {}, "Models"), count),

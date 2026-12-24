@@ -20,7 +20,8 @@ export class ApiError extends Error {
 const ABORTED = { error: "Stopped: the page changed.", code: "aborted" };
 
 // createApi(settings)(signal) -> {get(path), post(path, body)}
-export function createApi({ apiBase, headers, credentials, onError, unreachable }) {
+export function createApi({ apiBase, headers, credentials, onError, unreachable, fetch: ask }) {
+  const send = typeof ask === "function" ? ask : (url, init) => fetch(url, init); // the host's answers, or the network
   function report(error) {
     if (onError) {
       try { onError({ status: error.status, code: error.code, message: error.message }); } catch (_) { /* the host's problem */ }
@@ -38,7 +39,7 @@ export function createApi({ apiBase, headers, credentials, onError, unreachable 
     let response;
     let data = null;
     try {
-      response = await fetch(apiBase + path, init);
+      response = await send(apiBase + path, init);
       if ((response.headers.get("Content-Type") || "").includes("json")) data = await response.json().catch(() => null);
     } catch (_) {
       if (signal && signal.aborted) throw new ApiError(0, ABORTED);

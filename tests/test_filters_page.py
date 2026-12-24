@@ -762,9 +762,10 @@ def test_the_advanced_builder_sends_its_tree_to_the_explorer(site, opened, width
     page.goto(f"{site}/metrics/orders")
     page.locator(".explore-result canvas").wait_for()
     advanced = page.locator(".control-advanced .trigger")
-    assert page.locator(".control-advanced .control-label").inner_text() == "Advanced" and advanced.inner_text() == "Add conditions"
+    assert not advanced.is_visible()  # behind the card's menu until someone wants it
     before = len(o.explores)
-    advanced.click()
+    page.locator(".explore-card .block-menu-button").click()
+    page.get_by_role("menuitem", name="Add conditions").click()
     builder = page.locator(".builder-pop")
     assert builder.locator(".builder-head h2").inner_text() == "Filters"
     assert builder.locator(".builder-match .seg").all_inner_texts() == ["Match all", "Match any"]

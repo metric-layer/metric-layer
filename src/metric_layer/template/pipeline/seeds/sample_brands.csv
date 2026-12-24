@@ -1,6 +1,5 @@
-brand_id,brand_name
-1,Aurora
-2,Bolt
-3,Comet
-4,Delta
-5,Ember
+brand_id,brand_name,daily_orders,typical_order
+1,Moonmug,70,29
+2,Snackhound,55,36
+3,Sockadoodle,45,24
+4,Fernbuddy,30,54

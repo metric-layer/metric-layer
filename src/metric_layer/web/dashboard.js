@@ -19,6 +19,7 @@ import { icon } from "./icons.js";
 import { copyText, logsButton } from "./logs.js";
 import { ALL, defaultPick, isAll, pickRequest, pickText, samePick } from "./picks.js";
 import { dashboardBodies, filterControls, urlParams } from "./registry.js";
+import { sampleNote } from "./samples.js";
 import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
@@ -26,7 +27,7 @@ import { downloadCsv, fileName } from "./export/csv.js";
 import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
 import { errorCard, foot, head, notes, skeleton, titleOf } from "./blocks/frame.js";
-import { dateControl } from "./controls/dates.js";
+import { dateControl, presetMenu } from "./controls/dates.js";
 import { filterControl } from "./controls/filters.js";
 import { compareMenu, grainLabel, grainSwitch } from "./controls/switches.js";
 
@@ -43,7 +44,8 @@ const whole = (text) => (/^\d+$/.test(text || "") ? Number(text) : null);
 
 export async function showDashboard(view, name) {
   const version = whole(view.route.query.get("version"));
-  const info = await view.api.get(`/dashboards/${encodeURIComponent(name)}${version === null ? "" : `?version=${version}`}`);
+  const described = await view.api.get(`/dashboards/${encodeURIComponent(name)}${version === null ? "" : `?version=${version}`}`);
+  const info = view.settings.embed ? partOf(described, view.settings.embed) : described;
   if (view.stale()) return;
   const metrics = info.metrics || {};
   if (view.settings.chrome === "full") document.title = `${info.title} · ml`;
@@ -94,13 +96,30 @@ export async function showDashboard(view, name) {
   else render(page);
 }
 
+// The part of a dashboard a web page embeds (ml.js's `embed`): its blocks, still asked for by
+// their place in the file, and the controls it names. A filter left out has no control and
+// can't be clicked into, so the page only ever asks for what it offers.
+function partOf(info, { blocks = null, controls = true, dates = null }) {
+  const has = (name) => controls === true || (Array.isArray(controls) && controls.includes(name));
+  const all = (info.blocks || []).map((block, index) => ({ ...block, index: block.index ?? index }));
+  const only = (setting, name) => (has(name) || !setting ? setting : { ...setting, options: [] });
+  return {
+    ...info,
+    blocks: Array.isArray(blocks) ? blocks.map((index) => all.find((block) => block.index === index)).filter(Boolean) : all,
+    dates: { ...info.dates, hidden: !has("dates"), presetsOnly: dates === "presets" },
+    grain: only(info.grain, "grain"),
+    compare: only(info.compare, "compare"),
+    filters: (info.filters || []).filter((filter) => has(filter.dimension)),
+  };
+}
+
 // A dashboard that isn't made of blocks (a React dashboard): its title, then the
 // body another module draws (registerDashboardBody).
 function renderBody(page) {
   const { info } = page;
   const body = el("div", { class: "dashboard-body", "data-kind": info.kind });
   page.main.classList.remove("refreshing");
-  page.main.replaceChildren(header(page), body);
+  page.main.replaceChildren(...[header(page), sampleNote(info.samples, page, "dashboard"), body].filter(Boolean));
   const draw = dashboardBodies().get(info.kind);
   if (!draw) {
     body.append(el("p", { class: "muted" }, `This version of the page can't draw ${info.kind} dashboards.`));
@@ -205,7 +224,12 @@ function controlsRow(page) {
   const grain = info.grain || {};
   const compare = info.compare || {};
 
-  row.append(dateControl(ctx, {
+  if (info.dates && info.dates.presetsOnly && !info.dates.hidden) {
+    row.append(presetMenu(info.dates.presets || [], {
+      range, today: info.today, dataRange: info.dataRange, signal: page.signal,
+      onPick: (preset) => change(page, { dates: preset.phrase, asOf: null }, { range: preset, focus: ".control-dates .trigger" }),
+    }));
+  } else if (!(info.dates && info.dates.hidden)) row.append(dateControl(ctx, {
     range, asOf: state.asOf, presets: (info.dates && info.dates.presets) || [], units: project.units || [],
     today: info.today, dataRange: info.dataRange, file: info.file,
     onApply: (picked) => change(page, { dates: picked.phrase, asOf: picked.asOf }, { range: picked.range, focus: ".control-dates .trigger" }),
@@ -301,12 +325,13 @@ function render(page) {
   blocks.forEach((block, index) => drawBlock(page, api, cards[index], block, block.index ?? index).then(settled));
 
   page.main.classList.remove("refreshing");
-  page.main.replaceChildren(
-    header(page),
+  page.main.replaceChildren(...[
+    page.settings.embed ? null : header(page), // the web page says what it shows
+    sampleNote(info.samples, page, "dashboard"),
     controlsRow(page),
     failures,
     grid,
-  );
+  ].filter(Boolean));
   watchTheme(page, cards);
 }
 

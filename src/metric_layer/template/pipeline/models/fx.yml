@@ -1,4 +1,4 @@
-# Spend in other currencies, at the European Central Bank's daily reference rates
+# Revenue in other currencies, at the European Central Bank's daily reference rates
 # (ingestion/exchange_rates.py). One entity, currency, joins both facts to
 # dim_currencies, so the dimension currency__code (label "Currency") filters every
 # currency metric at once. Adding across currencies makes no sense, so each metric
@@ -39,12 +39,12 @@ models:
             decimals: 4
             one_of: {dimension: currency__code, default: EUR}
 
-  - name: fct_spend_fx
-    semantic_model: {enabled: true, name: spend_fx}
+  - name: fct_revenue_fx
+    semantic_model: {enabled: true, name: revenue_fx}
     agg_time_dimension: date
     columns:
-      - name: spend_fx_id
-        entity: {type: primary, name: spend_fx}
+      - name: revenue_fx_id
+        entity: {type: primary, name: revenue_fx}
       - name: brand_name
         entity: {type: foreign, name: brand}
       - name: channel_name
@@ -55,12 +55,12 @@ models:
         granularity: day
         dimension: {type: time}
     metrics:
-      - name: spend_converted
-        label: Spend in the chosen currency
-        description: Ad spend converted at the ECB reference rate. Pick one currency.
+      - name: revenue_converted
+        label: Revenue in the chosen currency
+        description: Revenue converted at the ECB reference rate. Pick one currency.
         type: simple
         agg: sum
-        expr: spend_converted
+        expr: revenue_converted
         config:
           meta:
             format: currency

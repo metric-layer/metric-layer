@@ -58,6 +58,7 @@ def test_big_catalog(big_catalog):
         meta = engine.metrics["signup_metric_000"].meta
         assert meta["certified"] is True and list(meta["synonyms"]) == ["signups booked", "new signups"]
         assert sum(1 for name in synthetic if engine.metrics[name].meta.get("hidden")) == 50
+        assert sum(1 for name in engine.dimensions("signup_metric_000") if name.startswith("account__trait_")) == 60
     finally:
         engine.close()
     manifest = json.loads((big_catalog.data / "dbt_manifest.json").read_text(encoding="utf-8"))

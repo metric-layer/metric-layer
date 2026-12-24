@@ -98,7 +98,7 @@ def test_colours():
         assert colors.contrast(dark, colors.CARD["dark"]) >= 3, token
     assert round(colors.contrast("#A58BF0", "#FFFFFF"), 2) == 2.78
     assert colors.parse_color("#888888", pytest.fail) == {"light": "#888888", "dark": "#888888"}  # passes both
-    assert colors.parse_color({"light": "series-3", "dark": "#9BD469"}, pytest.fail) == {"light": "#AD8400", "dark": "#9BD469"}
+    assert colors.parse_color({"light": "series-3", "dark": "#9BD469"}, pytest.fail) == {"light": "#0A3A58", "dark": "#9BD469"}
     assert colors.parse_color("accent", pytest.fail) == "accent"
     with pytest.raises(ValueError, match="isn't a colour"):
         colors.parse_color("red; background: url(x)", lambda m: (_ for _ in ()).throw(ValueError(m)))

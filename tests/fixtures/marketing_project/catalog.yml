@@ -1,0 +1,8 @@
+# How the Metrics page lists metrics: the featured set and the categories.
+# A metric's own config.meta (featured, category) wins over this file. Reference: docs/catalog.md
+version: 1
+featured: [gross_adds, spend, cpa, predicted_gross_adds]
+categories:
+  Growth: [gross_adds, predicted_gross_adds, gross_billings]
+  Marketing: [spend, cpa, channel_count, visits]
+  Currencies: [spend_converted, exchange_rate]

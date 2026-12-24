@@ -10,6 +10,7 @@
 import { el } from "../dom.js";
 import { plural } from "../format.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
+import { inData } from "../pages/data.js";
 import { allowed } from "../registry.js";
 import { columnName, kindText, mono, relationshipStyles, relationshipsPath } from "./words.js";
 
@@ -40,7 +41,8 @@ function joinsCard(view, fill) {
   return node;
 }
 
-const mapLink = (view, table) => pageLink(view, relationshipsPath(view, table), `See ${table} on the Relationships map`, { class: "rel-link" });
+// ml dev's own frame calls the page Data's Links tab; a host's keeps Relationships.
+const mapLink = (view, table) => pageLink(view, relationshipsPath(view, table), inData(view) ? `See ${table} in Data, Links` : `See ${table} on the Relationships map`, { class: "rel-link" });
 
 export function joinsMetricSection(metric, view) {
   const name = metric.modelName || null;
@@ -65,8 +67,8 @@ export function joinsModelSection(model, view) {
     const added = data.models.some((each) => each.name === model.name);
     if (!added) {
       return data.unmodelled.some((each) => each.name === model.name)
-        ? [el("p", { class: "rel-card-note" }, "This table isn't in the semantic layer yet, so it joins nothing. Add it on the Relationships page."),
-          pageLink(view, relationshipsPath(view), "Open Relationships", { class: "rel-link" })]
+        ? [el("p", { class: "rel-card-note" }, inData(view) ? "This table isn't in the semantic layer yet, so it joins nothing. Add it in Data, under Links." : "This table isn't in the semantic layer yet, so it joins nothing. Add it on the Relationships page."),
+          pageLink(view, relationshipsPath(view), inData(view) ? "Open Links" : "Open Relationships", { class: "rel-link" })]
         : null;
     }
     const out = data.links.filter((link) => link.from.model === model.name);

@@ -13,7 +13,7 @@
 import { el } from "../dom.js";
 import { BLANK, fmt, rangeLabel } from "../format.js";
 import { cells } from "../registry.js";
-import { sparkPoints, sparkline } from "../sparkline.js";
+import { sparkPoints, sparkTips, sparkline } from "../sparkline.js";
 import { key } from "../tooltip.js";
 import { emptyState } from "./frame.js";
 
@@ -41,6 +41,21 @@ export function table(card, block, data, page, slots = {}) {
     if (pick) picks.set(column.key, pick);
   }
   const body = el("tbody", {});
+  // The sparklines can be read point by point (sparkline.js), with one set of listeners on
+  // the body however many rows there are. Anywhere in a line's cell reads it: the cell is a
+  // bigger thing to hit than the line.
+  //
+  // Keyboard: a table of twenty rows must not be twenty tab stops, and a line that only the
+  // mouse can read leaves the keyboard with less. So the table's lines are one tab stop (the
+  // first row's, or the one last read): Left and Right read along a line, Up and Down move
+  // to the next row's line at the same period. Every line keeps a label that sums it up.
+  //
+  // A row that filters the page when clicked: a finger's tap in the line's cell reads the
+  // line and does not filter (sparkTips stops that click); a tap anywhere else in the row,
+  // and a mouse's click anywhere, filter as before. Not in a report's picture (print mode).
+  const live = !(page.settings || {}).print && columns.some((c) => c.kind === "sparkline");
+  const tips = live ? sparkTips(body, (target) => target.closest("td.spark-cell")?.querySelector(".spark") || null, { rows: true }) : null;
+  if (tips && slots.onDispose) slots.onDispose(tips.dispose);
   const headers = new Map();
 
   function cell(column, row, index) {
@@ -61,7 +76,13 @@ export function table(card, block, data, page, slots = {}) {
       const points = sparkPoints(Array.isArray(value) ? value : [], column.partial || {});
       const last = points.length ? points[points.length - 1][1] : null;
       const label = `${column.label}: ${points.length} ${column.grain || "period"}s, latest ${fmt(last, infoOf(column))}`;
-      return el("td", { class: "spark-cell" }, sparkline(points, column.partial || {}, { width: 96, height: 28, label }));
+      if (!live) return el("td", { class: "spark-cell" }, sparkline(points, column.partial || {}, { width: 96, height: 28, label }));
+      // The tooltip names the row, since it may float over another one: "Aurora  1,204".
+      const name = columns.filter((c) => c.kind === "dimension").map((c) => (row[c.key] == null || row[c.key] === "" ? BLANK : String(row[c.key]))).join(" \u00b7 ");
+      return el("td", { class: "spark-cell" }, sparkline(points, column.partial || {}, {
+        width: 96, height: 28, label: name ? `${name}, ${label}` : label, tabindex: -1,
+        tip: { grain: column.grain, info: infoOf(column), name: name || column.label, labels: column.labels || null, today },
+      }));
     }
     if (column.kind !== "metric") return el("td", { class: `cell-${column.kind}` }, registered(column, row, value, false));
     return el("td", { class: column.predicted ? "predicted" : "" }, fmt(value, infoOf(column), { decimals }));
@@ -80,6 +101,7 @@ export function table(card, block, data, page, slots = {}) {
   }
 
   function draw() {
+    tips?.hide(); // the rows are made again (a sort): a tooltip must not outlive its line
     body.replaceChildren(...rows.map((row) => {
       const tr = el("tr", {}, columns.map((column, index) => cell(column, row, index)));
       if (picks.size) {
@@ -90,6 +112,7 @@ export function table(card, block, data, page, slots = {}) {
       }
       return tr;
     }));
+    body.querySelector(".spark[tabindex]")?.setAttribute("tabindex", "0");
     for (const [name, th] of headers) {
       if (order && order.key === name) th.setAttribute("aria-sort", order.descending ? "descending" : "ascending");
       else th.removeAttribute("aria-sort");
@@ -112,7 +135,7 @@ export function table(card, block, data, page, slots = {}) {
 
   const head = el("tr", {}, columns.map((column) => {
     const text = column.kind !== "dimension";
-    if (column.kind === "sparkline") return el("th", { scope: "col", class: "text" }, el("span", { class: "sr" }, "Trend: "), column.label);
+    if (column.kind === "sparkline") return el("th", { scope: "col", class: "text spark-cell" }, el("span", { class: "sr" }, "Trend: "), column.label);
     const title = column.predicted && column.range ? `${column.label}: ${rangeLabel(column.range.start, column.range.end, today)}` : `Sort by ${column.label}`;
     const th = el("th", { scope: "col", class: text ? "" : "text" },
       el("button", { type: "button", title, onclick: () => sortBy(column) },
@@ -123,7 +146,7 @@ export function table(card, block, data, page, slots = {}) {
 
   const totals = data.totals && typeof data.totals === "object" ? el("tfoot", {}, el("tr", {}, columns.map((column, index) => {
     if (column.kind === "dimension") return index === firstDimension ? el("th", { scope: "row", class: "text" }, "Total") : el("td", {});
-    if (column.kind === "sparkline") return el("td", {});
+    if (column.kind === "sparkline") return el("td", { class: "spark-cell" });
     if (column.kind !== "metric") return el("td", { class: `cell-${column.kind}` }, registered(column, data.totals, data.totals[column.key], true));
     return el("td", { class: column.predicted ? "predicted" : "" }, fmt(data.totals[column.key], infoOf(column), { decimals }));
   }))) : null;

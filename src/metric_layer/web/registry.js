@@ -155,7 +155,7 @@ export const urlParams = () => all().urlParams;
 // A page under basePath. render(main, ctx) draws it; ctx is the page's view with
 // ctx.host ({propose, applyOverride, removeOverride, savePreference, ...}), ctx.propose,
 // ctx.writes ("propose" | "file" | null) and ctx.rest (the path after the page's own).
-//   nav: true                     an item in the top bar, named by title
+//   nav: true                     an item in the navigation (ml dev's sidebar, a host's top bar), named by title
 //   nav: {parent: "/metrics", label: "Models"}   a tab of its parent
 //   action: "view" | "explore" | "save_dashboard"   hidden from roles that can't
 //   feature: "jobs"               hidden unless features.jobs is on
@@ -217,7 +217,7 @@ export function registerMetricsList(render) {
 }
 export const metricsList = () => all().metricsList;
 
-// render(metric, ctx) -> Node | null: an item beside a metric's title on its page (a Certified badge, a star).
+// render(metric, ctx) -> Node | null: an item beside a metric's title on its page (a Certified badge, a bookmark).
 export function registerMetricBadge(name, render) {
   need(name, "string", "registerMetricBadge's name");
   need(render, "function", "registerMetricBadge's render");

@@ -11,13 +11,13 @@
 // comparison's guessed), both say "(worse, guessed from the name)".
 //
 // A predicted metric gets a dashed outline, the Predicted key, its forecast
-// window and both held-out errors.
+// window and how far off it was when tested, by the day and in all.
 
 import { el } from "../dom.js";
 import { changeText, diffDays, fmt, rangeLabel, share } from "../format.js";
-import { sparkline } from "../sparkline.js";
+import { sparkPoints, sparkTips, sparkline } from "../sparkline.js";
 import { attachTip, key, tipNode } from "../tooltip.js";
-import { notes, status } from "./frame.js";
+import { notes, status, testedText } from "./frame.js";
 
 const ARROWS = { up: "M4 11.5 L11.5 4 M6 4 H11.5 V9.5", down: "M4 4.5 L11.5 12 M6 12 H11.5 V6.5", flat: "M3 8 H13 M9.5 4.5 L13 8 L9.5 11.5" };
 
@@ -43,7 +43,7 @@ export function stat(card, block, data, page, slots) {
   const value = el("div", { class: "stat-value" }, fmt(data.value, info, { compact: "stat" }));
   if (data.value != null) value.title = fmt(data.value, info);
   const spark = data.sparkline && Array.isArray(data.sparkline.points) && data.sparkline.points.length > 1
-    ? sparkline(data.sparkline.points, data.sparkline.partial) : null;
+    ? line(card, data.sparkline, { info, label, page, slots }) : null;
   card.append(el("div", { class: "stat-main" }, value,
     predicted ? el("span", { class: "predicted-key" }, key(null, "dash"), "Predicted") : spark));
 
@@ -54,7 +54,7 @@ export function stat(card, block, data, page, slots) {
       ? diffDays(info.forecast.heldOutFirst, info.forecast.aheadFirst) : null;
     const total = typeof forecast.heldOutTotalError === "number"
       ? ` · ${share(forecast.heldOutTotalError)}${window ? ` over ${window} days` : " in total"}` : "";
-    foot.append(el("div", { class: "stat-line stat-error" }, `Held-out error ${share(forecast.heldOutError)} a day${total}`));
+    foot.append(el("div", { class: "stat-line stat-error" }, `${testedText(forecast.heldOutError)}${total}`));
   }
   const compare = data.compare;
   if (compare) foot.append(el("div", { class: "stat-line" }, change(compare, { data, info, label, today, page, slots })));
@@ -68,8 +68,33 @@ export function stat(card, block, data, page, slots) {
   if (said) card.append(said);
 }
 
-// "↗ 1.1% vs previous 90 days", coloured by whether that is good.
-function change(compare, { data, info, label, today, page, slots }) {
+// The stat's sparkline, readable point by point (sparkline.js): hover, tap or focus it
+// and a tooltip names each period and its value. It is a tab stop, labelled with what
+// it shows. A report's picture (print mode) keeps the plain line: nothing there moves.
+function line(card, spark, { info, label, page, slots }) {
+  if ((page.settings || {}).print) return sparkline(spark.points, spark.partial);
+  const grain = spark.grain || "period";
+  const shown = sparkPoints(spark.points, spark.partial);
+  const said = shown.length > 1 ? `${label}: ${shown.length} ${grain}s, latest ${fmt(shown[shown.length - 1][1], info)}` : null;
+  const svg = sparkline(spark.points, spark.partial, {
+    label: said, tabindex: 0,
+    tip: { grain: spark.grain, info, name: label, labels: spark.labels || null, today: page.info.today },
+  });
+  // The line is small, so a pointer or a finger a few pixels off it still reads it; a
+  // control of the card (its menu, the change's own tooltip) keeps its own pointer.
+  const near = (target, event) => {
+    if (target.closest("button, a, .change")) return null;
+    const box = svg.getBoundingClientRect();
+    const inside = event.clientX >= box.left - 6 && event.clientX <= box.right + 6 && event.clientY >= box.top - 8 && event.clientY <= box.bottom + 8;
+    return inside ? svg : null;
+  };
+  slots.onDispose(sparkTips(card, near).dispose);
+  return svg;
+}
+
+// "↗ 1.1% vs previous 90 days", coloured by whether that is good. A metric's page shows the
+// same line beside its own number (metrics.js).
+export function change(compare, { data, info, label, today, page, slots }) {
   const shown = changeText(compare);
   if (!shown) {
     return el("span", { class: "change", title: "There is no earlier value to compare with." }, `– ${compare.label}`);

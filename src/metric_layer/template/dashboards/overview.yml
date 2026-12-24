@@ -1,0 +1,50 @@
+# A dashboard is a list of blocks, each naming metrics from pipeline/models/.
+# Save the file and the page updates. Reference: docs/dashboards.md
+version: 2
+title: Store overview
+description: How the store is doing, and where revenue is heading.
+
+filters:
+  - brand__name
+  - channel__name
+
+dates:
+  default: last_90_days
+  presets: [last_7_days, last_30_days, last_90_days, last_10_weeks, last_12_months, this_month, previous_month, year_to_date, all]
+grain:
+  default: day
+  options: [day, week, month, quarter, year]
+compare: previous_period
+
+blocks:
+  - stat: revenue
+    sparkline: week
+  - stat: orders
+    sparkline: week
+  - stat: aov
+    sparkline: week
+  - stat: refund_rate
+    sparkline: week
+
+  - line: [revenue, predicted_revenue]
+    title: Revenue, and the next 14 days
+    subtitle: The dashed line is the forecast. It starts 14 days back, so you can see how close it was.
+
+  - line: refund_rate
+    by: brand__name
+    grain: week
+    title: Refund rate by brand
+
+  - bar: revenue
+    by: channel__name
+    title: Revenue by channel
+
+  - table:
+      - {sparkline: revenue, label: Weekly revenue}
+      - revenue
+      - orders
+      - aov
+      - refund_rate
+    by: brand__name
+    title: By brand
+    sort: -revenue

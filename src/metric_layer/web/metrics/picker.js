@@ -42,7 +42,7 @@ import { el } from "../dom.js";
 import { icon } from "../icons.js";
 import { openPopover } from "../controls/popover.js";
 import { OTHER, grouped, hasCategories } from "./categories.js";
-import { featuredCounts, featuredSwitch, star } from "./featured.js";
+import { bookmark, featuredCounts, featuredSwitch } from "./featured.js";
 import { catalogStyles, formatGlyph, kindItems, num } from "./tiles.js";
 
 const PAGE = 50;
@@ -161,7 +161,7 @@ export function metricPicker(view, options = {}) {
       const locked = refused(metric);
       const on = selected.has(metric.name);
       const node = el("div", { class: "picker-option", role: "option", id: `${id}-${index}`, "aria-selected": String(on), ...(locked ? { "aria-disabled": "true" } : {}) },
-        star(metric),
+        bookmark(metric, { off: "space" }),
         el("div", { class: "picker-text" },
           el("div", { class: "picker-title" }, el("span", { class: "picker-label" }, metric.label || metric.name), el("code", { class: "picker-name" }, metric.name)),
           locked ? el("div", { class: "picker-reason" }, locked) : null),

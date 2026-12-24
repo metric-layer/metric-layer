@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install ml</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22 width=%2216%22 height=%2216%22 role=%22img%22 aria-label=%22Metric Layer%22%3E%3Cstyle%3E@media (prefers-color-scheme: dark) { .tile { fill: %23f4f6fa } .ink { fill: %230a0c11 } }%3C/style%3E%3Crect x=%223%22 y=%223%22 width=%2213%22 height=%2213%22 rx=%223%22 fill=%22%23ffab1a%22/%3E%3Crect x=%222%22 y=%222%22 width=%2213%22 height=%2213%22 rx=%223%22 fill=%22%23ff4f7b%22/%3E%3Crect x=%221%22 y=%221%22 width=%2213%22 height=%2213%22 rx=%223%22 fill=%22%238a63ff%22/%3E%3Crect class=%22tile%22 width=%2213%22 height=%2213%22 rx=%223%22 fill=%22%230a0c11%22/%3E%3Cpath class=%22ink%22 fill=%22%23f4f6fa%22 d=%22M1.65 9.65V4.9H2.67V5.59H2.88L2.71 5.71Q2.71 5.31 2.95 5.06Q3.18 4.82 3.52 4.82Q3.9 4.82 4.1 5.14Q4.31 5.45 4.31 5.98L4.15 5.59H4.4L4.32 5.71Q4.32 5.31 4.54 5.06Q4.77 4.82 5.15 4.82Q5.58 4.82 5.85 5.14Q6.12 5.46 6.12 6.02V9.65H5V6.11Q5 5.91 4.92 5.8Q4.83 5.7 4.66 5.7Q4.5 5.7 4.41 5.8Q4.33 5.91 4.33 6.11V9.65H3.44V6.11Q3.44 5.91 3.35 5.8Q3.27 5.7 3.1 5.7Q2.94 5.7 2.85 5.8Q2.76 5.91 2.76 6.11V9.65ZM9.84 9.65Q9.34 9.65 8.96 9.44Q8.58 9.23 8.37 8.85Q8.15 8.47 8.15 7.97V4.51H6.69V3.35H9.45V7.97Q9.45 8.2 9.59 8.34Q9.73 8.49 9.97 8.49H11.35V9.65Z%22/%3E%3C/svg%3E">
 <meta name="description" content="Install ml, the metric-layer command: one local data project with a dbt pipeline, metrics, predictions and dashboards.">
 <style>
   :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #6e6e73; --bg: #ffffff; --code: #f5f5f7; --line: #e2e2e7; }
@@ -11,6 +12,9 @@
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 46rem; margin: 0 auto; padding: 4rem 1.5rem 3rem; }
   h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  .mark { display: block; margin: 0 0 1.25rem; }
+  .mark .tile { fill: #0a0c11; } .mark .ink { fill: #f4f6fa; }
+  @media (prefers-color-scheme: dark) { .mark .tile { fill: #f4f6fa; } .mark .ink { fill: #0a0c11; } }
   .lead { color: var(--muted); margin: 0 0 2.5rem; }
   h2 { font-size: 1rem; margin: 2rem 0 .5rem; }
   pre { margin: 0; padding: .85rem 1rem; background: var(--code); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
@@ -21,6 +25,13 @@
 </head>
 <body>
 <main>
+  <svg class="mark" viewBox="0 0 136 136" width="68" height="68" role="img" aria-label="Metric Layer">
+    <rect x="24" y="24" width="112" height="112" rx="24" fill="#ffab1a"/>
+    <rect x="16" y="16" width="112" height="112" rx="24" fill="#ff4f7b"/>
+    <rect x="8" y="8" width="112" height="112" rx="24" fill="#8a63ff"/>
+    <rect class="tile" width="112" height="112" rx="24"/>
+    <path class="ink" d="M29.8 73.46V47.15H34.14V50.51H35.08L34.34 51.51Q34.34 49.3 35.55 47.98Q36.76 46.67 38.74 46.67Q40.89 46.67 42.08 48.34Q43.26 50.01 43.26 52.96L42.1 50.51H43.9L43.14 51.51Q43.14 49.3 44.36 47.98Q45.59 46.67 47.63 46.67Q50.09 46.67 51.48 48.52Q52.88 50.36 52.88 53.44V73.46H48.26V53.55Q48.26 52.08 47.63 51.26Q47 50.45 45.79 50.45Q44.61 50.45 43.95 51.25Q43.29 52.05 43.29 53.51V73.46H39.4V53.55Q39.4 52.05 38.74 51.25Q38.07 50.45 36.86 50.45Q35.65 50.45 35.04 51.25Q34.43 52.05 34.43 53.51V73.46ZM73.83 73.46Q71.39 73.46 69.56 72.47Q67.72 71.48 66.7 69.68Q65.68 67.87 65.68 65.47V43.23H57.04V38.54H70.84V65.47Q70.84 66.99 71.71 67.88Q72.59 68.77 74.05 68.77H82.2V73.46Z"/>
+  </svg>
   <h1>ml</h1>
   <p class="lead">One local data project: a dbt pipeline, metrics, predictions made from those metrics, and dashboards written as short files. Open source, Apache 2.0.</p>
 

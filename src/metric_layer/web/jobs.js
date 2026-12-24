@@ -8,8 +8,8 @@
 // current: job-queued, job-started, job-step and job-finished carry the run, job-log the new
 // lines. Without the event stream the page asks again every two seconds while a run is going.
 //
-// While a job runs, the top bar says so on every page (D24.3): "Job daily running · step 2
-// of 2 (ml build)". The line starts from the mount hook (registerMount), and the job events
+// While a job runs, the frame says so on every page (D24.3): "Job daily running · step 2
+// of 2 (ml build)", in a host's top bar, or at the top of the page beside ml dev's sidebar. The line starts from the mount hook (registerMount), and the job events
 // come on the page's one event stream (registerEvent): this module opens no stream of its own.
 //
 // Everything from jobs.yml, a run or a log is drawn as text. The module first came as a stub
@@ -148,7 +148,7 @@ function styles(root) {
   return STYLED.get(home);
 }
 
-// ---- the server's events, and the top bar's line ----
+// ---- the server's events, and the frame's line ----
 
 const stepOf = (run, count) => {
   const steps = list(run.steps);
@@ -167,7 +167,7 @@ export function statusText(run, count) {
 const HUBS = new WeakMap(); // the page's wrapper -> its hub
 
 // One per mounted page, from the mount hook: the page's job events, handed to whoever
-// listens, and the line in the top bar. It ends with unmount().
+// listens, and the frame's line. It ends with unmount().
 function hubFor(ctx) {
   const root = ctx.root;
   let hub = HUBS.get(root);
@@ -180,8 +180,10 @@ function hubFor(ctx) {
   const line = el("span", { class: "jobs-status", role: "status" }, el("span", { class: "jobs-dot", "aria-hidden": "true" }), text);
   line.hidden = true;
   const draw = () => {
-    // Last in the bar: at the far right when there is room, else on a row of its own.
+    // Last in a host's bar: at the far right when there is room, else on a row of its own.
+    // Beside ml dev's sidebar: at the top of the page's column, under the banners.
     if (!line.isConnected) root.querySelector(".top > .top-right")?.after(line);
+    if (!line.isConnected) root.querySelector(".content > .status-slot")?.append(line);
     line.hidden = !current;
     const said = current ? statusText(current, counts.get(current.job)) : "";
     if (text.textContent !== said) text.textContent = said;
@@ -219,7 +221,7 @@ function hubFor(ctx) {
       current = runs.find((run) => run.status === "running") || (going && !runs.some((run) => run.id === going.id) ? going : null);
       draw();
     },
-    // For the top bar's line on a page that isn't Jobs: is a job running now?
+    // For the frame's line on a page that isn't Jobs: is a job running now?
     async read() {
       try {
         const api = ctx.client(ctx.signal);
@@ -626,7 +628,7 @@ async function renderJobsPage(main, view) {
     const active = view.root.getRootNode().activeElement;
     const key = active && page.contains(active) ? active.getAttribute("data-key") : active ? null : pressed;
     head.replaceChildren(
-      el("div", { class: "head-text" }, el("div", { class: "file" }, icon("file", 13), "jobs.yml"), el("h1", {}, "Jobs"),
+      el("div", { class: "head-text" }, el("div", { class: "file" }, icon("file", 13), "jobs.yml"), el("h1", {}, view.settings.chrome === "full" ? "Runs" : "Jobs"), // ml dev's sidebar calls the page Runs, as the cloud's does
         el("p", { class: "description" }, "The jobs in jobs.yml, run on this computer. Each run is one at a time, with its own log.")),
       schedulerLine());
     noticeSlot.replaceChildren(...[notice()].filter(Boolean));
@@ -713,7 +715,7 @@ async function renderJobsPage(main, view) {
 }
 
 registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature: "jobs", render: renderJobsPage });
-// The top bar's line starts with the page, whichever page that is (D24.3).
+// The frame's line starts with the page, whichever page that is (D24.3).
 registerMount((ctx) => {
   if (!ctx.features.jobs) return;
   hubFor(ctx).read();

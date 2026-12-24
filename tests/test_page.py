@@ -47,7 +47,7 @@ pytestmark = pytest.mark.browser
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dashboards"  # P1-api's every_option.yml
 PAGE_FIXTURES = Path(__file__).parent / "fixtures" / "page"  # this file's own dashboards
-TEMPLATE = Path(__file__).parents[1] / "src" / "metric_layer" / "template" / "dashboards"
+TEMPLATE = Path(__file__).parent / "fixtures" / "marketing_project" / "dashboards"
 TEMPLATE_DASHBOARDS = sorted(p.stem for p in TEMPLATE.glob("*.yml"))  # growth, channels (and currencies when it exists)
 HTML_BRAND = "<img src=x onerror=alert(1)>"
 HTML_LABEL = "Gross <b>adds</b><img src=x onerror=alert(2)>"
@@ -322,15 +322,16 @@ def test_growth_draws_what_the_boards_show(site, opened):
     assert predicted.evaluate("(card) => getComputedStyle(card).borderTopStyle") == "dashed"
     assert predicted.locator(".predicted-key").inner_text() == "Predicted"
     text = predicted.inner_text()
-    assert "Held-out error" in text and "a day" in text and "over 14 days" in text
+    assert "Off by " in text and "a day when tested" in text and "over 14 days" in text
     assert "19 Dec 2026 – 1 Jan 2027" in text
 
     line = page.locator(".b-line")
     assert line.locator("h2").inner_text() == "Gross adds, actual and predicted"
-    assert [b.strip() for b in line.locator(".legend button:not(.reset)").all_inner_texts()] == ["Gross adds", "Predicted · weekday average"]
+    assert [b.strip() for b in line.locator(".legend button:not(.reset)").all_inner_texts()] == ["Gross adds", "Predicted"]
     assert line.locator(".legend .key.dash").count() == 1  # the prediction's key is dashed
     assert line.locator(".regions").inner_text().split("\n") == ["Actual", "Predicted to 1 Jan 2027"]
-    assert "Held-out error" in line.locator(".chips").inner_text()
+    assert re.fullmatch(r"Off by [\d.]+% a day when tested", line.locator(".chips").inner_text())
+    assert line.locator(".chips .chip").get_attribute("title") == "Each day is the average of the same weekday in its history."
 
     table = page.locator(".b-table")
     assert table.locator("thead th").all_inner_texts()[0] == "Brand"
@@ -361,7 +362,8 @@ def test_growth_draws_what_the_boards_show(site, opened):
     note = page.locator(".b-footnote")
     assert "The forecast is a weekday average of each brand's history." in note.inner_text()
     forecast = note.locator(".forecast-note").inner_text()
-    assert forecast.startswith("Predicted gross adds is a weekday average, trained on data up to 18 Dec. Over the 14 held-out days")
+    assert forecast.startswith("Predicted gross adds: each day is the average of the same weekday in its history. It learned from data up to 18 Dec. "
+                               "Tried on 14 days it hadn't seen, it was off by ")
     assert note.locator(".provenance").inner_text().startswith("dashboards/growth.yml · local · duckdb · built ")
 
 
@@ -383,13 +385,13 @@ def test_tooltips_and_the_legend_on_a_time_chart(site, opened):
     assert lines[1] == "Gross adds" and lines[2].replace(",", "").isdigit()
     # the days ahead: only the prediction has a value
     hover(page, chart, 0.97)
-    assert chart.locator(".tip").inner_text().split("\n")[1] == "Predicted · weekday average"
+    assert chart.locator(".tip").inner_text().split("\n")[1] == "Predicted"
     page.mouse.move(5, 5)
     page.wait_for_timeout(150)
 
     # the legend: hovering highlights, clicking isolates, Reset brings everything back
     actual = card.get_by_role("button", name="Gross adds", exact=True)
-    predicted = card.get_by_role("button", name="Predicted · weekday average")
+    predicted = card.get_by_role("button", name="Predicted", exact=True)
     reset = card.locator(".legend .reset")
     assert reset.is_hidden()
     plain = pixels(page, card)
@@ -782,7 +784,7 @@ def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
     o = opened()
     page = o.dashboard(site, "growth")
     trigger = page.locator(".date-trigger")
-    assert trigger.inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    assert trigger.text_content() == "Last 90 days · 20 Sep – 18 Dec"
     trigger.click()
     pop = page.get_by_role("dialog", name="Dates")
     assert pop.locator(".pop-heading").first.inner_text() == "Presets from growth.yml"
@@ -793,17 +795,17 @@ def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
     assert pop.locator(".date-preview").inner_text().split("\n") == ["Last 10 weeks 12 Oct – 18 Dec · 68 days", "last_10_weeks"]
     assert pop.locator(".date-row.on .stepper-value").input_value() == "10"
     assert pop.locator(".date-row.on .check-row").inner_text() == "Include current week"
-    assert trigger.inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec" and query(page) == ""
+    assert trigger.text_content() == "Last 90 days · 20 Sep – 18 Dec" and query(page) == ""
     pop.get_by_role("button", name="Apply").click()
     settle(page)
     assert query(page) == "?dates=last_10_weeks"
-    assert trigger.inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
+    assert trigger.text_content() == "Last 10 weeks · 12 Oct – 18 Dec"
     assert page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
     # Back and Forward step through views
     page.go_back()
     settle(page)
     assert query(page) == "" and page.locator(".b-stat .stat-note").first.inner_text() == "20 Sep – 18 Dec"
-    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    assert page.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     page.go_forward()
     settle(page)
     assert query(page) == "?dates=last_10_weeks" and page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
@@ -1139,48 +1141,44 @@ def test_download_logs_saves_a_file(site, opened):
     assert [e for e in o.errors if "500" not in e] == []
 
 
-def test_the_top_bar_the_theme_and_the_build_line(site, opened):
+def test_the_sidebar_the_theme_and_the_build_line(site, opened):
+    """The frame of ml dev's own page; tests/test_page_sidebar.py has the rest of the sidebar."""
     o = opened()
     page = o.dashboard(site, "growth")
     project = page.evaluate("fetch('/api/project').then((r) => r.json())")
-    top = page.locator(".top")
+    side = page.locator(".side")
     features = project.get("features", {})
-    # Registered pages (Jobs, D24) come before MCP, which is last as in the cloud's sidebar.
-    expected = (["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else [])
-                + (["Jobs"] if features.get("jobs") else []) + (["Exports"] if features.get("exports") else [])
-                + (["MCP"] if features.get("mcp") else []))
-    assert top.locator("nav").inner_text().split("\n") == expected
-    assert top.locator(".pill").inner_text() == project["source"]["label"]
-    built = top.locator(".built").inner_text()
-    assert re.fullmatch(re.escape(project["source"]["verb"]) + r" \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d", built), built
-    top.locator(".built").hover()
-    assert page.locator(".tip.dark").inner_text().endswith("ago") or page.locator(".tip.dark").inner_text() == "Just now"
-    # up to 6 dashboards are a list (2.5.7): a row under the bar, the one on screen marked; past 6 a menu
     listed = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => d.title))")
-    assert len(listed) > 1
-    if len(listed) <= 6:
-        row = page.get_by_role("navigation", name="Dashboards")
-        assert row.get_by_role("link").all_inner_texts() == listed
-        assert row.locator("[aria-current=page]").inner_text() == "Growth overview"
-        assert top.get_by_role("button", name="Dashboards").count() == 0  # no menu yet
-        assert row.get_by_role("link", name="Channels and brands").get_attribute("href") == "/dashboards/channels"
-        row.get_by_role("link", name="Channels and brands").click()
-        settle(page)
-        assert page.get_by_role("navigation", name="Dashboards").locator("[aria-current=page]").inner_text() == "Channels and brands"
-    else:  # the template's Today makes 7 here (D11.9)
-        assert page.get_by_role("navigation", name="Dashboards").is_hidden()
-        top.get_by_role("button", name="Dashboards: Growth overview", exact=True).click()
-        assert page.get_by_role("option").count() == len(listed)
-        page.get_by_role("option", name="Channels and brands").click()
-        settle(page)
-        assert top.get_by_role("button", name="Dashboards: Channels and brands", exact=True).count() == 1
+    assert 1 < len(listed) <= 8  # up to 8 dashboards are listed under Dashboards; past that, the first six
+    # Jobs is Runs and MCP is Connect AI, as in the cloud's sidebar; Models, Relationships and Exports are Data.
+    expected = (["Dashboards", *listed, "Metrics"] + (["Explore"] if features.get("explore") else [])
+                + ["Data"] + (["Runs"] if features.get("jobs") else []))
+    main = page.get_by_role("navigation", name="Main")
+    assert [text for text in main.inner_text().split("\n") if text.strip()] == expected
+    assert side.locator(".side-foot").get_by_role("link").all_inner_texts() == (["Connect AI"] if features.get("mcp") else [])
+    built = side.locator(".here-line").inner_text()
+    assert re.fullmatch(re.escape(project["source"]["verb"]) + r" (today|\d{1,2} [A-Z][a-z]{2}), \d\d:\d\d", built), built
+    # where the data lives, and how long ago it was built, are in This computer's menu
+    side.get_by_role("button", name="This computer").click()
+    facts = page.get_by_role("dialog", name="This computer").locator(".side-facts")
+    said = facts.locator(".built").inner_text()
+    assert said.startswith(built) and (said.endswith("ago") or said.endswith("just now"))
+    assert facts.locator(".data-source").inner_text() == "Data: a DuckDB file on this computer."
+    assert facts.locator(".data-source").get_attribute("title") == project["source"]["label"]
+    page.keyboard.press("Escape")
+    assert main.locator("[aria-current=page]").inner_text() == "Growth overview"
+    assert main.get_by_role("link", name="Channels and brands").get_attribute("href") == "/dashboards/channels"
+    main.get_by_role("link", name="Channels and brands").click()
+    settle(page)
+    assert main.locator("[aria-current=page]").inner_text() == "Channels and brands"
     assert page.url.endswith("/dashboards/channels") and page.locator("h1").inner_text() == "Channels and brands"
     # the theme: the system's until picked; the pick is saved and kept on a reload
     root = "document.getElementById('ml').shadowRoot.querySelector('.ml')"
     assert page.evaluate(f"{root}.dataset.theme") == "system"
     before = pixels(page, page.locator(".b-area"))
-    page.get_by_role("button", name="Theme: System").click()
-    page.get_by_role("option", name="Dark").click()
+    side.get_by_role("button", name="This computer").click()
+    page.get_by_role("group", name="Theme").get_by_role("button", name="Dark").click()
+    page.keyboard.press("Escape")
     assert page.evaluate(f"{root}.dataset.theme") == "dark"
     assert page.evaluate("localStorage.getItem('ml:/api:theme')") == "dark"
     assert page.evaluate("getComputedStyle(document.documentElement).backgroundColor") == "rgb(15, 17, 21)"
@@ -1189,12 +1187,13 @@ def test_the_top_bar_the_theme_and_the_build_line(site, opened):
     page.reload()
     settle(page)
     assert page.evaluate(f"{root}.dataset.theme") == "dark"
-    assert page.get_by_role("button", name="Theme: Dark").count() == 1
-    # Refresh runs every block again, skipping kept results, and keeps the view
+    side.get_by_role("button", name="This computer").click()
+    assert page.get_by_role("group", name="Theme").get_by_role("button", name="Dark").get_attribute("aria-pressed") == "true"
+    # Refresh the numbers runs every block again, skipping kept results, and keeps the view
     del o.requests[:]
     posted = []
     page.on("request", lambda r: posted.append(r.post_data_json) if "/blocks/" in r.url else None)
-    page.get_by_role("button", name="Refresh").click()
+    page.get_by_role("button", name="Refresh the numbers").click()
     page.wait_for_timeout(300)
     settle(page)
     assert len(posted) == 5 and all(body == {"refresh": True} for body in posted)
@@ -1213,7 +1212,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     page = o.page
     _own_list(page)
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     names = page.locator(".metrics-table .name-chip").all_inner_texts()
     assert {"gross_adds", "spend", "cpa", "predicted_gross_adds"} <= set(names)
     assert page.locator(".head .description").inner_text() == f"{len(names)} metrics, 1 predicted."
@@ -1238,20 +1237,22 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     page.get_by_role("link", name="CPA", exact=True).click()
     page.locator(".explore-result canvas").wait_for()
     assert page.url.endswith("/metrics/cpa")
-    assert page.locator("h1").inner_text().split() == ["CPA", "cpa"]
-    facts = page.locator(".facts-card").all_inner_texts()
-    assert "Numerator" in facts[0] and "spend" in facts[0] and "Down is good" in facts[0]
-    assert "marketing" in facts[1] and "brand__name" in facts[2]
+    assert page.locator("h1").inner_text().split() == ["CPA"]  # the code name is in For developers
+    # the calculation says the numerator and denominator (test_page_calculation.py); the raw fields are folded away
+    assert re.sub(r"\s+", " ", page.locator(".calc-formula").first.text_content()).strip() == "CPA = Spend ÷ Gross adds"
+    facts = _developers(page).locator(".dev-part").all_inner_texts()
+    assert "Name in queries\ncpa" in facts[0] and "Ratio" in facts[0] and "Numerator\nspend" in facts[0] and "Down is good" in facts[0]
+    assert "marketing" in facts[1] and "brand__name" in "".join(facts)
     explore = page.locator(".explore-card")
-    assert explore.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
-    assert explore.locator(".status").inner_text().startswith("10 rows · ")
+    assert explore.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
+    assert explore.locator(".status").count() == 0  # rows and milliseconds are said with the SQL
     explore.get_by_role("button", name="Split by: Nothing").click()
     page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.explore-result .legend button').length >= 5")
     assert query(page) == "?by=brand__name"
-    explore.get_by_role("button", name="Table").click()
+    _more(page, "Show as a table")
     assert explore.locator("thead th").all_inner_texts() == ["Week of", "Aurora", "Bolt", "Comet", "Delta", "Ember"]
-    assert explore.locator("tbody tr").count() == 10 and explore.locator("tbody th").first.inner_text() == "12 Oct"
+    assert explore.locator("tbody tr").count() == 14 and explore.locator("tbody th").first.inner_text() == "14 Sep"
     assert query(page) == "?by=brand__name&show=table"
     # a filter
     explore.get_by_role("button", name="Filters: Add a filter").click()
@@ -1264,9 +1265,10 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert explore.get_by_role("button", name="Channel group: Social").count() == 1
 
     # Show SQL: the SQL and the request, each to copy
-    explore.get_by_role("button", name="Show SQL").click()
+    _more(page, "Show the SQL")
     panel = explore.locator(".sql-panel")
     panel.locator(".sql-code").wait_for()
+    assert re.match(r"\d+ rows · \d+ ms$", explore.locator(".doing-sql .status").inner_text())
     assert panel.get_by_role("tab").all_inner_texts() == ["SQL", "Request"]
     assert "SELECT" in panel.locator(".sql-code").inner_text().upper() and "brand__name" in panel.locator(".sql-code").inner_text()
     panel.get_by_role("tab", name="Request").click()
@@ -1275,18 +1277,19 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert panel.get_by_role("button", name="Copy").count() == 1
 
     # Recent explores: the last ones, newest first, kept in this browser
-    recent = page.locator(".recent-card .recent")
-    assert recent.first.inner_text().split("\n")[:2] == ["CPA by Brand", "Last 10 weeks · week · Channel group Social"]
+    _more(page, "Recent explores")  # opens For developers, where the list is
+    recent = page.locator(".dev-recent .recent")
+    assert recent.first.inner_text().split("\n")[:2] == ["CPA by Brand", "Last 90 days · week · Channel group Social"]
     assert recent.count() == 3 and "on" in recent.first.get_attribute("class")
     stored = json.loads(page.evaluate("localStorage.getItem('ml:/api:explores')"))
     assert len(stored) == 3 and stored[0]["url"].startswith("/metrics/cpa?")
     recent.nth(2).click()  # the first explore: no split, a line
     page.locator(".explore-result canvas").wait_for()
-    assert query(page) == "" and page.locator(".explore-card .seg.on", has_text="Line").count() == 1
+    assert query(page) == "" and page.locator(".explore-card table").count() == 0
     for n in range(12):  # never more than 10 are kept
         page.goto(f"{site}/metrics/spend?dates=last_{n + 2}_days&grain=day")
         page.locator(".explore-result canvas").wait_for()
-    assert page.locator(".recent-card .recent").count() == 10
+    assert page.locator(".dev-recent .recent").count() == 10
 
     # on a dashboard, each block's menu has Show SQL too, with one entry for each query
     o.dashboard(site, "growth")
@@ -1330,7 +1333,7 @@ def test_the_controls_show_the_same_days_in_every_time_zone(site, opened, timezo
     o = opened(timezone=timezone)
     page = o.dashboard(site, "growth")
     assert page.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone") == timezone
-    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+    assert page.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     page.locator(".date-trigger").click()
     pop = page.get_by_role("dialog", name="Dates")
     days = dict(row.split("\n") for row in pop.locator(".preset").all_inner_texts())
@@ -1351,8 +1354,23 @@ def test_the_controls_show_the_same_days_in_every_time_zone(site, opened, timezo
       const get = (type) => parts.find((part) => part.type === type).value;
       return `${get("day")} ${get("month")}, ${get("hour")}:${get("minute")}`;
     }""", [project["source"]["at"], project["timezone"]])
-    assert page.locator(".top .built").inner_text() == f"{project['source']['verb']} {shown}"
+    built = page.locator(".side .here-line").inner_text()  # "Built today, 11:40" on the day itself
+    assert built in (f"{project['source']['verb']} {shown}", f"{project['source']['verb']} today, {shown.split(', ')[1]}")
     assert o.errors == []
+
+
+def _more(page, item: str) -> None:
+    """Picks an item of the menu on a metric's "How it's doing" card."""
+    page.locator(".explore-card .card-head .block-menu-button").click()
+    page.get_by_role("menuitem", name=item, exact=True).click()
+
+
+def _developers(page):
+    """Opens For developers on a metric's page (it stays open in this browser) and returns its body."""
+    head = page.locator(".more-card .fold[data-fold=developers] .fold-head")
+    if head.get_attribute("aria-expanded") != "true":
+        head.click()
+    return page.locator(".more-card .fold[data-fold=developers] .fold-body")
 
 
 SHORT = """() => {
@@ -1405,14 +1423,14 @@ def test_controls_are_at_least_44_px_tall_on_a_phone(site, opened):
     sheet.locator(".pick[data-value]").first.wait_for()
     assert sheet.bounding_box()["height"] == 844 and page.evaluate(SHORT) == []
     sheet.get_by_role("button", name="Cancel").click()
-    # the drawer: the dashboards with their files, Metrics, the theme, the source chip and the build line
-    page.get_by_role("button", name="Menu", exact=True).click()
+    # the sheet: the sidebar, with the dashboards, Metrics and This computer's build line
+    page.get_by_role("button", name="Open menu").click()
     drawer = page.get_by_role("dialog", name="Menu")
-    assert "Growth overview\ndashboards/growth.yml" in drawer.inner_text() and drawer.locator(".pill").count() == 1
-    assert "on" in drawer.locator(".drawer-dashboard", has_text="Growth overview").get_attribute("class")
+    assert "Growth overview" in drawer.inner_text() and drawer.locator(".here-line").inner_text().startswith("Built ")
+    assert "on" in drawer.get_by_role("link", name="Growth overview").get_attribute("class")
     assert page.evaluate(SHORT) == []
     drawer.get_by_role("link", name="Metrics").click()
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     assert page.get_by_role("dialog", name="Menu").count() == 0
     assert page.evaluate("document.documentElement.scrollWidth") <= 390 and page.evaluate(SHORT) == []
     page.goto(f"{site}/metrics/cpa?by=brand__name")
@@ -1658,7 +1676,7 @@ def test_before_the_first_build_the_page_says_what_the_server_says(site, opened)
     page.goto(f"{site}/dashboards/growth")
     page.locator(".not-built").wait_for()
     assert page.locator(".not-built").inner_text() == "Not built yet. Run ml build --target prod. This page updates when it finishes."
-    assert page.locator(".top .built").count() == 0 and page.locator(".top .pill").count() == 1
+    assert page.locator(".side .here-line").inner_text() == "Not built yet"
     assert [e for e in o.errors if "409" not in e] == []
 
 
@@ -1694,7 +1712,7 @@ def test_the_metrics_list_pages_with_the_servers_cursor(site, opened):
         route.fulfill(response=response, json=body)
     page.route("**/api/metrics*", paged)
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     total = page.evaluate("fetch('/api/metrics').then((r) => r.json()).then((b) => b.total)")
     assert page.locator(".metrics-table tbody tr").count() == 2
     assert page.locator(".head .description").inner_text() == f"Showing 2 of {total} metrics."
@@ -1755,9 +1773,9 @@ registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature:
   seen.pages.push({ path: "/jobs", rest: ctx.rest, features: Boolean(ctx.features.jobs), api: typeof ctx.api.get, ...hostOf(ctx) });
   main.replaceChildren(text("h1", "test-page", "Jobs page"));
 } });
-registerPage({ path: "/models", title: "Models", nav: { parent: "/metrics", label: "Models" }, action: "explore", render: (main, ctx) => {
-  seen.pages.push({ path: "/models", rest: ctx.rest });
-  main.replaceChildren(text("h1", "test-page", "Models page"));
+registerPage({ path: "/glossary", title: "Glossary", nav: { parent: "/metrics", label: "Glossary" }, action: "explore", render: (main, ctx) => {
+  seen.pages.push({ path: "/glossary", rest: ctx.rest });
+  main.replaceChildren(text("h1", "test-page", "Glossary page"));
 } });
 registerPage({ path: "/later", title: "Later", nav: true, feature: "later", render: (main) => main.replaceChildren(text("h1", "test-page", "Later page")) });
 registerPage({ path: "/editor", title: "Editor", nav: true, action: "save_dashboard", render: (main) => main.replaceChildren(text("h1", "test-page", "Editor page")) });
@@ -1877,16 +1895,16 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     assert table_card.locator(".test-plan").inner_text() == "Plan for rows"
     assert seen()["tab"][0] == {"purpose": "rows", "sql": "string", "features": "object"}
 
-    # pages: Jobs in the top bar (its feature is on); Later (its feature is off) isn't there. (Its page was
-    # /exports, feature exports, until the template's build had an export and turned that feature on.)
-    nav = page.locator(".top nav")
-    links = nav.locator("a").all_inner_texts()  # the server's own items (Metrics, MCP where it is served), then the pages
-    links = [link for link in links if link != "Dashboards"]  # a link up to 6 dashboards, a menu past 6
-    assert links[0] == "Metrics" and links[-3:] == ["Jobs", "Editor", "MCP"] and "Later" not in links
-    nav.get_by_role("link", name="Jobs").click()
+    # pages: the page at /jobs is the sidebar's Runs (its feature is on); Editor gets an item of its own;
+    # Later (its feature is off) isn't there. (Its page was /exports, feature exports, until the template's
+    # build had an export and turned that feature on.)
+    nav = page.locator(".side")
+    links = nav.locator(".side-nav > ul > li > a, .side-nav .nav-row > a, .side-foot a").all_inner_texts()  # not the dashboards under Dashboards
+    assert links[:2] == ["Dashboards", "Metrics"] and links[-3:] == ["Runs", "Editor", "Connect AI"] and "Later" not in links
+    nav.get_by_role("link", name="Runs").click()
     page.locator(".test-page").wait_for()
     assert page.locator(".test-page").inner_text() == "Jobs page" and page.url.endswith("/jobs")
-    assert nav.get_by_role("link", name="Jobs").get_attribute("aria-current") == "page"
+    assert nav.get_by_role("link", name="Runs").get_attribute("aria-current") == "page"
     # ml dev has no proposals: a page may write files, because features.openFile is on
     assert seen()["pages"][-1] == {"path": "/jobs", "rest": "", "features": True, "api": "function",
                                    "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
@@ -1894,17 +1912,17 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     page.locator(".test-page").wait_for()
     assert page.evaluate("window.seen.pages.at(-1).rest") == "/run-7"
     page.goto(f"{site}/later")
-    page.get_by_text("Nothing here. Pick a dashboard above.").wait_for()
+    page.get_by_text("Nothing here. Pick a page from the menu.").wait_for()
     # a page with a parent is a tab of it
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     tabs = page.get_by_role("navigation", name="Sections")
-    assert tabs.get_by_role("link").all_inner_texts() == ["Metrics", "Models"]
+    assert tabs.get_by_role("link").all_inner_texts() == ["Metrics", "Glossary"]
     assert tabs.get_by_role("link", name="Metrics").get_attribute("aria-current") == "page"
-    tabs.get_by_role("link", name="Models").click()
-    page.locator(".test-page", has_text="Models page").wait_for()
-    assert page.url.endswith("/models")
-    assert tabs.get_by_role("link", name="Models").get_attribute("aria-current") == "page"
+    tabs.get_by_role("link", name="Glossary").click()
+    page.locator(".test-page", has_text="Glossary page").wait_for()
+    assert page.url.endswith("/glossary")
+    assert tabs.get_by_role("link", name="Glossary").get_attribute("aria-current") == "page"
     assert nav.get_by_role("link", name="Metrics").get_attribute("aria-current") == "page"  # its parent stays lit
     page.goto(f"{site}/jobs")
     page.locator(".test-page").wait_for()
@@ -1912,18 +1930,21 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
 
     # the Metrics page: an action in a row's menu and on the metric's page, a section, an explorer control
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     page.get_by_role("button", name="Actions: CPA").click()
     page.get_by_role("menuitem", name="Display…").click()
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
     page.goto(f"{site}/metrics/cpa")
     page.locator(".explore-result canvas").wait_for()
-    assert page.locator(".test-section").inner_text() == "Backtest of CPA"
+    assert _developers(page).locator(".test-section").inner_text() == "Backtest of CPA"  # other modules' sections are in For developers
     assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
     page.locator(".head .actions").get_by_role("button", name="Display…").click()
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
+    # a control another module adds to the explorer waits behind the card's menu, which opens it
+    assert page.evaluate("window.seen.explorer") == [] and page.locator(".test-advanced").count() == 0
+    _more(page, "Add conditions")
     assert page.evaluate("window.seen.explorer[0]") == {"metric": "cpa", "grain": None, "request": {}}
-    page.locator(".test-advanced").click()
+    assert page.locator(".test-advanced").count() == 1
     page.wait_for_function("() => !document.getElementById('ml').shadowRoot.querySelector('.explore-result.stale')")
     assert posted[-1]["limit"] == 7 and posted[0]["limit"] == 500
 
@@ -1975,12 +1996,13 @@ def test_a_host_hands_propose_and_overrides_to_registered_pages(site, opened):
     page.evaluate("window.handle.navigate('/acme/production/explore')")
     page.locator("#host").get_by_text("Explore isn't built yet in this version of ml.").wait_for()
     page.evaluate("window.handle.navigate('/acme/production/metrics/cpa')")
+    page.locator("#host .fold[data-fold=developers] .fold-head").click()  # where other modules' sections are
     page.locator("#host .test-section").wait_for()
     assert page.evaluate("window.seen.section.at(-1)") == {"metric": "cpa", "propose": "function", "writes": "propose", "apply": "function", "remove": "function", "saved": "function"}
     # a viewer (no explore) has no Models tab and no Display… action
     page.evaluate("window.handle.unmount()")
     page.evaluate(HOSTED_PAGE, ["/acme/production/metrics", {"explore": False}])
-    page.locator("#host .metrics-table").wait_for()
+    page.locator("#host .metric-link").first.wait_for()
     assert page.locator("#host").get_by_role("navigation", name="Sections").is_hidden()
     assert page.locator("#host").get_by_role("button", name="Actions: CPA").count() == 0
     assert o.errors == [] and o.dialogs == []
@@ -2013,12 +2035,12 @@ def test_the_metrics_list_and_a_metrics_title_are_the_pages_own_until_a_module_r
     page = o.page
     page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **script))  # nothing registered
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator(".metric-link").first.wait_for()
     total = page.evaluate("fetch('/api/metrics').then((r) => r.json()).then((b) => b.metrics.length)")
     assert page.locator(".metrics-table tbody tr").count() == total and page.locator(".test-list").count() == 0
     page.goto(f"{site}/metrics/gross_adds")
     page.locator(".explore-area").wait_for()
-    assert page.locator("h1").first.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["name-chip"]
+    assert page.locator("h1").first.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["metric-title"]
     assert o.errors == []
 
     o = opened()
@@ -2032,7 +2054,7 @@ def test_the_metrics_list_and_a_metrics_title_are_the_pages_own_until_a_module_r
     page.goto(f"{site}/metrics/gross_adds")
     page.locator(".explore-area").wait_for()
     title = page.locator("h1").first
-    assert title.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["name-chip", "test-badge"]
+    assert title.evaluate("(h1) => [...h1.children].map((child) => child.className)") == ["metric-title", "test-badge"]
     assert title.locator(".test-badge").inner_text() == "Certified gross_adds"
     assert any("a broken badge" in error for error in o.errors)  # left out, and said in the console
     assert [error for error in o.errors if "a broken badge" not in error] == []
@@ -2379,6 +2401,7 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     page.goto(f"{site}/metrics/gross_adds")
     page.locator(".explore-result canvas").wait_for()
     # the metric's dimensions, counted by the same groups
+    _developers(page)
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.dimension-counts')?.textContent")
     assert page.locator(".dimension-counts").inner_text() == "Brand 2 · Channel 3 · Time 2"
     explore = page.locator(".explore-card")
@@ -2643,7 +2666,7 @@ def test_an_as_of_day_that_is_no_day_is_dropped_with_a_toast(site, opened):
         settle(page)
         assert f"\"{bad}\" isn't a date; showing today's view" in _toasts(page), bad
         assert query(page) == "?grain=week" and page.locator(".card[data-state=error]").count() == 0
-        assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 90 days · 20 Sep – 18 Dec"
+        assert page.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     assert not any("as_of" in url for url in o.requests if "/api/ranges" in url)
     # a real leap day is a day
     page.goto(f"{site}/dashboards/growth?as_of=2024-02-29")
@@ -2679,7 +2702,7 @@ def test_an_as_of_day_the_server_refuses_is_dropped_and_the_page_draws(site, ope
     page.goto(f"{site}/dashboards/growth?dates=last_10_weeks&as_of=2026-11-30")
     settle(page)
     assert _toasts(page) == [refused] and query(page) == "?dates=last_10_weeks"
-    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
+    assert page.locator(".date-trigger").text_content() == "Last 10 weeks · 12 Oct – 18 Dec"
     # a good day with a bad phrase keeps the day
     page.goto(f"{site}/dashboards/growth?dates=nope&as_of=2026-06-30")
     settle(page)
@@ -2730,6 +2753,7 @@ def test_a_one_value_filter_applies_on_a_click_enter_or_space_not_on_the_arrows(
     # Enter applies the radio the arrows reached
     trigger.click()
     pop.locator(".pick[data-value=Facebook]").wait_for()
+    page.wait_for_timeout(150)  # the list is read again each time it opens
     pop.locator(".pick[data-value=Facebook] input").focus()
     page.keyboard.press(step)
     page.keyboard.press("Enter")
@@ -2739,6 +2763,7 @@ def test_a_one_value_filter_applies_on_a_click_enter_or_space_not_on_the_arrows(
     trigger = page.locator(".control-filter[data-dimension=channel__name] .trigger")
     trigger.click()
     pop.locator(".pick[data-value=Facebook]").wait_for()
+    page.wait_for_timeout(150)
     pop.locator(f".pick[data-value='{moved[1]}'] input").focus()
     page.keyboard.press("Space")
     settle(page)
@@ -2841,7 +2866,7 @@ def test_apply_in_the_date_popover_applies_what_is_typed(site, opened):
     }""")
     page.wait_for_function("() => location.search === '?dates=last_45_days'")
     settle(page)
-    assert page.locator(".date-trigger").inner_text().replace("\n", "") == "Last 45 days · 4 Nov – 18 Dec"
+    assert page.locator(".date-trigger").text_content() == "Last 45 days · 4 Nov – 18 Dec"
     assert page.locator(".b-stat .stat-note").first.inner_text() == "4 Nov – 18 Dec"
     # the as-of day waits the same way
     page.locator(".date-trigger").click()
@@ -3018,7 +3043,7 @@ def test_recent_explores_lists_only_this_pages_own_addresses(site, opened):
     o = opened()
     page = o.page
     page.goto(f"{site}/metrics")
-    page.locator(".metrics-table").wait_for()
+    page.locator("h1").first.wait_for()  # any page of the site: the list of explores is kept for its address
     kept = [
         {"url": "https://example.test/metrics/gross_adds", "label": "Elsewhere", "detail": "x", "at": "2026-12-18T10:00:00Z"},
         {"url": "//example.test/metrics/gross_adds", "label": "No scheme", "detail": "x", "at": "2026-12-18T10:00:00Z"},
@@ -3029,6 +3054,7 @@ def test_recent_explores_lists_only_this_pages_own_addresses(site, opened):
     page.evaluate("(kept) => localStorage.setItem('ml:/api:explores', JSON.stringify(kept))", kept)
     page.goto(f"{site}/metrics/gross_adds")
     page.locator(".explore-result canvas").wait_for()
+    _developers(page)
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.recent').length === 2")
     links = page.locator(".recent").evaluate_all("(nodes) => nodes.map((n) => n.getAttribute('href'))")
     assert links == ["/metrics/gross_adds", "/metrics/spend?grain=day"]
@@ -3076,7 +3102,7 @@ def test_full_screen_in_a_host_and_escape_on_a_tooltip(site, opened):
     # Back now leaves the dashboard: the view isn't in history twice
     page.evaluate("history.back()")
     page.wait_for_function("() => location.pathname === '/acme/production/metrics'")
-    page.locator("#host .metrics-table").wait_for()
+    page.locator("#host .metric-link").first.wait_for()
     # Back closes it too, and a host that only records the address still gets a link without full=
     page.evaluate("history.forward()")
     page.wait_for_function(HOSTED, timeout=30_000)
@@ -3117,32 +3143,33 @@ def test_a_refused_block_reads_the_file_again_on_every_run(site, opened):
     assert [e for e in o.errors if "400" not in e and "ERR_FAILED" not in e] == []  # the 400s, and the event stream this test cut
 
 
-def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_menu_past_six(site, opened):
-    """Finding 13: on a phone the drawer and a popover's sheet cover the page, so Tab stays in them;
-    the Dashboards item is a list up to 6 dashboards and a menu past that, with one name."""
+def test_the_sheets_keep_the_focus_and_a_hosts_dashboards_become_a_menu_past_six(site, opened):
+    """Finding 13: on a phone the sidebar's sheet and a popover's sheet cover the page, so Tab stays in
+    them. In a host's top bar the Dashboards item is a list up to 6 dashboards and a menu past that, with
+    one name; ml dev's own sidebar lists them (tests/test_page_sidebar.py)."""
     o = opened(width=390, height=844)
     page = o.dashboard(site, "growth")
     inside = lambda selector: page.evaluate(  # noqa: E731
         "(selector) => document.getElementById('ml').shadowRoot.activeElement?.closest(selector) !== null", selector)
-    assert page.get_by_role("navigation", name="Dashboards").is_hidden()  # the drawer lists them on a phone
-    page.get_by_role("button", name="Menu", exact=True).click()
+    page.get_by_role("button", name="Open menu").click()
     drawer = page.get_by_role("dialog", name="Menu")
-    assert _focused(page) == "Close the menu"
+    assert _focused(page) == "Close menu"
     seen = set()
-    for _ in range(24):
+    for _ in range(30):
         page.keyboard.press("Tab")
-        assert inside(".drawer"), _focused(page)
-        seen.add(_focused(page))
-    assert {"Close the menu", "Metrics", "Dark"} <= seen  # it went round
+        assert inside(".side"), _focused(page)
+        seen.add(_focused(page).split("\n")[0])
+    assert {"Close menu", "Metrics", "Data"} <= seen and any(name.startswith("This computer") for name in seen)  # it went round
     page.keyboard.press("Shift+Tab")
-    assert inside(".drawer")
+    assert inside(".side")
     page.keyboard.press("Escape")
-    assert drawer.count() == 0 and _focused(page) == "Menu"
+    assert drawer.count() == 0 and _focused(page) == "Open menu"
     # a filter's sheet
     page.get_by_role("button", name="Brand: All").click()
     page.get_by_role("dialog", name="Brand").locator(".pick[data-value]").first.wait_for()
+    settle(page)  # on a busy computer the sheet takes the focus a moment after its values show
     seen = set()
-    for _ in range(16):
+    for _ in range(30):
         page.keyboard.press("Tab")
         assert inside(".filter-pop"), _focused(page)
         seen.add(_focused(page))
@@ -3151,7 +3178,14 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     assert inside(".filter-pop")
     page.keyboard.press("Escape")
 
-    # a wide screen, with more than 6 dashboards: a menu, named once, which says what is open
+    # a host's page on a wide screen, with more than 6 dashboards: a menu, named once, which says what is open
+    hosted = """async () => {
+      const { mount } = await import("/assets/ml.js");
+      window.handle = mount(document.getElementById("ml"), { apiBase: "/api", basePath: "", chrome: "embedded",
+        onNavigate: (path) => { history.pushState(null, "", path); window.handle.navigate(path); } });
+      window.handle.navigate("/dashboards/growth");
+      await window.handle.ready();
+    }"""
     o2 = opened()
     page2 = o2.page
 
@@ -3164,6 +3198,7 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
         total.append(len(body["dashboards"]))
     _edit(page2, "**/api/dashboards", more)
     o2.dashboard(site, "growth")
+    page2.evaluate(hosted)
     assert page2.get_by_role("navigation", name="Dashboards").is_hidden()
     menu = page2.locator(".top").get_by_role("button", name="Dashboards: Growth overview", exact=True)
     assert menu.count() == 1 and page2.locator(".top").get_by_role("button", name="Dashboards: Dashboards").count() == 0
@@ -3176,9 +3211,9 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
     assert page2.url.endswith("/dashboards/channels")
     assert page2.locator(".top").get_by_role("button", name="Dashboards: Channels and brands", exact=True).count() == 1
     page2.locator(".top nav a", has_text="Metrics").click()
-    page2.locator(".metrics-table").wait_for()
-    assert page2.locator(".top").get_by_role("button", name="Dashboards", exact=True).count() == 1  # nothing open: just its name
-    # in a list, a broken dashboard is marked and says why
+    page2.wait_for_function("() => location.pathname === '/metrics'")
+    page2.locator(".top").get_by_role("button", name="Dashboards", exact=True).wait_for()  # nothing open: just its name
+    # in a host's list, a broken dashboard is marked and says why
     o3 = opened()
     page3 = o3.page
 
@@ -3187,12 +3222,21 @@ def test_the_drawer_and_the_sheets_keep_the_focus_and_the_dashboards_become_a_me
         body["dashboards"][1]["error"] = {"message": "dashboards/x.yml, line 3:\nNo metric named nope."}
     _edit(page3, "**/api/dashboards", broken)
     o3.dashboard(site, "growth")
+    page3.evaluate(hosted)
     item = page3.get_by_role("navigation", name="Dashboards").locator(".page-tab.broken")
     assert item.count() == 1 and item.locator("svg").count() == 1
     assert item.locator(".sr").inner_text().strip() == "(dashboards/x.yml, line 3: · No metric named nope.)"
     item.hover()
     assert page3.locator(".tip.dark").inner_text() == "dashboards/x.yml, line 3: · No metric named nope."
-    assert o.errors == [] and o2.errors == [] and o3.errors == []
+    # ml dev's own sidebar marks it the same way
+    o4 = opened()
+    _edit(o4.page, "**/api/dashboards", broken)
+    o4.dashboard(site, "growth")
+    item = o4.page.locator(".side-nav .nav-item.broken")
+    assert item.count() == 1 and item.locator(".sr").inner_text().strip() == "(dashboards/x.yml, line 3: · No metric named nope.)"
+    item.hover()
+    assert o4.page.locator(".tip.dark").inner_text() == "dashboards/x.yml, line 3: · No metric named nope."
+    assert o.errors == [] and o2.errors == [] and o3.errors == [] and o4.errors == []
 
 
 def test_a_picked_currency_names_the_amounts(site, opened):
@@ -3280,9 +3324,10 @@ def test_with_nothing_registered_the_mount_hook_and_events_change_nothing(site, 
     o.page.route("**/assets/plugins.js", lambda route: route.fulfill(body="export {};\n", **_SCRIPT))
     page = o.dashboard(site, "growth")
     assert page.evaluate(_REGISTERED) == [0, ["mcp-call", "hello"]]  # ml.js imports mcp.js, which registers its two events
-    assert page.locator(".card").count() > 0  # the nav's Dashboards: a link up to 6 dashboards, a menu past 6
-    assert page.locator(".top nav").inner_text().split("\n")[0] == "Dashboards"
-    assert page.locator(".top > *").count() == 3  # the brand, the nav and the right side: nothing added to the bar
+    assert page.locator(".card").count() > 0
+    assert page.locator(".side-nav").inner_text().split("\n")[0] == "Dashboards"
+    assert page.locator(".side-nav > ul > li").count() == 2  # Dashboards and Metrics: nothing added to the sidebar
+    assert page.locator(".status-slot > *").count() == 0  # and no line about a job
     assert len([url for url in o.requests if url.endswith("/api/events")]) == 1
     assert o.errors == []
 
@@ -3295,9 +3340,10 @@ def test_a_mount_hook_runs_once_with_the_pages_ctx(site, opened):
     expected = [{"keys": "client,features,root,settings,signal", "root": "ml", "apiBase": "/api", "events": True, "api": "function", "aborted": False}]
     assert page.evaluate("window.mounts") == expected
     # another page, Refresh and Back are the same mount: the hook isn't called again
-    page.locator(".top nav").get_by_role("link", name="Metrics").click()
+    page.locator(".side-nav").get_by_role("link", name="Metrics").click()
     page.wait_for_function("() => location.pathname === '/metrics'")
-    page.locator(".top .refresh").click()
+    page.locator(".side").get_by_role("button", name="This computer").click()
+    page.get_by_role("button", name="Refresh the numbers").click()
     page.go_back()
     page.wait_for_function(DRAWN, timeout=30_000)
     assert page.evaluate("window.mounts") == expected

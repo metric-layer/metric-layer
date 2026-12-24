@@ -506,7 +506,7 @@ def test_a_file_in_a_part_is_named_by_its_repository(repo, tmp_path, ml):
 
 @pytest.mark.git
 def test_a_dashboards_part(repo, tmp_path, ml):
-    growth = (Path(parts.__file__).parent / "template" / "dashboards" / "growth.yml").read_text(encoding="utf-8")
+    growth = (Path(__file__).parent / "fixtures" / "marketing_project" / "dashboards" / "growth.yml").read_text(encoding="utf-8")
     repo.commit({"boards/growth.yml": growth})
     root = part_project(tmp_path, repo, path="boards", key="dashboards")
     shutil.rmtree(root / "dashboards")

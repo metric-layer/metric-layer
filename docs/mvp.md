@@ -67,7 +67,7 @@ metric to predict, the entities to predict for, the grain and the horizon. `ml b
 reads the metric through the engine, runs the method, stores the table, and writes the
 dbt files that make the prediction a metric like any other, joined to those entities. Models never
 contain their own version of a metric, so a forecast and a dashboard cannot disagree
-about what `gross_adds` means.
+about what `revenue` means.
 
 `ml build` runs in three steps: **pipeline** (every dbt model that doesn't read a
 prediction), **predictions** (each prediction writes its table, then dbt builds the
@@ -125,7 +125,7 @@ Settled before the build:
     `@model` functions is `predictions/`, not `ml/`, next to `ml.yml`, the tool's config.
     Their tables go in the warehouse schema `predictions`, which `ml build` declares as
     the dbt source `predictions`. The generated model for a prediction is `fct_<name>`,
-    like the template's `fct_marketing`. The PyPI name `metric-layer` was free on
+    like the template's `fct_orders`. The PyPI name `metric-layer` was free on
     2026-12-18 (decision 16).
 
 ## Still to do

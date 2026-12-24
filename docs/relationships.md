@@ -1,6 +1,6 @@
 # Relationships: how your tables join
 
-Metrics › **Relationships** in `ml dev` shows how your tables join: a map of the semantic layer,
+Data › **Links** in `ml dev` (`/relationships`; **Relationships** in Metric Layer Cloud) shows how your tables join: a map of the semantic layer,
 the links between tables, and the tables that aren't in it yet. From the page you can link two
 tables, add a table, expose dimensions and remove a link. ml checks the data first and shows the
 YAML it will write. Relationships stay in dbt's YAML: the page reads that YAML and writes it

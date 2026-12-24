@@ -17,6 +17,14 @@
 // register functions this module exports (registry.js says what each takes).
 // plugins.js imports those modules, once, before the page first draws.
 //
+// A web page can show part of a dashboard, live, in its own layout: embed names the blocks
+// and the controls, and the navigation, the tabs and the title stay out. With `fetch` the host
+// answers the page's calls itself, so a page can carry its answers with it, with no server:
+//
+//   const handle = mount(element, {apiBase: "", chrome: "embedded", theme: "light", fetch: answers,
+//     embed: {blocks: [0, 1, 4], controls: ["dates", "brand__name"]}, onNavigate: (path) => handle.navigate(path)});
+//   handle.navigate("/dashboards/overview");
+//
 // For a report's picture or PDF, mount(root, {print: true}) draws without
 // animation, tooltips or menus, with charts as SVG, and handle.ready() resolves
 // to {blocks, errors} once every block has its data or its error card.
@@ -26,6 +34,7 @@ import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el } from "./dom.js";
 import { listen } from "./events.js";
+import { DATA_TABS } from "./pages/data.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
 import { allowed, events as registeredEvents, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
@@ -42,7 +51,7 @@ export {
 const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
-  chrome: "full", // "full": ml's own top bar; "embedded": the host draws the app bar
+  chrome: "full", // "full": ml's own sidebar; "embedded": the host draws the app bar, and the page a top bar under it
   features: {}, // openFile, mcp, events, metrics, sql, logs, explore: what the host sets wins over /project's
   theme: "system", // "system" | "light" | "dark": follows the system until the person picks one, which is saved
   refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
@@ -53,6 +62,8 @@ const DEFAULTS = {
   removeOverride: null,
   onSaved: null, // ({name, version}) => void: a dashboard was saved from the page (the host's Undo toast)
   can: null, // {view, explore, save_dashboard: false}: what this role may not do hides the pages and actions that need it
+  embed: null, // {blocks: [0, 1], controls: true}: part of a dashboard inside a web page; controls: false, or names: "dates", "grain", "compare", a filter's dimension; dates: "presets" offers the file's ranges only
+  fetch: null, // (url, init) => Promise<Response>: the host answers the page's calls, instead of the network
   print: false, // a report's picture: no animation, tooltips or menus; charts as SVG; ready() says when it is drawn
   headers: () => ({}), // a function or an object, sent with every request: {"X-CSRF-Token": "..."}
   credentials: "same-origin",
@@ -66,6 +77,11 @@ const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
 // The built-in pages a registered page can be a tab of, and their names.
 const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
+// ml dev's own frame (chrome "full") names its places as Metric Layer Cloud's sidebar does:
+// the tables, their links and the exports are the tabs of Data (pages/data.js draws them), the
+// Jobs page is Runs, and MCP is Connect AI. Every address stays as it was.
+const RUNS = "/jobs";
+const FULL_TITLES = { [RUNS]: "Runs" };
 // Before the first build, or after an older ml's (contracts.md 2.1): the server's own
 // sentence when it sends one (a 409 not_built names the command, or the run that is
 // building), else one made from the command that builds what is served.
@@ -93,6 +109,10 @@ export function mount(root, options = {}) {
   const shadow = root.shadowRoot || root.attachShadow({ mode: "open" });
   const wrapper = el("div", { class: "ml", "data-chrome": settings.chrome });
   if (settings.print) wrapper.setAttribute("data-print", "");
+  if (settings.embed) { // "dates": the page's own date control says the range, so the cards needn't
+    const { controls = true } = settings.embed;
+    wrapper.setAttribute("data-embed", controls === true || (Array.isArray(controls) && controls.includes("dates")) ? "dates" : "");
+  }
   const theme = createTheme(wrapper, settings);
   const mounted = new AbortController(); // ends with unmount(): the shell's menus and the drawer
   // What the host offers, for this page and the pages and sections other modules add (ctx.host).
@@ -112,8 +132,9 @@ export function mount(root, options = {}) {
     ? "Can't reach ml dev. Is it still running?"
     : "Can't reach the server. Check your connection and try again.";
   const client = createApi({ ...settings, unreachable });
+  const sidebar = settings.chrome === "full" && !settings.embed; // ml dev's own frame, not a host's
   const shell = createShell(wrapper, {
-    chrome: settings.chrome, basePath: settings.basePath, go, theme, signal: mounted.signal,
+    chrome: settings.chrome, embed: Boolean(settings.embed), basePath: settings.basePath, apiBase: settings.apiBase, go, theme, signal: mounted.signal,
     refresh: () => { if (shown !== null) show(shown, { keep: true, fresh: true }); },
   });
 
@@ -221,19 +242,30 @@ export function mount(root, options = {}) {
       .sort((a, b) => b.path.length - a.path.length)[0] || null;
     // The section the page belongs to: itself, or the page it is a tab of.
     const builtIn = route.page === "metrics" || route.page === "metric" ? "/metrics" : route.page === "explore" ? "/explore" : route.page === "mcp" ? "/mcp" : null;
-    const section = added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
-    const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section);
-    const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS))
+    const parentOf = (page) => (page.nav && typeof page.nav === "object" ? extra.find((each) => each.path === page.nav.parent) || null : null);
+    // The sidebar's Data: the tab the shown page is, or is a page under.
+    const dataTabs = sidebar ? DATA_TABS.filter((tab) => extra.some((page) => page.path === tab.path)) : [];
+    let dataTab = null;
+    for (let page = added; page && dataTabs.length && !dataTab; page = parentOf(page)) dataTab = dataTabs.find((tab) => tab.path === page.path) || null;
+    const section = dataTab ? "/data" : added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
+    const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar
+    const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section && !named(page));
+    const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS) && !named(page))
       .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
-    shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section });
+    const places = {
+      data: dataTabs.length ? { href: `${settings.basePath}${dataTabs[0].path}`, on: section === "/data" } : null,
+      runs: sidebar && extra.some((page) => page.path === RUNS) ? { href: `${settings.basePath}${RUNS}`, on: section === RUNS } : null,
+    };
+    shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section, places });
     const parent = extra.find((page) => page.path === section);
-    shell.tabs(tabs.length ? [
-      { href: `${settings.basePath}${section}`, label: parent ? parent.title : SECTIONS[section] || section, on: !tabs.includes(added) },
+    // A Data tab draws Data's title and tabs itself; a page under one gets them as the shell's row.
+    const dataRow = dataTab && added.path !== dataTab.path
+      ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
+    shell.tabs(dataRow || (tabs.length ? [
+      { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
       ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
-    ] : null);
+    ] : null));
     shell.busy(false);
-    shell.banner("samples", info && Array.isArray(info.samples) && info.samples.length
-      ? `Sample data in use for ${info.samples.join(", ")}.` : null);
     if (!hooks) { // registerMount: once, now that the server has said what it serves
       hooks = { root: wrapper, settings, features, client, signal: mounted.signal };
       for (const each of registeredMounts()) {
@@ -273,11 +305,11 @@ export function mount(root, options = {}) {
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
       else if (added && (route.page !== "explore" || features.explore)) {
-        if (settings.chrome === "full") document.title = `${added.title} · ml`;
+        if (settings.chrome === "full") document.title = `${(sidebar && FULL_TITLES[added.path]) || added.title} · ml`;
         if (!keep) main.replaceChildren();
         await added.render(main, { ...view, entry: added, rest: rest.slice(added.path.length) });
       } else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));
-      else main.replaceChildren(el("p", { class: "muted" }, "Nothing here. Pick a dashboard above."));
+      else main.replaceChildren(el("p", { class: "muted" }, sidebar ? "Nothing here. Pick a page from the menu." : "Nothing here. Pick a dashboard above."));
       if (stale()) return;
       main.classList.remove("refreshing");
       done();
@@ -338,7 +370,9 @@ export function mount(root, options = {}) {
   }
 
   // Charts are drawn to their card's width, so they are drawn again when the page's
-  // width changes: the window, or the host's layout around the element.
+  // width changes: the window, or the host's layout around the element. Beside the sidebar
+  // it is the page's own column that is watched: collapsing the sidebar widens it, and the
+  // wrapper stays as wide as the window.
   let width = null;
   let resizing;
   const observer = new ResizeObserver((entries) => {
@@ -359,7 +393,7 @@ export function mount(root, options = {}) {
   styled.then(() => {
     if (unmounted) return;
     shadow.append(wrapper);
-    observer.observe(wrapper);
+    observer.observe(sidebar ? shell.main : wrapper);
     if (!started) show(location.pathname + location.search);
   });
 

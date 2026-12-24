@@ -1,0 +1,84 @@
+# Metrics, in dbt's current format: each model says what its columns mean, and
+# lists the metrics built on it. Every dashboard and prediction asks for metrics by
+# these names. "format" tells dashboards and ml query how to show the numbers.
+version: 2
+models:
+  - name: metricflow_time_spine
+    time_spine:
+      standard_granularity_column: date_day
+      custom_granularities:
+        - {name: fiscal_month, column_name: fiscal_month_start}
+        - {name: fiscal_quarter, column_name: fiscal_quarter_start}
+        - {name: fiscal_year, column_name: fiscal_year_start}
+    columns:
+      - {name: date_day, granularity: day}
+      - {name: fiscal_month_start}
+      - {name: fiscal_quarter_start}
+      - {name: fiscal_year_start}
+
+  - name: fct_marketing
+    semantic_model: {enabled: true, name: marketing}
+    agg_time_dimension: date
+    columns:
+      - name: fact_id
+        entity: {type: primary, name: fact}
+      - name: brand_name
+        entity: {type: foreign, name: brand}
+      - name: channel_name
+        entity: {type: foreign, name: channel}
+      - name: date
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: gross_adds
+        label: Gross adds
+        type: simple
+        agg: sum
+        expr: gross_adds
+        config: {meta: {format: count}}
+      - name: spend
+        label: Spend
+        type: simple
+        agg: sum
+        expr: ad_spend
+        config: {meta: {format: currency}}
+      - name: cpa
+        label: CPA
+        description: Spend divided by gross adds
+        type: ratio
+        numerator: spend
+        denominator: gross_adds
+        config: {meta: {format: currency}}
+      - name: channel_count
+        label: Channels
+        description: Channels with marketing on a day, counted once each
+        type: simple
+        agg: count_distinct
+        expr: channel_name
+        config: {meta: {format: count}}
+      - name: gross_billings
+        label: Gross billings
+        description: What new customers were billed
+        type: simple
+        agg: sum
+        expr: gross_billings
+        config: {meta: {format: currency}}
+
+  - name: dim_brands
+    semantic_model: {enabled: true, name: brands}
+    derived_semantics:
+      dimensions:
+        - {name: name, type: categorical, expr: brand_name, label: Brand}
+    columns:
+      - name: brand_name
+        entity: {type: primary, name: brand}
+
+  - name: dim_channels
+    semantic_model: {enabled: true, name: channels}
+    derived_semantics:
+      dimensions:
+        - {name: name, type: categorical, expr: channel_name, label: Channel}
+        - {name: group_name, type: categorical, expr: group_name, label: Channel group}
+    columns:
+      - name: channel_name
+        entity: {type: primary, name: channel}

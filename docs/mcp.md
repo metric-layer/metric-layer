@@ -10,7 +10,7 @@ goes through the same checks as one you write.
 |---|---|
 | `list_metrics` | Every metric with its label, format and description, today's date, the days the data covers and the project's calendar. Forecasts say how far off they were on days they didn't see. Past 200 metrics it pages (`limit`, `cursor`). |
 | `list_dimensions` | What a metric can be split and filtered by, and the grains it can be shown at. With `values: true`, the values each category holds (up to 200, searchable), so filters use values that exist; each category says its `type` (text, number or boolean), so a filter uses an operator that fits. |
-| `query_metrics` | Metrics split by dimensions, over a range phrase such as `last_30_days` or `between_2026-01-01_2026-03-31` (or `start` and `end`). `filters` keep values of a dimension or an entity's keys (`{"brand": ["Aurora"]}`), or take an operator (`{"op": "not_in", "values": ["Display"]}`); `where` joins conditions with `any` or `all`; `band: true` adds `<metric>@low` and `<metric>@high` for each forecast that has a band. Answers at most 1,000 rows, with notes on what was done for you. |
+| `query_metrics` | Metrics split by dimensions, over a range phrase such as `last_30_days` or `between_2026-01-01_2026-03-31` (or `start` and `end`). `filters` keep values of a dimension or an entity's keys (`{"brand": ["Moonmug"]}`), or take an operator (`{"op": "not_in", "values": ["Display"]}`); `where` joins conditions with `any` or `all`; `band: true` adds `<metric>@low` and `<metric>@high` for each forecast that has a band. Answers at most 1,000 rows, with notes on what was done for you. |
 | `list_dashboards` | Every dashboard, where it comes from and whether it can be saved over. |
 | `get_dashboard` | One dashboard's YAML and what it shows; older versions where dashboards keep them. |
 | `save_dashboard` | Saves a dashboard after checking it, with a short message on what changed. A problem saves nothing and names the line. |
@@ -34,7 +34,7 @@ claude mcp add --transport http ml http://localhost:4000/mcp
 ```
 
 **Claude Desktop.** It starts servers with no working folder, so name the project. Open the
-MCP page in `ml dev` for this exact text with your paths, or add this to
+**Connect AI** page in `ml dev` for this exact text with your paths, or add this to
 `~/Library/Application Support/Claude/claude_desktop_config.json` (on Windows,
 `%APPDATA%\Claude\claude_desktop_config.json`):
 
@@ -53,9 +53,9 @@ MCP address.
   answers, for this machine only (another Host gets 421 and another site's Origin 403).
   `ml dev --no-mcp` turns it off.
 
-## The MCP page
+## The Connect AI page
 
-`ml dev`'s **MCP** page shows whether the project is built, the connect cards above, a
+`ml dev`'s **Connect AI** page (`/mcp`, at the foot of the sidebar) shows whether the project is built, the connect cards above, a
 playground that calls each tool through the same server (so its checks and errors are exactly
 what Claude gets) and the live log.
 
@@ -67,7 +67,7 @@ rest of `data/`:
 
 ```json
 {"at": "2026-12-18T19:44:10+00:00", "transport": "stdio", "client": "claude-code", "tool": "query_metrics",
- "arguments": {"metrics": ["spend"], "group_by": ["brand__name"]}, "ok": true, "error": null, "ms": 41, "rows": 5}
+ "arguments": {"metrics": ["orders"], "group_by": ["brand__name"]}, "ok": true, "error": null, "ms": 41, "rows": 4}
 ```
 
 Arguments longer than 2 KB are cut. `client` is the name the client gives, else its HTTP

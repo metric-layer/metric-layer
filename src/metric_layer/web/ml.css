@@ -8,7 +8,8 @@
    the system is dark. Charts are drawn on a canvas, so web/colors.js reads these
    same tokens from the page: a theme change swaps tokens and nothing else.
 
-   Blue is the accent and the first series. Orange only ever means predicted. */
+   The brand's violet is the accent: what you can press, what is selected, the focus ring. Blue is
+   the first series, so data never looks like a link. Orange only ever means predicted. */
 :host {
   all: initial;
   visibility: inherit; pointer-events: inherit; cursor: inherit; color-scheme: inherit; interactivity: inherit;
@@ -18,16 +19,34 @@
 
 .ml {
   --theme: light;
+  /* ---- THE BRAND. Every brand colour in the app is set on the next lines: CHANGE THEM HERE. ----
+     The mark draws itself (brand.js): its three sheets, violet #8a63ff, pink #ff4f7b and amber
+     #ffab1a, never change, and pink and amber are the mark's alone.
+     The accent: links, buttons, what is selected, the focus ring. It is the mark's violet (hue 290),
+     deepened for the light theme and lightened for the dark one until it reads as text: 4.5:1 or
+     more on the page, a card and a chip. Its soft shades (--accent-ink, --accent-bg) are worked out
+     from these two, in each theme's lines below. metric_layer/colors.py repeats them. */
+  --accent-light: #7431f6; --accent-dark: #997fff;
+  /* The second colour: what the project's own people marked (a featured metric's bookmark). Berry,
+     between the mark's violet and pink, and apart from the colours that mean something: violet
+     acts, green and red judge, orange predicts. Every shade of it is worked out from this line. */
+  --second-base: #a3286f;
+  /* What charts draw in when a block names no colour: the first series, not the accent. */
+  --chart-accent: var(--series-1);
   --ink: #14161a; --ink-2: #3a404c; --muted: #5b6270; --faint: #7c8494;
   --line: #e2e5ea; --hair: #eef0f3; --control-line: #d5d9e0;
   --bg: #f4f5f7; --card: #ffffff; --raised: #ffffff; --sunken: #f7f8fa; --chip: #f4f5f7;
-  --accent: #2d5be3; --accent-ink: #1e3fa8; --accent-bg: #eef2fd; --on-accent: #ffffff;
-  --on-ink: #ffffff;
-  --shadow: 0 1px 2px rgba(20, 22, 26, 0.04); --shadow-pop: 0 8px 24px rgba(20, 22, 26, 0.14);
+  --accent: var(--accent-light); --on-accent: #ffffff;
+  --accent-ink: oklch(from var(--accent-light) 0.4 0.2 h); --accent-bg: oklch(from var(--accent-light) 0.962 0.022 h);
+  --on-ink: #ffffff; --mark-bg: #0a0c11; --mark-ink: #f4f6fa;
+  --second: var(--second-base);
+  --second-ink: oklch(from var(--second-base) 0.42 c h); --second-bg: oklch(from var(--second-base) 0.965 0.018 h);
+  --shadow: 0 1px 2px rgba(20, 22, 26, 0.04); --shadow-pop: 0 8px 24px rgba(20, 22, 26, 0.14); --scrim: rgba(20, 22, 26, 0.4);
   /* Predictions: the dashed line, the dashed outline of a predicted stat, the tinted days ahead. */
   --predicted: #c2571a; --predicted-line: #d9a583; --tint: #fbf5ef;
-  /* The eight series colours (Part 12, P12-Palette). Each reaches 3:1 on the card in its theme. */
-  --series-1: #2d5be3; --series-2: #0e9f8e; --series-3: #ad8400; --series-4: #b02a7e;
+  /* The eight series colours (Part 12, P12-Palette). Each reaches 3:1 on the card in its theme.
+     No yellow or gold among them: the third is a deep sea blue, pale in the dark theme. */
+  --series-1: #2d5be3; --series-2: #0e9f8e; --series-3: #0a3a58; --series-4: #b02a7e;
   --series-5: #5229aa; --series-6: #3f6b14; --series-7: #136b94; --series-8: #c364d9;
   /* A change that moves the good way, or the bad way. Both pass 4.5:1 as text on the card. */
   --ok: #157f3b; --bad: #c81e1e;
@@ -47,11 +66,14 @@
   --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
   --line: #272c35; --hair: #20242c; --control-line: #3a414d;
   --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
-  --accent: #6c96ff; --accent-ink: #b9ccff; --accent-bg: #1c2a4f; --on-accent: #0f1115;
-  --on-ink: #14161a;
-  --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --accent: var(--accent-dark); --on-accent: #0f1115;
+  --accent-ink: oklch(from var(--accent-dark) 0.87 0.075 h); --accent-bg: oklch(from var(--accent-dark) 0.3 0.085 h);
+  --on-ink: #14161a; --mark-bg: #f4f6fa; --mark-ink: #0a0c11;
+  --second: oklch(from var(--second-base) 0.74 c h);
+  --second-ink: oklch(from var(--second-base) 0.86 0.08 h); --second-bg: oklch(from var(--second-base) 0.27 0.06 h);
+  --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5); --scrim: rgba(0, 0, 0, 0.6);
   --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
-  --series-1: #6c96ff; --series-2: #12a594; --series-3: #b58a00; --series-4: #e86bb5;
+  --series-1: #6c96ff; --series-2: #12a594; --series-3: #9ceaf2; --series-4: #e86bb5;
   --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
   --ok: #4cc27a; --bad: #ff7a7a;
   --chart-grid: #232830; --chart-axis: #464d5a; --chart-today: #9ba3b2;
@@ -63,11 +85,14 @@
     --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
     --line: #272c35; --hair: #20242c; --control-line: #3a414d;
     --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
-    --accent: #6c96ff; --accent-ink: #b9ccff; --accent-bg: #1c2a4f; --on-accent: #0f1115;
-    --on-ink: #14161a;
-    --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+    --accent: var(--accent-dark); --on-accent: #0f1115;
+    --accent-ink: oklch(from var(--accent-dark) 0.87 0.075 h); --accent-bg: oklch(from var(--accent-dark) 0.3 0.085 h);
+    --on-ink: #14161a; --mark-bg: #f4f6fa; --mark-ink: #0a0c11;
+    --second: oklch(from var(--second-base) 0.74 c h);
+    --second-ink: oklch(from var(--second-base) 0.86 0.08 h); --second-bg: oklch(from var(--second-base) 0.27 0.06 h);
+    --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5); --scrim: rgba(0, 0, 0, 0.6);
     --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
-    --series-1: #6c96ff; --series-2: #12a594; --series-3: #b58a00; --series-4: #e86bb5;
+    --series-1: #6c96ff; --series-2: #12a594; --series-3: #9ceaf2; --series-4: #e86bb5;
     --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
     --ok: #4cc27a; --bad: #ff7a7a;
     --chart-grid: #232830; --chart-axis: #464d5a; --chart-today: #9ba3b2;
@@ -81,14 +106,16 @@
 .muted { color: var(--muted); }
 .mono { font-family: var(--mono); }
 
-/* ---- the frame: top bar and page ---- */
+/* ---- a host's frame (chrome "embedded"): the top bar; and the page, in every frame ---- */
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 8px 32px; background: var(--card); border-bottom: 1px solid var(--line); }
 .top-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .top-facts { display: flex; align-items: center; gap: 12px; }
 .built { font-size: 12px; color: var(--muted); white-space: nowrap; border-radius: 4px; font-variant-numeric: tabular-nums; }
 .top .menu-button { display: none; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
-.logo { width: 28px; height: 28px; border-radius: 7px; background: var(--ink); color: var(--on-ink); font: 500 12px var(--mono); display: grid; place-items: center; }
+.mark { display: block; flex: none; }
+.mark-tile { fill: var(--mark-bg); }
+.mark-ink { fill: var(--mark-ink); }
 .top nav { display: flex; flex-wrap: wrap; gap: 4px; }
 .top nav { align-items: center; }
 .top nav a, .top nav .trigger { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border: none; border-radius: 8px; background: none; color: var(--ink-2); text-decoration: none; font: inherit; font-weight: 500; font-size: 14px; cursor: pointer; }
@@ -104,13 +131,135 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 14px; margin-bottom: 20px; }
 .controls:empty { display: none; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.sample-note { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+.sample-note svg { flex: none; margin-top: 2px; }
+.sample-note p { margin: 0; max-width: 80ch; text-wrap: pretty; }
+.sample-note .name-chip { padding: 0; background: none; color: var(--ink); }
+
+/* ---- ml dev's own frame (chrome "full"): the sidebar Metric Layer Cloud has ----
+   240 px down the left, or a 64 px rail of icons (data-sidebar="collapsed", from shell.js);
+   44 px items with 18 px icons, the page's own in soft blue, a dashboard's row indented 40 px.
+   Under 768 px a bar at the top holds the menu button, and the sidebar is a sheet from the left. */
+.skip-link { position: absolute; z-index: 70; top: 8px; left: 8px; display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-size: 14px; font-weight: 600; text-decoration: none; transform: translateY(-64px); }
+.skip-link:focus { transform: none; }
+.frame { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
+.content { min-width: 0; }
+.ml main.page:focus-visible { outline: none; }
+/* Over the page's cards, so its menus are; under the page's own popovers, full screen and toasts. */
+.side { position: relative; z-index: 30; min-width: 0; background: var(--card); border-right: 1px solid var(--line); }
+.side-in { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.side-brand { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px 20px 4px; min-width: 0; }
+.side .brand, .phone-bar .brand { min-width: 0; min-height: 44px; color: var(--ink); text-decoration: none; border-radius: 8px; }
+.side .brand-name, .phone-bar .brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-button { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border: none; border-radius: 8px; background: none; color: var(--ink); }
+.bar-button:hover { background: var(--sunken); }
+.side-close { display: none; margin-left: auto; color: var(--muted); }
+.side-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 12px; }
+.nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.nav-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border: none; border-radius: 8px; background: none; color: var(--ink-2); font-size: 14px; font-weight: 500; text-align: left; text-decoration: none; }
+.nav-item:hover { background: var(--sunken); color: var(--ink); }
+.nav-item.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+.nav-item.open { color: var(--accent-ink); font-weight: 600; }
+.nav-item > svg { flex: none; }
+.nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-row { position: relative; display: flex; align-items: center; }
+.nav-row > .nav-item { padding-right: 40px; }
+.nav-fold { position: absolute; right: 5px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--muted); }
+/* The arrow is small to look at, and 44 px tall to press. */
+.nav-fold::after { content: ""; position: absolute; inset: -8px -5px; }
+.nav-fold:hover { background: var(--line); color: var(--ink); }
+.nav-fold svg { transition: transform 0.15s; }
+.nav-fold.folded svg { transform: rotate(-90deg); }
+.nav-sub { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+.nav-sub .nav-item { padding-left: 40px; }
+.nav-sub .nav-label { padding: 6px 0; white-space: normal; overflow-wrap: anywhere; }
+.nav-sub .nav-item.broken svg { color: var(--bad); }
+.nav-find { width: 100%; margin: 2px 0 4px; font-size: 13px; }
+/* The whole list, past eight dashboards: it scrolls by itself, so Metrics and Data stay in reach. */
+.nav-boards.whole { max-height: 322px; overflow-y: auto; overscroll-behavior: contain; }
+.nav-more { color: var(--muted); font-size: 13px; }
+.nav-none { padding: 10px 12px 10px 40px; font-size: 13px; color: var(--muted); }
+.side-foot { flex: none; padding: 8px 12px 14px; }
+.foot-nav { padding-bottom: 8px; }
+.foot-quiet { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--hair); }
+.quiet-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 0 12px; border: none; border-radius: 8px; background: none; color: var(--muted); font-size: 13px; text-align: left; position: relative; }
+.quiet-row::after { content: ""; position: absolute; inset: -4px 0; }
+.quiet-row:hover { background: var(--sunken); color: var(--ink); }
+.quiet-row > svg { flex: none; }
+.here-holder { position: relative; }
+.here { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 4px 8px; border: none; border-radius: 8px; background: none; text-align: left; }
+.here:hover, .here[aria-expanded="true"] { background: var(--sunken); }
+.here-dot { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-bg); color: var(--accent-ink); }
+.here-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; line-height: 1.3; }
+.here-name { font-size: 13px; font-weight: 600; color: var(--ink); }
+.here-line { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.here-chevron { display: grid; flex: none; color: var(--muted); }
+/* A menu beside a sidebar button (This computer's, the rail's dashboards): shell.js places it. */
+.pop.side-pop { position: fixed; top: 0; left: 0; min-width: 232px; }
+.side-pop .menu-item { flex: none; } /* a long list scrolls; its rows keep their height */
+.menu-item.side-row { justify-content: flex-start; flex-wrap: nowrap; gap: 8px; width: 100%; min-height: 40px; font-weight: 400; }
+.side-row[aria-pressed="true"] { font-weight: 600; }
+.side-tick { display: grid; place-items: center; flex: none; width: 18px; color: var(--muted); }
+.side-row[aria-pressed] .side-tick { color: var(--accent); }
+.side-row[aria-pressed="false"] .side-tick svg { visibility: hidden; }
+.ml[data-busy] .side-row.refresh svg { animation: spin 0.9s linear infinite; }
+.side-facts { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 8px; max-width: 240px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.side-facts p { margin: 0; white-space: normal; }
+.phone-bar, .side-scrim { display: none; }
+/* While a job runs, jobs.js says so here, on every page. */
+.status-slot { display: flex; padding: 10px 32px 0; max-width: 1264px; margin: 0 auto; }
+.status-slot:not(:has(> :not([hidden]))) { display: none; }
+@media (min-width: 768px) {
+  .ml[data-sidebar="collapsed"] .frame { grid-template-columns: 64px minmax(0, 1fr); }
+  .ml[data-sidebar="collapsed"] .side :is(.nav-label, .brand-name, .here-text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ml[data-sidebar="collapsed"] .side :is(.nav-fold, .nav-sub, .here-chevron) { display: none; }
+  .ml[data-sidebar="collapsed"] .side-brand { justify-content: center; padding-left: 0; padding-right: 0; }
+  .ml[data-sidebar="collapsed"] :is(.side-nav, .side-foot) { padding-left: 8px; padding-right: 8px; }
+  .ml[data-sidebar="collapsed"] .side :is(.nav-item, .quiet-row, .here) { justify-content: center; padding-left: 0; padding-right: 0; }
+  .ml[data-sidebar="collapsed"] .nav-item.open { background: var(--accent-bg); }
+}
+@media (max-width: 767px) {
+  .frame { display: block; }
+  .phone-bar { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 20; padding: 6px 12px 6px 8px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .phone-bar .brand { flex: 1 1 auto; }
+  .side { display: none; position: fixed; inset: 0 auto 0 0; z-index: 50; width: 300px; max-width: 86vw; box-shadow: var(--shadow-pop); }
+  .side-in { height: 100%; }
+  .side-brand { height: 56px; padding: 0 6px 0 16px; }
+  .side-close { display: grid; }
+  .collapse-row { display: none; }
+  .ml[data-sheet] .side { display: block; animation: sheet-in 0.18s ease-out; }
+  .ml[data-sheet] .side-scrim { display: block; position: fixed; inset: 0; z-index: 45; background: var(--scrim); }
+  .status-slot { padding: 10px 16px 0; }
+}
+@keyframes sheet-in { from { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .ml[data-sheet] .side { animation: none; }
+  .nav-fold svg { transition: none; }
+  .ml[data-busy] .side-row.refresh svg { animation: none; }
+}
+/* Data's tabs (pages/data.js): Tables, Links, Exports, on a line. */
+.line-tabs { display: flex; gap: 4px; margin: 0 0 20px; box-shadow: inset 0 -1px 0 var(--line); overflow-x: auto; }
+.line-tab { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.line-tab:hover { color: var(--ink); }
+.line-tab.on { color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.ml .line-tab:focus-visible { outline-offset: -2px; }
+.line-tab-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.data-head { margin-bottom: 16px; }
+.data-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 16px; }
+.data-bar .description { margin: 0; }
+.data-bar .metrics-search { flex: 0 1 360px; }
+.data-bar .metrics-search .control-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.data-table .model-link { font-family: var(--font); }
+.data-holds { color: var(--ink-2); }
+.data-made { font: 12px var(--mono); color: var(--muted); }
+.ml .data-table td::before { font-family: var(--font); } /* a phone's label beside the file's name */
 
 /* ---- the grid of blocks ----
-   Narrow, cards stack: stats two to a row, everything else full width. ml dev's
-   page fills the window, so it narrows at a 900 px window; embedded, it follows
-   the space the host gives it: the grid is a container, and 836 px of grid is a
-   900 px window less the page's padding. Wide, a card is as wide as the file's or
-   registerBlock's span (--ml-span, on the card), else its type's width here
+   Narrow, cards stack: stats two to a row, everything else full width. The grid
+   follows the space it has, not the window: ml dev's page has the sidebar beside
+   it, and a host gives the page what it likes. The grid is a container, and 836 px
+   of grid is a 900 px page less its padding. Wide, a card is as wide as the file's
+   or registerBlock's span (--ml-span, on the card), else its type's width here
    (--ml-type-span), else the full width. */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
 .card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 24px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
@@ -119,14 +268,13 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .b-bar { --ml-type-span: 4; }
 .b-footnote { background: none; border: none; box-shadow: none; padding: 4px 0 0; }
 @media (max-width: 900px) {
-  .ml[data-chrome="full"] .card { grid-column: span 12; }
-  .ml[data-chrome="full"] .b-stat { grid-column: span 6; }
   .top { padding: 10px 16px; }
   .page { padding: 20px 16px 40px; }
 }
+/* Print mode has its own fixed layout (below), whatever the width. */
 @container (max-width: 836px) {
-  .ml:not([data-chrome="full"]) .card { grid-column: span 12; }
-  .ml:not([data-chrome="full"]) .b-stat { grid-column: span 6; }
+  .ml:not([data-print]) .card { grid-column: span 12; }
+  .ml:not([data-print]) .b-stat { grid-column: span 6; }
 }
 @container (max-width: 520px) {
   .card { padding: 16px 16px 12px; }
@@ -191,7 +339,7 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .legend button[aria-pressed="false"] .key { opacity: 0.35; }
 .legend button.reset { color: var(--accent-ink); font-weight: 500; }
 .ml button:focus-visible, .ml a:focus-visible, .ml [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--key, var(--accent)); }
+.key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--key, var(--chart-accent)); }
 .key.line { width: 16px; height: 3px; }
 .key.dash { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--key, var(--predicted)); }
 
@@ -210,6 +358,9 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .tip-extra { font-weight: 400; color: var(--muted); }
 .tip-note { margin-top: 4px; color: var(--muted); }
 .tip.float { position: fixed; z-index: 50; pointer-events: none; }
+/* One that follows a point glides to the next, so reading along a line is one movement. */
+.tip.follow { transition: left 70ms ease-out, top 70ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .tip.follow { transition: none; } }
 
 /* ---- stat ---- */
 .b-stat.predicted { border: 1px dashed var(--predicted-line); box-shadow: none; }
@@ -218,9 +369,20 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .stat-main { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; min-height: 36px; }
 .stat-value { font-size: 32px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spark { display: block; flex: none; overflow: visible; }
+/* In a stat it gives way to a wide number, so every card in a row keeps its line beside its
+   number; it drops under the number only when less than 72px is left. Where some cards would
+   have the room and others not, they all drop. */
+.stat-main .spark { flex: 1 1 72px; min-width: 0; max-width: 132px; height: auto; margin-left: auto; }
+@container (min-width: 837px) and (max-width: 1080px) { .stat-main .spark { flex-basis: 132px; } }
 .spark path { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
-.spark circle { fill: var(--card); stroke: var(--accent); stroke-width: 1.5; }
-.spark circle.whole { fill: var(--accent); }
+.spark circle { fill: var(--card); stroke: var(--chart-accent); stroke-width: 1.5; }
+.spark circle.whole { fill: var(--chart-accent); }
+/* A line that can be read point by point (sparkline.js): a finger slides along it, and the
+   page still scrolls up and down from it. The marker on the point being read wears a ring
+   of the card's colour, so it stands clear of the line, and a hairline runs through it. */
+.spark.live { touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+.spark circle.spark-mark { fill: var(--chart-accent); stroke: var(--card); stroke-width: 2; pointer-events: none; }
+.spark line.spark-guide { stroke: var(--control-line); stroke-width: 1; pointer-events: none; }
 .predicted-key { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
 .stat-foot { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hair); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .stat-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
@@ -240,18 +402,18 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .bar-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bar-track { height: 10px; border-left: 1px solid var(--chart-axis); }
 .bars.no-axis .bar-track { border-left-color: transparent; }
-.bar-fill { height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--key, var(--accent)); }
+.bar-fill { height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--key, var(--chart-accent)); }
 .bar-fill.negative { background: var(--faint); }
 /* What overlays add to bars (registry.js): a comparison is the bar's own colour, lighter and dashed;
    a target is a dotted dark grey tick. */
 .bar-track { position: relative; }
-.bar-ghost { height: 4px; min-width: 2px; margin-top: -4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--accent)) 0 6px, transparent 6px 9px); }
+.bar-ghost { height: 4px; min-width: 2px; margin-top: -4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--chart-accent)) 0 6px, transparent 6px 9px); }
 .bar-tick { position: absolute; top: -4px; bottom: -4px; width: 0; margin-left: -1px; border-left: 2px dotted var(--key, var(--ink-2)); }
 .bar-tick.dashed { border-left-style: dashed; }
 .bar-tick.solid { border-left-style: solid; }
 .bar-keys { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 14px; font-size: 12px; color: var(--muted); }
 .bar-key-item { display: inline-flex; align-items: center; gap: 7px; }
-.bar-key.ghost { width: 18px; height: 4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--accent)) 0 6px, transparent 6px 9px); }
+.bar-key.ghost { width: 18px; height: 4px; opacity: 0.55; background: repeating-linear-gradient(90deg, var(--key, var(--chart-accent)) 0 6px, transparent 6px 9px); }
 .bar-key.tick { width: 0; height: 14px; border-left: 2px dotted var(--key, var(--ink-2)); }
 .bar-key.tick.dashed { border-left-style: dashed; }
 .bar-key.tick.solid { border-left-style: solid; }
@@ -328,6 +490,19 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .seg.on { z-index: 1; color: var(--accent-ink); background: var(--accent-bg); border-color: var(--accent); font-weight: 600; }
 .seg[aria-disabled="true"] { color: var(--faint); background: var(--sunken); cursor: default; }
 .seg:focus-visible { z-index: 2; }
+/* Beside the sidebar a dashboard's usual controls (dates, five grains, compare, two filters and
+   + Filter) stay on one row: a little closer together on a laptop, and on a small one the
+   dates' days give way (every card says them, and so do the button's label and its popover). */
+@media (min-width: 768px) and (max-width: 1520px) {
+  .ml[data-chrome="full"]:not([data-embed]) .controls { gap: 12px 10px; }
+  .ml[data-chrome="full"]:not([data-embed]) .controls .seg { padding: 0 12px; }
+  .ml[data-chrome="full"]:not([data-embed]) .controls :is(.control-compare, .control-filter[data-dimension]) .trigger { min-width: 104px; }
+}
+@media (min-width: 768px) and (max-width: 1400px) {
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls { gap: 12px 8px; }
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls .seg { padding: 0 9px; }
+  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-range { display: none; }
+}
 
 /* ---- popovers: under their button; a full-screen sheet on a phone ---- */
 .pop { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; display: flex; flex-direction: column; min-width: 100%; background: var(--raised); border: 1px solid var(--control-line); border-radius: 12px; box-shadow: var(--shadow-pop); color: var(--ink); font-size: 14px; outline: none; }
@@ -641,10 +816,36 @@ thead.plain-head th { padding-bottom: 10px; }
 .dimension-counts { font-variant-numeric: tabular-nums; }
 
 /* ---- print mode: a report's picture or PDF (mount's print: true) ----
-   A fixed 1200 px layout, no top bar, tools or menus, nothing that moves. */
+   A fixed 1200 px layout, no navigation, tools or menus, nothing that moves. */
 .ml[data-print] { width: 1200px; min-height: 0; }
 .ml[data-print] .top, .ml[data-print] .banners, .ml[data-print] .page-tabs, .ml[data-print] .toasts, .ml[data-print] .card-tools { display: none; }
+.ml[data-print] :is(.side, .side-scrim, .phone-bar, .skip-link, .status-slot) { display: none; }
+.ml[data-print] .frame { display: block; min-height: 0; }
 .ml[data-print] .page { max-width: none; padding: 24px 32px 32px; }
+/* Part of a dashboard inside a web page (mount's `embed`): the host lays it out, and how many
+   rows a query took, and how long, is for the people who run it. */
+.ml[data-embed] .page { max-width: none; padding: 0; }
+.ml[data-embed] .status { display: none; }
+.ml[data-embed] .card-foot:not(:has(> :not(.status))) { display: none; }
+.ml[data-embed] .chips { display: none; } /* how a forecast was tested: About this block says it */
+.ml[data-embed="dates"] .stat-note { display: none; }
+.ml[data-embed="dates"] .b-stat:has(> .block-menu) .stat-head { min-height: 18px; }
+/* Beside a bar chart on a narrow page, a table gives up its trend column before its numbers. */
+@container (min-width: 837px) and (max-width: 1080px) {
+  .ml[data-embed] .spark-cell { display: none; }
+  .ml[data-embed] th, .ml[data-embed] td { padding-left: 8px; padding-right: 8px; }
+  .ml[data-embed] th:first-child, .ml[data-embed] td:first-child { padding-left: 0; }
+}
+/* On a phone, four numbers are a square, not a column, and a table keeps its numbers in view. */
+@container (max-width: 520px) {
+  .ml[data-embed] .card.b-stat { grid-column: span 6; }
+  .ml[data-embed] .spark-cell { display: none; }
+  .ml[data-embed] th, .ml[data-embed] td { padding-left: 3px; padding-right: 3px; font-size: 12px; }
+  .ml[data-embed] th:first-child, .ml[data-embed] td:first-child { padding-left: 0; }
+  .ml[data-embed] th:last-child, .ml[data-embed] td:last-child { padding-right: 0; }
+  .ml[data-embed] thead th { white-space: normal; vertical-align: bottom; font-size: 12px; }
+  .ml[data-embed] thead th button { text-align: right; }
+}
 .ml[data-print] .card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); break-inside: avoid; }
 .ml[data-print] .card.stale > * { opacity: 1; }
 .ml[data-print] *, .ml[data-print] *::before, .ml[data-print] *::after { animation: none !important; transition: none !important; }
@@ -652,7 +853,8 @@ thead.plain-head th { padding-bottom: 10px; }
 .print-view { margin: 0 0 20px; font-size: 14px; font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 @media print {
   .card, .about-panel, .sql-panel { break-inside: avoid; }
-  .top, .banners, .toasts, .block-menu, .card-tools, .fullscreen-close { display: none !important; }
+  .top, .banners, .toasts, .block-menu, .card-tools, .fullscreen-close, .side, .side-scrim, .phone-bar, .skip-link, .status-slot { display: none !important; }
+  .frame { display: block; }
 }
 
 @media (max-width: 640px) {

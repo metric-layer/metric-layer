@@ -1,0 +1,14 @@
+# Made by ml build and ml ingest
+data/
+pipeline/target/
+pipeline/logs/
+pipeline/models/predictions/
+pipeline/models/ingestion/
+pipeline/models/plans/
+pipeline/macros/ml/
+
+# Secrets and local tools
+.dlt/secrets.toml
+.env
+.venv/
+__pycache__/

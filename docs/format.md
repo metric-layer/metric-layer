@@ -20,7 +20,7 @@ $ ml format
   ml format · 14 files
 
   ✓ formatted   pipeline/models/orders.yml     key order; 2 values lowercased
-  ✓ formatted   dashboards/spend.yml           key order
+  ✓ formatted   dashboards/sales.yml           key order
   · unchanged   12 files
 
   Done. 2 files changed.
@@ -47,7 +47,7 @@ processes can't be started.
 $ ml format --check
 
   ✗ pipeline/models/orders.yml would change (key order, spacing)
-  ✗ dashboards/spend.yml would change (key order)
+  ✗ dashboards/sales.yml would change (key order)
 
   2 files aren't formatted. Run ml format to fix them.
 ```
@@ -123,7 +123,7 @@ kind:
 from metric_layer import yamlio
 
 data = yamlio.load(text, "dashboards/growth.yml")
-yamlio.set_in(data, ["description"], "Gross adds and spend.", order=yamlio.KEY_ORDERS["dashboard"])
+yamlio.set_in(data, ["description"], "Revenue and orders.", order=yamlio.KEY_ORDERS["dashboard"])
 text = yamlio.dump(data)
 ```
 

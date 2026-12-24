@@ -1,0 +1,16 @@
+# Jobs: what the cloud runs for each environment, and what `ml run <job>` runs here.
+# Steps are ml commands only. Run now in the cloud always works. Reference: docs/jobs.md
+version: 1
+jobs:
+  daily:
+    title: Daily refresh
+    steps: [ml ingest, ml build]
+    schedule: "30 15 * * 1-5"      # after the ECB publishes (about 16:00 CET), Monday to Friday
+    timezone: UTC
+  build:
+    steps: [ml build]
+    on_push: true
+  ci:
+    title: Pull-request check
+    steps: [ml build]
+    on_pull_request: true           # the cloud builds each pull request into a temporary environment

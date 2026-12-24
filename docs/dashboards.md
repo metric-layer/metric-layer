@@ -6,8 +6,8 @@ and the page updates while `ml dev` runs. `ml build` checks every dashboard agai
 metrics, and every error names the file, the line and a fix:
 
 ```
-dashboards/growth.yml, line 14
-No metric named gross_add. Did you mean gross_adds?
+dashboards/overview.yml, line 14
+No metric named revenu. Did you mean revenue?
 ```
 
 ## Versions
@@ -18,7 +18,7 @@ and stat, line, table, bar and footnote blocks) keep working and show the same t
 version 1 file that uses anything below that is new says so, with its line:
 
 ```
-dashboards/spend.yml, line 9
+dashboards/sales.yml, line 9
 compare needs version: 2. Change the first line to version: 2 (needs ml 0.2 or later).
 ```
 
@@ -26,14 +26,14 @@ compare needs version: 2. Change the first line to version: 2 (needs ml 0.2 or l
 
 ```yaml
 version: 2
-title: Growth overview
-description: Gross adds, spend and cost per acquisition, with a 14-day forecast.
+title: Store overview
+description: How the store is doing, and where revenue is heading.
 
 filters:
   - brand__name                     # a dimension: people pick values, All to start
-  - dimension: channel__group_name
+  - dimension: channel__name
     label: Channel
-    default: [Social, Paid Search]
+    default: [Website, Mobile app]
 
 dates:
   default: last_90_days
@@ -44,20 +44,19 @@ grain:
 compare: previous_period
 
 blocks:
-  - stat: gross_adds
+  - stat: revenue
     sparkline: week
-  - line: [gross_adds, predicted_gross_adds]
-    title: Gross adds, actual and predicted
+  - line: [revenue, predicted_revenue]
+    title: Revenue, actual and predicted
   - table:
-      - {sparkline: gross_adds, label: Weekly gross adds}
-      - gross_adds
-      - spend
-      - cpa
+      - {sparkline: revenue, label: Weekly revenue}
+      - revenue
+      - orders
+      - aov
     by: brand__name
-    sort: -gross_adds
-  - bar: gross_adds
-    by: channel__group_name
-    sublabel: channel_count
+    sort: -revenue
+  - bar: revenue
+    by: channel__name
   - footnote: Small arrows compare each number with the period before.
 ```
 
@@ -141,8 +140,9 @@ A predicted metric continues past today in a line, to its last predicted day; in
 or a table column it shows the days ahead unless the block pins `dates:`. The held-out days
 come from a fit trained before them, so their error says how good the forecast was; the
 days ahead come from a fit trained on all the data. A footnote adds a line per predicted
-metric: `Predicted gross adds is a weekday average, trained on data up to 18 Dec. Over the
-14 held-out days, each day was off by 6.9% on average, and the total by 0.4%.`
+metric: `Predicted revenue: each day is the average of the same weekday over the last 6 weeks. It
+learned from data up to 18 Dec. Tried on 14 days it hadn't seen, it was off by 7.4% a day on
+average, and by 5.8% in total.`
 
 ## Numbers
 
@@ -165,10 +165,10 @@ and `exchange_rate` stays neutral. A predicted metric takes its metric's.
 ## ml query
 
 ```
-ml query gross_adds spend --by brand__name --dates last_30_days
-ml query gross_adds --dates last_10_weeks --grain week
-ml query spend gross_adds --by brand__name --order=-spend --limit 3 --format csv
-ml query gross_adds --filter brand__name=Aurora --filter brand__name=Bolt --format json --output adds.json
+ml query revenue orders --by brand__name --dates last_30_days
+ml query revenue --dates last_10_weeks --grain week
+ml query orders revenue --by brand__name --order=-orders --limit 3 --format csv
+ml query revenue --filter brand__name=Moonmug --filter brand__name=Snackhound --format json --output revenue.json
 ```
 
 `--format csv` and `json` put only the data on stdout; `--output` writes it to a UTF-8 file.

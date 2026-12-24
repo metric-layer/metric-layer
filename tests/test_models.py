@@ -204,8 +204,8 @@ def test_get_a_model(ws):
         "in": []}
     assert found["dimensions"] == [{"name": "date", "label": "Date", "type": "time"}]
     defined = {m["name"]: m["expression"] for m in found["metricsDefined"]}
-    assert defined == {"gross_adds": "sum of gross_adds", "spend": "sum of ad_spend", "cpa": "spend ÷ gross_adds",
-                       "channel_count": "count distinct of channel_name", "gross_billings": "sum of gross_billings"}
+    assert defined == {"gross_adds": "Sum of gross_adds", "spend": "Sum of ad_spend", "cpa": "Spend ÷ Gross adds",
+                       "channel_count": "Count of different channel_name", "gross_billings": "Sum of gross_billings"}
     assert {"name": "fact_id", "type": "BIGINT", "entity": "fact"} in found["columns"]
     assert found["lineage"] == "/metrics/gross_adds/lineage"
     brands = catalog.model_route(ws, "dim_brands")

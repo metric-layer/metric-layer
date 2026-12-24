@@ -152,10 +152,10 @@ jobs:
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke/demo
         run: ml build
-      - name: ml query gross_adds --by brand__name --last 30
+      - name: ml query revenue --by brand__name --last 30
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke/demo
-        run: ml query gross_adds --by brand__name --last 30
+        run: ml query revenue --by brand__name --last 30
       - name: ml bundle ../bundle
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke/demo

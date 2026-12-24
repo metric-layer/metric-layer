@@ -63,6 +63,9 @@
 .rel-readonly-note svg { flex: none; margin-top: 3px; color: var(--muted); }
 .rel-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
 .rel-main { flex: 999 1 600px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+/* Beside ml dev's sidebar the page's column is narrower: the cards at the side go under the map
+   sooner, so a map of three columns of tables is seen whole and needn't be swiped. */
+.ml[data-chrome="full"] .rel-main { flex-basis: 872px; }
 .rel-side { flex: 1 1 296px; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
 .rel-card { gap: 10px; padding: 18px 20px 16px; }
 .rel-card-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

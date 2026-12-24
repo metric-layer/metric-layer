@@ -856,7 +856,8 @@ def search(ws: Workspace, query: str = "", **filters: Any) -> SearchResult:
     predicted, plan, featured and category, `limit` (50, at most 200) at a time
     from `cursor`. Each entry gains `score` and `matched`; facets count the
     matches, each ignoring its own filter. Without a query the order is the
-    Metrics page's: categories in catalog.yml's order, then the catalog's."""
+    Metrics page's: categories in catalog.yml's order, the featured metrics first in
+    each, then the catalog's."""
     from . import curation
 
     unknown = sorted(set(filters) - set(FILTERS) - {"limit", "cursor", "search", "tags"})
@@ -887,7 +888,7 @@ def search(ws: Workspace, query: str = "", **filters: Any) -> SearchResult:
         passing.sort(key=lambda r: (-r[1], not r[3].get("certified"), r[3]["name"]))
     else:
         order = placed.order
-        last = (len(placed.categories) + 1, 0, 0)
+        last = (len(placed.categories) + 1, True, 0, 0)
         passing.sort(key=lambda r: (order.get(r[3]["name"], last), r[0]))
     facets = _facets(rows, placed)
     page = passing[start:start + limit]
@@ -1031,7 +1032,7 @@ def describe(ws: Workspace, name: str) -> dict:
     facts, the definition in words, grains, dimensions, the dashboards and plans
     that use it, related metrics and an example query. A hidden metric is
     described too: it stays queryable by name."""
-    from . import curation, dashboard_api
+    from . import calculation, curation, dashboard_api
 
     engine = dashboard_api._engine(ws)
     if name not in engine.metrics:
@@ -1045,7 +1046,6 @@ def describe(ws: Workspace, name: str) -> dict:
     details = definition.get("definition") or {}
     model = definition.get("model") or {}
     place = curation.resolve(ws, [name], catalog=catalog).metrics.get(name)
-    labels = {m["name"]: m.get("label") or m["name"] for m in catalog.metrics}
     grains = _grains(ws, info)
     dimensions = []
     for dimension in engine.dimensions(name):
@@ -1071,7 +1071,7 @@ def describe(ws: Workspace, name: str) -> dict:
         "hidden": bool(entry.get("hidden")),
         "format": info.format,
         "kind": info.kind,
-        "definition": {"type": details.get("type") or info.kind, "expression": _expression(name, details, labels, info),
+        "definition": {"type": details.get("type") or info.kind, "expression": calculation.words(ws, name),
                        "inputs": list(details.get("inputs") or entry.get("inputs") or []),
                        "filter": details.get("filter"), "window": _window(details)},
         "baseGrain": info.base_grain,
@@ -1125,21 +1125,31 @@ def _window(details: dict) -> str | None:
     return None
 
 
-def _expression(name: str, details: dict, labels: dict, info: Any) -> str:
-    """The definition in words: "Spend ÷ Gross adds", "sum of ad_spend"."""
-    kind = details.get("type") or getattr(info, "kind", "simple")
-    if kind == "ratio" and details.get("numerator") and details.get("denominator"):
-        return f"{labels.get(details['numerator'], details['numerator'])} ÷ {labels.get(details['denominator'], details['denominator'])}"
-    if kind == "derived" and details.get("expr"):
-        return str(details["expr"])
-    if kind == "cumulative":
-        inputs = details.get("inputs") or []
-        source = labels.get(inputs[0], inputs[0]) if inputs else name
-        window = _window(details)
-        return f"running total of {source}" + (f" over {window}" if window else "")
-    agg = str(details.get("agg") or getattr(info, "agg", None) or "").replace("_", " ")
-    expr = details.get("expr")
-    return f"{agg} of {expr}" if agg and expr else (agg or str(expr or name))
+def sources_behind(catalog: Catalog, metrics: Iterable[str], dimensions: Iterable[str] = ()) -> set[str]:
+    """The ingestion sources whose data reaches these metrics, through what they are
+    made of and what they predict, or the tables their dimensions come from."""
+    models: set[str] = set()
+    pending, seen = list(metrics), set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        entry = catalog.metric(name) or {}
+        if entry.get("model"):
+            models.add(entry["model"])
+        pending += [*(entry.get("inputs") or []), *([entry["predicts"]] if entry.get("predicts") else [])]
+    held = {}  # "brand__name", or the entity "brand" itself -> its model
+    for model in catalog.models:
+        if model.get("primaryEntity"):
+            held[model["primaryEntity"]] = model["name"]
+        for dimension in model.get("dimensions") or []:
+            held.setdefault(dimension.get("name"), model["name"])
+    for dimension in dimensions:
+        found = held.get("__".join(str(dimension).split("__")[-2:]))  # the last hop: order__brand__name is brand__name
+        if found:
+            models.add(found)
+    return {str(source).split(".")[0] for name in models for source in (catalog.model(name) or {}).get("sources") or []}
 
 
 def related(catalog: Catalog, name: str, limit: int = 8) -> list[dict]:
@@ -1197,7 +1207,7 @@ def metrics_route(ws: Workspace, search: str | None = None, tag: str | None = No
     """GET /metrics: P1-api's entries for the ranked page of metrics, each with its
     score, why it matched, tags, group, owner, certified, synonyms, plan and where
     the Metrics page puts it (featured, category); the facets; the totals."""
-    from . import curation, dashboard_api
+    from . import calculation, curation, dashboard_api
 
     engine = dashboard_api._engine(ws)
     given = {"tag": tag, "group": group, "model": model, "kind": kind, "format": format, "certified": certified,
@@ -1213,6 +1223,8 @@ def metrics_route(ws: Workspace, search: str | None = None, tag: str | None = No
             continue
         shown = dashboard_api._metric_entry(ws, engine, entry["name"], info, used)
         shown.update({key: entry.get(key) for key in _LIST_FIELDS})
+        shown["expression"] = calculation.words(ws, entry["name"])
+        shown["methodNote"] = calculation.method_note(ws, entry["name"]) if shown.get("predicted") else None
         entries.append(shown)
     catalog = load(ws)
     visible = sum(1 for m in catalog.metrics if not m.get("hidden"))
@@ -1238,9 +1250,9 @@ _LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "syno
 
 def metric_route(ws: Workspace, name: str) -> dict:
     """GET /metrics/{name}: P1-api's metric with D25.4's additions (synonyms, owner,
-    certified, tags, group, related, dashboards, plans, example) and where the
-    Metrics page puts it."""
-    from . import dashboard_api
+    certified, tags, group, related, dashboards, plans, example), how it is calculated,
+    down to the columns (calculation.py), and where the Metrics page puts it."""
+    from . import calculation, dashboard_api
 
     entry = dashboard_api.metric(ws, name)
     described = describe(ws, name)
@@ -1250,8 +1262,9 @@ def metric_route(ws: Workspace, name: str) -> dict:
         entry[key] = described.get(key)
     entry["example"] = {**described["example"], "command": example_command(described["example"])}
     entry["expression"] = described["definition"]["expression"]
-    model = (load(ws).metric(name) or {}).get("model")
-    entry["modelName"] = model
+    entry["modelName"] = (load(ws).metric(name) or {}).get("model")
+    entry["samples"] = dashboard_api.samples_behind(ws, [name])
+    entry["calculation"] = calculation.calculation(ws, name)
     return entry
 
 
@@ -1304,6 +1317,7 @@ def model_route(ws: Workspace, name: str) -> dict:
     """GET /models/{name}: a model's page (NEW-14.1): its row, relation, files,
     primary entity, links out and in, dimensions, the metrics defined on it, its
     columns with their types, and where its lineage is."""
+    from . import calculation
     from .dashboard_api import NotFound, clip
 
     catalog = load(ws)
@@ -1340,7 +1354,7 @@ def model_route(ws: Workspace, name: str) -> dict:
         entry = labels.get(metric) or {}
         defined.append({"name": metric, "label": entry.get("label") or metric, "agg": entry.get("agg"),
                         "expr": entry.get("expr"), "kind": entry.get("kind"), "hidden": bool(entry.get("hidden")),
-                        "expression": _defined(entry, labels)})
+                        "expression": calculation.words(ws, metric)})
     first = next((m["name"] for m in defined if not m["hidden"]), None)
     return {**_model_row(model, catalog), "relation": model.get("relation"), "file": model.get("sqlFile"),
             "yamlFile": model.get("yamlFile"), "primaryEntity": primary, "entities": model.get("entities") or [],
@@ -1359,18 +1373,25 @@ def _label(semantic_model: object) -> str | None:
     return text[:1].upper() + text[1:]
 
 
-def _defined(entry: dict, labels: dict) -> str:
-    """How a metric is made from its model's columns: "sum of gross_adds", "spend ÷ gross_adds"."""
-    kind = entry.get("kind")
-    inputs = entry.get("inputs") or []
-    if kind == "ratio" and len(inputs) == 2:
-        return f"{inputs[0]} ÷ {inputs[1]}"
-    if kind == "derived" and entry.get("expr"):
-        return str(entry["expr"])
-    if kind == "cumulative" and inputs:
-        return f"running total of {inputs[0]}"
-    agg = str(entry.get("agg") or "").replace("_", " ")
-    return f"{agg} of {entry.get('expr')}" if agg and entry.get("expr") else (agg or kind or "")
+MAX_SQL = 200_000  # characters of a model's file; more than that is no page's business
+
+
+def model_sql(ws: Workspace, name: str) -> dict:
+    """GET /models/{name}/sql: the file that makes a model, as its author wrote it, so a metric's
+    calculation can be read down to the table. From dbt's manifest, kept with the build."""
+    from .dashboard_api import NotFound, clip
+
+    if load(ws).model(name) is None:
+        raise NotFound(f"No model named {clip(name)}.")
+    try:
+        held = json.loads((Path(ws.manifest).parent / "dbt_manifest.json").read_text(encoding="utf-8"))
+        nodes = held.get("nodes") or {}
+    except (OSError, ValueError, AttributeError):
+        nodes = {}
+    node = next((n for n in nodes.values() if isinstance(n, dict) and n.get("name") == name and n.get("raw_code")), None)
+    if node is None:
+        raise NotFound(f"This build kept no SQL for {clip(name)}.")
+    return {"name": name, "file": _file(node.get("original_file_path")), "sql": str(node["raw_code"])[:MAX_SQL]}
 
 
 class OpenModelFailed(ProjectError):

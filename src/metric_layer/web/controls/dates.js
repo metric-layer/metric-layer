@@ -14,7 +14,7 @@
 import { el } from "../dom.js";
 import { dayLabel, plural, rangeLabel } from "../format.js";
 import { icon } from "../icons.js";
-import { openPopover } from "./popover.js";
+import { menuButton, openPopover } from "./popover.js";
 
 const FIRST_DAY = "1900-01-01";
 const LAST_DAY = "2199-12-31";
@@ -57,6 +57,19 @@ function dayInput(label, value, onChange) {
   return node;
 }
 
+// The file's ranges as a plain menu, for a web page that embeds a dashboard and has no answers
+// for a range of the visitor's own (dashboard.js, `embed.dates`).
+export function presetMenu(presets, { range, onPick, signal, ...about }) {
+  const words = (preset) => rangeWords(preset, about);
+  const now = words(range);
+  return menuButton({
+    label: "Dates", value: range.phrase, signal, className: "control-dates",
+    text: [now.label, now.days].filter(Boolean).join(" · "),
+    options: presets.map((preset) => ({ value: preset.phrase, label: words(preset).label, note: words(preset).days })),
+    onChange: (phrase) => onPick(presets.find((preset) => preset.phrase === phrase)),
+  });
+}
+
 // dateControl(ctx, options) -> the .control element.
 //   ctx: {api, signal};  options: {range, asOf, presets, units, today, dataRange, file, onApply({phrase, asOf, range})}
 export function dateControl(ctx, options) {
@@ -67,7 +80,7 @@ export function dateControl(ctx, options) {
   const button = el("button", { type: "button", class: "trigger date-trigger", "aria-haspopup": "dialog", "aria-expanded": "false" },
     icon("calendar", 15),
     el("span", { class: "trigger-text" }, el("strong", {}, words.label),
-      words.days ? el("span", { class: "trigger-days" }, ` · ${words.days}`) : null,
+      words.days ? el("span", { class: "trigger-days trigger-range" }, ` · ${words.days}`) : null,
       asOfText ? el("span", { class: "trigger-days" }, ` · ${asOfText}`) : null),
     icon("chevron", 14));
   button.setAttribute("aria-label", `Dates: ${[words.label, words.days, asOfText].filter(Boolean).join(", ")}`);

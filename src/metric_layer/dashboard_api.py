@@ -36,7 +36,7 @@ import time as clock
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 from . import __version__, chartopts, summary
 from . import ranges as _ranges
@@ -333,6 +333,18 @@ def _samples(ingestion: object) -> list[str]:
     return [str(i["source"]) for i in ingestion if isinstance(i, dict) and i.get("sample") and i.get("source")]
 
 
+def samples_behind(ws: Workspace, metrics: Iterable[str], dimensions: Iterable[str] = ()) -> list[str]:
+    """The sources still on their offline samples that these metrics or dimensions
+    read, so a page says it only where sample data shows."""
+    held = _samples(_build_info(ws).get("ingestion"))
+    if not held:
+        return []
+    from . import catalog
+
+    reached = catalog.sources_behind(catalog.load(ws), metrics, dimensions)
+    return [source for source in held if source in reached]
+
+
 def _target(target: object | None) -> dict:
     if target is None:
         return {"name": "local", "type": "duckdb", "label": "local · duckdb"}
@@ -440,7 +452,14 @@ def describe(ws: Workspace, name: str, version: int | None = None, build_command
         "metrics": {m: _metric_payload(ws, engine, m, info) for m in used if m in engine.metrics},
         "provenance": _provenance(ws, dashboard),
         "freshness": _freshness(ws, dashboard),
+        "samples": samples_behind(ws, used, _dimensions_used(dashboard)),
     }
+
+
+def _dimensions_used(dashboard: Dashboard) -> list[str]:
+    """The dimensions a dashboard splits or filters by."""
+    split = [d for b in dashboard.blocks for d in [getattr(b, "by", None) or ()] for d in ([d] if isinstance(d, str) else d)]
+    return list(dict.fromkeys([*split, *(f.dimension for f in dashboard.filter_specs)]))
 
 
 GRAIN_LABELS = {"hour": "Hour", "day": "Day", "week": "Week", "month": "Month", "quarter": "Quarter", "year": "Year",
@@ -624,13 +643,14 @@ def _column_payload(engine, column: dict) -> dict:
 
 def _metric_payload(ws: Workspace, engine, name: str, info: dict | None = None) -> dict:
     """A metric as describe and the Metrics page show it: label, format, the
-    forecast facts of a predicted metric (2.4.9) and which way is good (12.2.8)."""
+    forecast facts of a predicted metric (2.4.9) and which way is good (12.2.8).
+    `adds`: its days add up, so part of a week is less than a week (a rate's isn't)."""
     metric = engine.metrics[name]
     found = {
         "label": metric.label, "format": metric.format, "decimals": metric.decimals, "currency": metric.currency,
         "oneOf": dict(metric.one_of) if metric.one_of else None, "predicted": metric.predicted,
         "predicts": metric.predicts, "baseGrain": metric.base_grain, "needsTime": metric.needs_time,
-        "kind": metric.kind,
+        "kind": metric.kind, "adds": _adds(metric),
     }
     _with_good(found, ws, engine, name)
     if metric.predicted:
@@ -1329,12 +1349,9 @@ def _forecast_payload(run: BlockRun, metric: str, keys: Sequence[str]) -> dict:
     names = {"heldOutError": "held_out_error", "heldOutTotalError": "held_out_total_error", "method": "method",
              "heldOutTrainedThrough": "held_out_trained_through", "trainedThrough": "trained_through",
              "heldOutFirst": "held_out_first", "aheadFirst": "ahead_first", "last": "last"}
-    return {key: entry.get(names[key]) for key in keys}
+    from .methods import method_words
 
-
-def _method_label(method: object) -> str:
-    text = str(method or "forecast")
-    return text[:-3].replace("_", " ") if text.endswith(".py") else text.replace("_", " ")
+    return {**{key: entry.get(names[key]) for key in keys}, "methodNote": method_words(entry.get("method"))}
 
 
 def _stat(run: BlockRun) -> dict:
@@ -1543,9 +1560,8 @@ def _series_chart(run: BlockRun) -> dict:
                 purpose = "forecast" if info.predicted else "rows"
                 frame = run.query(purpose, [metric], [column], start=start, end=end, where=where, time=time)
                 label = info.label
-                if info.predicted:
-                    method = _forecast_info(run.ws, metric).get("method")
-                    label = f"Predicted · {_method_label(method)}" if method else info.label
+                if info.predicted and len(predicted) == 1:
+                    label = "Predicted"  # beside the metric it predicts; two forecasts keep their own names
                 series.append({"key": metric, "metric": metric, "label": label, "predicted": info.predicted,
                                "axis": axis, "type": kind, "stack": stack})
                 for _, r in frame.iterrows() if len(frame) else ():
@@ -1567,6 +1583,8 @@ def _series_chart(run: BlockRun) -> dict:
                 span = _ranges.DateRange("span", "", ahead_start, query_end, None, False, s.today)
                 for period, facts in _partial(span, grain, s.today, now=s.now, calendar=s.calendar).items():
                     partial.setdefault(period, facts)  # the bucket holding today keeps the actuals' days
+    if s.today.isoformat() in partial and "day" in grains_used and _by_the_hour(run, block.metrics):
+        partial[s.today.isoformat()]["now"] = f"{s.now:%H:%M}"  # today isn't over: its total runs up to now
     result = {
         "type": block.type,
         "range": _range_payload(s.range, queryEnd=_iso(query_end) if query_end != s.range.end else None),
@@ -1582,6 +1600,12 @@ def _series_chart(run: BlockRun) -> dict:
         result["forecast"] = _forecast_payload(run, predicted[0], ("heldOutError", "heldOutFirst", "aheadFirst", "last"))
     result["rowCount"] = len(ordered[:max_rows])  # the status line's count: rows here are the periods
     return result
+
+
+def _by_the_hour(run: BlockRun, metrics: Sequence[str]) -> bool:
+    """Whether an actual metric among these is stored finer than a day, so today's total still grows."""
+    found = run.ws.engine().metrics
+    return any(getattr(found[m], "base_grain", None) in _ranges.SUBDAY for m in metrics if not found[m].predicted)
 
 
 def _grain_word(grain: str) -> str:
@@ -1795,24 +1819,24 @@ def _footnote(run: BlockRun) -> dict:
 
 
 def _forecast_line(ws: Workspace, engine, metric: str, today: date) -> str | None:
-    """`Predicted gross adds is a weekday average, trained on data up to 18 Dec. Over
-    the 14 held-out days, each day was off by 6.9% on average, and the total by 0.4%.`"""
+    """`Predicted gross adds: each day is the average of the same weekday in its history. It
+    learned from data up to 18 Dec. Tried on 14 days it hadn't seen, it was off by 6.9% a
+    day on average, and by 0.4% in total.`"""
+    from .methods import method_words
+
     entry = _forecast_info(ws, metric)
     if not entry:
         return None
-    label = engine.metrics[metric].label
-    method = _method_label(entry.get("method"))
-    article = "an" if method[:1].lower() in "aeiou" else "a"
+    label, said = engine.metrics[metric].label, method_words(entry.get("method"))
+    text = f"{label}: {said[:1].lower()}{said[1:]}" if said else f"{label} is a forecast."
     trained = _parse_day(entry.get("trained_through"))
-    text = f"{label} is {article} {method}"
     if trained:
-        text += f", trained on data up to {_ranges.span(trained, trained, today)}"
-    text += "."
+        text += f" It learned from data up to {_ranges.span(trained, trained, today)}."
     error, total = entry.get("held_out_error"), entry.get("held_out_total_error")
     count, grain = entry.get("holdout"), entry.get("grain") or "day"
     if isinstance(error, (int, float)) and isinstance(count, int):
-        text += f" Over the {count} held-out {grain}{'s' * (count != 1)}, each {grain} was off by {error:.1%} on average"
-        text += f", and the total by {total:.1%}." if isinstance(total, (int, float)) else "."
+        text += f" Tried on {count} {grain}{'s' * (count != 1)} it hadn't seen, it was off by {error:.1%} a {grain} on average"
+        text += f", and by {total:.1%} in total." if isinstance(total, (int, float)) else "."
     return text
 
 
@@ -1935,6 +1959,11 @@ def _dashboards_using(ws: Workspace) -> dict[str, list[str]]:
     return used
 
 
+def _adds(metric) -> bool:
+    """Whether a metric's periods add up (revenue, orders), so a chart draws no line down to an unfinished one."""
+    return metric.kind == "simple" and metric.agg in ("sum", "count", "sum_boolean")
+
+
 def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> dict:
     metric = engine.metrics[name]
     from .engine import listed_dimensions
@@ -1944,7 +1973,7 @@ def _metric_entry(ws: Workspace, engine, name: str, info: dict, used: dict) -> d
     base = metric.base_grain
     return _with_good({
         "name": name, "label": metric.label, "description": metric.description, "format": metric.format,
-        "currency": metric.currency, "kind": metric.kind, "agg": metric.agg, "predicted": metric.predicted,
+        "currency": metric.currency, "kind": metric.kind, "agg": metric.agg, "adds": _adds(metric), "predicted": metric.predicted,
         "predicts": metric.predicts, "heldOutError": forecast.get("held_out_error"), "baseGrain": base,
         "grains": _ranges.grains_from(base, ws.calendar),
         "dimensions": dimensions, "dashboards": used.get(name, []),
@@ -2005,7 +2034,7 @@ def dimensions(ws: Workspace, metrics: str | None = None, mode: str | None = Non
     return {"metrics": names, "groups": ordered, "counts": counts}
 
 
-EXPLORE_KEYS = ("metrics", "by", "dates", "grain", "filters", "limit", "orderBy", "asOf", "where")
+EXPLORE_KEYS = ("metrics", "by", "dates", "grain", "filters", "limit", "orderBy", "asOf", "where", "compare")
 
 
 def _explore_request(ws: Workspace, body: object) -> dict:
@@ -2032,11 +2061,15 @@ def _explore_request(ws: Workspace, body: object) -> dict:
     grain = body.get("grain")
     if grain is not None and grain not in _ranges.GRAINS:
         raise BadRequest(f"grain must be one of: {', '.join(_ranges.GRAINS)}.")
+    compare = body.get("compare")
+    if compare is not None and compare not in _ranges.COMPARE:
+        raise BadRequest(f"compare is one of {', '.join(_ranges.COMPARE)}, not {shown(compare)}.")
     from . import filters as filtering
 
     parsed = filtering.parse_request({"filters": body.get("filters"), "where": body.get("where")})
     return {"metrics": metrics, "by": by, "range": found, "grain": grain, "filters": dict(parsed.filters),
-            "order": order, "limit": limit, "today": today, "where": parsed.where}
+            "order": order, "limit": limit, "today": today, "where": parsed.where, "compare": compare,
+            "sent": {key: body[key] for key in ("filters", "where", "asOf") if body.get(key)}}
 
 
 def _request_shape(body: object, keys: Sequence[str], example: str) -> dict:
@@ -2054,6 +2087,15 @@ def _request_shape(body: object, keys: Sequence[str], example: str) -> dict:
     return body
 
 
+def _explore_end(ws: Workspace, asked: dict) -> date | None:
+    """An explore's last day: today at the latest, since tomorrow has no actuals, unless
+    every metric asked for is a forecast, whose days are the ones ahead."""
+    metrics = _engine(ws).metrics
+    if all(m in metrics and metrics[m].predicted for m in asked["metrics"]):
+        return asked["range"].end
+    return _actual_end(asked["range"], asked["today"])
+
+
 def explore(ws: Workspace, body: dict | None = None) -> dict:
     """The Metrics page's explorer: metrics by name, split and filtered, through
     tools.query_metrics, so names are checked exactly as for AI; locally also a
@@ -2063,7 +2105,7 @@ def explore(ws: Workspace, body: dict | None = None) -> dict:
     asked = _explore_request(ws, body)
     found = asked["range"]
     options = dict(group_by=asked["by"], grain=asked["grain"], start=_iso(found.start),
-                   end=_iso(_actual_end(found, asked["today"])), filters=asked["filters"], limit=asked["limit"])
+                   end=_iso(_explore_end(ws, asked)), filters=asked["filters"], limit=asked["limit"])
     parameters = inspect.signature(tools.query_metrics).parameters
     if asked["where"] and "where" not in parameters:
         raise BadRequest("where in an explore isn't built yet in this branch.")
@@ -2086,10 +2128,24 @@ def explore(ws: Workspace, body: dict | None = None) -> dict:
     return _explore_facts(ws, result, asked, started)
 
 
+def _explore_headline(ws: Workspace, asked: dict) -> dict:
+    """The first metric over the whole range and its change against `compare`: a stat
+    block of a dashboard made for the question, so a metric's page and a dashboard's
+    card never disagree. {"value", "compare", "range", "notes"}, as a stat has them."""
+    metric, dimensions = asked["metrics"][0], list(asked["filters"])
+    dashboard = parse_dashboard(json.dumps({  # JSON is YAML; the names were checked by the explore itself
+        "version": 2, "title": metric, "dates": {"default": asked["range"].phrase}, "blocks": [{"stat": metric}],
+        **({"filters": [{"dimension": d} for d in dimensions]} if dimensions else {})}), "explore", "explore")
+    found = run_block(ws, dashboard, dashboard.blocks[0], {**asked["sent"], "compare": asked["compare"]})
+    return {key: found.get(key) for key in ("value", "compare", "range", "notes")}
+
+
 def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> dict:
     """What the explorer shows besides the rows, as blocks have it: the partial
-    periods and their labels when time is a column, and the status line's rows, ms
-    and queries."""
+    periods and their labels when time is a column, the status line's rows, ms
+    and queries, and with `compare` the headline."""
+    if asked["compare"]:
+        result["headline"] = _explore_headline(ws, asked)
     ms = round((clock.perf_counter() - started) * 1000)
     result["rowCount"] = len(result.get("rows") or [])
     result["ms"] = ms
@@ -2099,7 +2155,7 @@ def _explore_facts(ws: Workspace, result: dict, asked: dict, started: float) -> 
     if grain:
         data = _data_range(ws)
         start = found.start or (data[0] if data else None)
-        last = _actual_end(found, today) or (data[1] if data else None)
+        last = _explore_end(ws, asked) or (data[1] if data else None)
         if start is not None and last is not None and start <= last:
             span = found if _ranges.instants(found, start, last) else \
                 _ranges.DateRange("span", "", start, last, None, True, today)  # a range of hours: its own
@@ -2132,13 +2188,13 @@ def _explore_frame(ws: Workspace, asked: dict) -> dict:
         engine.check_metric(metric)
         try:  # every filter applies to every metric, as for query_metrics
             where[metric] = filtering.tool_clauses(ws, metric, picked, asked["where"], (
-                found.start, _actual_end(found, asked["today"])), notes) if picked or asked["where"] else []
+                found.start, _explore_end(ws, asked)), notes) if picked or asked["where"] else []
         except ProjectError as error:
             if len(asked["metrics"]) > 1 and "can't be filtered" in str(error):
                 raise ProjectError(f"{error} Query {metric} on its own, without that filter.") from error
             raise
     limit = min(asked["limit"], ws.limits.max_rows)
-    end = _actual_end(found, asked["today"])
+    end = _explore_end(ws, asked)
     if filtering.nothing_passes(where, asked["metrics"]):  # no value passed a metric condition: no query (D13.5)
         import pandas as pd
 
@@ -2191,9 +2247,9 @@ def explore_sql(ws: Workspace, body: dict | None = None) -> dict:
         usable = _filterable(engine, metric)
         own = {d: v for d, v in asked["filters"].items() if d in usable}
         where[metric] = _reading(ws, lambda m=metric, o=own: filtering.tool_clauses(
-            ws, m, o, asked["where"], (found.start, _actual_end(found, asked["today"])), [])) if own or asked["where"] else []
+            ws, m, o, asked["where"], (found.start, _explore_end(ws, asked)), [])) if own or asked["where"] else []
     queries_found = []
-    end = _actual_end(found, asked["today"])
+    end = _explore_end(ws, asked)
     for part, explained in engine.requests(asked["metrics"], group_by, start=found.start, end=end, where=where,
                                            order_by=asked["order"], limit=asked["limit"],
                                            **_ranges.instants(found, found.start, end)):

@@ -31,7 +31,7 @@ export function createTheme(wrapper, settings) {
   const key = storageKey(settings.apiBase, "theme");
   const listeners = new Set();
   let current = THEMES.includes(settings.theme) ? settings.theme : "system";
-  if (!save) {
+  if (!save && !settings.embed) { // a page that embeds a dashboard has no theme menu: its own theme holds
     const stored = readStored(key);
     if (THEMES.includes(stored)) current = stored;
   }

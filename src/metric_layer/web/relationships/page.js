@@ -19,6 +19,7 @@ import { el } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
+import { dataHead, dataTitle, inData } from "../pages/data.js";
 import { typeChip } from "../models/list.js";
 import { allowed, pages } from "../registry.js";
 import { instantLabel } from "../shell.js";
@@ -118,7 +119,7 @@ export async function renderRelationships(main, view) {
     },
   });
   const builtAt = view.project && view.project.builtAt ? instantLabel(view.project.builtAt, view.project.timezone) : "";
-  const mapCard = card(`${plural(data.models.length, "semantic model")}, ${plural(data.links.length, "link")}`,
+  const mapCard = card(`${plural(data.models.length, inData(view) ? "table" : "semantic model")}, ${plural(data.links.length, "link")}`,
     `${builtAt ? `As of the build of ${builtAt}. ` : ""}Select a table to see its columns.`,
     data.models.length ? map.node : el("div", { class: "empty" }, "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
   mapCard.classList.add("rel-map-card");
@@ -222,12 +223,21 @@ export async function renderRelationships(main, view) {
   linkTables.addEventListener("click", () => linkDialog(view, data, { from: { model: selected }, onSaved }));
   const tabs = relationshipTabs(view, PATH);
 
+  // In ml dev's own frame this is Data's Links tab: Data's title and tabs, then the page's line and buttons.
+  const plain = inData(view);
+  const intro = el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you."
+    : plain ? "How your tables join, and the columns that link them." : "How your tables join: each table's entities, and the links between them.");
+  if (plain) dataTitle(view, PATH);
   main.replaceChildren(el("div", { class: "rel-page" },
-    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12), el("span", { class: "crumb-now" }, "Relationships")),
-    el("div", { class: "head" },
-      el("div", { class: "head-text" }, el("h1", {}, "Relationships"),
-        el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you." : "How your tables join: each table's entities, and the links between them.")),
-      can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+    ...(plain ? [
+      ...dataHead(view, PATH),
+      el("div", { class: "data-bar" }, intro, can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+    ] : [
+      el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12), el("span", { class: "crumb-now" }, "Relationships")),
+      el("div", { class: "head" },
+        el("div", { class: "head-text" }, el("h1", {}, "Relationships"), intro),
+        can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+    ]),
     tabs,
     can ? null : el("p", { class: "rel-readonly-note" }, icon("info", 14), "Read only here: this page can't write the project's files or open a pull request, so links can't be changed."),
     pendingSlot,

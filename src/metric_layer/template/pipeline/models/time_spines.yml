@@ -1,0 +1,21 @@
+# The calendars MetricFlow reads: one row per day, and one per hour. You rarely touch these.
+version: 2
+models:
+  - name: metricflow_time_spine
+    time_spine:
+      standard_granularity_column: date_day
+      custom_granularities:
+        - {name: fiscal_month, column_name: fiscal_month_start}
+        - {name: fiscal_quarter, column_name: fiscal_quarter_start}
+        - {name: fiscal_year, column_name: fiscal_year_start}
+    columns:
+      - {name: date_day, granularity: day}
+      - {name: fiscal_month_start}
+      - {name: fiscal_quarter_start}
+      - {name: fiscal_year_start}
+
+  - name: metricflow_time_spine_hour
+    time_spine:
+      standard_granularity_column: ts_hour
+    columns:
+      - {name: ts_hour, granularity: hour}

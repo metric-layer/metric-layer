@@ -85,7 +85,7 @@ def test_the_wheel_holds_exactly_the_packages_files(wheel):
     expected = {name.removeprefix("src/") for name in tracked}
     shipped = {name for name in names_in(wheel) if ".dist-info/" not in name}
     assert shipped == expected
-    for needed in ("metric_layer/template/ml.yml", "metric_layer/template/dashboards/growth.yml",
+    for needed in ("metric_layer/template/ml.yml", "metric_layer/template/dashboards/overview.yml",
                    "metric_layer/web/ml.js", "metric_layer/web/vendor/echarts.esm.min.js", "metric_layer/web/vendor/NOTICE"):
         assert needed in shipped, needed
 
@@ -169,8 +169,8 @@ def test_the_wheel_installs_and_builds_a_project_offline(wheel, tmp_path):
     assert done.returncode == 0, done.stdout + done.stderr
     done = run(*prefix, str(ml), "build", cwd=tmp_path / "demo", env=with_env)
     assert done.returncode == 0 and "Ready." in done.stdout, done.stdout + done.stderr
-    done = run(*prefix, str(ml), "query", "gross_adds", "--last", "30", cwd=tmp_path / "demo", env=with_env)
-    assert done.returncode == 0 and "gross_adds" in done.stdout, done.stdout + done.stderr
+    done = run(*prefix, str(ml), "query", "revenue", "--last", "30", cwd=tmp_path / "demo", env=with_env)
+    assert done.returncode == 0 and "revenue" in done.stdout, done.stdout + done.stderr
 
 
 def no_network(env: dict) -> tuple[list[str], dict | None]:

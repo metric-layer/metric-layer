@@ -1,0 +1,35 @@
+# Brands and channels side by side. Reference: docs/dashboards.md
+version: 2
+title: Sales by channel
+description: Where each brand sells. Click a row or a column to filter the page.
+filters:
+  - dimension: brand                  # an entity filter: its values are brand keys
+    label: Brand
+  - channel__name
+dates:
+  default: previous_10_weeks          # whole weeks: the one under way is left out
+grain:
+  default: week
+  options: [day, week, month, quarter, year]
+compare: previous_period
+blocks:
+  - area: revenue
+    by: channel__name
+    title: Revenue by channel
+  - line: aov
+    by: brand__name
+    title: Avg order value by brand
+    y_zero: false
+  - column: orders
+    by: channel__name
+    stack: percent
+    title: Share of orders by channel
+    legend: false
+  - table: [revenue, orders, aov, refunds, refund_rate]
+    by: [brand__name, channel__name]
+    sort: -revenue
+    limit: 20
+  - bar: revenue
+    by: brand__name
+    filters: [channel__name]          # this block ignores the brand filter
+    title: Revenue by brand

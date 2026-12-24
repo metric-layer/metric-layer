@@ -1,7 +1,7 @@
 // Tiles: a row of counts that filter (contract Part 12, NEW-14.1; boards P12-Featured and
-// P12-Models). The Metrics list uses them for kinds (`All 8 · Simple 7 · Ratio 1`) and the
-// Models page for table types (`All 11 · FACT 4 · DIM 3 · Other 4`). Each tile is a button
-// with aria-pressed, 56 px tall; a click filters, a second click (or All) clears.
+// P12-Models). The Models page uses them for table types (`All 11 · FACT 4 · DIM 3 · Other 4`).
+// Each tile is a button with aria-pressed, 56 px tall; a click filters, a second click (or
+// All) clears. The metric picker shows the kinds the same way, as chips (kindItems).
 //
 // The second half of this file is what every catalog module shares: the catalog's
 // stylesheet, a link that stays in the page, the pager, and a few words.
@@ -35,14 +35,15 @@ export function tiles({ label, items, value = null, onChange }) {
 
 // ---- kinds ----
 
-export const KINDS = ["simple", "ratio", "derived", "cumulative", "conversion"]; // MetricFlow's types, in the tiles' order
+export const KINDS = ["simple", "ratio", "derived", "cumulative", "conversion"]; // MetricFlow's types, in the order they are shown
 
 const seenKinds = new Map(); // apiBase -> the kinds this project has shown so far
 
-// The kind tiles for an answer of GET /metrics. `counts` is facets.kinds: it follows the
-// search, the Featured switch and the other filters, never the kind filter itself. A kind the
-// project has (`project`, the answer's projectKinds) stays on the row while a search empties
-// it, so the row doesn't jump as you type; without it, the kinds shown so far stand in.
+// The kinds to offer for an answer of GET /metrics, with their counts. `counts` is
+// facets.kinds: it follows the search, the Featured switch and the other filters, never the
+// kind filter itself. A kind the project has (`project`, the answer's projectKinds) stays on
+// the row while a search empties it, so the row doesn't jump as you type; without it, the
+// kinds shown so far stand in.
 export function kindItems(counts, { key = "", pressed = null, project = null } = {}) {
   const found = new Map((Array.isArray(counts) ? counts : []).map(([kind, n]) => [String(kind), Number(n) || 0]));
   const known = seenKinds.get(key) || new Set();
@@ -52,10 +53,6 @@ export function kindItems(counts, { key = "", pressed = null, project = null } =
   seenKinds.set(key, known);
   const order = [...KINDS.filter((kind) => known.has(kind)), ...[...known].filter((kind) => !KINDS.includes(kind)).sort()];
   return order.map((kind) => ({ value: kind, label: capital(kind), count: found.get(kind) || 0 }));
-}
-
-export function kindTiles(counts, { key = "", value = null, project = null, onChange }) {
-  return tiles({ label: "Kind", items: kindItems(counts, { key, pressed: value, project }), value, onChange });
 }
 
 // ---- shared by the catalog's modules ----
@@ -132,12 +129,7 @@ export function pageOf(query) {
 
 const FORMAT_GLYPHS = { count: "#", currency: "$", percent: "%", number: "0.0" };
 
-// "# Count", "$ Currency": a format as the lists show it.
-export function formatChip(format) {
-  const name = String(format || "count");
-  return el("span", { class: "format-chip" }, formatGlyph(name), capital(name));
-}
-
+// "#", "$", "%": a format as the picker marks it.
 export function formatGlyph(format) {
   const glyph = FORMAT_GLYPHS[String(format || "count")];
   return glyph ? el("span", { class: "format-glyph", "aria-hidden": "true" }, glyph) : null;

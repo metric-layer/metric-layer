@@ -18,7 +18,7 @@ from metric_layer.files import FileError
 from metric_layer.workspace import Workspace
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dashboards"
-TEMPLATE = Path(dashboards.__file__).parent / "template" / "dashboards"
+TEMPLATE = FIXTURES.parent / "marketing_project" / "dashboards"
 
 
 def parse(text: str, name: str = "x"):

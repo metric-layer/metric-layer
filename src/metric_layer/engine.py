@@ -1118,10 +1118,24 @@ def _keep_last(frame: pd.DataFrame, part: planner.Part, keep_on: date | datetime
 def _merge(frames: list[pd.DataFrame], group_by: list[str]) -> pd.DataFrame:
     if not group_by:
         return pd.concat([f.reset_index(drop=True).head(1) for f in frames], axis=1)
+    frames = _one_clock(frames, group_by)
     merged = frames[0]
     for frame in frames[1:]:
         merged = merged.merge(frame, on=group_by, how="outer")
     return merged
+
+
+def _one_clock(frames: list[pd.DataFrame], group_by: list[str]) -> list[pd.DataFrame]:
+    """A metric stored by timestamp gives periods with a time zone, one stored by day (its own
+    forecast, say) gives them without, and pandas won't join the two. Where they meet, the
+    periods are days or longer, since the daily metric has nothing finer, so the project's
+    clock time is enough: the zone is dropped."""
+    for column in group_by:
+        zoned = [isinstance(f[column].dtype, pd.DatetimeTZDtype) if column in f.columns else None for f in frames]
+        if True in zoned and False in zoned:
+            frames = [f.assign(**{column: f[column].dt.tz_localize(None) if has else pd.to_datetime(f[column])})
+                      if has is not None else f for f, has in zip(frames, zoned)]
+    return frames
 
 
 def _sort_and_cut(frame: pd.DataFrame, order_by: Sequence[str], limit: int | None) -> pd.DataFrame:

@@ -11,34 +11,34 @@ OR groups. MCP's `query_metrics`, `ml query` and the query API take the same fil
 ```yaml
 filters:
   - brand__name                                # pick values (as before)
-  - dimension: channel__group_name
-    exclude: true                              # starts as "not Display"; people can switch it
-    default: [Display]
+  - dimension: channel__name
+    exclude: true                              # starts as "not Stores"; people can switch it
+    default: [Stores]
   - dimension: order__amount                   # a number dimension: a range control
     op: between                                # between | ">=" | "<=" | ">" | "<" | "=" | "!="
     default: [100, null]                       # null = open end
   - dimension: brand__name
     op: is_not_null                            # is_null | is_not_null: blank or not
   - label: Big brands                          # a metric condition
-    metric: gross_adds
+    metric: revenue
     by: brand                                  # an entity or a category dimension
     op: ">="                                   # >=, <=, >, <, top, bottom
-    default: 45000                             # top and bottom take a count: default: 10
-  - segment: Social or big orders              # a named OR group, switched on or off
+    default: 250000                            # top and bottom take a count: default: 10
+  - segment: App or big orders                 # a named OR group, switched on or off
     default: off
     any:
-      - {dimension: channel__group_name, in: [Social]}
+      - {dimension: channel__name, in: [Mobile app]}
       - {dimension: order__amount, op: ">=", value: 250}
       - all:
-          - {dimension: brand__name, in: [Aurora]}
-          - {dimension: channel__name, not_in: [TikTok]}
+          - {dimension: brand__name, in: [Moonmug]}
+          - {dimension: channel__name, not_in: [Stores]}
 
 blocks:
-  - table: [gross_adds, spend]
+  - table: [revenue, orders]
     by: brand__name
     where:                                     # a fixed condition tree for one block
       any:
-        - {dimension: channel__group_name, in: [Social, Search]}
+        - {dimension: channel__name, in: [Mobile app, Website]}
         - {dimension: order__amount, op: ">=", value: 250}
 ```
 
@@ -69,22 +69,22 @@ rows with no value:
 
 | Picker | Condition | Keeps |
 |---|---|---|
-| Social | `{"op": "in", "values": ["Social"]}` | Social |
-| Social and (blank) | `{"op": "in", "values": ["Social"], "blank": true}` | Social, and rows with no group |
+| Mobile app | `{"op": "in", "values": ["Mobile app"]}` | Mobile app |
+| Mobile app and (blank) | `{"op": "in", "values": ["Mobile app"], "blank": true}` | Mobile app, and rows with no channel |
 | (blank) only | `{"op": "is_null"}` | rows with no group |
-| Exclude Social | `{"op": "not_in", "values": ["Social"]}` | every group but Social, **and rows with no group** |
-| Exclude Social and (blank) | `{"op": "not_in", "values": ["Social"], "blank": true}` | every group but Social |
+| Exclude Mobile app | `{"op": "not_in", "values": ["Mobile app"]}` | every channel but Mobile app, **and rows with no channel** |
+| Exclude Mobile app and (blank) | `{"op": "not_in", "values": ["Mobile app"], "blank": true}` | every channel but Mobile app |
 | Exclude (blank) only | `{"op": "is_not_null"}` | rows with a group |
 
 `blank: true` with no values is refused: `Use op: is_null for "blank only".`
 
 ### Metric conditions
 
-`Brands with Gross adds ≥ 45,000` keeps the brands whose gross adds pass **in the dates on the
+`Brands with Revenue ≥ $250,000` keeps the brands whose revenue passes **in the dates on the
 page**, with the page's other filters, segments, the block's `where:` and **+ Filter**'s conditions
 that apply to that metric (never another metric condition, so their order doesn't matter). `top` and `bottom` keep that many by the metric. ml runs one query to find the
 brands, then filters by them; both show in the status line. When none pass, the block says
-`No data in this range.` with `No brand has Gross adds ≥ 45,000 in this range.` More than 1,000
+`No data in this range.` with `No brand has Revenue ≥ $250,000 in this range.` More than 1,000
 passing values are refused: `More than 1,000 brands pass. Narrow it, or use top.` A request can
 change a condition's number but not its test, and `top` and `bottom` take a count from 1 to 1,000.
 
@@ -92,11 +92,11 @@ change a condition's number but not its test, and `top` and `bottom` take a coun
 
 A condition applies to a metric when its dimension (or a metric condition's `by`) is one of the
 metric's. A tree applies only when every condition in it does. Otherwise it is left out for that
-metric, with a note when it isn't the file's default: `Social or big orders doesn't apply to Visits.`
+metric, with a note when it isn't the file's default: `App or big orders doesn't apply to Exchange rate.`
 
 `query_metrics`, `ml query` and the explorer refuse a tree that doesn't apply, as they refuse a filter
 that doesn't, so they never give unfiltered numbers:
-`gross_adds can't be filtered by order__amount, so the filter tree can't be used with it.`
+`revenue can't be filtered by order__amount, so the filter tree can't be used with it.`
 
 `ml build` checks segments and a block's `where:` as it checks filters: every name is one the
 dashboard's (or the block's) metrics can be filtered by, values exist, number tests have number
@@ -126,15 +126,15 @@ One JSON shape everywhere: a block's request, the explorer, `query_metrics` and 
 
 ```json
 {"filters": {
-   "brand__name": ["Aurora", "Bolt"],
-   "channel__group_name": {"op": "not_in", "values": ["Display"]},
+   "brand__name": ["Moonmug", "Snackhound"],
+   "channel__name": {"op": "not_in", "values": ["Stores"]},
    "order__amount": {"op": "between", "values": [100, null]},
    "brand__region": {"op": "is_null"}},
  "where": {"any": [
-   {"dimension": "channel__group_name", "op": "in", "values": ["Social"]},
+   {"dimension": "channel__name", "op": "in", "values": ["Mobile app"]},
    {"dimension": "order__amount", "op": ">=", "values": [250]},
-   {"metric": "gross_adds", "by": "brand", "op": "top", "values": [10]}]},
- "conditions": [{"filter": 4, "values": [45000]}],
+   {"metric": "revenue", "by": "brand", "op": "top", "values": [10]}]},
+ "conditions": [{"filter": 4, "values": [250000]}],
  "segments": [5]}
 ```
 
@@ -154,9 +154,9 @@ One JSON shape everywhere: a block's request, the explorer, `query_metrics` and 
 ## `ml query`
 
 ```
-ml query orders --filter "order__amount>=100" --filter "channel__group_name!=Display" --filter "brand__region=null"
-ml query orders --filter "brand__name=Aurora,null"          # Aurora or blank
-ml query orders --where '{"any": [{"dimension": "channel__group_name", "op": "in", "values": ["Social"]}, {"dimension": "order__amount", "op": ">=", "values": [250]}]}'
+ml query orders --filter "order__amount>=100" --filter "channel__name!=Stores" --filter "brand__region=null"
+ml query orders --filter "brand__name=Moonmug,null"          # Moonmug or blank
+ml query orders --where '{"any": [{"dimension": "channel__name", "op": "in", "values": ["Mobile app"]}, {"dimension": "order__amount", "op": ">=", "values": [250]}]}'
 ```
 
 Operators are `=`, `!=`, `>=`, `<=`, `>`, `<`, `=null` and `!=null`. A list after `=` or `!=` is

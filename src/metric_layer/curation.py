@@ -393,7 +393,7 @@ def _resolve_all(catalog: Any, settings: Settings, overrides: Any) -> Curation:
         place = placements[entry["name"]]
         found = exact_category.get(entry["name"])
         within = found[1] if found and found[0] == place.category else len(entries) + position
-        order[entry["name"]] = (index.get(place.category, len(ordered)), within, position)
+        order[entry["name"]] = (index.get(place.category, len(ordered)), not place.featured, within, position)
     return Curation(metrics=placements, categories=tuple(ordered), order=order)
 
 
@@ -572,6 +572,7 @@ def _register() -> None:
     tools.register_tool(catalog.describe_metric, read_only=True, guide=FEATURED_GUIDE)
     dashboard_api.register_route(Route("GET", "/models", catalog.models_route, "local and cloud", "explore"))
     dashboard_api.register_route(Route("GET", "/models/{name}", catalog.model_route, "local and cloud", "explore"))
+    dashboard_api.register_route(Route("GET", "/models/{name}/sql", catalog.model_sql, "local and cloud", "explore"))
     dashboard_api.register_route(Route("POST", "/models/{name}/open", catalog.open_model, "local", "explore"))
 
 

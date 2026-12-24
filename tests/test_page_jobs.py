@@ -60,12 +60,12 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
     row = page.locator('.jobs-row[data-job="refresh"]')
     row.wait_for(timeout=30_000)
 
-    # the nav: Jobs is there and lit, and MCP, when it is served, comes last
-    links = page.locator(".top nav a").all_inner_texts()
-    assert links[0] == "Dashboards" and "Jobs" in links, links
-    assert "MCP" not in links or links[-1] == "MCP", links
-    assert page.locator(".top nav").get_by_role("link", name="Jobs").get_attribute("aria-current") == "page"
-    assert page.locator("h1").inner_text() == "Jobs"
+    # the sidebar: the page is Runs there, as in the cloud's, and lit; Connect AI, when it is served, is at the foot
+    links = page.locator(".side-nav > ul > li > a, .side-nav .nav-row > a").all_inner_texts()
+    assert links[0] == "Dashboards" and links[-1] == "Runs", links
+    assert page.locator(".side-nav").get_by_role("link", name="Runs").get_attribute("aria-current") == "page"
+    assert page.locator(".side-nav").get_by_role("link", name="Runs").get_attribute("href") == "/jobs"
+    assert page.locator("h1").inner_text() == "Runs" and page.title() == "Runs · ml"
 
     # started without --schedule: the page says so, and Run now is still there
     assert "Schedules off" in page.locator(".jobs-notice").inner_text()

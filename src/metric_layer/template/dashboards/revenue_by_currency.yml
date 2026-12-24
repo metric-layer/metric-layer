@@ -1,0 +1,32 @@
+# Revenue in other currencies: converted at the European Central Bank's daily
+# reference rates. Pick a currency at the top of the page.
+#
+# Exchange rates: European Central Bank reference rates via Frankfurter
+# (frankfurter.dev), rebased to US dollars by ml. Weekends and holidays use the
+# previous business day.
+version: 2
+title: Revenue by currency
+
+filters:
+  - currency__code
+  - brand__name
+
+dates: last_90_days
+grain:
+  default: week
+  options: [day, week, month, quarter, year]
+
+blocks:
+  - stat: revenue_converted
+  - stat: exchange_rate
+    label: Rate per US dollar
+
+  - line: revenue_converted
+    title: Revenue in the chosen currency
+
+  - line: exchange_rate
+    title: Exchange rate per US dollar
+
+  - table: [revenue, revenue_converted]
+    title: By brand
+    by: brand__name

@@ -685,7 +685,7 @@ def flat(text: str) -> str:
 def test_the_ecb_attribution_is_where_the_terms_ask():
     """2.2: the source file's docstring, the dashboard (its footnote; in version 1 its
     header comment) and the docs. The template README is P5-rest's."""
-    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", TEMPLATE / "dashboards" / "currencies.yml",
+    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", TEMPLATE / "dashboards" / "revenue_by_currency.yml",
                  Path(__file__).parents[1] / "docs" / "ingestion.md"):
         assert ATTRIBUTION in flat(path.read_text(encoding="utf-8")), path
 

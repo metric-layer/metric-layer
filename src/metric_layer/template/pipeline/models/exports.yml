@@ -4,9 +4,9 @@
 saved_queries:
   - name: kpis_by_week
     label: Weekly KPIs by brand
-    description: Gross adds, spend and CPA by week and brand, for spreadsheets and BI tools.
+    description: Revenue, orders, average order value and refund rate by week and brand, for spreadsheets and BI tools.
     query_params:
-      metrics: [gross_adds, spend, cpa]
+      metrics: [revenue, orders, aov, refund_rate]
       group_by:
         - "TimeDimension('metric_time', 'week')"
         - "Dimension('brand__name')"

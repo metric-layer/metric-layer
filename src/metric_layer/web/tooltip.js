@@ -66,3 +66,40 @@ export function attachTip(target, build) {
   });
   return hide;
 }
+
+// A tooltip that follows a point (a sparkline's): show(root, node) puts the node in the
+// page's root, or its content into the tooltip already there, so moving from point to
+// point changes the words without a flicker; place({x, top, bottom}) centres it over
+// `x`, above `top`, or under `bottom` when the window has no room above. It is fixed to
+// the window and kept inside it, so no card or scroll box clips it, and it never sits on
+// the thing between top and bottom.
+export function pointTip() {
+  let shown = null;
+  return {
+    show(root, node) {
+      if (shown && shown.parentNode === root) {
+        shown.replaceChildren(...node.childNodes);
+        return;
+      }
+      shown?.remove();
+      shown = node;
+      shown.classList.add("float", "follow");
+      root.append(shown);
+    },
+    place({ x, top, bottom }) {
+      if (!shown) return;
+      const size = shown.getBoundingClientRect();
+      const wide = document.documentElement.clientWidth, high = window.innerHeight;
+      const left = Math.max(8, Math.min(x - size.width / 2, wide - size.width - 8));
+      const above = top - size.height - 8;
+      const under = bottom + 8;
+      // Whole pixels, so the text never blurs between two.
+      shown.style.left = `${Math.round(left)}px`;
+      shown.style.top = `${Math.round(above >= 8 || under + size.height > high ? Math.max(8, above) : under)}px`;
+    },
+    hide() {
+      shown?.remove();
+      shown = null;
+    },
+  };
+}

@@ -5,38 +5,47 @@
 // (GET /metrics?search=…), and when its answer has `facets` (tags, groups,
 // models, kinds with their counts) they are drawn as chips that narrow the list.
 //
-// /metrics/{name} is one metric: its definition, its model, its dimensions, and
-// an explorer (dates, grain, split by, filters) that draws a line or a table
-// through POST /explore, with Show SQL. The explorer's view lives in the link,
-// like a dashboard's, and the last 10 explores are kept in this browser as
-// Recent explores (localStorage, keyed by apiBase).
+// /metrics/{name} is one metric, in four parts: what it is (category, name,
+// description), How it's calculated (metrics/calculation.js), How it's doing (a
+// number with its change and one chart through POST /explore, with dates, grain,
+// split by and filters; the table, the SQL and the CSV are in its menu), and the
+// rest folded (metrics/more.js): Split it by, Used in, Related metrics, For
+// developers. The explorer's view lives in the link, like a dashboard's, and the
+// last 10 explores are kept in this browser as Recent explores (localStorage,
+// keyed by apiBase).
 //
 // Other modules add to these pages through registry.js: sections on a metric's
-// page (registerMetricSection; SECTIONS is that list), items in a metric row's
-// menu and buttons on a metric's page (registerMetricAction), and controls in
-// the explorer (registerExplorerControl). Each gets the page's view, with
+// page (registerMetricSection; SECTIONS is that list; they are drawn in For
+// developers), items in a metric row's menu and buttons on a metric's page
+// (registerMetricAction), and controls in the explorer (registerExplorerControl;
+// behind the menu's "Add conditions"). Each gets the page's view, with
 // view.host (propose, applyOverride, removeOverride) and view.writes.
 
 import { blockMenu } from "./blockmenu.js";
 import { el } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
-import { openFileButton } from "./dashboard.js";
-import { fmt, periodLabel, plural, share } from "./format.js";
+import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
 import { icon } from "./icons.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
 import { allowed, explorerControls, metricActions, metricBadges, metricSections, metricsList } from "./registry.js";
 import { href } from "./router.js";
-import { sqlToggle } from "./sql.js";
+import { sampleNote } from "./samples.js";
+import { sqlPanel } from "./sql.js";
 import { readStored, storageKey, writeStored } from "./theme.js";
 import { key } from "./tooltip.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
 import { emptyState, errorCard, notes, skeleton } from "./blocks/frame.js";
+import { change as statChange } from "./blocks/stat.js";
 import { timeChart } from "./blocks/timechart.js";
 import { dateControl } from "./controls/dates.js";
-import { dimPicker, groupCounts, loadDimensions } from "./controls/dimpicker.js";
+import { dimPicker } from "./controls/dimpicker.js";
 import { filterControl } from "./controls/filters.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
+import { downloadCsv, fileName } from "./export/csv.js";
+import { calculationCard } from "./metrics/calculation.js";
+import { moreCard } from "./metrics/more.js";
+import { catalogStyles } from "./metrics/tiles.js";
 
 export const SECTIONS = metricSections();
 
@@ -64,7 +73,11 @@ const capital = (text) => String(text || "").charAt(0).toUpperCase() + String(te
 const FACETS = { tags: "tag", groups: "group", models: "model", kinds: "kind" }; // a facet's key -> its query parameter
 const FACET_NAMES = { tags: "Tags", groups: "Groups", models: "Models", kinds: "Kinds" };
 const KEPT = 10;
-const EXPLORE_DATES = "last_10_weeks";
+const EXPLORE_DATES = "last_90_days"; // by week, against the 90 days before
+// A forecast opens on its own days, by day: the ones it was tried on, and the ones ahead.
+const forecastDates = ({ first, last } = {}) => (first && last ? `between_${first}_${last}` : EXPLORE_DATES);
+const EXPLORE_COMPARE = "previous_period";
+const FINE = ["second", "minute", "hour"]; // grains finer than a day: off the switch, behind the menu
 const EXPLORE_PRESETS = ["last_7_days", "last_30_days", "last_90_days", "last_10_weeks", "last_12_months", "this_month", "previous_month", "this_year", "all"];
 
 export async function renderMetricsPage(main, view, name) {
@@ -234,68 +247,59 @@ async function listPage(main, view) {
 }
 
 // ---- one metric ----------------------------------------------------------------------------
+//
+// Top to bottom: what it is (the category, the name, the description), how it's calculated
+// (metrics/calculation.js), how it's doing (the explorer: a number, its change, one chart),
+// and the rest folded (metrics/more.js). The file, the code name and the raw definition are
+// in the last row, For developers.
 
-const facts = (title, rows, note = null) => el("section", { class: "card facts-card" },
-  el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, title)), note),
-  el("dl", { class: "facts" }, rows.filter(Boolean).map(([name, value, mono]) => el("div", { class: "fact" }, el("dt", {}, name), el("dd", { class: mono ? "mono" : "" }, value)))));
+const joined = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 async function detailPage(main, view, name) {
   const { basePath } = view.settings;
-  const metric = await view.api.get(`/metrics/${encodeURIComponent(name)}`);
+  const [metric] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main)]);
   if (view.stale()) return;
   if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics · ml`;
-  const definition = metric.definition || {};
-  const model = metric.model || {};
-  const good = metric.good === "up" || metric.good === "down" ? `${capital(metric.good)} is good${metric.goodGuessed ? " (guessed from the name)" : ""}` : null;
-  const used = dashboardLinks(view, metric);
   const explorer = el("div", { class: "explore-area" });
-  const buttons = [
-    ...actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label)),
-    view.features.openFile ? openFileButton(view, { metric: metric.name }) : null,
+  const buttons = actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label));
+  const synonyms = (Array.isArray(metric.synonyms) ? metric.synonyms : []).filter(Boolean);
+  const facts = [
+    synonyms.length ? el("span", { class: "metric-fact" }, "Also called ", el("strong", {}, joined(synonyms.map(String)))) : null,
+    metric.owner ? el("span", { class: "metric-fact" }, "Owner ", el("strong", {}, String(metric.owner))) : null,
   ].filter(Boolean);
-  // The dimensions counted by join path, as the picker groups them: "Brand 2 · Channel 3 · Time 2".
-  const counts = el("span", { class: "card-note dimension-counts" });
-  loadDimensions({ api: view.api }, [metric.name]).then((found) => {
-    if (view.stale()) return;
-    counts.textContent = groupCounts(found.groups).map((each) => `${each.label} ${each.count}`).join(" \u00b7 ");
-  }, () => {});
+  const category = metric.category
+    ? link(view, `${href(basePath, { page: "metrics" })}?${new URLSearchParams({ category: metric.category })}`, metric.category) : null;
 
-  main.replaceChildren(
-    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"), icon("right", 12), el("span", {}, metric.label || metric.name)),
-    el("div", { class: "head" },
+  // The explorer and the folded rows talk to each other: a row splits the chart, the chart's
+  // menu opens Recent explores, and the explorer's list of them is drawn inside a row.
+  const page = { split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
+  page.more = drawn(moreCard, metric, view, {
+    onSplit: (dimension) => page.split(dimension),
+    extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
+    recents: page.recents,
+  });
+  const calculated = drawn(calculationCard, metric, view);
+
+  main.replaceChildren(...[
+    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"),
+      category ? [icon("right", 12), category] : null),
+    el("div", { class: "head metric-head" },
       el("div", { class: "head-text" },
-        model.file ? el("div", { class: "file" }, icon("file", 13), model.file) : null,
-        el("h1", {}, metric.label || metric.name, " ", el("code", { class: "name-chip" }, metric.name),
-          ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean)),
-        metric.description ? el("p", { class: "description" }, metric.description) : null,
-        predictedBadge(metric)),
+        el("h1", {}, el("span", { class: "metric-title" }, metric.label || metric.name),
+          ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean),
+          metric.predicted ? el("span", { class: "forecast-tag" }, "Forecast") : null),
+        metric.description ? el("p", { class: "description metric-lede" }, metric.description) : null,
+        facts.length ? el("p", { class: "metric-facts" }, facts) : null,
+        sampleNote(metric.samples, view, "metric")),
       buttons.length ? el("div", { class: "actions" }, buttons) : null),
-    el("div", { class: "facts-grid" },
-      facts("Definition", [
-        ["Type", capital(definition.type || metric.kind || "")],
-        metric.agg ? ["Aggregation", String(metric.agg).replace(/_/g, " ")] : null,
-        definition.numerator ? ["Numerator", definition.numerator, true] : null,
-        definition.denominator ? ["Denominator", definition.denominator, true] : null,
-        definition.expr ? ["Expression", definition.expr, true] : null,
-        ["Filter", definition.filter ? String(definition.filter) : "None", Boolean(definition.filter)],
-        ["Format", capital(metric.format || "count")],
-        good ? ["Change", good] : null,
-      ]),
-      facts("Model", [
-        model.semanticModel ? ["Semantic model", model.semanticModel, true] : null,
-        model.relation ? ["Relation", model.relation, true] : null,
-        model.file ? ["File", model.file, true] : null,
-        ["Base grain", metric.baseGrain || "day"],
-        ["Grains", (metric.grains || []).join(", ")],
-        ["Dashboards", used.length ? el("span", { class: "link-list" }, used) : "None"],
-      ]),
-      facts("Dimensions", (metric.dimensions || []).map((dimension) => [dimension.label || dimension.name, dimension.name, true]), counts)),
-    ...SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
-    explorer);
-  await explore(explorer, view, metric);
+    calculated,
+    explorer,
+    page.more ? page.more.node : null,
+  ].filter(Boolean));
+  await explore(explorer, view, metric, page);
 }
 
-// ---- the explorer ----------------------------------------------------------------------------
+// ---- how it's doing: the explorer -------------------------------------------------------------
 
 const presetCache = new Map(); // apiBase + today -> the explorer's presets, resolved by the server
 
@@ -338,16 +342,23 @@ function whenText(at) {
     : when.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 }
 
-async function explore(area, view, metric) {
+// "How it's doing": the number for the range with its change (the same answer as a
+// dashboard's stat card: POST /explore's `headline`), then Dates, Grain, Split by and
+// filters, and one chart. What is used less is behind the card's menu: the table, hours,
+// conditions, the SQL, the CSV, Recent explores. The view lives in the link.
+async function explore(area, view, metric, page = {}) {
   const project = view.project || {};
   const today = project.today;
+  const label = metric.label || metric.name;
   const dimensions = (metric.dimensions || []).filter((dimension) => dimension.kind !== "time");
   const grains = metric.grains && metric.grains.length ? metric.grains : [metric.baseGrain || "day"];
+  const calendar = grains.filter((grain) => !FINE.includes(grain)); // the switch: days and longer
+  const opensOn = metric.predicted ? forecastDates(metric.dataRange || {}) : EXPLORE_DATES;
   // The explorer's view, read from the link as a dashboard's is.
   const info = {
-    title: metric.label || metric.name,
-    dates: { default: EXPLORE_DATES },
-    grain: { default: grains.includes("week") ? "week" : grains[0], options: grains },
+    title: label,
+    dates: { default: opensOn },
+    grain: { default: grains.includes("week") && !metric.predicted ? "week" : calendar[0] || grains[0], options: grains },
     compare: { options: [] },
     filters: dimensions.map((dimension) => ({ dimension: dimension.name, label: dimension.label || dimension.name, kind: dimension.kind === "entity" ? "entity" : "category", select: "many", default: [], values: [] })),
   };
@@ -358,12 +369,16 @@ async function explore(area, view, metric) {
   let show = view.route.query.get("show") === "table" ? "table" : "line";
   let adding = null; // a filter added and not yet picked: its control is shown, waiting
   let added = {}; // what registered controls add to the request (setRequest)
+  let more = Boolean(state.extra && state.extra.w); // the controls other modules add (conditions): shown once asked for
+  let compare = true; // an older server refuses `compare`: asked once more without, and not again
+  let sql = false; // the SQL under the chart
   const ctx = { api: view.client(view.signal), signal: view.signal };
   const store = recent(view);
   const controls = el("div", { class: "controls explore-controls" });
   const result = el("div", { class: "explore-result b-line" });
-  const summary = el("span", { class: "explore-summary" });
-  const recents = el("div", { class: "recent-list" });
+  const number = el("div", { class: "doing-number" });
+  const summary = el("span", { class: "explore-summary sr", role: "status" });
+  const recents = page.recents || el("div", { class: "recent-list" });
   let range = null;
   let run = null;
   let dispose = () => {};
@@ -377,6 +392,7 @@ async function explore(area, view, metric) {
     return `${view.path}${text ? `?${text}` : ""}`;
   };
   const labelOf = (dimension) => (dimensions.find((each) => each.name === dimension) || {}).label || dimension;
+  const grainNow = () => state.grain || info.grain.default;
 
   // A pick that changes nothing draws the controls again (a filter added and left at All
   // goes away) and asks the server nothing.
@@ -391,21 +407,24 @@ async function explore(area, view, metric) {
     if (again || urlFor() !== before) load();
   }
 
+  function split(name, how = {}) {
+    if (name && !dimensions.some((each) => each.name === name)) return;
+    const same = name === by;
+    by = name;
+    change({}, { again: !same, ...how });
+  }
+  // A row of "Split it by" splits the chart, and brings it into view.
+  page.split = (name) => {
+    split(name || "");
+    card.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+
   function drawControls() {
+    if (page.more) page.more.setSplit(by);
+    drawMenu();
     const picked = info.filters.filter((filter) => state.filters[filter.dimension] || filter.dimension === adding);
     const free = info.filters.filter((filter) => !picked.includes(filter));
-    const tabs = ["line", "table"].map((each) => {
-      const node = el("button", { type: "button", class: `seg${each === show ? " on" : ""}`, "aria-pressed": String(each === show) }, capital(each));
-      node.addEventListener("click", () => {
-        if (each === show) return;
-        show = each;
-        view.setUrl(urlFor());
-        drawControls();
-        controls.querySelector(".control-show .seg.on")?.focus();
-        draw();
-      });
-      return node;
-    });
+    const options = calendar.length ? [...grains.filter((grain) => FINE.includes(grain) && grain === grainNow()), ...calendar] : grains;
     controls.replaceChildren(...[
       range ? dateControl(ctx, {
         range, asOf: state.asOf, presets: listed, units: project.units || [], today, dataRange: project.dataRange, file: null,
@@ -414,21 +433,15 @@ async function explore(area, view, metric) {
           change({ dates: pickedRange.phrase, asOf: pickedRange.asOf }, { focus: ".control-dates .trigger" });
         },
       }) : null,
-      grains.length > 1 ? grainSwitch({
-        options: grains, value: state.grain || info.grain.default, allowed: range && Array.isArray(range.grains) ? range.grains : null,
+      options.length > 1 ? grainSwitch({
+        options, value: grainNow(), allowed: range && Array.isArray(range.grains) ? range.grains : null,
         rangeLabel: range ? range.label : "This range", onChange: (value) => change({ grain: value }, { focus: ".control-grain .seg.on" }),
         onDispose: (fn) => view.signal.addEventListener("abort", fn, { once: true }),
       }) : null,
       dimensions.length ? dimPicker(ctx, {
         label: "Split by", className: "control-split", metrics: [metric.name], value: by || null, text: by ? labelOf(by) : "Nothing", none: "Nothing",
         kinds: ["category", "entity"],
-        onPick: (dimension) => {
-          const name = dimension ? dimension.name : "";
-          if (name && !dimensions.some((each) => each.name === name)) return;
-          const same = name === by;
-          by = name;
-          change({}, { focus: ".control-split .trigger", again: !same });
-        },
+        onPick: (dimension) => split(dimension ? dimension.name : "", { focus: ".control-split .trigger" }),
       }) : null,
       ...picked.map((filter) => filterControl(ctx, {
         filter, pick: state.filters[filter.dimension] || { ...ALL },
@@ -448,17 +461,59 @@ async function explore(area, view, metric) {
           controls.querySelector(`.control-filter[data-dimension="${CSS.escape(dimension.name)}"] .trigger`)?.click();
         },
       }) : null,
-      // Controls other modules add (an AND/OR builder): each may add to the request.
-      ...explorerControls().map((each) => drawn(each.render, ctx, {
+      // Controls other modules add (conditions joined with and/or): each may add to the request.
+      // They wait behind the menu's "Add conditions" until someone asks, or a link carries them.
+      ...(more ? explorerControls().map((each) => drawn(each.render, ctx, {
         metric, state, request: () => ({ ...added }),
         setRequest: (patch) => {
           added = { ...added, ...patch };
           for (const key of Object.keys(added)) if (added[key] == null) delete added[key];
           load();
         },
-      })),
-      el("div", { class: "control control-show" }, el("span", { class: "control-label" }, "Show as"), el("div", { class: "segmented", role: "group", "aria-label": "Show as" }, tabs)),
+      })) : []),
     ].filter(Boolean));
+  }
+
+  // ---- the menu: only what applies now ----
+
+  const menu = [[], [], []];
+  function drawMenu() {
+    const found = run && run.found;
+    const hours = grains.includes("hour") && grainNow() !== "hour" && (!range || !Array.isArray(range.grains) || range.grains.includes("hour"));
+    menu[0].splice(0, Infinity, ...[
+      { label: show === "table" ? "Show as a chart" : "Show as a table", glyph: show === "table" ? "image" : "menu", run: () => {
+        show = show === "table" ? "line" : "table";
+        view.setUrl(urlFor());
+        drawMenu();
+        draw();
+      } },
+      hours ? { label: "By the hour", glyph: "clock", run: () => change({ grain: "hour" }, { focus: ".control-grain .seg.on" }) } : null,
+      !more && explorerControls().length ? { label: "Add conditions", glyph: "plus", run: () => {
+        more = true;
+        drawControls();
+        const control = controls.lastElementChild; // the control just drawn: its own button opens it
+        (control && control.matches("button") ? control : control?.querySelector(".trigger, button"))?.click();
+      } } : null,
+    ].filter(Boolean));
+    menu[1].splice(0, Infinity, ...[
+      view.features.sql && found ? { label: sql ? "Hide the SQL" : "Show the SQL", glyph: "code", run: () => {
+        sql = !sql;
+        drawMenu();
+        draw();
+        if (sql) result.querySelector(".sql-panel")?.scrollIntoView({ block: "nearest" });
+      } } : null,
+      found && (found.rows || []).length ? { label: "Download CSV", glyph: "download", run: () => {
+        const count = found.rows.length;
+        // Headers are the labels people see, as in a block's file.
+        const headers = (found.columns || []).map((name) => (name === metric.name ? label : name === by ? labelOf(by)
+          : /^metric_time/.test(name) ? (run.grain === "week" ? "Week of" : grainLabel(run.grain)) : name));
+        downloadCsv(card.closest(".ml"), { headers, rows: found.rows },
+          fileName({ dashboard: "metric", title: label, range: found.range, truncated: found.truncated ? count : null, extension: "csv" }));
+        if (found.truncated) toast(view.root, `Only the first ${count.toLocaleString("en-US")} rows are in the file.`);
+      } } : null,
+    ].filter(Boolean));
+    menu[2].splice(0, Infinity, ...(page.more && store.read().length ? [
+      { label: "Recent explores", glyph: "refresh", run: () => page.more.open("developers", ".dev-recent") }] : []));
   }
 
   function drawRecent() {
@@ -470,7 +525,6 @@ async function explore(area, view, metric) {
       : [el("p", { class: "muted recent-none" }, "Explores you run show up here.")]));
   }
 
-  // The answer as the time chart's payload: one series for the metric, or one for each value of the split.
   function chartData(found, grain) {
     const columns = found.columns || [];
     // The time column: metric_time at any grain, a fiscal one included (metric_time__fiscal_quarter).
@@ -485,7 +539,7 @@ async function explore(area, view, metric) {
       const value = at.by < 0 ? null : line[at.by];
       const seriesKey = at.by < 0 ? metric.name : `${metric.name}|${value == null ? "" : value}`;
       if (!series.has(seriesKey)) {
-        series.set(seriesKey, { key: seriesKey, metric: metric.name, label: at.by < 0 ? metric.label || metric.name : value == null || value === "" ? "(blank)" : String(value),
+        series.set(seriesKey, { key: seriesKey, metric: metric.name, label: at.by < 0 ? label : value == null || value === "" ? "(blank)" : String(value),
           predicted: at.by < 0 && Boolean(metric.predicted), ...(at.by < 0 ? {} : { value }) });
       }
       if (!periods.has(period)) periods.set(period, { period });
@@ -495,42 +549,66 @@ async function explore(area, view, metric) {
     return { type: "line", range: found.range, grain, series: [...series.values()], rows, partial: found.partial || {}, labels: found.labels, today, notes: found.notes || [] };
   }
 
+  // The number for the whole range, however the chart is split, and its change: a
+  // dashboard's stat card says the same. An answer without one (an older server) has no line.
+  function drawNumber(found, disposers) {
+    const headline = found && found.headline && typeof found.headline === "object" ? found.headline : null;
+    number.hidden = !headline;
+    if (!headline) return;
+    const shown = inCurrency({ ...metric, format: metric.format || "count" }, { whole: true });
+    const value = el("span", { class: "stat-value" }, fmt(headline.value, shown, { compact: "stat" }));
+    if (headline.value != null) value.title = fmt(headline.value, shown);
+    const spoken = headline.range || found.range || {};
+    const dates = spoken.start == null && spoken.end == null && spoken.label ? spoken.label : rangeLabel(spoken.start, spoken.end, today);
+    number.replaceChildren(...[
+      value,
+      metric.predicted ? el("span", { class: "predicted-key" }, key(null, "dash"), "Predicted") : null,
+      headline.compare ? statChange(headline.compare, {
+        data: { ...headline, range: spoken }, info: shown, label, today,
+        page: { features: view.features, info: { changeColors: project.changeColors } }, slots: { onDispose: (fn) => disposers.push(fn) },
+      }) : null,
+      el("span", { class: "doing-dates" }, dates),
+    ].filter(Boolean));
+  }
+
   function draw() {
     dispose();
     dispose = () => {};
     if (!run) return;
     if (run.error) {
+      number.hidden = true;
       result.replaceChildren(errorCard(run.error, view));
       return;
     }
     const { found, grain, ms, body } = run;
     const data = chartData(found, grain);
     const shown = inCurrency(metric);
-    const page = { info: { metrics: { [metric.name]: shown }, today, colors: null }, features: view.features, metricLabel: () => metric.label || metric.name };
+    const pageInfo = { info: { metrics: { [metric.name]: shown }, today, colors: null }, features: view.features, metricLabel: () => label };
     const disposers = [];
     dispose = () => {
       for (const fn of disposers.splice(0)) fn();
     };
     result.replaceChildren();
     summary.textContent = found.summary || "";
+    drawNumber(found, disposers);
     let aside = null;
     if (!data.rows.length) result.append(emptyState());
     else if (show === "table") result.append(pivot(data, grain));
     else {
-      timeChart(result, { type: "line", metrics: [metric.name], yZero: metric.kind !== "ratio" }, data, page, {
+      timeChart(result, { type: "line", metrics: [metric.name], yZero: metric.kind !== "ratio" }, data, pageInfo, {
         chips: el("div", {}), aside: (text) => { aside = text; }, onDispose: (fn) => disposers.push(fn), theme: () => themeOf(result),
       });
     }
     const count = (found.rows || []).length;
-    const tools = view.features.sql ? sqlToggle(view, () => view.client(view.signal).post("/explore/sql", body), (panel) => {
-      result.querySelector(":scope > .sql-panel")?.remove();
-      if (panel) result.append(panel);
-    }) : null;
-    result.append(...[notes(found.notes),
-      el("div", { class: "card-foot" },
-        el("span", { class: "status" }, `${plural(count, "row")} · ${Math.round(typeof found.ms === "number" ? found.ms : ms)} ms`, found.truncated ? [" · ", el("strong", {}, `Showing the first ${plural(count, "row")}`)] : null),
-        aside ? el("span", { class: "card-aside" }, aside) : null,
-        tools ? el("span", { class: "card-tools" }, tools) : null)].filter(Boolean));
+    const said = [...(found.notes || []), ...((found.headline && found.headline.notes) || [])];
+    result.append(...[notes([...new Set(said)]),
+      aside || found.truncated ? el("div", { class: "card-foot" },
+        found.truncated ? el("span", { class: "status" }, el("strong", {}, `Showing the first ${plural(count, "row")}`)) : null,
+        aside ? el("span", { class: "card-aside" }, aside) : null) : null,
+      // The SQL, with how much came back and how long it took.
+      sql && view.features.sql ? el("div", { class: "doing-sql" },
+        el("div", { class: "card-foot" }, el("span", { class: "status" }, `${plural(count, "row")} · ${Math.round(typeof found.ms === "number" ? found.ms : ms)} ms`)),
+        sqlPanel(view, () => view.client(view.signal).post("/explore/sql", body))) : null].filter(Boolean));
   }
 
   // The table view: one row for each period; the split's values become columns.
@@ -546,37 +624,47 @@ async function explore(area, view, metric) {
   // A metric whose amounts are in the currency a filter picks (`currency: {dimension, default}`,
   // contract 2.4.6), as on a dashboard: the picked code while the explorer keeps exactly one
   // value of that dimension, else the metric's default. Split by that dimension, every series
-  // is in its own currency, so the numbers carry no symbol (the series are named by their code).
-  function inCurrency(info) {
-    const rule = info && info.currency && typeof info.currency === "object" ? info.currency : null;
-    if (!rule || !rule.dimension) return info;
-    if (by === rule.dimension) return { ...info, format: "number", currency: undefined };
+  // is in its own currency, so the numbers carry no symbol (the series are named by their code);
+  // the number for the whole range (`whole`) is never split.
+  function inCurrency(given, { whole = false } = {}) {
+    const rule = given && given.currency && typeof given.currency === "object" ? given.currency : null;
+    if (!rule || !rule.dimension) return given;
+    if (by === rule.dimension && !whole) return { ...given, format: "number", currency: undefined };
     const pick = state.filters[rule.dimension];
     const one = pick && pick.op === "in" && !pick.blank && pick.values.length === 1 ? String(pick.values[0]) : null;
-    return { ...info, currency: one || rule.default || "USD" };
+    return { ...given, currency: one || rule.default || "USD" };
   }
 
   let asked = 0;
   async function load() {
     const call = ++asked;
-    const grain = state.grain || info.grain.default;
-    const body = { metrics: [metric.name], by: by ? [by] : [], dates: state.dates || EXPLORE_DATES, grain, limit: 500 };
+    const grain = grainNow();
+    const body = { metrics: [metric.name], by: by ? [by] : [], dates: state.dates || opensOn, grain, limit: 500 };
     if (state.asOf) body.asOf = state.asOf;
     const filters = {};
     for (const [dimension, pick] of Object.entries(state.filters)) filters[dimension] = pickRequest(pick);
     if (Object.keys(filters).length) body.filters = filters;
     Object.assign(body, added);
     result.classList.add("stale");
+    number.classList.add("stale");
     if (!run) result.replaceChildren(skeleton());
     const started = performance.now();
     const url = urlFor();
     try {
-      const found = await ctx.api.post("/explore", body);
+      let found;
+      try {
+        found = await ctx.api.post("/explore", compare ? { ...body, compare: EXPLORE_COMPARE } : body);
+      } catch (error) {
+        // A server from before the headline refuses the word: the chart is asked for without it.
+        if (!compare || error.status !== 400 || !/compare/i.test(`${error.message} ${error.code || ""}`)) throw error;
+        compare = false;
+        found = await ctx.api.post("/explore", body);
+      }
       if (call !== asked) return;
       run = { found, grain, body, ms: performance.now() - started };
       const said = Object.entries(state.filters).map(([dimension, pick]) => `${labelOf(dimension)} ${pickText(pick)}`);
       store.add({
-        url, metric: metric.name, label: metric.label || metric.name, by: by ? labelOf(by) : "",
+        url, metric: metric.name, label, by: by ? labelOf(by) : "",
         detail: [found.range && found.range.label, grain, ...said].filter(Boolean).join(" · "), at: new Date().toISOString(),
       });
     } catch (error) {
@@ -584,18 +672,20 @@ async function explore(area, view, metric) {
       run = { error };
     }
     result.classList.remove("stale");
+    number.classList.remove("stale");
+    drawMenu();
     draw();
     drawRecent();
   }
 
-  area.replaceChildren(
-    el("section", { class: "card explore-card" },
-      el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, "Explore")), summary),
-      controls, result),
-    el("section", { class: "card recent-card" },
-      el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, "Recent explores")), el("span", { class: "card-note" }, `The last ${KEPT}`)),
-      recents,
-      el("div", { class: "card-foot" }, "Kept in this browser.")));
+  const title = el("h2", { id: `doing-${metric.name.replace(/\W/g, "-")}` }, "How it's doing");
+  const card = el("section", { class: "card explore-card doing-card", "aria-labelledby": title.id },
+    el("div", { class: "card-head" }, el("div", { class: "card-titles" }, title), summary,
+      blockMenu({ title: label, label: `More: ${label}`, groups: menu, signal: view.signal })),
+    number, controls, result);
+  number.hidden = true;
+  area.replaceChildren(card);
+  drawMenu();
   drawRecent();
 
   // The chart is a canvas: a change of theme draws it again.
@@ -621,7 +711,7 @@ async function explore(area, view, metric) {
   // by the server: one it refuses is dropped, and said, like every parameter that can't be used.
   const dropped = [...read.dropped];
   try {
-    range = await resolveRange(ctx.api, state, EXPLORE_DATES, dropped, `the ${EXPLORE_DATES.replace(/_/g, " ")}`);
+    range = await resolveRange(ctx.api, state, opensOn, dropped, opensOn === EXPLORE_DATES ? `the ${opensOn.replace(/_/g, " ")}` : "the forecast's own days");
   } catch (error) {
     if (error.code === "aborted") return;
     result.replaceChildren(errorCard(error, view));

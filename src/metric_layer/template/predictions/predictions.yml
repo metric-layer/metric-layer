@@ -3,10 +3,10 @@
 # the result and adds the new metric, which dashboards and ml query can use.
 version: 1
 predictions:
-  predicted_gross_adds:
-    metric: gross_adds         # the metric to predict
+  predicted_revenue:
+    metric: revenue            # the metric to predict
     by: [brand]                # one series per brand; every brand dimension applies
     grain: day                 # day, week or month
     horizon: 14                # days to predict after the last actual day
     holdout: 14                # last actual days also predicted, to show accuracy
-    method: weekday_average    # or recent_average, or a file here like my_forecast.py
+    method: recent_weekday_average   # or weekday_average, recent_average, or a file here like my_forecast.py

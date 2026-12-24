@@ -48,6 +48,19 @@ def weekday_average(history: pd.DataFrame, periods: list[date]) -> pd.DataFrame:
     return _per_series(history.drop(columns="weekday"), periods, lambda s, p: predict_one(history.loc[s.index], p))
 
 
+def recent_weekday_average(history: pd.DataFrame, periods: list[date], weeks: int = 6) -> pd.DataFrame:
+    """The average of each series on the same weekday over its last 6 weeks, so it follows a
+    metric that grows or has seasons. For day grain."""
+    ordered = history.sort_values("period")
+    weekdays = pd.to_datetime(ordered["period"]).dt.day_of_week.set_axis(ordered.index)
+
+    def predict_one(series: pd.DataFrame, period: date) -> float:
+        same_day = series.loc[weekdays.loc[series.index] == period.weekday(), "value"].tail(weeks)
+        return float(same_day.mean()) if len(same_day) else float(series["value"].mean())
+
+    return _per_series(ordered, periods, predict_one)
+
+
 def recent_average(history: pd.DataFrame, periods: list[date], window: int = 8) -> pd.DataFrame:
     """The average of each series over its last 8 periods. For any grain."""
 
@@ -57,4 +70,19 @@ def recent_average(history: pd.DataFrame, periods: list[date], window: int = 8) 
     return _per_series(history, periods, predict_one)
 
 
-BUILT_IN = {"weekday_average": weekday_average, "recent_average": recent_average}
+BUILT_IN = {"weekday_average": weekday_average, "recent_weekday_average": recent_weekday_average,
+            "recent_average": recent_average}
+METHOD_WORDS = {  # what the page says about each
+    "weekday_average": "Each day is the average of the same weekday in its history.",
+    "recent_weekday_average": "Each day is the average of the same weekday over the last 6 weeks.",
+    "recent_average": "Each period is the average of the last 8.",
+}
+
+
+def method_words(method: object) -> str | None:
+    """What a forecast's method does, as a sentence: a built-in one's own, or where yours is."""
+    name = str(method or "")
+    return METHOD_WORDS.get(name) or (f"Worked out by predictions/{name}." if name.endswith(".py") else None)
+
+
+DAILY = ("weekday_average", "recent_weekday_average")  # these compare weekdays: grain: day only

@@ -10,7 +10,10 @@
 //
 // How things are drawn:
 // - A partial period (a week the range cuts short, the period that holds today)
-//   is lighter, with an open marker; the tooltip says how many days it covers.
+//   gets an open marker. When the metric adds up (revenue, orders) no line runs to it,
+//   since a total of three days next to whole weeks reads as a fall; a rate's, an
+//   average's or a prediction's is joined by a lighter line. The tooltip says how many days it covers.
+//   Today itself is one when its metric is stored by the hour (`now`).
 // - A predicted series is dashed orange (forecast_style: area adds a faint fill).
 //   Its held-out days overlap the actuals, so you can see how it tracks them; the
 //   Today marker and the tinted days ahead show where the actuals stop.
@@ -23,7 +26,7 @@ import { BLANK, dayLabel, diffDays, fmt, partialText, periodLabel, periodName, p
 import { legend } from "../legend.js";
 import { overlays } from "../registry.js";
 import { tipNode } from "../tooltip.js";
-import { chip, emptyState } from "./frame.js";
+import { chip, emptyState, testedText } from "./frame.js";
 
 const MARKERS_UP_TO = 40; // more points than this and only partial periods get a marker
 const GHOST = "\u0000partial";
@@ -60,7 +63,7 @@ export function timeChart(card, block, data, page, slots) {
   const startsInside = (period, s) => Boolean(s.predicted && heldOutFirst && grain !== "day" && period < heldOutFirst);
   const isPartial = (period, s) => {
     const p = partial[period];
-    return startsInside(period, s) || (Boolean(p) && (p.days < p.of || (p.toDate && grain !== "day" && !s.predicted)));
+    return startsInside(period, s) || (Boolean(p) && (p.days < p.of || (p.toDate && (grain !== "day" || Boolean(p.now)) && !s.predicted)));
   };
   const percentSide = (side) => onSide(side).some((s) => s.stack === "percent");
   // A value as the chart plots it: a share of its row in a 100% stack.
@@ -97,6 +100,7 @@ export function timeChart(card, block, data, page, slots) {
     }).filter((group) => group.rows.length);
     const notes = [];
     if (p && p.days < p.of) notes.push(partialText(period, grain, p, data.range, today, data.labels));
+    else if (p && p.now && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${p.now}.`);
     else if (p && p.toDate && grain !== "day" && series.some((s) => !s.predicted && row[s.key] != null)) notes.push(`Actuals to ${dayLabel(today, today)}.`);
     if (series.some((s) => row[s.key] != null && startsInside(period, s))) notes.push(`Predicted from ${dayLabel(heldOutFirst, today)}.`);
     for (const overlay of overlays()) {  // what overlays add (D12.1: a comparison's values and change)
@@ -168,7 +172,7 @@ export function timeChart(card, block, data, page, slots) {
         });
         continue;
       }
-      // A line or an area. Partial periods go to a second, lighter series with
+      // A line or an area. Partial periods go to a second series of open markers with
       // the same name, so the legend treats the two as one.
       const cut = values.map((value, i) => value != null && isPartial(categories[i], s));
       const ghost = cut.some(Boolean);
@@ -182,13 +186,14 @@ export function timeChart(card, block, data, page, slots) {
       option.series.push({ ...lineSeries(t, d, spec), id: s.key, data: values.map((value, i) => (cut[i] ? null : value)) });
       if (ghost) {
         const pale = mix(color, t.card, 0.55);
+        const joined = s.predicted || !infoOf(s).adds;
         option.series.push({
           ...lineSeries(t, d, { ...spec, color: pale, stack: stack ? `${stack}${GHOST}` : null, area: area == null ? null : s.predicted ? area : area * 0.45, symbols: false, quiet: true }),
           id: `${s.key}${GHOST}`,
           data: values.map((value, i) => {
             if (value == null) return null;
             if (cut[i]) return { value, ...openMarker(t, color) };
-            return cut[i - 1] || cut[i + 1] ? { value, symbol: "none" } : null;
+            return joined && (cut[i - 1] || cut[i + 1]) ? { value, symbol: "none" } : null;
           }),
         });
       }
@@ -228,7 +233,7 @@ export function timeChart(card, block, data, page, slots) {
 
   // ---- the card: chips, legend, region labels, the chart ----
   const forecast = data.forecast;
-  if (forecast && typeof forecast.heldOutError === "number") slots.chips.append(chip(`Held-out error ${share(forecast.heldOutError)} a day`));
+  if (forecast && typeof forecast.heldOutError === "number") slots.chips.append(chip(testedText(forecast.heldOutError), forecast.methodNote || null));
 
   let handle = null;
   const t = slots.theme();

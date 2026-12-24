@@ -1,4 +1,4 @@
-"""Daily exchange rates, so spend can be shown in other currencies.
+"""Daily exchange rates, so revenue can be shown in other currencies.
 
 Exchange rates: European Central Bank reference rates via Frankfurter
 (frankfurter.dev), rebased to US dollars by ml. Weekends and holidays use the

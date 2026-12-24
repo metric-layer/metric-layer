@@ -7,7 +7,7 @@
 // the block from the dashboard's description, data the block's answer from the
 // API, and page has info (the description), features, metricLabel(name) and the
 // api. slots are the card's own parts:
-//   slots.chips            an element for small facts ("Held-out error 6.9% a day")
+//   slots.chips            an element for small facts ("Off by 6.9% a day when tested")
 //   slots.aside(text)      what the drawing means, on the right of the footer
 //   slots.onDispose(fn)    runs when the card is drawn again or goes away
 //   slots.theme()          the page's colours now (colors.js), for canvases

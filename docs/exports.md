@@ -14,9 +14,9 @@ on the current build, and `ml dev`'s **Exports** page downloads each one as CSV.
 saved_queries:
   - name: kpis_by_week
     label: Weekly KPIs by brand
-    description: Gross adds, spend and CPA by week and brand, for spreadsheets and BI tools.
+    description: Revenue, orders, average order value and refund rate by week and brand, for spreadsheets and BI tools.
     query_params:
-      metrics: [gross_adds, spend, cpa]
+      metrics: [revenue, orders, aov, refund_rate]
       group_by:
         - "TimeDimension('metric_time', 'week')"
         - "Dimension('brand__name')"
@@ -45,10 +45,10 @@ $ ml build
 
   Building my-project
 
-  ✓ 1/4  pipeline     7 models, 3 sample tables
-  ✓ 2/4  predictions  predicted_gross_adds (140 rows, held-out error 2.1%)
-  ✓ 3/4  check        8 metrics run, 3 dashboards valid
-  ✓ 4/4  exports      1 table: exports.kpis_weekly (65 rows)
+  ✓ 1/4  pipeline     8 models, 3 sample tables
+  ✓ 2/4  predictions  predicted_revenue (112 rows, held-out error 7.4%)
+  ✓ 3/4  check        8 metrics run, 4 dashboards valid
+  ✓ 4/4  exports      1 table: exports.kpis_weekly (52 rows)
 
   Ready. Run ml dev to see it.
 ```
@@ -74,7 +74,7 @@ Projects without exports keep their three steps.
   ```
   ✗ 4/4  exports
     pipeline/models/exports.yml, line 18
-    kpis_weekly would write main.fct_marketing, which the model fct_marketing already uses. Give it another alias.
+    kpis_weekly would write main.fct_orders, which the model fct_orders already uses. Give it another alias.
     Nothing was changed.
   ```
 
@@ -136,9 +136,9 @@ $ ml export
   Nothing built yet for target local. Run ml build first; ml export writes into the current build.
 ```
 
-## The Exports page and CSV downloads
+## The Exports tab and CSV downloads
 
-`ml dev` shows **Exports** in the page's menu when the build has exports: each export with its
+`ml dev` shows **Exports** as the third tab of **Data** (`/exports`) when the build has exports: each export with its
 saved query, rows, columns, date range and **Download CSV**. The page reads two routes, which
 the hosted page serves too (only to Explorers and above: Viewers see no exports):
 
@@ -166,11 +166,11 @@ limits, and every download is logged with its rows and bytes.
 
 ```json
 "exports": [{"name": "kpis_weekly", "saved_query": "kpis_by_week", "as": "table",
-             "schema": "exports", "relation": "exports.kpis_weekly", "rows": 65,
-             "columns": ["metric_time__week", "brand__name", "gross_adds", "spend", "cpa"],
+             "schema": "exports", "relation": "exports.kpis_weekly", "rows": 52,
+             "columns": ["metric_time__week", "brand__name", "revenue", "orders", "aov", "refund_rate"],
              "dates": {"phrase": "last_13_weeks", "start": "2026-09-21", "end": "2026-12-18"},
              "label": "Weekly KPIs by brand",
-             "description": "Gross adds, spend and CPA by week and brand, for spreadsheets and BI tools."}]
+             "description": "Revenue, orders, average order value and refund rate by week and brand, for spreadsheets and BI tools."}]
 ```
 
 A view's `rows` is `null`: counting it would run its query.

@@ -738,7 +738,7 @@ def test_the_mcp_page_follows_the_pages_one_event_stream(project_copy, browser):
 
         # Another page: the MCP page that has gone reads nothing more.
         page.evaluate("history.pushState({}, '', '/metrics'); dispatchEvent(new PopStateEvent('popstate'))")
-        page.locator(".metrics-table").wait_for()
+        page.locator(".metric-link").first.wait_for()
         gone = len(reads["live"])
         page.evaluate("window.streams[0].say('mcp-call', {tool: 'list_metrics'})")
         page.wait_for_timeout(500)

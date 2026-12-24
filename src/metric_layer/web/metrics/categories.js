@@ -1,9 +1,9 @@
 // Categories on the Metrics list (contract Part 12, NEW-14.1 and NEW-14.2; board P12-Featured).
 //
 // Without a search the list is grouped under headings, in the order the server lists the
-// metrics (catalog.yml's categories, then the others A to Z, then Other); each heading shows
-// how many metrics it holds. When every metric is in Other there are no headings. With a
-// search the rows are ranked instead, and each shows its category as a chip that filters.
+// metrics (catalog.yml's categories, then the others A to Z, then Other). When every metric
+// is in Other there are no headings. A big project also lists its categories beside the
+// metrics, each with its count (search.js); a metric's page shows its category as a chip.
 
 import { el } from "../dom.js";
 import { num } from "./tiles.js";
@@ -33,10 +33,10 @@ export function grouped(metrics) {
   return groups;
 }
 
-// A heading: the category's name and its count. `continued` when the page starts inside it.
-export function categoryHeading(name, count, { continued = false } = {}) {
+// A heading: the category's name, and its count when one is given. `continued` when the page starts inside it.
+export function categoryHeading(name, count = null, { continued = false } = {}) {
   return el("div", { class: "category-heading" },
-    el("span", { class: "category-name" }, name),
+    el("h2", { class: "category-name" }, name),
     count == null ? null : el("span", { class: "count-chip" }, num(count)),
     continued ? el("span", { class: "category-continued" }, "continued") : null);
 }

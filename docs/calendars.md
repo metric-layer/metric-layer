@@ -57,7 +57,7 @@ from …
 ```
 
 ```yaml
-# pipeline/models/metrics.yml
+# pipeline/models/time_spines.yml
   - name: metricflow_time_spine
     time_spine:
       standard_granularity_column: date_day
@@ -156,13 +156,13 @@ hours by the offset the zone has when the project is built.
 ### Time spines finer than a day
 
 Charts by hour work with a daily spine, and ml build's check step only warns:
-`visits is stored by hour, but the project has no hourly time spine. Charts work; cumulative metrics by hour need one (docs/calendars.md).`
+`orders is stored by hour, but the project has no hourly time spine. Charts work; cumulative metrics by hour need one (docs/calendars.md).`
 A running total or an offset of a metric
 stored by the hour (or minute, second) needs a spine at that grain, whatever grain it is
 shown by: MetricFlow can't run it otherwise, and ml's check step says so:
 `Ticks to date is a running total stored by second, so it needs a time spine by second. This project's finest time spine is by hour; docs/calendars.md shows how to add one.`
 dbt declares a spine with its own `time_spine` entry; the template's hourly sample
-brings `pipeline/models/metricflow_time_spine_hour.sql` and its entry in `visits.yml`:
+brings `pipeline/models/metricflow_time_spine_hour.sql` and its entry in `time_spines.yml`:
 
 ```sql
 -- pipeline/models/metricflow_time_spine_hour.sql: one row per hour

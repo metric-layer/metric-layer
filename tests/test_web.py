@@ -1324,12 +1324,12 @@ def test_stats_lines_and_tables_agree_through_the_api(client):
 def test_predicted_metrics_see_ahead(client):
     stat = client.post("/api/dashboards/growth/blocks/3", json={}).json()
     assert stat["range"]["phrase"] == "next_14_days" and stat["compare"] is None
-    assert set(stat["forecast"]) == {"heldOutError", "heldOutTotalError", "method", "heldOutTrainedThrough",
+    assert set(stat["forecast"]) == {"heldOutError", "heldOutTotalError", "method", "methodNote", "heldOutTrainedThrough",
                                      "trainedThrough"}
     line = client.post("/api/dashboards/growth/blocks/4", json={"dates": "last_10_weeks", "grain": "week"}).json()
     assert line["range"]["queryEnd"] == "2027-01-01" and line["today"] == "2026-12-18"
     assert [s["key"] for s in line["series"]] == ["gross_adds", "predicted_gross_adds"]
-    assert line["series"][1]["label"] == "Predicted · weekday average" and line["series"][1]["predicted"] is True
+    assert line["series"][1]["label"] == "Predicted" and line["series"][1]["predicted"] is True
     actual = [r["period"] for r in line["rows"] if r["gross_adds"] is not None]
     ahead = [r["period"] for r in line["rows"] if r["predicted_gross_adds"] is not None]
     assert actual[-1] == "2026-12-14" and ahead[-1] == "2026-12-28"  # actuals stop at today's week
@@ -1961,3 +1961,33 @@ def test_a_snowflake_target_says_where_it_reads(project_copy, capsys, monkeypatc
     with pytest.raises(SystemExit):
         cli.main(["query", "gross_adds", "--target", "prod"])
     assert capsys.readouterr().err.splitlines()[0] == line
+
+
+def test_the_second_colour_is_one_line():
+    """The bookmark's colour is set once, on --second-base in ml.css: every shade of it, light and
+    dark, is worked out from that line, so changing the colour is changing one value."""
+    web = Path(dashboard_api.__file__).parent / "web"
+    sheets = {path: path.read_text(encoding="utf-8") for path in web.rglob("*.css")}
+    [value] = [found for text in sheets.values() for found in re.findall(r"--second-base:\s*(#[0-9a-f]{6});", text)]
+    everything = "\n".join([*sheets.values(), *(p.read_text(encoding="utf-8") for p in web.rglob("*.js") if "vendor" not in p.parts)])
+    assert everything.lower().count(value) == 1
+    shades = re.findall(r"--second(?:-ink|-bg)?:\s*([^;]+);", everything)
+    assert len(shades) == 9 and all("var(--second-base)" in shade for shade in shades)  # three shades, three theme blocks
+
+
+def test_the_brands_colours_are_set_in_one_place():
+    """The accent is two lines' worth of values at the top of ml.css, one for each theme, and colors.py's
+    copy (which checks the colours a dashboard's file names) says the same. Data keeps its own colour:
+    what a chart draws in when a block names none is the first series, never the accent."""
+    from metric_layer import colors
+
+    web = Path(dashboard_api.__file__).parent / "web"
+    sheet = (web / "ml.css").read_text(encoding="utf-8")
+    [light] = re.findall(r"--accent-light:\s*(#[0-9a-f]{6});", sheet)
+    [dark] = re.findall(r"--accent-dark:\s*(#[0-9a-f]{6});", sheet)
+    assert colors.TOKENS["accent"] == (light.upper(), dark.upper())
+    everything = "\n".join(p.read_text(encoding="utf-8") for p in web.rglob("*") if p.suffix in (".css", ".js") and "vendor" not in p.parts)
+    assert everything.lower().count(light) == 1 and everything.lower().count(dark) == 1
+    assert re.findall(r"--chart-accent:\s*([^;]+);", sheet) == ["var(--series-1)"]
+    for theme, hexes in (("light", light), ("dark", dark)):
+        assert colors.contrast(hexes.upper(), colors.CARD[theme]) >= 4.5  # it is text too: a link

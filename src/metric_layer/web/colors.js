@@ -66,7 +66,9 @@ export function theme(node) {
     read,
     ink: read("ink"), ink2: read("ink-2"), muted: read("muted"), faint: read("faint"),
     card: read("card"), hair: read("hair"), line: read("line"),
-    accent: read("accent"), predicted: read("predicted"), tint: read("tint"),
+    // What a chart draws in when nothing names a colour: the first series (--chart-accent), which
+    // is not always the accent the page's links and buttons use.
+    accent: read("chart-accent") || read("accent"), predicted: read("predicted"), tint: read("tint"),
     grid: read("chart-grid"), axis: read("chart-axis"), today: read("chart-today"),
     font: read("font"),
   };
@@ -75,7 +77,7 @@ export function theme(node) {
 // A colour as the canvas needs it: "#rrggbb". `colour` is a token name or a
 // {light, dark} pair; anything else falls back to the accent.
 export function resolve(t, colour) {
-  if (typeof colour === "string" && TOKENS.has(colour)) return t.read(colour) || t.accent;
+  if (typeof colour === "string" && TOKENS.has(colour)) return t.read(colour) || t.accent;  // "accent" in a file is the page's accent
   if (colour && typeof colour === "object") {
     const hex = colour[t.name];
     if (typeof hex === "string" && HEX.test(hex)) return hex;

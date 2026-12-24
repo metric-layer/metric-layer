@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Metric Layer">
+  <style>@media (prefers-color-scheme: dark) { .tile { fill: #f4f6fa } .ink { fill: #0a0c11 } }</style>
+  <rect x="3" y="3" width="13" height="13" rx="3" fill="#ffab1a"/>
+  <rect x="2" y="2" width="13" height="13" rx="3" fill="#ff4f7b"/>
+  <rect x="1" y="1" width="13" height="13" rx="3" fill="#8a63ff"/>
+  <rect class="tile" width="13" height="13" rx="3" fill="#0a0c11"/>
+  <path class="ink" fill="#f4f6fa" d="M1.65 9.65V4.9H2.67V5.59H2.88L2.71 5.71Q2.71 5.31 2.95 5.06Q3.18 4.82 3.52 4.82Q3.9 4.82 4.1 5.14Q4.31 5.45 4.31 5.98L4.15 5.59H4.4L4.32 5.71Q4.32 5.31 4.54 5.06Q4.77 4.82 5.15 4.82Q5.58 4.82 5.85 5.14Q6.12 5.46 6.12 6.02V9.65H5V6.11Q5 5.91 4.92 5.8Q4.83 5.7 4.66 5.7Q4.5 5.7 4.41 5.8Q4.33 5.91 4.33 6.11V9.65H3.44V6.11Q3.44 5.91 3.35 5.8Q3.27 5.7 3.1 5.7Q2.94 5.7 2.85 5.8Q2.76 5.91 2.76 6.11V9.65ZM9.84 9.65Q9.34 9.65 8.96 9.44Q8.58 9.23 8.37 8.85Q8.15 8.47 8.15 7.97V4.51H6.69V3.35H9.45V7.97Q9.45 8.2 9.59 8.34Q9.73 8.49 9.97 8.49H11.35V9.65Z"/>
+</svg>

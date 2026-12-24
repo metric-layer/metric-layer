@@ -10,11 +10,13 @@ the Chromium in its cache, the newest cached headless Chromium is used, or the o
 ML_BROWSER_EXECUTABLE names.
 
 What is here:
-- the Metrics list opens on Featured; the switch changes the link and the list; stars;
-- kind tiles filter and clear; category headings and counts; category chips filter;
-- search ranks and says why ("synonym: new signups"); `/`, the arrows and Enter;
-- facets narrow (chips at 1280 px, the Filters sheet at 390 px); pages of 50;
-- a metric's page: About, Related metrics, Used by, Example query with Copy, the badges;
+- the Metrics list of a small project is just the list: four columns under category headings,
+  a bookmark on the featured ones, nothing yellow; a filter in its link can be cleared;
+- long names wrap, descriptions take two lines, markup stays text;
+- a big project opens on Featured, with the side list (one Showing menu in narrow space);
+- search ranks, marks, and says why ("synonym: signups booked"); `/`, the arrows and Enter;
+- one Filter button in plain words; `+60` opens every dimension, with a search; pages of 50;
+- a metric's page: the folded rows (Used in, Related metrics, For developers' example with Copy), the badges;
 - the shared picker (mounted from a test-only page, the way test_page.py serves its plug-in):
   it opens on Featured, All metrics is one click away, the keyboard, the format lock;
 - the Models page: FACT and DIM labels, tiles, search; a model's page: links out and in, the
@@ -117,11 +119,11 @@ def squash(text: str) -> str:
 
 def names(page) -> list[str]:
     """The metrics listed, in order."""
-    return page.evaluate(f"[...{ROOT}.querySelectorAll('.catalog-table tr[data-name]')].map((row) => row.dataset.name)")
+    return page.evaluate(f"[...{ROOT}.querySelectorAll('.mlist .mrow')].map((row) => row.dataset.name)")
 
 
 def listed(page, count: int) -> None:
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.catalog-table tr[data-name]').length === {count}")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.mlist .mrow').length === {count}")
 
 
 def location(page) -> str:
@@ -146,221 +148,442 @@ def theme(page) -> str:
     return page.evaluate(f"getComputedStyle({ROOT}.querySelector('.ml')).getPropertyValue('--theme').trim()")
 
 
-# ---- the Metrics list: Featured, tiles, categories --------------------------------------------
+# ---- the Metrics list: a small project is just the list -------------------------------------
 
 
-def test_the_list_opens_on_featured_and_the_switch_changes_the_link_and_the_list(site, opened):
+COLUMNS = ["Metric", "Description", "How it's calculated", "Split by"]
+EVIL = "<img src=x onerror=alert(1)>"
+# Every colour drawn inside the page (not the frame around it) whose hue is a yellow or a gold.
+YELLOWS = f"""(() => {{
+  const main = {ROOT}.querySelector('.catalog-box').parentElement, bad = [];
+  for (const node of main.querySelectorAll('*')) {{
+    const style = getComputedStyle(node);
+    for (const property of ['color', 'backgroundColor', 'borderTopColor', 'fill', 'stroke']) {{
+      const found = /^rgba?\\((\\d+), (\\d+), (\\d+)(?:, ([\\d.]+))?\\)/.exec(style[property]);
+      if (!found || found[4] === '0') continue;
+      const [r, g, b] = [Number(found[1]), Number(found[2]), Number(found[3])];
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      if (max === min || (max - min) / max < 0.25) continue;
+      const hue = ((max === r ? ((g - b) / (max - min)) % 6 : max === g ? (b - r) / (max - min) + 2 : (r - g) / (max - min) + 4) * 60 + 360) % 360;
+      if (hue >= 33 && hue <= 70) bad.push(`${{node.className}} ${{property}} ${{style[property]}}`);
+    }}
+  }}
+  return bad;
+}})()"""
+
+
+def split_names(metric: dict) -> list[str]:
+    """What the list says a metric can be split by: no keys, no time, each name once."""
+    found: list[str] = []
+    for dimension in metric["dimensions"]:
+        name = dimension.get("label") or dimension["name"]
+        if dimension["kind"] not in ("entity", "time") and name not in found:
+            found.append(name)
+    return found
+
+
+def wide(page) -> bool:
+    """Is there room for the columns? In narrow space each metric is a short stack, without Split by."""
+    return page.locator(".mlist .m-split").first.is_visible()
+
+
+def show(page, value: str) -> None:
+    """Picks Featured ("featured"), All metrics ("all") or a category: beside the list, or in the Showing menu."""
+    if page.locator(".rail").is_visible():
+        page.locator(f".rail .rail-item[data-value='{value}']").click()
+        return
+    page.locator(".showing-pick").click()
+    label = {"featured": "Featured", "all": "All metrics"}.get(value, value)
+    page.get_by_role("listbox", name="Which metrics to list").get_by_role("option", name=re.compile(f"^{re.escape(label)}")).click()
+
+
+def showing(page) -> str:
+    """What the side list (or the Showing menu) says is listed."""
+    if page.locator(".rail").is_visible():
+        return page.locator(".rail .rail-item[aria-current=true] .rail-text").inner_text()
+    return page.locator(".showing-pick").get_attribute("aria-label").removeprefix("Showing: ")
+
+
+def test_a_small_project_is_just_the_list(site, opened):
     o, page = opened, opened.page
     page.goto(f"{site}/metrics")
-    listed(page, 4)
-    assert set(names(page)) == FEATURED
-    assert page.evaluate(f"{ROOT}.querySelector('link[data-ml-catalog]') !== null")
-    assert page.locator(".head .description").inner_text() == "9 metrics, 4 featured, in 3 categories."
-    assert squash(page.locator(".showing").inner_text()) == "Showing 4 of 9 metrics"
-    switch = page.get_by_role("group", name="Which metrics to list")
-    featured, everything = switch.get_by_role("button", name="Featured"), switch.get_by_role("button", name="All metrics")
-    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 9"]
-    assert featured.get_attribute("aria-pressed") == "true" and everything.get_attribute("aria-pressed") == "false"
-    assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing"]  # Currencies has nothing featured
-    assert location(page) == "/metrics"
-    assert theme(page) == o.scheme
-
-    everything.click()
     listed(page, 9)
-    assert location(page) == "/metrics?set=all"
-    assert everything.get_attribute("aria-pressed") == "true"
-    assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing", "Currencies"]
-    assert [squash(text) for text in page.locator(".category-heading").all_inner_texts()] == ["Growth 3", "Marketing 4", "Currencies 2"]
-    assert squash(page.locator(".showing").inner_text()) == "Showing 9 of 9 metrics"
-    # the server's order: catalog.yml's categories, and its listing inside each
+    found = api(site, "/metrics")
+    assert names(page) == [metric["name"] for metric in found["metrics"]]  # the server's order: categories, the featured first
     assert names(page)[:3] == ["gross_adds", "predicted_gross_adds", "gross_billings"]
-    # a star on every row: filled for the featured ones, each saying where the setting comes from
-    stars = page.locator(".catalog-table tr[data-name] .star")
-    assert stars.count() == 9
-    assert sorted(stars.evaluate_all("(all) => all.map((each) => each.getAttribute('aria-label'))")) == ["Featured"] * 4 + ["Not featured"] * 5
-    star = page.locator(".catalog-table tr[data-name='gross_adds'] .star")
-    assert star.get_attribute("role") == "img" and star.get_attribute("title") == "Featured: set in catalog.yml"
-    assert "on" in star.get_attribute("class").split()
-    assert page.locator(".catalog-table tr[data-name='gross_billings'] .star.on").count() == 0
-    assert page.locator(".catalog-table .star").evaluate_all("(all) => all.every((each) => each.tagName === 'SPAN')")  # an indicator, not a button
+    assert page.evaluate(f"{ROOT}.querySelector('link[data-ml-catalog]') !== null")
+    assert location(page) == "/metrics" and theme(page) == o.scheme
+    assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing", "Currencies"]
+    # nothing but the list: no search box, counts, tiles, switch, side list, filters or hints
+    for gone in (".finder", ".rail", ".showing-pick", ".add-filter", ".tiles", ".set-switch", ".key-hints", ".catalog-note", ".chosen", ".count-chip", ".pager"):
+        assert page.locator(gone).filter(visible=True).count() == 0, gone
+    assert page.get_by_label("Search metrics").is_hidden()
+    assert squash(page.locator(".head").inner_text()) == "Metrics"
+
+    # a table for screen readers: four columns, a row for each heading and each metric
+    table = page.get_by_role("table", name="All metrics")
+    assert table.get_by_role("columnheader").all_inner_texts() == COLUMNS
+    assert table.get_by_role("row").count() == 1 + 3 + 9 and table.get_by_role("rowheader").count() == 9
+    by_name = {metric["name"]: metric for metric in found["metrics"]}
+    for name in ("cpa", "gross_adds", "spend_converted"):
+        row, metric = page.locator(f".mrow[data-name='{name}']"), by_name[name]
+        assert row.get_by_role("link", name=metric["label"]).get_attribute("href") == f"/metrics/{name}"
+        assert squash(row.locator(".m-desc").text_content()) == metric["description"]
+        assert squash(row.locator(".m-calc").text_content()) == metric["expression"]
+        can = split_names(metric)
+        more = f" +{len(can) - 2}" if len(can) > 2 else ""
+        assert squash(row.locator(".m-split").text_content()) == ", ".join(can[:2]) + more
+    assert page.locator(".mlist .m-split").first.is_visible() == (not o.phone)
+    # the columns that left are on a metric's page: no kind, format, dashboards, name in the files, tags
+    assert page.locator(".mlist .name-chip, .mlist .format-chip, .mlist .mono-link, .mlist .tag-chip, .mlist .category-chip").count() == 0
+
+    # a bookmark on the featured ones, in the second colour, saying where the setting comes from; nothing on the others
+    marks = page.locator(".mlist .bookmark.on")
+    assert set(marks.evaluate_all("(all) => all.map((each) => each.closest('.mrow').dataset.name)")) == FEATURED
+    assert set(marks.evaluate_all("(all) => all.map((each) => each.getAttribute('aria-label'))")) == {"Featured"}
+    mark = page.locator(".mrow[data-name='gross_adds'] .bookmark")
+    assert mark.get_attribute("role") == "img" and mark.get_attribute("title") == "Featured: set in catalog.yml"
+    assert mark.evaluate("(node) => node.tagName") == "SPAN"  # an indicator, not a button
+    assert page.locator(".mrow[data-name='gross_billings']").get_by_role("img").count() == 0
+    assert page.locator(".mlist .star").count() == 0 and page.locator(".mlist svg path").count() == 4
+    second = page.evaluate(f"""(() => {{
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--second)';
+      {ROOT}.querySelector('.catalog-box').append(probe);
+      const colour = getComputedStyle(probe).color;
+      probe.remove();
+      return colour;
+    }})()""")
+    assert mark.locator("path").evaluate("(path) => getComputedStyle(path).fill") == second
+    assert page.evaluate(YELLOWS) == []
+
+    # a forecast wears the small dashed tag, and with no description says what its method does
+    forecast = page.locator(".mrow[data-name='predicted_gross_adds']")
+    assert forecast.locator(".forecast-tag").inner_text() == "Forecast"
+    assert forecast.locator(".forecast-tag").evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
+    assert page.locator(".mlist .forecast-tag").count() == 1
+    predicted = by_name["predicted_gross_adds"]
+    assert predicted["methodNote"] and predicted["methodNote"].startswith("Each ")
+    assert squash(forecast.locator(".m-desc").text_content()) == (predicted["description"] or predicted["methodNote"])
+    assert all(metric["methodNote"] is None for metric in found["metrics"] if not metric["predicted"])
     assert fits(o)
 
-    # the choice is in the link: a reload draws All metrics again, and Back returns to Featured
-    page.reload()
-    listed(page, 9)
-    assert page.get_by_role("button", name="All metrics").get_attribute("aria-pressed") == "true"
-    page.get_by_role("group", name="Which metrics to list").get_by_role("button", name="Featured").click()
-    listed(page, 4)
-    assert location(page) == "/metrics"
+    # the keyboard, without hints on screen: the arrows move the outline, Enter opens; `/` has no box to go to
+    page.keyboard.press("/")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    assert page.evaluate(f"{ROOT}.querySelector('.mrow.active')?.dataset.name") == names(page)[1]
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => location.pathname === '/metrics/predicted_gross_adds'")
     page.go_back()
     listed(page, 9)
-    assert location(page) == "/metrics?set=all"
+    # a press anywhere on a row opens its metric
+    if not o.phone:
+        page.locator(".mrow[data-name='cpa'] .m-desc").click()
+        page.wait_for_function("() => location.pathname === '/metrics/cpa'")
+        page.go_back()
+        listed(page, 9)
+    assert location(page) == "/metrics"
     assert o.errors == []
 
 
-def test_nothing_featured_hides_the_switch_and_lists_every_metric(site, opened):
+def test_a_small_project_with_a_filter_in_its_link_says_how_to_see_everything(site, opened):
     o, page = opened, opened.page
+    # an old link that says All metrics is the whole list, with nothing to clear
+    page.goto(f"{site}/metrics?set=all")
+    listed(page, 9)
+    assert page.locator(".chosen").is_hidden()
+    # a filter: what is left out, a chip that takes it away, and a way back to everything
+    page.goto(f"{site}/metrics?kind=ratio")
+    listed(page, 1)
+    assert names(page) == ["cpa"]
+    chosen = page.locator(".chosen")
+    assert squash(chosen.locator(".chosen-count").inner_text()) == "Showing 1 of 9 metrics"
+    assert chosen.locator(".filter-chip").all_inner_texts() == ["How it's made: One metric divided by another"]
+    assert page.get_by_label("Search metrics").is_hidden() and page.locator(".add-filter").count() == 0
+    chosen.get_by_role("button", name="Remove How it's made: One metric divided by another").click()
+    listed(page, 9)
+    assert location(page) == "/metrics" and page.locator(".chosen").is_hidden()
+    page.go_back()
+    listed(page, 1)
+    # the featured ones only, a category and a tagless search: each link still draws what it drew
+    page.goto(f"{site}/metrics?set=featured")
+    listed(page, 4)
+    assert set(names(page)) == FEATURED
+    assert page.locator(".chosen .filter-chip").all_inner_texts() == ["Featured only"]
+    assert page.locator(".category-name").all_inner_texts() == ["Growth", "Marketing"]  # Currencies has nothing featured
+    page.get_by_role("button", name="Show all 9 metrics").click()
+    listed(page, 9)
+    assert location(page) == "/metrics"
+    page.goto(f"{site}/metrics?category=Marketing&format=currency")
+    inside = api(site, "/metrics?category=Marketing&format=currency")
+    listed(page, inside["total"])
+    assert names(page) == [metric["name"] for metric in inside["metrics"]]
+    assert page.locator(".chosen .filter-chip").all_inner_texts() == ["Category: Marketing", "Shown as: Money"]
+    assert page.locator(".category-name").count() == 0  # one category: no headings
+    box = page.locator(".chosen .filter-chip").first.evaluate("(chip) => { const box = chip.getBoundingClientRect(), more = getComputedStyle(chip, '::after'); return box.height - parseFloat(more.top) - parseFloat(more.bottom); }")
+    assert box >= 44  # a finger's target
+    page.goto(f"{site}/metrics?search=spend")
+    found = api(site, "/metrics?search=spend")
+    listed(page, found["total"])
+    assert names(page) == [metric["name"] for metric in found["metrics"]] and names(page)[0] == "spend"  # ranked, as the server ranks
+    assert page.locator(".chosen .filter-chip").all_inner_texts() == ["Search: spend"]
+    assert page.locator(".category-name").count() == 0 and page.locator(".mrow[data-name='spend'] mark").count() >= 1
+    assert page.evaluate(YELLOWS) == []
+    page.get_by_role("button", name="Show all 9 metrics").click()
+    listed(page, 9)
+    assert location(page) == "/metrics"
+    assert fits(o) and o.errors == []
 
-    def none(route):
-        response = route.fetch()
-        body = response.json()
-        if "featured=true" in route.request.url:
-            body.update(metrics=[], total=0)
-        body["featured"] = 0
-        body["facets"]["featured"] = [["true", 0], ["false", body["all"]]]
-        for metric in body["metrics"]:
-            metric.update(featured=False, featuredFrom=None)
-        route.fulfill(response=response, json=body)
-    page.route("**/api/metrics?*", none)
+
+def _nothing_featured(route):
+    response = route.fetch()
+    body = response.json()
+    if "featured=true" in route.request.url:
+        body.update(metrics=[], total=0)
+    body["featured"] = 0
+    body["facets"]["featured"] = [["true", 0], ["false", sum(n for _, n in body["facets"]["featured"])]]
+    for metric in body["metrics"]:
+        metric.update(featured=False, featuredFrom=None)
+    route.fulfill(response=response, json=body)
+
+
+def test_nothing_featured_lists_every_metric_without_bookmarks(site, big_site, opened):
+    o, page = opened, opened.page
+    page.route("**/api/metrics?*", _nothing_featured)
     page.goto(f"{site}/metrics")
     listed(page, 9)
-    assert page.get_by_role("group", name="Which metrics to list").count() == 0
-    assert page.locator(".head .description").inner_text() == "9 metrics, in 3 categories."
-    assert page.locator(".catalog-table .star.on").count() == 0
+    assert page.locator(".mlist .bookmark.on").count() == 0 and page.locator(".mlist").get_by_role("img").count() == 0
+    # a big project opens on every metric, and has no Featured beside the list
+    page.goto(f"{big_site}/metrics")
+    listed(page, 50)
+    assert location(page) == "/metrics" and showing(page) == "All metrics"
+    assert page.locator(".rail .rail-item[data-value='featured']").count() == 0
+    assert page.get_by_role("table", name="All metrics").count() == 1
+    # an old link to Featured lists every metric too, as it did
+    page.goto(f"{big_site}/metrics?set=featured")
+    listed(page, 50)
     assert o.errors == []
 
 
-def test_the_list_opens_on_featured_again_when_the_project_starts_featuring(site, opened):
+def test_long_names_wrap_descriptions_take_two_lines_and_markup_stays_text(site, opened):
+    o, page = opened, opened.page
+    name = "Net revenue retained per returning customer, after refunds, in USD"
+    long = " ".join(["All sales, counted on the day the order was placed, with cancelled and test orders left out."] * 4)
+    assert len(name) >= 66 and len(long) > 300
+    alerts: list[str] = []
+    page.on("dialog", lambda dialog: (alerts.append(dialog.message), dialog.dismiss()))
+
+    def edit(route):
+        response = route.fetch()
+        body = response.json()
+        by_name = {metric["name"]: metric for metric in body["metrics"]}
+        by_name["gross_adds"].update(label=name, description=long, expression=long)
+        by_name["spend"].update(label=EVIL, description=EVIL, expression=EVIL)
+        by_name["spend"]["dimensions"] = [{"name": "x", "label": EVIL, "kind": "category"}, *by_name["spend"]["dimensions"]]
+        by_name["cpa"].update(description="")
+        route.fulfill(response=response, json=body)
+    page.route("**/api/metrics?*", edit)
+    page.goto(f"{site}/metrics")
+    listed(page, 9)
+    # a long name wraps and is never cut
+    row = page.locator(".mrow[data-name='gross_adds']")
+    link = row.locator(".metric-link")
+    assert link.inner_text() == name
+    lines = link.evaluate("(node) => node.getClientRects().length")
+    assert lines >= 2
+    assert link.evaluate("(node) => { const style = getComputedStyle(node); return [style.textOverflow, style.webkitLineClamp]; }") == ["clip", "none"]
+    assert row.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+    # a description and a calculation take two lines; the whole text is in the title
+    for cell in (".m-desc .clamp", ".m-calc .clamp"):
+        clamp = row.locator(cell)
+        assert clamp.get_attribute("title") == long and clamp.text_content() == long
+        height, line = clamp.evaluate("(node) => [node.getBoundingClientRect().height, parseFloat(getComputedStyle(node).lineHeight)]")
+        assert height <= 2 * line + 1 and clamp.evaluate("(node) => node.scrollHeight > node.clientHeight")
+    # no description: no filler text
+    assert page.locator(".mrow[data-name='cpa'] .m-desc").text_content() == ""
+    # markup in a name, a description, a calculation or a dimension is text
+    evil = page.locator(".mrow[data-name='spend']")
+    assert evil.locator(".metric-link").inner_text() == EVIL
+    assert evil.locator(".m-desc").text_content() == EVIL and evil.locator(".m-calc").text_content() == EVIL
+    assert EVIL in evil.locator(".m-split").text_content()
+    assert page.locator(".mlist img").count() == 0 and alerts == []
+    assert evil.evaluate("(node) => node.dataset.label") == EVIL
+    assert fits(o) and o.errors == []
+
+
+# ---- a big project: search, the side list, Filter, pages (the 500-metric project) --------------
+
+
+def test_a_big_project_opens_on_featured_and_the_side_list_narrows(big_site, opened):
+    o, page = opened, opened.page
+    page.goto(f"{big_site}/metrics")
+    whole = api(big_site, "/metrics?limit=1")
+    featured = api(big_site, "/metrics?featured=true")
+    assert whole["all"] > 400 and 0 < featured["total"] < 20
+    listed(page, featured["total"])
+    assert names(page) == [metric["name"] for metric in featured["metrics"]]
+    assert location(page) == "/metrics" and showing(page) == "Featured"
+    assert page.locator(".mlist .bookmark.on").count() == featured["total"]
+    assert page.locator(".category-name").count() == 0  # a short list: no headings
+    assert page.get_by_role("table", name="Featured metrics").count() == 1
+    # search leads, and says how many metrics it searches; one Filter button
+    search = page.get_by_label("Search metrics")
+    assert search.is_visible() and search.get_attribute("placeholder") == f"Search {whole['all']} metrics"
+    assert page.get_by_role("button", name="Filter").count() == 1
+    for gone in (".tiles", ".set-switch", ".key-hints", ".catalog-note", ".facet-chip", ".facet-switch"):
+        assert page.locator(gone).count() == 0, gone
+    categories = [[name, n] for name, n in whole["facets"]["categories"]]
+    assert [name for name, _ in categories] == whole["categories"] and len(categories) >= 4
+    rail = page.locator(".rail")
+    if rail.is_visible():
+        # beside the list: Featured, All metrics, then every category with its count
+        assert page.locator(".showing-pick").is_hidden()
+        assert [squash(text) for text in rail.locator(".rail-item").all_inner_texts()] == [
+            f"Featured {featured['total']}", f"All metrics {whole['total']}", *[f"{name} {n}" for name, n in categories]]
+        assert rail.locator(".rail-label").inner_text() == "Categories"
+        assert rail.locator(".rail-item[aria-current=true]").count() == 1
+        assert rail.locator(".rail-item .bookmark.on").count() == 1
+        assert rail.evaluate("(node) => getComputedStyle(node).position") == "sticky"
+    else:
+        # in narrow space the same choices are one menu
+        pick = page.locator(".showing-pick")
+        assert squash(pick.inner_text()) == f"Showing Featured {featured['total']}"
+        assert pick.evaluate("(node) => node.getBoundingClientRect().height") >= 44
+        pick.click()
+        options = page.get_by_role("listbox", name="Which metrics to list").get_by_role("option")
+        assert [squash(text) for text in options.all_inner_texts()] == [
+            f"Featured {featured['total']}", f"All metrics {whole['total']}", *[f"{name} {n}" for name, n in categories]]
+        assert options.first.get_attribute("aria-selected") == "true"
+        page.keyboard.press("Escape")
+    assert o.phone == (not rail.is_visible()) or not o.phone  # a phone never has room for the side list
+    assert fits(o)
+
+    # one click: every metric, under category headings
+    show(page, "all")
+    listed(page, 50)
+    assert location(page) == "/metrics?set=all" and showing(page) == "All metrics"
+    assert page.locator(".category-name").first.inner_text() == whole["categories"][0]
+    assert names(page) == [metric["name"] for metric in api(big_site, "/metrics?limit=50")["metrics"]]
+    # one click: a category
+    name, n = categories[1]
+    show(page, name)
+    listed(page, min(50, n))
+    assert location(page) == f"/metrics?category={name}" and showing(page) == name
+    assert page.locator(".category-name").count() == 0
+    assert page.get_by_role("table", name=name).count() == 1
+    assert names(page) == [metric["name"] for metric in api(big_site, f"/metrics?category={name}")["metrics"]]
+    # the choice is in the link: a reload draws it again, and Back undoes one step at a time
+    page.reload()
+    listed(page, min(50, n))
+    assert showing(page) == name
+    page.go_back()
+    listed(page, 50)
+    assert location(page) == "/metrics?set=all"
+    show(page, "featured")
+    listed(page, featured["total"])
+    assert location(page) == "/metrics?set=featured" and showing(page) == "Featured"
+    # an old link with Featured and a category: both hold, and Featured can be taken away
+    page.goto(f"{big_site}/metrics?set=featured&category={categories[0][0]}")
+    both = api(big_site, f"/metrics?featured=true&category={categories[0][0]}")
+    listed(page, both["total"])
+    assert showing(page) == categories[0][0]
+    page.get_by_role("button", name="Remove Featured only").click()
+    listed(page, min(50, categories[0][1]))
+    assert location(page) == f"/metrics?set=all&category={categories[0][0]}"
+    assert fits(o) and o.errors == []
+
+
+def test_the_list_opens_on_featured_again_when_the_project_starts_featuring(big_site, opened):
     """Review, finding 2: the page learnt the project featured nothing; once it
     features metrics again (catalog.yml changed, an override) the list asks for the
     featured ones, never labels every metric Featured. No reload in between, so the
     page keeps what it learnt."""
     o, page = opened, opened.page
-
-    def none(route):
-        response = route.fetch()
-        body = response.json()
-        if "featured=true" in route.request.url:
-            body.update(metrics=[], total=0)
-        body["featured"] = 0
-        body["facets"]["featured"] = [["true", 0], ["false", body["all"]]]
-        route.fulfill(response=response, json=body)
-    page.route("**/api/metrics?*", none)
-    page.goto(f"{site}/metrics")
-    listed(page, 9)
+    page.route("**/api/metrics?*", _nothing_featured)
+    page.goto(f"{big_site}/metrics")
+    listed(page, 50)
+    assert showing(page) == "All metrics"
     page.evaluate("window.stillHere = true")
-    page.unroute("**/api/metrics?*", none)
-    tabs = page.get_by_role("navigation", name="Sections")
-    tabs.get_by_role("link", name="Models").click()
-    page.locator(".models-table").wait_for()
-    tabs.get_by_role("link", name="Metrics").click()
-    listed(page, 4)
+    page.unroute("**/api/metrics?*", _nothing_featured)
+    first = names(page)[0]
+    page.locator(f".mrow[data-name='{first}'] .metric-link").click()
+    page.wait_for_function(f"() => location.pathname === '/metrics/{first}'")
+    page.go_back()
+    featured = api(big_site, "/metrics?featured=true")["total"]
+    listed(page, featured)
     assert page.evaluate("window.stillHere") is True  # the same page: its module state is what was tested
-    switch = page.get_by_role("group", name="Which metrics to list")
-    assert switch.get_by_role("button", name=re.compile("^Featured")).get_attribute("aria-pressed") == "true"
-    assert page.locator("section.catalog-card").get_attribute("aria-label") == "Featured metrics"
+    assert showing(page) == "Featured" and page.get_by_role("table", name="Featured metrics").count() == 1
+    assert page.locator(".mlist .bookmark.on").count() == featured
     assert o.errors == []
 
 
-def test_a_kind_tile_filters_and_a_second_click_clears(site, opened):
+def test_search_ranks_marks_says_why_and_the_keyboard_opens_a_metric(big_site, opened):
     o, page = opened, opened.page
-    page.goto(f"{site}/metrics?set=all")
-    listed(page, 9)
-    assert tiles(page) == ["All 9", "Simple 8", "Ratio 1"]
-    group = page.get_by_role("group", name="Kind", exact=True)
-    assert group.get_by_role("button", name="All").get_attribute("aria-pressed") == "true"
-    assert all(box["height"] >= 44 for box in page.locator(".tiles .tile").evaluate_all("(all) => all.map((each) => each.getBoundingClientRect().toJSON())"))
-    ratio = group.get_by_role("button", name="Ratio")
-    ratio.click()
-    listed(page, 1)
-    assert names(page) == ["cpa"] and location(page) == "/metrics?set=all&kind=ratio"
-    assert ratio.get_attribute("aria-pressed") == "true"
-    assert squash(page.locator(".showing").inner_text()) == "Showing 1 of 9 metrics"
-    assert tiles(page) == ["All 9", "Simple 8", "Ratio 1"]  # the counts don't follow the tiles' own filter
-    ratio.click()
-    listed(page, 9)
-    assert location(page) == "/metrics?set=all" and ratio.get_attribute("aria-pressed") == "false"
-
-    # the counts follow the Featured switch
-    page.get_by_role("group", name="Which metrics to list").get_by_role("button", name="Featured").click()
-    listed(page, 4)
-    assert tiles(page) == ["All 4", "Simple 3", "Ratio 1"]
-    # and the search: a kind the project has stays on the row, empty, so the row doesn't jump
-    page.get_by_label("Search metrics").fill("predicted")
-    page.wait_for_function(f"() => {ROOT}.querySelector('.tiles .tile[data-value=ratio]')?.disabled === true")
-    assert tiles(page) == ["All 1", "Simple 1", "Ratio 0"]
-    assert fits(o) and o.errors == []
-
-
-def test_category_chips_filter_and_headings_go_while_searching(site, opened):
-    o, page = opened, opened.page
-    page.goto(f"{site}/metrics?set=all")
-    listed(page, 9)
-    assert page.locator(".catalog-table .category-chip").count() == 0  # the headings say it
-    page.get_by_label("Search metrics").fill("spend")
-    page.locator(".match-note").first.wait_for()
-    found = api(site, "/metrics?search=spend")
-    listed(page, found["total"])
-    assert names(page) == [metric["name"] for metric in found["metrics"]]  # ranked, as the server ranks
-    assert names(page)[0] == "spend"
-    assert page.locator(".category-name").count() == 0
-    assert page.locator(".catalog-table tr[data-name] .category-chip").count() == found["total"]
-    assert page.locator(".head .description").inner_text() == f'9 metrics · {found["total"]} match "spend"'
-    # the switch and the tiles stay while searching
-    assert page.get_by_role("group", name="Which metrics to list").count() == 1 and page.locator(".tiles .tile").count() >= 2
-    chip = page.locator(".catalog-table tr[data-name='spend']").get_by_role("button", name="Category: Marketing")
-    chip.click()
-    page.wait_for_function("() => location.search.includes('category=Marketing')")
-    inside = api(site, "/metrics?search=spend&category=Marketing")
-    listed(page, inside["total"])
-    assert set(names(page)) == {metric["name"] for metric in inside["metrics"]}
-    assert all(metric["category"] == "Marketing" for metric in inside["metrics"])
-    chip = page.locator(".catalog-table tr[data-name='spend']").get_by_role("button", name="Category: Marketing")
-    assert chip.get_attribute("aria-pressed") == "true"
-    if not o.phone:
-        assert squash(page.locator("[data-facet=category]").inner_text()) == "Category: Marketing"
-    chip.click()
-    listed(page, found["total"])
-    assert "category" not in location(page)
-    assert fits(o) and o.errors == []
-
-
-# ---- search, the keyboard, facets and pages (the 500-metric project) ---------------------------
-
-
-def test_search_ranks_says_why_and_the_keyboard_opens_a_metric(big_site, opened):
-    o, page = opened, opened.page
-    page.goto(f"{big_site}/metrics?set=all")
-    listed(page, 50)
-    whole = api(big_site, "/metrics?limit=1")["all"]
-    assert whole > 400
-    # `/` focuses the search, from anywhere that isn't a field
+    page.goto(f"{big_site}/metrics")
+    listed(page, api(big_site, "/metrics?featured=true")["total"])
+    # `/` focuses the search, from anywhere that isn't a field; it searches every metric, not Featured
     assert focused(page) != "Search metrics"
     page.keyboard.press("/")
     assert focused(page) == "Search metrics"
-    page.keyboard.type("new signups")
-    page.locator(".match-note", has_text="synonym: new signups").first.wait_for()
-    found = api(big_site, "/metrics?search=new+signups")
+    page.keyboard.type("signups booked")
+    found = api(big_site, "/metrics?search=signups+booked")
+    assert found["total"] > 4
     listed(page, min(50, found["total"]))
-    assert names(page) == [metric["name"] for metric in found["metrics"]]
-    verb = "matches" if found["total"] == 1 else "match"
-    assert page.locator(".head .description").inner_text() == f'{whole} metrics · {found["total"]} {verb} "new signups"'
-    assert page.get_by_label("Search metrics").input_value() == "new signups"  # typing "/" in the field is typing
-    first = page.locator(".catalog-table tr[data-name]").first
-    assert "synonym: new signups" in first.locator(".match-note").all_inner_texts()
-    assert location(page) == "/metrics?set=all&search=new+signups"
+    page.wait_for_function("() => location.search === '?search=signups+booked'")
+    assert names(page) == [metric["name"] for metric in found["metrics"]]  # ranked, as the server ranks
+    assert page.get_by_label("Search metrics").input_value() == "signups booked"
+    assert showing(page) == "All metrics" and page.locator(".category-name").count() == 0
+    assert page.get_by_role("table", name="Matching metrics").count() == 1
+    assert squash(page.locator(".sr[role=status]").first.text_content()) == f'{found["total"]} metrics match "signups booked"'
+    # the matched words are marked with the blue tint; why it matched is said when the name doesn't show it
+    first = page.locator(".mlist .mrow").first
+    assert first.locator(".metric-link mark").all_inner_texts() == ["Signup"]
+    tint = page.evaluate(f"getComputedStyle({ROOT}.querySelector('.ml')).getPropertyValue('--accent-bg').trim()")
+    marks = page.locator(".mlist .mrow:not(.active) mark")
+    probe = marks.first.evaluate("(mark, tint) => { const probe = document.createElement('i'); probe.style.background = tint; mark.after(probe); const colour = getComputedStyle(probe).backgroundColor; probe.remove(); return [getComputedStyle(mark).backgroundColor, colour]; }", tint)
+    assert probe[0] == probe[1]
+    assert page.evaluate(YELLOWS) == []
+    assert first.locator(".m-why").count() == 0  # "Signup" is in the name
+    # clearing the box goes back to where the search was typed: Featured
+    page.get_by_label("Search metrics").fill("")
+    page.wait_for_function("() => location.search === ''")
+    listed(page, api(big_site, "/metrics?featured=true")["total"])
+    assert showing(page) == "Featured"
+    page.get_by_label("Search metrics").fill("booked")
+    page.locator(".m-why").first.wait_for()
+    assert page.locator(".mlist .mrow").first.locator(".m-why").inner_text().startswith("Matches synonym: ")
+    assert "booked" in page.locator(".mlist .mrow").first.locator(".m-why").inner_text()
+    assert page.locator(".mlist .match-note").count() == 0
+    page.get_by_label("Search metrics").fill("finance")
+    page.locator(".m-why", has_text="Matches tag: finance").first.wait_for()
+    # the side list counts what the search found: one click narrows the search to a category
+    tagged = api(big_site, "/metrics?search=finance")
+    listed(page, min(50, tagged["total"]))
+    if page.locator(".rail").is_visible():
+        assert [squash(text) for text in page.locator(".rail .rail-item").all_inner_texts()][1:] == [
+            f"All metrics {tagged['total']}", *[f"{name} {n}" for name, n in tagged["facets"]["categories"] if n]]
 
-    # an exact name comes first, with its reasons
+    # an exact name comes first; its badge shows
     page.get_by_label("Search metrics").fill("churn_metric_056")
-    page.wait_for_function(f"() => {ROOT}.querySelector('.catalog-table tr[data-name]')?.dataset.name === 'churn_metric_056'")
-    assert "name" in page.locator(".catalog-table tr[data-name]").first.locator(".match-note").all_inner_texts()
-    assert page.locator(".catalog-table tr[data-name='churn_metric_056'] .badge.certified").count() == 1  # 56 is certified
-    assert page.locator(".catalog-table tr[data-name='churn_metric_056'] mark").count() >= 1
+    page.wait_for_function(f"() => location.search.includes('churn_metric_056') && {ROOT}.querySelector('.mlist .mrow mark') && {ROOT}.querySelector('.mlist .mrow')?.dataset.name === 'churn_metric_056'")
+    assert page.locator(".mrow[data-name='churn_metric_056'] .badge.certified").count() == 1  # 56 is certified
+    assert page.locator(".mrow[data-name='churn_metric_056'] mark").count() >= 1
 
     # the arrows move a visible outline; Enter opens that metric
     page.get_by_label("Search metrics").fill("churn")
-    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.catalog-table tr[data-name]').length === 50 && {ROOT}.querySelector('.catalog-table tr.active')")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.mlist .mrow').length === 50 && {ROOT}.querySelector('.mrow.active')")
     order = names(page)
-    active = f"{ROOT}.querySelector('.catalog-table tr.active')?.dataset.name"
+    active = f"{ROOT}.querySelector('.mrow.active')?.dataset.name"
     assert page.evaluate(active) == order[0]  # the best match, so Enter alone opens it
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowDown")
     assert page.evaluate(active) == order[2]
     page.keyboard.press("ArrowUp")
     assert page.evaluate(active) == order[1]
-    assert page.locator(".catalog-table tr.active").count() == 1
-    if not o.phone:
-        assert page.locator(".catalog-table tr.active").evaluate("(row) => getComputedStyle(row).outlineStyle") == "solid"
+    assert page.locator(".mrow.active").count() == 1
+    if wide(page):
+        assert page.locator(".mrow.active").evaluate("(row) => getComputedStyle(row).outlineStyle") == "solid"
     assert focused(page) == "Search metrics"  # the focus stays in the field: typing goes on
     page.keyboard.press("Enter")
     page.wait_for_function(f"() => location.pathname === '/metrics/{order[1]}'")
@@ -369,15 +592,19 @@ def test_search_ranks_says_why_and_the_keyboard_opens_a_metric(big_site, opened)
     page.go_back()
     listed(page, 50)
     assert page.get_by_label("Search metrics").input_value() == "churn"
+    assert location(page) == "/metrics?search=churn"
+    # a search that came with the link was of every metric: clearing it stays there
+    page.get_by_label("Search metrics").fill("")
+    page.wait_for_function("() => location.search === '?set=all'")
+    listed(page, 50)
+    assert showing(page) == "All metrics"
     assert fits(o) and o.errors == []
 
 
-def test_searching_on_featured_says_what_all_metrics_holds(big_site, opened):
+def test_a_search_inside_featured_or_a_category_says_what_all_metrics_holds(big_site, opened):
     o, page = opened, opened.page
-    page.goto(f"{big_site}/metrics")
-    featured = api(big_site, "/metrics?featured=true")["total"]
-    listed(page, featured)
-    page.get_by_label("Search metrics").fill("churn")
+    # an old link: a search of the featured metrics only
+    page.goto(f"{big_site}/metrics?search=churn&set=featured")
     found = api(big_site, "/metrics?search=churn&featured=true")
     counts = dict(found["facets"]["featured"])
     assert counts["false"] > 0
@@ -385,14 +612,26 @@ def test_searching_on_featured_says_what_all_metrics_holds(big_site, opened):
     if found["total"] == 0:
         more = page.get_by_role("button", name=re.compile(r"match(es)? in All metrics"))
     more.wait_for()
-    assert page.get_by_role("group", name="Which metrics to list").count() == 1  # the switch stays while searching
     more.click()
     listed(page, min(50, counts.get("true", 0) + counts["false"]))
     assert location(page) == "/metrics?search=churn&set=all"
+    # a category the search finds nothing in
+    churn = api(big_site, "/metrics?search=churn")
+    empty = next(name for name in churn["categories"] if not dict(churn["facets"]["categories"]).get(name))
+    page.goto(f"{big_site}/metrics?search=churn&category={empty}")
+    page.get_by_text(f'No metric in {empty} matches "churn".').wait_for()
+    page.get_by_role("button", name=re.compile(r"match(es)? in All metrics")).click()
+    listed(page, 50)
+    assert location(page) == "/metrics?search=churn&set=all"
+    # nothing anywhere
+    page.get_by_label("Search metrics").fill("zzzz-no-such-metric")
+    page.get_by_text('No metric matches "zzzz-no-such-metric".').wait_for()
+    page.get_by_role("button", name="Clear search").click()
+    listed(page, 50)
     assert o.errors == []
 
 
-def test_facets_narrow_the_list(big_site, opened):
+def test_one_filter_button_narrows_the_list_in_plain_words(big_site, opened):
     o, page = opened, opened.page
     page.goto(f"{big_site}/metrics?set=all")
     listed(page, 50)
@@ -400,46 +639,130 @@ def test_facets_narrow_the_list(big_site, opened):
     finance = api(big_site, "/metrics?tag=finance&limit=1")
     both = api(big_site, "/metrics?tag=finance&certified=true&limit=1")
     assert 0 < both["total"] < finance["total"] < whole["total"]
+    button = page.get_by_role("button", name="Filter")
+    assert button.evaluate("(node) => node.getBoundingClientRect().height") >= 44
+    button.click()
+    panel = page.get_by_role("dialog", name="Filter")
     if o.phone:
-        # one Filters button opens a sheet with every facet; Certified stays beside it
-        assert page.locator("[data-facet=tag]").is_hidden()
-        page.get_by_role("button", name="Filters").click()
-        sheet = page.get_by_role("dialog", name="Filters")
-        assert sheet.evaluate("(node) => getComputedStyle(node).position") == "fixed"
-        assert [text for text in sheet.locator(".filters-heading").all_inner_texts()][:2] == ["Category", "Tags"]
-        sheet.get_by_role("button", name=re.compile(r"^finance")).click()
-        show = sheet.get_by_role("button", name=f'Show {finance["total"]} metrics')
-        show.wait_for()
-        assert "tag=finance" not in location(page)  # nothing changes until the button is pressed
-        show.click()
-    else:
-        assert [squash(text) for text in page.locator(".facet-chip").all_inner_texts()] == ["Category", "Tags", "Semantic model", "Format", "Kind"]
-        assert page.locator("[data-facet=group]").count() == 0  # no groups in this project: nothing to offer
-        page.locator("[data-facet=tag]").click()
-        options = page.get_by_role("listbox", name="Tags").get_by_role("option")
-        assert [squash(text) for text in options.all_inner_texts()] == [f"{tag} {n}" for tag, n in whole["facets"]["tags"]]
-        options.filter(has_text="finance").click()
+        assert panel.evaluate("(node) => getComputedStyle(node).position") == "fixed"  # a sheet over the page
+    # only what this project has, in plain words: no groups here, and the category is beside the list
+    assert panel.locator(".filters-heading").all_inner_texts() == ["Shown as", "How it's made", "Table", "Tags", "Only show"]
+    words = [squash(text) for text in panel.locator(".facet-option").all_inner_texts()]
+    assert {f"Money {dict(whole['facets']['formats'])['currency']}", f"Counts {dict(whole['facets']['formats'])['count']}",
+            f"Counted from a table {dict(whole['facets']['kinds'])['simple']}", f"One metric divided by another {dict(whole['facets']['kinds'])['ratio']}",
+            f"Forecasts {whole['facets']['predicted']}", f"Certified {whole['facets']['certified']}"} <= set(words)
+    assert all(f"{tag} {n}" in words for tag, n in whole["facets"]["tags"])
+    assert not {"currency", "simple", "ratio"} & {word.split(" ")[0] for word in words}
+    panel.get_by_role("button", name=re.compile(r"^finance")).click()
+    show_them = panel.get_by_role("button", name=f'Show {finance["total"]} metrics')
+    show_them.wait_for()
+    assert "tag=finance" not in location(page)  # nothing changes until the button is pressed
+    show_them.click()
     page.wait_for_function("() => location.search.includes('tag=finance')")
-    page.wait_for_function(f"() => {ROOT}.querySelector('.showing').textContent.startsWith('Showing {finance['total']} of')")
+    page.locator(".chosen .filter-chip").first.wait_for()
+    listed(page, min(50, finance["total"]))
     assert location(page) == "/metrics?set=all&tag=finance"
+    assert page.locator(".chosen .filter-chip").all_inner_texts() == ["Tag: finance"]
+    assert page.get_by_role("button", name="Filter, 1 chosen").count() == 1
     assert all("finance" in metric["tags"] for metric in api(big_site, "/metrics?tag=finance")["metrics"])
-    if not o.phone:
-        assert squash(page.locator("[data-facet=tag]").inner_text()) == "Tags: finance"
-    # a switch narrows further; Certified shows as a badge on every row left
-    certified = page.locator(".facet-switch[data-switch=certified]")
+    # a second filter narrows further; Certified shows as a badge on every row left
+    page.get_by_role("button", name="Filter, 1 chosen").click()
+    panel = page.get_by_role("dialog", name="Filter")
+    assert panel.get_by_role("button", name=re.compile(r"^finance")).get_attribute("aria-pressed") == "true"
+    certified = panel.get_by_role("button", name=re.compile(r"^Certified"))
     assert squash(certified.inner_text()) == f'Certified {finance["facets"]["certified"]}'
     certified.click()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.showing').textContent.startsWith('Showing {both['total']} of')")
+    panel.get_by_role("button", name=f'Show {both["total"]} metrics').click()
+    page.locator(".chosen .filter-chip").nth(1).wait_for()
+    listed(page, min(50, both["total"]))
     assert location(page) == "/metrics?set=all&tag=finance&certified=true"
-    assert page.locator(".facet-switch[data-switch=certified]").get_attribute("aria-pressed") == "true"
-    rows = page.locator(".catalog-table tr[data-name]").count()
-    assert rows == min(50, both["total"]) and page.locator(".catalog-table tr[data-name] .badge.certified").count() == rows
-    # a reload keeps the filters; Clear all takes them away
+    assert page.locator(".chosen .filter-chip").all_inner_texts() == ["Tag: finance", "Certified only"]
+    assert page.locator(".mlist .mrow .badge.certified").count() == min(50, both["total"])
+    # a reload keeps the filters; a chip takes one away, Clear all takes the rest
     page.reload()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.showing')?.textContent.startsWith('Showing {both['total']} of')")
-    page.get_by_role("button", name="Clear all").click()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.showing').textContent.startsWith('Showing {whole['total']} of')")
-    assert location(page) == "/metrics?set=all"
+    listed(page, min(50, both["total"]))
+    page.get_by_role("button", name="Remove Certified only").click()
+    page.wait_for_function("() => !location.search.includes('certified')")
+    listed(page, min(50, finance["total"]))
+    assert location(page) == "/metrics?set=all&tag=finance"
+    page.goto(f"{big_site}/metrics?set=all&tag=finance&certified=true")
+    listed(page, min(50, both["total"]))
+    page.locator(".chosen").get_by_role("button", name="Clear all").click()
+    page.wait_for_function("() => location.search === '?set=all'")
+    listed(page, 50)
+    # a filter picked on Featured stays on Featured
+    page.goto(f"{big_site}/metrics")
+    featured = api(big_site, "/metrics?featured=true&format=currency")
+    listed(page, api(big_site, "/metrics?featured=true&limit=1")["total"])
+    page.get_by_role("button", name="Filter").click()
+    panel = page.get_by_role("dialog", name="Filter")
+    panel.get_by_role("button", name=re.compile(r"^Money")).click()
+    panel.get_by_role("button", name=f'Show {featured["total"]} metric{"" if featured["total"] == 1 else "s"}').click()
+    page.wait_for_function("() => location.search === '?format=currency&set=featured'")
+    listed(page, featured["total"])
+    assert showing(page) == "Featured"
+    assert fits(o) and o.errors == []
+
+
+def test_split_by_shows_two_then_every_dimension_in_a_list_to_search(big_site, opened):
+    o, page = opened, opened.page
+    page.goto(f"{big_site}/metrics?search=signup_metric_000")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name === 'signup_metric_000'")
+    metric = api(big_site, "/metrics?search=signup_metric_000")["metrics"][0]
+    can = split_names(metric)
+    assert len(can) > 60 and len(metric["dimensions"]) > len(can)  # keys and time aren't counted
+    cell = page.locator(".mrow[data-name='signup_metric_000'] .m-split")
+    if not wide(page):
+        assert cell.is_hidden()  # in narrow space the dimensions are on the metric's page
+        return
+    assert squash(cell.inner_text()) == f"{can[0]}, {can[1]} +{len(can) - 2}"
+    assert page.locator(".mrow[data-name='signup_metric_000']").evaluate("(row) => row.getBoundingClientRect().height") < 120  # 60 dimensions don't fill the row
+    more = cell.get_by_role("button", name=f"{len(can) - 2} more ways to split {metric['label']}")
+    assert more.evaluate("(node) => { const box = node.getBoundingClientRect(), more = getComputedStyle(node, '::after'); return box.height - parseFloat(more.top) - parseFloat(more.bottom); }") >= 44
+    more.click()
+    pop = page.get_by_role("dialog", name=f"Split {metric['label']} by")
+    assert pop.locator("li").all_inner_texts() == can  # names only, all of them
+    assert more.get_attribute("aria-expanded") == "true"
+    find = pop.get_by_label(f"Search the {len(can)} ways to split {metric['label']}")
+    assert find.get_attribute("placeholder") == f"Search {len(can)}" and focused(page) == find.get_attribute("aria-label")
+    box = pop.evaluate("(node) => node.getBoundingClientRect().toJSON()")
+    assert box["left"] >= 0 and box["right"] <= o.width and box["top"] >= 0
+    page.keyboard.type("trait 0")
+    expected = [name for name in can if "trait 0" in name.lower()]
+    assert 0 < len(expected) < len(can)
+    assert pop.locator("li").filter(visible=True).all_inner_texts() == expected
+    find.fill("no such thing")
+    assert pop.locator("li").filter(visible=True).count() == 0
+    assert pop.get_by_role("status").inner_text() == 'Nothing matches "no such thing".'
+    assert location(page) == "/metrics?search=signup_metric_000"  # opening the list isn't opening the metric
+    page.keyboard.press("Escape")
+    assert page.get_by_role("dialog").count() == 0 and focused(page) == f"{len(can) - 2} more ways to split {metric['label']}"
+    # a press outside closes it too
+    more.click()
+    page.get_by_role("dialog", name=f"Split {metric['label']} by").wait_for()
+    page.locator("h1").click()
+    assert page.get_by_role("dialog").count() == 0
+
+    # near the window's bottom edge the list opens upwards, inside the window
+    page.goto(f"{big_site}/metrics?search=signup")
+    listed(page, 50)
+    last = page.locator(".mlist .mrow").nth(8)
+    last.evaluate("(row) => { row.scrollIntoView({ block: 'end' }); }")
+    last.locator(".split-count").click()
+    pop = page.get_by_role("dialog", name=re.compile("^Split .* by$"))
+    box = pop.evaluate("(node) => node.getBoundingClientRect().toJSON()")
+    assert "up" in pop.get_attribute("class").split()
+    assert box["top"] >= 0 and box["bottom"] <= 900 and box["right"] <= o.width
+    # a short list has no box to search
+    short = next((metric for cursor in range(0, 500, 50) for metric in api(big_site, f"/metrics?limit=50&cursor={cursor}")["metrics"]
+                  if 2 < len(split_names(metric)) <= 12), None)
+    assert short is not None
+    page.goto(f"{big_site}/metrics?search={short['name']}")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name === '{short['name']}'")
+    few = split_names(short)
+    page.locator(f".mrow[data-name='{short['name']}'] .split-count").click()
+    pop = page.get_by_role("dialog", name=re.compile("^Split .* by$"))
+    assert pop.locator("li").all_inner_texts() == few and pop.locator("input").count() == 0
     assert fits(o) and o.errors == []
 
 
@@ -453,19 +776,21 @@ def test_the_list_pages_by_50(big_site, opened):
     assert pager.get_by_role("button", name="Previous").is_disabled()
     first = names(page)
     pager.get_by_role("button", name="Next").click()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.catalog-table tr[data-name]')?.dataset.name !== '{first[0]}'")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name !== '{first[0]}'")
     assert location(page) == "/metrics?set=all&page=2"
     assert any(url.endswith("/api/metrics?limit=50&cursor=50") for url in o.requests)
     second = names(page)
     assert len(second) == 50 and not set(first) & set(second)
     assert second == [metric["name"] for metric in api(big_site, "/metrics?limit=50&cursor=50")["metrics"]]
     assert squash(page.get_by_role("navigation", name="Pages").locator("span").first.inner_text()) == f"51 – 100 of {total} metrics · 50 a page"
-    # the page is in the link; a filter starts again from the first page
+    # the page is in the link; an old link without `set` is every metric too
     page.reload()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.catalog-table tr[data-name]')?.dataset.name === '{second[0]}'")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name === '{second[0]}'")
+    page.goto(f"{big_site}/metrics?page=2")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name === '{second[0]}'")
     page.get_by_role("navigation", name="Pages").get_by_role("button", name="Previous").click()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.catalog-table tr[data-name]')?.dataset.name === '{first[0]}'")
-    assert location(page) == "/metrics?set=all"
+    page.wait_for_function(f"() => {ROOT}.querySelector('.mlist .mrow')?.dataset.name === '{first[0]}'")
+    assert location(page) == "/metrics?set=all"  # still every metric: a bare link would be Featured
     # hidden metrics are in no list
     assert all(metric["name"] != "visit_metric_003" for metric in api(big_site, "/metrics?search=visit_metric_003")["metrics"])
     assert "visit_metric_003" not in first + second
@@ -475,21 +800,29 @@ def test_the_list_pages_by_50(big_site, opened):
 # ---- a metric's page ------------------------------------------------------------------------
 
 
-def test_a_metrics_page_shows_about_related_used_by_and_an_example(site, big_site, opened):
+def test_a_metrics_page_shows_related_used_in_and_an_example(site, big_site, opened):
+    """The catalog's part of a metric's page: the folded rows (web/metrics/more.js) and the badges.
+    The rest of that page is in test_page_metric.py."""
     o, page = opened, opened.page
     page.goto(f"{site}/metrics/cpa")
-    page.locator(".describe-grid").wait_for()
-    cards = page.locator(".describe-grid .describe-card")
-    assert cards.locator("h2").all_inner_texts() == ["About", "Related metrics", "Used by", "Example query"]
-    about = cards.filter(has=page.get_by_role("heading", name="About"))
-    assert squash(about.locator(".describe-row").filter(has_text="Category").inner_text()) == "Category Marketing"
-    related = cards.filter(has=page.get_by_role("heading", name="Related metrics"))
-    assert squash(related.locator(".describe-item").first.inner_text()) == "Gross adds gross_adds an input"
-    used = cards.filter(has=page.get_by_role("heading", name="Used by"))
+    rows = page.locator(".more-card .fold")
+    rows.first.wait_for()
+    assert rows.locator(".fold-title").all_inner_texts() == ["Split it by", "Used in", "Related metrics", "For developers"]
+    assert page.locator(".crumbs a").all_inner_texts() == ["Metrics", "Marketing"]  # the category, above the title
+
+    def opened_row(key):
+        row = page.locator(f".more-card .fold[data-fold={key}]")
+        if row.locator(".fold-head").get_attribute("aria-expanded") != "true":
+            row.locator(".fold-head").click()
+        return row.locator(".fold-body")
+
+    related = opened_row("related")
+    assert squash(related.locator("li").first.inner_text()) == "Gross adds part of its calculation"
+    used = opened_row("used")
     assert used.get_by_role("link").all_inner_texts() == ["Channels and brands", "Growth overview"]
     # the example, each with Copy
     detail = api(site, "/metrics/cpa")
-    example = cards.filter(has=page.get_by_role("heading", name="Example query"))
+    example = opened_row("developers").locator(".dev-example")
     assert example.locator("pre").all_inner_texts() == [
         detail["example"]["command"],
         json.dumps({key: detail["example"][key] for key in ("metrics", "group_by", "grain", "dates")}, separators=(",", ":")),
@@ -497,34 +830,34 @@ def test_a_metrics_page_shows_about_related_used_by_and_an_example(site, big_sit
     example.get_by_role("button", name="Copy: In a terminal").click()
     page.locator(".toast", has_text="Command copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == detail["example"]["command"] == "ml query cpa --by brand__name --grain month --dates last_12_months"
-    example.get_by_role("button", name="Copy: For Claude (MCP arguments)").click()
+    example.get_by_role("button", name="Copy: For an AI tool (MCP arguments)").click()
     page.locator(".toast", has_text="Arguments copied.").wait_for()
     assert json.loads(page.evaluate("navigator.clipboard.readText()"))["metrics"] == ["cpa"]
-    # the star beside the title; no Certified badge on a metric that isn't
-    assert page.locator("h1 .star.on").get_attribute("aria-label") == "Featured"
+    # the bookmark beside the title; no Certified badge on a metric that isn't
+    assert page.locator("h1 .bookmark.on").get_attribute("aria-label") == "Featured"
     assert page.locator("h1 .badge.certified").count() == 0
-    # a related metric is a link; the metric links to its model's page, which links back
+    # a related metric is a link; the metric links to its table's page, which links back
     related.get_by_role("link", name="Gross adds").click()
     page.wait_for_function("() => location.pathname === '/metrics/gross_adds'")
-    page.locator(".describe-grid").wait_for()
-    used = page.locator(".describe-card").filter(has=page.get_by_role("heading", name="Used by"))
-    assert "predicted_gross_adds" in used.inner_text()  # what predicts it
-    page.locator(".describe-row").filter(has_text="Model").get_by_role("link", name="fct_marketing").click()
+    page.locator(".more-card .fold").first.wait_for()
+    assert "predicted_gross_adds" in opened_row("used").inner_text()  # what predicts it
+    opened_row("developers").locator(".dev-fact").filter(has_text="Table").get_by_role("link", name="fct_marketing").click()
     page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
     page.locator(".model-card").first.wait_for()
     page.locator(".model-card").get_by_role("link", name="CPA").click()
     page.wait_for_function("() => location.pathname === '/metrics/cpa'")
     assert fits(o)
 
-    # synonyms, owner, tags and the Certified badge, on the big catalog
+    # synonyms and the owner under the description, tags and the rest for developers, and the Certified badge
     page.goto(f"{big_site}/metrics/signup_metric_000")
-    page.locator(".describe-grid").wait_for()
-    about = page.locator(".describe-card").filter(has=page.get_by_role("heading", name="About"))
-    rows = {squash(row.split("\n")[0]): squash(" ".join(row.split("\n")[1:])) for row in about.locator(".describe-row").all_inner_texts()}
-    assert rows["Synonyms"] == "signups booked new signups" and rows["Owner"] == "growth-team" and rows["Tags"] == "growth"
-    assert rows["Model"] == "fct_catalog_sales"
+    page.locator(".more-card .fold").first.wait_for()
+    assert squash(page.locator(".metric-facts").inner_text()) == "Also called signups booked and new signups Owner growth-team"
+    found = {squash(row.split("\n")[0]): squash(" ".join(row.split("\n")[1:])) for row in opened_row("developers").locator(".dev-fact").all_inner_texts()}
+    assert found["Synonyms"] == "signups booked new signups" and found["Owner"] == "growth-team" and found["Tags"] == "growth"
+    assert found["Table"] == "fct_catalog_sales"
     assert squash(page.locator("h1 .badge.certified").inner_text()) == "Certified"
-    assert page.locator(".describe-card h2").all_inner_texts() == ["About", "Related metrics", "Example query"]  # no dashboard uses it: no Used by
+    assert page.locator("h1 .bookmark").count() == 0  # not featured: no bookmark at all
+    assert page.locator(".more-card .fold[data-fold=used]").count() == 0  # no dashboard uses it: no Used in
     assert fits(o) and o.errors == []
 
 
@@ -588,8 +921,10 @@ def test_the_picker_opens_on_featured_and_the_keyboard_picks(site, opened):
     assert set(options(page)) == FEATURED and len(options(page)) == 4
     assert any("/api/metrics?featured=true&limit=50" in url for url in o.requests)
     switch = dialog.get_by_role("group", name="Which metrics to list")
-    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["Featured 4", "All metrics 9"]
+    assert [squash(text) for text in switch.get_by_role("button").all_inner_texts()] == ["All metrics 9", "Featured 4"]
     assert switch.get_by_role("button", name="Featured").get_attribute("aria-pressed") == "true"
+    # the bookmark of the featured ones, as on the Metrics list
+    assert dialog.locator("[role=option] .bookmark.on").count() == 4 and dialog.locator(".star").count() == 0
     assert dialog.locator(".picker-heading").all_inner_texts() == ["Growth", "Marketing"]
     assert [squash(text) for text in dialog.locator(".kind-chip").all_inner_texts()] == ["All 4", "Simple 3", "Ratio 1"]
     assert focused(page) == "Search metrics"  # the focus is in the search box
@@ -691,20 +1026,22 @@ def test_the_pickers_format_lock_refuses_other_formats_and_says_why(site, opened
 def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     o, page = opened, opened.page
     page.goto(f"{site}/metrics")
-    listed(page, 4)
-    tabs = page.get_by_role("navigation", name="Sections")
-    # Metrics' tabs start with its own two; other tracks add theirs after (PD6: Relationships)
-    assert tabs.get_by_role("link").all_inner_texts()[:2] == ["Metrics", "Models"]
-    tabs.get_by_role("link", name="Models").click()
+    listed(page, 9)
+    # ml dev's own frame: the list is Data's Tables tab, in everyday words (a host's page keeps Models,
+    # a tab of Metrics, with FACT and DIM in the list: tests/test_page_sidebar.py)
+    assert page.get_by_role("navigation", name="Sections").is_hidden()
+    page.goto(f"{site}/models")
     page.locator(".models-table").wait_for()
     assert location(page) == "/models"
+    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text().split("\n")[0] == "Tables"
     found = api(site, "/models")
     counts = dict(found["facets"]["tableTypes"])
     assert found["total"] == 13 and counts == {"fact": 5, "dimension": 3, "other": 5}
-    assert tiles(page) == ["All 13", "FACT 5", "DIM 3", "Other 5"]
-    assert squash(page.locator(".showing").inner_text()) == "Showing 13 of 13 models"
-    assert page.locator(".head .description").inner_text() == "10 dbt models and 3 seeds. FACT tables hold metrics; DIM tables are what they link to."
-    labels = dict(page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr')].map((row) => [row.dataset.name, row.querySelector('.type-chip').textContent])"))
+    assert tiles(page) == ["All 13", "Things that happened 5", "Things you split by 3", "Other 5"]
+    assert squash(page.locator(".showing").inner_text()) == "Showing 13 of 13 tables"
+    assert page.locator(".data-bar .description").inner_text() == "10 dbt models and 3 seeds."
+    held = {"Things that happened": "FACT", "Things you split by": "DIM", "Other": "Other"}
+    labels = {name: held[text] for name, text in page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr')].map((row) => [row.dataset.name, row.querySelector('.data-holds').textContent])")}
     assert len(labels) == 13
     facts = [name for name in labels if name.startswith("fct_")]
     dims = [name for name in labels if name.startswith("dim_")]
@@ -713,23 +1050,23 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     assert labels["metricflow_time_spine"] == "Other"
     row = page.locator(".models-table tr[data-name=fct_marketing]")
     cells = [squash(text) for text in row.locator("th, td").all_inner_texts()]
-    assert cells == ["fct_marketing pipeline/models/fct_marketing.sql", "marketing", "FACT", "table", "about 32,000 rows", "5", "1"]
+    assert cells == ["fct_marketing", "Things that happened", "32,000", "5", "fct_marketing.sql"]
     assert all(box["height"] >= 44 for box in page.locator(".tiles .tile").evaluate_all("(all) => all.map((each) => each.getBoundingClientRect().toJSON())"))
     assert fits(o)
 
     # a tile filters; a second click clears
-    fact = page.get_by_role("group", name="Table type").get_by_role("button", name="FACT")
+    fact = page.get_by_role("group", name="What a table holds").get_by_role("button", name="Things that happened")
     fact.click()
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 5")
     assert location(page) == "/models?type=fact" and fact.get_attribute("aria-pressed") == "true"
     assert sorted(page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr')].map((row) => row.dataset.name)")) == sorted(facts)
-    assert squash(page.locator(".showing").inner_text()) == "Showing 5 of 13 models"
-    assert tiles(page) == ["All 13", "FACT 5", "DIM 3", "Other 5"]
+    assert squash(page.locator(".showing").inner_text()) == "Showing 5 of 13 tables"
+    assert tiles(page) == ["All 13", "Things that happened 5", "Things you split by 3", "Other 5"]
     fact.click()
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === 13")
     assert location(page) == "/models"
     # the search, by name or semantic model
-    page.get_by_label("Search models").fill("brand")
+    page.get_by_label("Search tables").fill("brand")
     brands = api(site, "/models?search=brand")
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr').length === {brands['total']}")
     assert location(page) == "/models?search=brand"
@@ -748,7 +1085,8 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     page.locator(".model-card").first.wait_for()
     assert location(page) == "/models/fct_marketing"
     assert squash(page.locator("h1").inner_text()) == "fct_marketing FACT"
-    assert page.get_by_role("navigation", name="Breadcrumb").get_by_role("link").all_inner_texts() == ["Metrics", "Models"]
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables fct_marketing"  # ml dev's own frame
+    assert page.get_by_role("navigation", name="Breadcrumb").get_by_role("link").all_inner_texts() == ["Tables"]
     assert page.locator(".model-card h2").all_inner_texts() == ["About", "Relationships", "Dimensions", "Metrics defined here", "Columns"]
     about = {squash(row.split("\n")[0]): squash(" ".join(row.split("\n")[1:])) for row in page.locator(".model-card").first.locator(".describe-row").all_inner_texts()}
     assert about["Table"] == '"warehouse"."main"."fct_marketing"' and about["File"] == "pipeline/models/fct_marketing.sql"
@@ -761,7 +1099,7 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     assert relations.locator(".relation-none").inner_text() == "No model links here."
     defined = page.locator(".model-card").filter(has=page.get_by_role("heading", name="Metrics defined here"))
     assert [squash(text) for text in defined.locator(".defined-row").all_inner_texts()][:3] == [
-        "Gross adds sum of gross_adds", "Spend sum of ad_spend", "CPA spend ÷ gross_adds"]
+        "Gross adds Sum of gross_adds", "Spend Sum of ad_spend", "CPA Spend ÷ Gross adds"]
     columns = page.locator(".columns-table tbody tr")
     assert [squash(text) for text in columns.first.locator("td").all_inner_texts()] == ["fact_id", "BIGINT", "entity: fact"]
     assert columns.count() == len(api(site, "/models/fct_marketing")["columns"])

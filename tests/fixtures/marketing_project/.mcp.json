@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ml": {
+      "command": "ml",
+      "args": ["mcp"]
+    }
+  }
+}

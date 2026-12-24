@@ -3,6 +3,60 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Changed
+
+- **The sample project is an online store**: four made-up brands (Moonmug coffee, Snackhound dog
+  treats, Sockadoodle socks and Fernbuddy house plants), one row per order, and the metrics revenue,
+  orders, average order value, refunds and refund rate. Projects you already made stay as they are.
+- **An unfinished period no longer looks like a fall.** On a line or area of a metric that adds up,
+  the week, month or day still under way is an open marker on its own, with no line running down to it.
+- **`ml dev` has the cloud's sidebar**, with four places: Dashboards (the project's own listed under
+  it), Metrics, Data and Runs, and Connect AI at the foot. **Data** holds Tables, Links and Exports
+  (they were Models, Relationships and Exports); Runs was Jobs, and Connect AI was MCP. Every address
+  is the same. The build time, theme, Refresh and where the data lives are under **This computer**. It
+  collapses to icons and remembers that; on a phone it is a sheet behind a menu button.
+- Dashboards stack their cards by the room they have, not the window's width.
+- **A new mark**: "ml" on three sheets, violet, pink and amber, in the app, the browser's tab, the install
+  page and the README.
+- **The mark's violet is the accent**: links, buttons, what is selected and the focus ring. Charts keep
+  their colours, so data stays blue and never looks like a link. The brand's colours are set in one
+  block at the top of `web/ml.css`.
+- **The gold is gone from the charts**: the third series colour (`series-3`) is a deep sea blue, pale in the
+  dark theme, and as easy to tell from the others as the gold was.
+- **A forecast says how good it is in plain words**: `Off by 7.4% a day when tested`, on its chart, its
+  stat and in a footnote (it was `Held-out error 7.4% a day`).
+- **A metric's page leads with its calculation**: `Avg order value = Revenue ÷ Orders`, where each part
+  opens in place to its own calculation, down to the column, the table and the SQL that makes it.
+  Filters and time windows are said in words. Then the number, its change and one chart (now with a CSV
+  download); what it can be split by, where it is used, related metrics and everything for developers
+  are folded below. `describe_metric` and the API say the calculation in the same words.
+- **A plainer metrics list**: name, description, how it's calculated, and what it can be split by (the
+  first two, then `+N`, a searchable list). Up to 20 metrics it is only the list. With more, a search,
+  the categories with their counts and one Filter button lead, and it opens on the featured metrics
+  (`?set=all` is every metric; old links still draw the same metrics). `ml metrics` lists the featured
+  ones first in each category.
+- Featured metrics wear a bookmark instead of a star, in a second colour set on one line
+  (`--second-base` in `web/ml.css`). The metrics pages have no yellow any more.
+- **Sample data is said where it shows**: a dashboard or metric that reads a source still on the sample
+  it shipped with says so, and how to load the real data, instead of a banner on every page.
+- The sample's dashboards offer day, week, month, quarter and year.
+
+### Added
+
+- `method: recent_weekday_average` for predictions: the same weekday over the last 6 weeks, so a
+  forecast follows a metric that grows or has seasons.
+- **The small lines can be read**: hover, tap or use the arrow keys on a stat's or a table's sparkline
+  for each period and its value.
+- `mount()` takes `embed` (some of a dashboard's blocks and controls, for a web page) and `fetch`
+  (the page's calls answered by the host).
+
+### Fixed
+
+- A metric stored by timestamp and one stored by day (its own forecast, for example) can be asked for
+  in one query: `ml query revenue predicted_revenue --grain day` ended in an error.
+
 ## 0.2.0
 
 The first public release, on GitHub. Install it with:

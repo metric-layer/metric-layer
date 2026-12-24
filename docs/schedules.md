@@ -38,10 +38,10 @@ says how many jobs have schedules:
   Schedules   off · 2 jobs have schedules. Turn them on with ml dev --schedule.
 ```
 
-The page's **Jobs** view works either way: each job with its triggers, its next runs, its last
+The page's **Runs** view (`/jobs`) works either way: each job with its triggers, its next runs, its last
 result, **Run now** and **Cancel**, and a live log of the running job.
 
-`ml dev --bundle` serves a finished build, so it has no scheduler and no Jobs view:
+`ml dev --bundle` serves a finished build, so it has no scheduler and no Runs view:
 
 ```
 $ ml dev --bundle ../bundle --schedule
@@ -149,10 +149,10 @@ Everything lives in `data/`, which is never committed:
 
 | File | What it holds |
 |---|---|
-| `data/schedule.json` | When the scheduler last looked at the clock, whether schedules are paused (the Jobs view's switch), and each job's last fire time and run. `ml dev` and `ml schedule` share it, so they never run one fire time twice. |
+| `data/schedule.json` | When the scheduler last looked at the clock, whether schedules are paused (the Runs view's switch), and each job's last fire time and run. `ml dev` and `ml schedule` share it, so they never run one fire time twice. |
 | `data/logs/runs/<id>.log` | What a run printed, at most 5 MB. |
 | `data/logs/runs/<id>.events.jsonl` | `ml run`'s events for the run: each step as it starts and ends. |
-| `data/logs/runs/<id>.json` | The run itself, so the Jobs view lists it after a restart. |
+| `data/logs/runs/<id>.json` | The run itself, so the Runs view lists it after a restart. |
 
 A run's id is the time it was queued, in UTC, and its job: `20261222-153000-daily`. The newest 50
 runs are kept.

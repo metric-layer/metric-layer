@@ -13,19 +13,19 @@ comparisons" in [dashboards.md](dashboards.md)).
 version: 2
 compare: previous_period             # the page's Compare menu starts here
 blocks:
-  - line: [gross_adds, spend]
+  - line: [revenue, orders]
     compare: page                    # none (default) | page | previous_period | previous_year
-  - column: gross_adds
+  - column: revenue
     compare: previous_year
-  - bar: spend
-    by: channel__group_name
+  - bar: orders
+    by: channel__name
     compare: page
-  - line: gross_adds
+  - line: revenue
     split: brand__name               # small multiples: each panel gets its own comparison
     compare: page                    # (split: comes with small multiples)
   - table:
-      - {metric: gross_adds, compare: page}
-      - spend
+      - {metric: revenue, compare: page}
+      - orders
     by: brand__name
 ```
 
@@ -33,7 +33,7 @@ blocks:
 - `page` follows the page's **Compare** menu. The menu starts on the file's own
   top-level `compare:` (none when the file has none), and the link keeps what people pick.
 - `previous_period` and `previous_year` fix the comparison, whatever the menu says.
-- In a table, `compare` goes on a column: `{metric: gross_adds, compare: page}`, with an
+- In a table, `compare` goes on a column: `{metric: revenue, compare: page}`, with an
   optional `label`. The other columns are unchanged.
 
 ml refuses, on the line of `compare`:
@@ -45,12 +45,12 @@ ml refuses, on the line of `compare`:
 | `stack: true` or `stack: percent` (and `right_stack`) | `compare can't be used on a chart with stack: true. Use stack: false.` |
 | more than 4 metrics (both axes) | `compare works on charts of at most 4 metrics. This line has 5.` |
 | another value | `compare is one of: none, page, previous_period, previous_year.` |
-| a table column without its metric | `A compared column names its metric, like {metric: gross_adds, compare: page}.` |
+| a table column without its metric | `A compared column names its metric, like {metric: revenue, compare: page}.` |
 
 ## What the page shows
 
 - **Lines, areas and columns:** a dashed, lighter line in the metric's own colour, on
-  the metric's axis. The legend names it, `Gross adds · previous 10 weeks`, and clicking
+  the metric's axis. The legend names it, `Revenue · previous 10 weeks`, and clicking
   it hides or isolates it like any series. A column chart gets the same dashed line over
   its columns. When a partner period is cut short by the comparison range (or holds
   today), its point is an open marker, as partial periods are on the metric's own line.
@@ -60,7 +60,7 @@ ml refuses, on the line of `compare`:
   percent metric `+0.4 pts`. `–` when there is nothing to compare with. The earlier value
   is in the change's tooltip; screen readers hear `Up 4.1% vs previous 10 weeks`.
 - The tooltip lists both values, the metric's and the comparison's
-  (`Gross adds · previous 10 weeks`).
+  (`Revenue · previous 10 weeks`).
 - Arrows are neutral ink: comparisons on charts and tables are never green or red.
 
 ## How periods pair
@@ -84,7 +84,7 @@ has none. Hours compared hours away (`last_24_hours` against the 24 before) pair
 order. Fiscal periods compare period by period (`last_4_fiscal_quarters` against the
 four before, `Q1 FY26` to `Q4 FY26`).
 
-A chart whose horizontal axis is a dimension (`x: channel__group_name`) compares each
+A chart whose horizontal axis is a dimension (`x: channel__name`) compares each
 value with the same value over the comparison range.
 
 Predicted series never get a comparison line. A predicted bar or table column compares
@@ -110,9 +110,9 @@ For developers of other surfaces (the API is in `metric_layer/dashboard_api.py`;
 part is `metric_layer/comparisons.py`):
 
 - A line, area or column adds a series for each compared metric, `{"key":
-  "gross_adds@previous", "metric": "gross_adds", "of": "gross_adds", "compare": true,
-  "label": "Gross adds · previous 10 weeks", "changeKind": "ratio"}`. Each row adds
-  `gross_adds@previous` (the partner's value), `gross_adds@change` and `@previous` (the
+  "revenue@previous", "metric": "revenue", "of": "revenue", "compare": true,
+  "label": "Revenue · previous 10 weeks", "changeKind": "ratio"}`. Each row adds
+  `revenue@previous` (the partner's value), `revenue@change` and `@previous` (the
   partner period, `"2026-10-05"`; an hour is `"2026-10-31T02:00:00-07:00"`). The block
   adds `"compare": {"how", "label": "vs previous 10 weeks", "range": {"start", "end"},
   "partial": {partner period: {"days", "of", "toDate"}}}`; for hours the range also has
@@ -120,14 +120,14 @@ part is `metric_layer/comparisons.py`):
 - A bar's rows add `previous` and `change`, and the block `compare` (`how`, `label`,
   `range`, `changeKind`).
 - A table's compared column becomes kind `change` with `"compare": {"how", "label",
-  "range", "changeKind"}`; rows and totals add `gross_adds@previous` and
-  `gross_adds@change`. When the comparison is off, the column is a plain metric column
+  "range", "changeKind"}`; rows and totals add `revenue@previous` and
+  `revenue@change`. When the comparison is off, the column is a plain metric column
   with `"compare": null`.
 - `changeKind` is `points` for percent metrics, otherwise `ratio`.
 
 `web/overlays/compare.js` exports `compareNotes(payload, index, page)`, which says a
 period's comparison in words for a tooltip,
-`Week of 14 Dec: 41,020 (5 of 7 days) · previous: week of 5 Oct, 39,400 (5 of 7 days) · ↗ 4.1%`,
+`Week of 14 Dec: $71,020 (5 of 7 days) · previous: week of 5 Oct, $68,220 (5 of 7 days) · ↗ 4.1%`,
 and `barChange(row, payload)`, a bar's change for its label, `↗ 4.1%`.
 
 MCP, `ml query` and the Metrics page's explorer are unchanged: a client asks for each

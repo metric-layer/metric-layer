@@ -1,0 +1,15 @@
+version: 2
+title: Today
+description: Site visits by hour, with the same hours yesterday as a dashed line.
+filters: [brand__name]
+dates: {default: today, presets: [today, yesterday, last_24_hours, last_7_days]}
+grain: {default: hour, options: [hour, day]}
+compare: previous_period
+blocks:
+  - stat: visits
+  - line: visits
+    compare: page
+  - column: visits
+    by: brand__name
+    grain: day
+    dates: last_7_days

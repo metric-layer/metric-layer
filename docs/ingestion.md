@@ -378,7 +378,8 @@ The first live `ml ingest` of a source drops its sample first, so sample and liv
 ```
 
 `build.json` and `bundle.json` list each source with `sample`, `loaded_at` and its tables' rows;
-`ml dev` shows a banner while any source is still on its sample.
+the dashboards and metrics that read a source still on its sample say so on the page, with what to
+run to load the real data; the others don't.
 
 ## In the cloud
 
@@ -414,10 +415,10 @@ The models that use it (in `pipeline/`, portable SQL with dbt's own cross-databa
 | `seeds/currencies.csv` | `code,name`: the currencies the ECB publishes, and the US dollar |
 | `models/dim_currencies.sql` | `code, name`, the `currency` entity |
 | `models/fct_exchange_rates.sql` | one row per calendar day and currency: the latest rate on or before the day, carried forward with no limit (weekends, holidays, and after the last rate) |
-| `models/fct_spend_fx.sql` | ad spend converted into every currency, one row per marketing row and currency; US dollars at 1 on every day, so they always equal `spend` |
-| `models/fx.yml` | the semantic models and the metrics `spend_converted` and `exchange_rate` |
+| `models/fct_revenue_fx.sql` | revenue converted into every currency, one row per day, brand, channel and currency; US dollars at 1 on every day, so they always equal `revenue` |
+| `models/fx.yml` | the semantic models and the metrics `revenue_converted` and `exchange_rate` |
 
 `currency__code` (label "Currency") filters both metrics at once. Adding amounts across currencies
-makes no sense, so each metric keeps exactly one: `spend_converted` is in the currency picked, else
-US dollars (where it equals `spend`), and `exchange_rate` is units per US dollar of the currency
-picked, else euros. The dashboard `dashboards/currencies.yml` shows them.
+makes no sense, so each metric keeps exactly one: `revenue_converted` is in the currency picked, else
+US dollars (where it equals `revenue`), and `exchange_rate` is units per US dollar of the currency
+picked, else euros. The dashboard `dashboards/revenue_by_currency.yml` shows them.

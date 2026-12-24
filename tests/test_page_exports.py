@@ -138,21 +138,26 @@ def test_the_nav_and_a_card_for_each_export(exports_site, opened):
     o = opened()
     page = _open(o, exports_site)
 
-    # the nav: Dashboards, Metrics, Explore, Jobs, Exports, MCP, with Exports lit
-    links = page.locator(".top nav a").all_inner_texts()
-    order = ["Dashboards", "Metrics", "Explore", "Jobs", "Exports", "MCP"]
+    # the sidebar: Dashboards, Metrics, Explore, Data, Runs, with Data lit; Exports is Data's third tab
+    links = page.locator(".side-nav > ul > li > a, .side-nav .nav-row > a").all_inner_texts()
+    order = ["Dashboards", "Metrics", "Explore", "Data", "Runs"]
     assert links == [name for name in order if name in links], links
-    assert links[0] == "Dashboards" and links[links.index("Exports") - 1] == "Jobs", links
-    assert "MCP" not in links or links[-1] == "MCP", links
-    nav_item = page.locator(".top nav").get_by_role("link", name="Exports")
-    assert nav_item.get_attribute("aria-current") == "page" and nav_item.get_attribute("href") == "/exports"
-    assert page.locator("h1").inner_text() == "Exports"
-    assert page.title() == "Exports · ml"
+    assert links[0] == "Dashboards" and links[links.index("Data") + 1] == "Runs", links
+    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
+    tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
+    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Links", "Exports"]
+    tab = tabs.nth(2)
+    assert tab.get_attribute("aria-current") == "page" and tab.get_attribute("href") == "/exports"
+    assert page.locator("h1").inner_text() == "Data"
+    assert page.title() == "Exports · Data · ml"
 
-    # "Written" is the build's time, the one the top bar shows
-    built = page.locator(".top .built").inner_text()
-    assert re.fullmatch(r"Built \d{1,2} \w{3}, \d\d:\d\d", built), built
-    stamp = built.removeprefix("Built ")
+    # "Written" is the build's time, the one This computer's menu shows
+    page.get_by_role("button", name="This computer").click()
+    built = page.locator(".side-facts .built").inner_text().split(" · ")[0]
+    page.keyboard.press("Escape")
+    assert re.fullmatch(r"Built (today|\d{1,2} \w{3}), \d\d:\d\d", built), built
+    stamp = page.locator(".exports-count").inner_text().split(" · built ")[1]
+    assert re.fullmatch(r"\d{1,2} \w{3}, \d\d:\d\d", stamp) and stamp.endswith(built[-5:]), (stamp, built)
     assert page.locator(".exports-count").inner_text() == f"4 exports · built {stamp}"
 
     cards = page.locator(".exports-item")
@@ -210,7 +215,7 @@ def test_ml_dev_answers_for_itself(exports_site, browser):
     o = Opened(browser)
     try:
         page = _open(o, exports_site)
-        assert page.locator(".top nav").get_by_role("link", name="Exports").count() == 1
+        assert page.get_by_role("navigation", name="Data").get_by_role("link", name="Exports").count() == 1
         card = page.locator(".exports-item")
         assert card.count() == 1 and card.get_attribute("data-export") == "kpis_weekly"
         assert card.locator("h2").inner_text() == "Weekly KPIs by brand"
@@ -310,8 +315,8 @@ def test_a_failing_list_shows_the_servers_error(exports_site, opened):
     error.wait_for(timeout=30_000)
     assert error.inner_text() == "exports.yml couldn't be read."
     assert o.page.locator(".exports-item").count() == 0
-    # the nav item stays: the build has exports, the answer failed
-    assert "Exports" in o.page.locator(".top nav a").all_inner_texts()
+    # Data stays in the sidebar: the build has exports, the answer failed
+    assert o.page.locator(".side-nav").get_by_role("link", name="Data").count() == 1
     assert o.dialogs == []
 
 
@@ -325,7 +330,8 @@ def test_no_exports_at_all(exports_site, opened):
     assert text.startswith("No exports yet\nAdd an exports: block to a saved query and run ml build:")
     assert "export_as: table" in text
     assert o.page.locator(".exports-item, .exports-side, .exports-count").count() == 0
-    assert o.page.locator("h1").inner_text() == "Exports"
+    assert o.page.locator("h1").inner_text() == "Data"
+    assert o.page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text().split("\n")[0] == "Exports"
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
 
 
@@ -337,9 +343,13 @@ def test_without_the_feature_or_the_role_there_is_no_exports_page(exports_site, 
     asked: list[str] = []
     o.page.on("request", lambda request: asked.append(request.url) if "/api/exports" in request.url else None)
     o.page.goto(f"{exports_site}/exports")
-    o.page.get_by_text("Nothing here. Pick a dashboard above.").wait_for(timeout=30_000)
-    links = o.page.locator(".top nav a").all_inner_texts()
-    assert "Exports" not in links and "Dashboards" in links, links
+    o.page.get_by_text("Nothing here. Pick a page from the menu.").wait_for(timeout=30_000)
+    links = o.page.locator(".side-nav > ul > li > a, .side-nav .nav-row > a").all_inner_texts()
+    assert "Dashboards" in links and "Exports" not in links, links
+    if "Data" in links:  # the feature is off, the role may explore: Data keeps its other tabs
+        o.page.locator(".side-nav").get_by_role("link", name="Data").click()
+        o.page.get_by_role("navigation", name="Data").wait_for()
+        assert [text.split("\n")[0] for text in o.page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Links"]
     assert o.page.locator(".exports").count() == 0 and asked == []
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
 
@@ -357,11 +367,11 @@ def test_a_phone_has_the_same_cards_and_nothing_scrolls_sideways(exports_site, o
     assert all(box["x"] >= 0 and box["x"] + box["width"] <= 390 for box in boxes)
     button = page.locator(".exports-download").first.bounding_box()
     assert button["height"] >= 44  # a finger's target
-    # the nav is in the drawer, with Exports in it
-    page.get_by_role("button", name="Menu").click()
-    drawer = page.locator(".drawer-links a").all_inner_texts()
-    assert "Exports" in drawer and drawer.index("Exports") == drawer.index("Jobs") + 1, drawer
+    # the sidebar is a sheet, with Data lit in it; Data's tabs stay on the page
+    page.get_by_role("button", name="Open menu").click()
+    assert page.get_by_role("dialog", name="Menu").locator(".side-nav [aria-current=page]").inner_text() == "Data"
     page.keyboard.press("Escape")
+    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text().split("\n")[0] == "Exports"
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
     _shot(page, "ml-dev-exports-390.png")
 

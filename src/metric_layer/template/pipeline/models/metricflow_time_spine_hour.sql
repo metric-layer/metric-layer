@@ -7,7 +7,7 @@
 {%- set tz_type = 'timestamp_tz' if target.type == 'snowflake' else 'timestamptz' -%}
 {%- set at = dbt.dateadd("hour", "generated_number - 1", "cast('2020-01-01T00:00:00Z' as " ~ tz_type ~ ")") -%}
 -- MetricFlow's hourly time spine (Part 11, D11.9): running totals and offsets by hour
--- need one. Its hours are instants, like fct_site_visits', so a fall-back night has
+-- need one. Its hours are instants, like fct_orders', so a fall-back night has
 -- both 01:00s and a spring-forward night no 02:00. On Snowflake each hour carries the
 -- project zone's offset, which Snowflake truncates by.
 select {% if target.type == 'snowflake' %}convert_timezone('{{ zone }}', {{ at }}){% else %}{{ at }}{% endif %} as ts_hour

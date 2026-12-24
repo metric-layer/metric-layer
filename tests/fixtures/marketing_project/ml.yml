@@ -1,0 +1,12 @@
+# An ml project: where it builds, and the folder for each part.
+version: 1
+name: __NAME__
+timezone: __TIMEZONE__   # "today" for date ranges and the sample data
+
+warehouse:                # the default target, called "local"
+  type: duckdb
+  path: data/warehouse.duckdb   # ingested data always lives in data/raw.duckdb
+
+pipeline: ./pipeline
+predictions: ./predictions
+dashboards: ./dashboards

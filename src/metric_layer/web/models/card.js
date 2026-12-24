@@ -13,6 +13,7 @@ import { copyText } from "../logs.js";
 import { pages } from "../registry.js";
 import { toast } from "../toast.js";
 import { catalogStyles, drawn, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
+import { dataTitle, inData } from "../pages/data.js";
 import { TYPE_LABELS, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
@@ -150,14 +151,16 @@ export async function renderModel(main, view, name, sections = []) {
   const [model] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`), catalogStyles(main)]);
   if (view.stale()) return;
   const { basePath } = view.settings;
-  if (view.settings.chrome === "full") document.title = `${model.name} · Models · ml`;
+  const plain = inData(view); // ml dev's own frame: a table of Data
+  if (plain) dataTitle(view, "/models", model.name);
+  else if (view.settings.chrome === "full") document.title = `${model.name} · Models · ml`;
   const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
 
   main.replaceChildren(
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12),
-      pageLink(view, `${basePath}/models`, "Models"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
+      plain ? el("span", {}, "Data") : pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12),
+      pageLink(view, `${basePath}/models`, plain ? "Tables" : "Models"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
     el("div", { class: "head" },
       el("div", { class: "head-text" },
         el("h1", {}, model.name, " ", typeChip(model.tableType)),

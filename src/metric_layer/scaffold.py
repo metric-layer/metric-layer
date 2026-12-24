@@ -21,7 +21,8 @@ RENAMES = {"gitignore": ".gitignore"}
 NAMED_FILES = ("ml.yml", "README.md")
 
 
-def create_project(target: Path, zone: str | None = None, template: Path = TEMPLATE) -> Path:
+def create_project(target: Path, zone: str | None = None, template: Path | None = None) -> Path:
+    """Copies `template` (TEMPLATE, the sample store, when none is given) into a new folder."""
     from .project import computer_zone
 
     target = Path(target).resolve()
@@ -29,7 +30,7 @@ def create_project(target: Path, zone: str | None = None, template: Path = TEMPL
         raise ProjectError(f"{target} already exists and isn't empty.")
 
     shutil.copytree(
-        template,
+        template or TEMPLATE,
         target,
         dirs_exist_ok=True,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "target", "data", "logs"),
@@ -62,8 +63,9 @@ def run(args) -> None:
         return
     root = create_project(Path(args.name))
     print(f"\n  New ml project in {root.name}/")
+    print("    A made-up online store: four brands, their orders, and the metrics on them.")
     print("    ml.yml        the warehouse, and where each part lives")
-    print("    pipeline/     dbt: 2 sample tables, 4 models, 3 metrics")
-    print("    predictions/  predictions.yml: a forecast of gross_adds")
-    print("    dashboards/   growth.yml")
+    print("    pipeline/     dbt: the orders, and revenue, orders, average order value, refunds and refund rate")
+    print("    predictions/  a 14-day forecast of revenue")
+    print("    dashboards/   the store overview, sales by channel, today by hour, and other currencies")
     print(f"\n  Next: cd {args.name} && ml build\n")

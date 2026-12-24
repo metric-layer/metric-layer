@@ -34,7 +34,7 @@ jobs:
     title: Exchange rates, hourly on weekdays
     steps:
       - ml ingest exchange_rates
-      - ml build --select +fct_spend_fx   # part of the pipeline: these models and what they read
+      - ml build --select +fct_revenue_fx   # part of the pipeline: these models and what they read
     schedule: "0 * * * 1-5"
 
   slow_models:
@@ -115,8 +115,8 @@ ml stores each step in one form: `ml ingest --full-refresh exchange_rates` becom
 
 ### Building part of the pipeline
 
-`ml build --select` and `--exclude` take dbt node selectors: `fct_marketing`,
-`+fct_spend_fx` (a model and what it reads), `fct_marketing+` (a model and what reads it),
+`ml build --select` and `--exclude` take dbt node selectors: `fct_orders`,
+`+fct_revenue_fx` (a model and what it reads), `fct_orders+` (a model and what reads it),
 `tag:slow`, `path:models/fx`, `fct_a,fct_b` (models in both). At most 20 per flag. A
 selector uses letters, digits and `_ . : + * @ / , -`, and doesn't start with `-`.
 
@@ -202,9 +202,9 @@ $ ml run daily
   ── 1/2  ml ingest
   ✓ exchange_rates   rates: 90 new rows, 2,580 in all · 1.2 s
   ── 2/2  ml build
-  ✓ 1/3  pipeline     7 models, 3 sample tables
-  ✓ 2/3  predictions  predicted_gross_adds (140 rows, held-out error 6.9%)
-  ✓ 3/3  check        8 metrics run, 3 dashboards valid
+  ✓ 1/3  pipeline     8 models, 3 sample tables
+  ✓ 2/3  predictions  predicted_revenue (112 rows, held-out error 7.4%)
+  ✓ 3/3  check        8 metrics run, 4 dashboards valid
 
   Job daily passed in 9.4 s.
   Next in the cloud: slow_models runs after daily.
@@ -216,8 +216,8 @@ When a step fails:
   ── 2/2  ml build
   ✗ 1/3  pipeline
   ✗ Step 2/2 (ml build) failed.
-    pipeline/models/fct_spend_fx.sql, line 12
-    No column named ad_spnd in fct_marketing. Did you mean ad_spend?
+    pipeline/models/fct_revenue_fx.sql, line 12
+    No column named amont in fct_orders. Did you mean amount?
 
   Job daily stopped. Nothing after step 1 ran.
 ```
@@ -258,7 +258,7 @@ runner to follow:
 {"event": "step_started", "index": 1, "command": "ml ingest", "attempt": 1, "at": "2026-12-18T15:30:02+00:00"}
 {"event": "step_finished", "index": 1, "command": "ml ingest", "attempt": 1, "ok": true, "seconds": 1.4, "warnings": ["rates: 0 new rows (min_new_rows 1)"], "at": "2026-12-18T15:30:04+00:00"}
 {"event": "step_started", "index": 2, "command": "ml build", "attempt": 1, "at": "2026-12-18T15:30:04+00:00"}
-{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "warnings": [], "error": "pipeline/models/fct_spend_fx.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
+{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "warnings": [], "error": "pipeline/models/fct_revenue_fx.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
 {"event": "job_finished", "job": "daily", "ok": false, "failed_step": 2, "seconds": 4.6, "at": "2026-12-18T15:30:07+00:00"}
 ```
 

@@ -1,6 +1,4 @@
--- Brand dimension. `brand_name` is both the entity key (joined from the fact)
--- and the human label surfaced as the `brand__name` dimension.
-select
-    brand_id,
-    brand_name
+-- The store's four brands, one row each. `brand_name` is the key orders join on,
+-- and the label dashboards show as the dimension brand__name.
+select brand_name
 from {{ ref('sample_brands') }}

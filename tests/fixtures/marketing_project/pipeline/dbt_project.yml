@@ -1,0 +1,25 @@
+# The dbt project. ml build runs it; you can also run dbt here yourself.
+name: pipeline
+version: "1.0.0"
+profile: ml
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  pipeline:
+    +materialized: table
+
+# Snapshots live with the raw data, outside builds (ml snapshot; docs/dbt-steps.md):
+# data/raw.duckdb on DuckDB (schema main_snapshots), <SCHEMA>_SNAPSHOTS on Snowflake.
+# ml_schema is the schema an all-or-nothing Snowflake build swaps into place.
+snapshots:
+  pipeline:
+    +database: "{{ 'raw' if target.type == 'duckdb' else target.database }}"
+    +target_schema: "{{ var('ml_schema', target.schema) }}_snapshots"

@@ -4,7 +4,7 @@ a track that needs a change here asks the orchestrator.
 Every test runs with ML_TODAY=2026-12-18, a Friday, so ranges, week starts and
 partial periods are constants and the sample data ends on that day.
 
-- project: the template, built once per session. Tests that change its files
+- project: the marketing sample (tests/fixtures/marketing_project), built once per session. Tests that change its files
   copy what they change, or put it back, so the others still see the sample as
   `ml setup` made it.
 - project_copy: a copy of that built project in the test's own folder, for tests
@@ -54,12 +54,20 @@ from pathlib import Path
 
 import pytest
 
+from metric_layer import scaffold
 from metric_layer.build import build
 from metric_layer.project import Project, load_project
 from metric_layer.scaffold import create_project
 
 TODAY = date(2026, 12, 18)
 FIXTURES = Path(__file__).parent / "fixtures"
+
+# The project the engine's tests run on: gross adds, spend, cost per add, hourly visits and two
+# levels of channels, in tests/fixtures/marketing_project. The sample `ml setup` ships is a simple
+# online store (test_sample_project.py), so it can change without touching what these tests check.
+SHIPPED_TEMPLATE = scaffold.TEMPLATE
+MARKETING = FIXTURES / "marketing_project"
+scaffold.TEMPLATE = MARKETING
 
 
 def pytest_configure(config):
@@ -557,7 +565,11 @@ def _catalog_metrics(model: str, start: int, count: int) -> str:
     return "\n".join(lines)
 
 
-def _catalog_model(name: str, start: int, count: int) -> str:
+CATALOG_DIMENSIONS = 60  # what one table of accounts adds to every metric of fct_catalog_sales
+
+
+def _catalog_model(name: str, start: int, count: int, wide: bool = False) -> str:
+    account = "\n      - name: account_id\n        entity: {type: foreign, name: account}" if wide else ""
     return f"""
   - name: {name}
     semantic_model: {{enabled: true, name: {name.removeprefix('fct_')}}}
@@ -566,7 +578,7 @@ def _catalog_model(name: str, start: int, count: int) -> str:
       - name: row_id
         entity: {{type: primary, name: {name.removeprefix('fct_')}_row}}
       - name: brand_name
-        entity: {{type: foreign, name: brand}}
+        entity: {{type: foreign, name: brand}}{account}
       - name: date
         granularity: day
         dimension: {{type: time}}
@@ -575,12 +587,31 @@ def _catalog_model(name: str, start: int, count: int) -> str:
 """
 
 
+def _catalog_accounts() -> tuple[str, str]:
+    """dim_catalog_accounts: 60 dimensions on one table, its YAML and its SQL."""
+    names = [f"trait_{i:02d}" for i in range(1, CATALOG_DIMENSIONS + 1)]
+    listed = "\n".join(f"        - {{name: {n}, type: categorical, expr: {n}, label: Trait {n[-2:]}}}" for n in names)
+    model = f"""
+  - name: dim_catalog_accounts
+    semantic_model: {{enabled: true, name: catalog_accounts}}
+    derived_semantics:
+      dimensions:
+{listed}
+    columns:
+      - name: account_id
+        entity: {{type: primary, name: account}}
+"""
+    columns = ",\n".join(f"    'v' || (brand_id * {i + 1} % 4) as {n}" for i, n in enumerate(names))
+    return model, f"select\n    brand_id as account_id,\n{columns}\nfrom {{{{ ref('sample_brands') }}}}\n"
+
+
 CATALOG_SQL = """\
 -- Synthetic rows for the big_catalog fixture: 30 days x 5 brands, ten measures.
 select
     row_number() over (order by d.date, b.brand_id) as row_id,
     d.date,
     b.brand_name,
+    b.brand_id as account_id,
 {measures}
 from (select cast(gs as date) as date
       from generate_series({{{{ ml_today() }}}} - interval 29 day, {{{{ ml_today() }}}}, interval 1 day) as t(gs)) d
@@ -591,16 +622,20 @@ cross join {{{{ ref('dim_brands') }}}} b
 @pytest.fixture(scope="session")
 def big_catalog(tmp_path_factory) -> Project:
     """The template plus 500 synthetic metrics over two semantic models, with
-    synonyms, tags, owners, certified and hidden metrics (D25.2). Built once per
+    synonyms, tags, owners, certified and hidden metrics (D25.2). The first 250 can be split
+    by 60 more dimensions, from one table of accounts. Built once per
     session (its check runs every metric, so it takes a while)."""
     root = create_project(tmp_path_factory.mktemp("projects") / "catalog")
     measures = ",\n".join(f"    (b.brand_id * {k + 1} + dayofyear(d.date) % {k + 3})::integer as m{k}" for k in range(10))
     files = {}
+    accounts, accounts_sql = _catalog_accounts()
     for name in ("fct_catalog_sales", "fct_catalog_service"):
         files[f"pipeline/models/{name}.sql"] = CATALOG_SQL.format(measures=measures)
     files["pipeline/models/catalog_metrics.yml"] = (
-        "version: 2\nmodels:" + _catalog_model("fct_catalog_sales", 0, 250) + _catalog_model("fct_catalog_service", 250, 250)
+        "version: 2\nmodels:" + _catalog_model("fct_catalog_sales", 0, 250, wide=True)
+        + _catalog_model("fct_catalog_service", 250, 250) + accounts
     )
+    files["pipeline/models/dim_catalog_accounts.sql"] = accounts_sql
     _write(root, files)
     return _built(root)
 

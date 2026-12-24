@@ -19,6 +19,7 @@
 import { el } from "./dom.js";
 import { plural, rangeLabel } from "./format.js";
 import { registerPage } from "./ml.js";
+import { dataHead, dataTitle, inData } from "./pages/data.js";
 import { instantLabel } from "./shell.js";
 
 const INTRO = "Saved queries written to the warehouse as tables or views, through the same engine as every metric.";
@@ -29,7 +30,7 @@ saved_queries:
   - name: kpis_by_week
     label: Weekly KPIs by brand
     query_params:
-      metrics: [gross_adds, spend, cpa]
+      metrics: [revenue, orders, aov]
       group_by:
         - "TimeDimension('metric_time', 'week')"
         - "Dimension('brand__name')"
@@ -206,9 +207,15 @@ async function renderExportsPage(main, view) {
     return cards;
   }
 
-  const head = el("div", { class: "head exports-head" },
-    el("div", { class: "head-text" }, el("h1", {}, "Exports"), el("p", { class: "description" }, INTRO)),
-    items.length ? el("span", { class: "exports-count" }, `${plural(items.length, "export")}${when ? ` · ${synced ? "synced" : "built"} ${when}` : ""}`) : null);
+  const counted = items.length ? el("span", { class: "exports-count" }, `${plural(items.length, "export")}${when ? ` · ${synced ? "synced" : "built"} ${when}` : ""}`) : null;
+  // In ml dev's own frame this is Data's Exports tab: Data's title and tabs, then the page's line.
+  const plain = inData(view);
+  if (plain) dataTitle(view, "/exports");
+  const head = plain
+    ? el("div", { class: "data-top" }, ...dataHead(view, "/exports"), el("div", { class: "data-bar" }, el("p", { class: "description" }, INTRO), counted))
+    : el("div", { class: "head exports-head" },
+      el("div", { class: "head-text" }, el("h1", {}, "Exports"), el("p", { class: "description" }, INTRO)),
+      counted);
   const body = items.length
     ? el("div", { class: "exports-body" }, el("div", { class: "exports-list" }, items.map(card)), el("div", { class: "exports-side" }, side()))
     : el("div", { class: "exports-none" }, el("span", { class: "exports-none-title" }, "No exports yet"),
