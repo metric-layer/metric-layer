@@ -19,7 +19,7 @@ from packaging.version import Version
 from metric_layer import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
-GIT = "metric-layer @ git+https://github.com/metric-layer/metric-layer@v0.4.0"
+GIT = "metric-layer @ git+https://github.com/metric-layer/metric-layer@v0.4.1"
 # The installers are in the repository, not in the source release.
 INSTALLERS = pytest.mark.skipif(not (ROOT / "install.sh").is_file(), reason="the installers aren't in the sdist")
 RUNS = pytest.mark.skipif(sys.platform == "win32" or shutil.which("sh") is None,
@@ -55,7 +55,7 @@ esac
 echo "${FAKE_UNAME:-Linux}"
 """,
     "ml": """#!/bin/sh
-echo "ml 0.4.0"
+echo "ml 0.4.1"
 """,
 }
 
@@ -93,24 +93,24 @@ def test_it_installs_the_release_from_github_by_default_and_never_asks_pypi(tmp_
     assert done.returncode == 0, done.stderr
     assert _installed(calls) == GIT
     assert not any(call.startswith("pypi ") for call in calls)
-    assert "ml 0.4.0" in done.stdout
+    assert "ml 0.4.1" in done.stdout
 
 
 @RUNS
 def test_ml_from_pypi_installs_the_release_from_pypi(tmp_path):
     done, calls = _install(tmp_path, ML_FROM="pypi")
     assert done.returncode == 0, done.stderr
-    assert _installed(calls) == "metric-layer==0.4.0"
-    assert any("https://pypi.org/pypi/metric-layer/0.4.0/json" in call for call in calls)
+    assert _installed(calls) == "metric-layer==0.4.1"
+    assert any("https://pypi.org/pypi/metric-layer/0.4.1/json" in call for call in calls)
     assert "GitHub" not in done.stdout
-    assert "ml 0.4.0" in done.stdout
+    assert "ml 0.4.1" in done.stdout
 
 
 @RUNS
 def test_a_version_pypi_doesnt_have_yet_comes_from_github_with_one_line(tmp_path):
     done, calls = _install(tmp_path, pypi="404", ML_FROM="pypi")
     assert done.returncode == 0, done.stderr
-    assert "  v0.4.0 isn't on PyPI yet; installing from GitHub instead.\n" in done.stdout
+    assert "  v0.4.1 isn't on PyPI yet; installing from GitHub instead.\n" in done.stdout
     assert _installed(calls) == GIT
 
 
@@ -120,7 +120,7 @@ def test_any_other_pypi_answer_leaves_it_to_uv(tmp_path):
     for answer in ("down", "503"):
         done, calls = _install(tmp_path, pypi=answer, ML_FROM="pypi")
         assert done.returncode == 0, done.stderr
-        assert _installed(calls) == "metric-layer==0.4.0"
+        assert _installed(calls) == "metric-layer==0.4.1"
         assert "GitHub" not in done.stdout
 
 
@@ -135,7 +135,7 @@ def test_ml_from_git_installs_from_github_without_asking_pypi(tmp_path):
 @RUNS
 def test_extras_and_a_branch_or_commit(tmp_path):
     done, calls = _install(tmp_path, ML_FROM="pypi", ML_EXTRAS="snowflake")
-    assert _installed(calls) == "metric-layer[snowflake]==0.4.0"
+    assert _installed(calls) == "metric-layer[snowflake]==0.4.1"
     # A branch or a commit is never on PyPI: PyPI says 404, and it comes from GitHub.
     done, calls = _install(tmp_path, pypi="404", ML_FROM="pypi", ML_EXTRAS="snowflake", ML_VERSION="0ee1fbc")
     assert done.returncode == 0, done.stderr
@@ -195,7 +195,7 @@ def test_a_windows_shell_gets_the_powershell_line(tmp_path, shell):
 
 
 def test_the_installers_install_this_release_by_default():
-    # The release this checkout becomes: 0.4.0 for 0.4.0.dev0 and 0.4.0rc1. The install site serves a
+    # The release this checkout becomes: 0.4.1 for 0.4.1.dev0 and 0.4.1rc1. The install site serves a
     # release's installers only if they install it (pages/sync.sh), so the version and these move together.
     release = f"v{Version(__version__).base_version}"
     sh = (ROOT / "install.sh").read_text(encoding="utf-8")
