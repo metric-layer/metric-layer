@@ -344,8 +344,9 @@ def test_model_names_are_dbts_before_anything_reaches_the_yaml():
 
 
 def test_suggestions_stay_quick_with_hundreds_of_tables(monkeypatch):
-    """500 tables of 30 columns, each with an _id column most others share: the candidates
-    are found in one pass, and the warehouse sees 20 queries at most."""
+    """500 tables of 30 columns that share ten _id columns: 2.5 million pairs, of which ml makes only the
+    few it asks the warehouse about (20 queries at most). CPU time, which other work on the computer
+    doesn't stretch as it does the clock: about 0.01 s, and 1.4 to 6 s when every pair was made and sorted."""
     import time
 
     import pandas as pd
@@ -372,9 +373,9 @@ def test_suggestions_stay_quick_with_hundreds_of_tables(monkeypatch):
         warehouse = Warehouse()
         limits = None
 
-    started = time.monotonic()
+    started = time.process_time()
     found = relationships.suggestions(Ws())
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 1
     assert Warehouse.calls == found["queries"] == relationships.SUGGESTION_QUERIES and found["stopped"] is True
 
 

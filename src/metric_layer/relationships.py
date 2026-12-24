@@ -45,7 +45,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
 import yaml
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -1248,34 +1248,44 @@ def suggestions(ws: Any) -> dict:
     kept = found.__dict__.get("_suggestions")
     if kept is not None and kept[0] == cache:  # the same build: the same suggestions, without the queries again
         return kept[1]
-    candidates = []
     models = [m for m in found.models if m.get("name") and not _time_spine(m) and m.get("relation")
               and not _generated(_yaml_file(m)) and (m.get("resourceType") or "model") == "model"]
     upstream = _ancestors(found.models)
-    by_name: dict[str, list[tuple[dict, dict]]] = {}  # every table's columns, by name: one pass, not a pass per column
-    for target in models:
+    # Every table's _id, _key, _code and _name columns, by name, keys apart from the others.
+    keys: dict[str, list[tuple[dict, dict]]] = {}
+    others: dict[str, list[tuple[dict, dict]]] = {}
+    for target in sorted(models, key=lambda model: model["name"]):
         for column in target.get("columns") or []:
-            by_name.setdefault(str(column.get("name")).lower(), []).append((target, column))
+            name = str(column.get("name"))
+            if name.lower().endswith(SUFFIXES):
+                key = any(_same(e.get("column"), name) and e.get("type") in KEY_TYPES for e in target.get("entities") or [])
+                (keys if key else others).setdefault(name.lower(), []).append((target, column))
+    sources = []  # each column that could link somewhere, by its table's name and its own
     for source in models:
         if not source.get("semanticModel"):
             continue
         linked = {str(e.get("column")).lower() for e in source.get("entities") or []}
         for column in source.get("columns") or []:
             name = str(column.get("name"))
-            if name.lower() in linked or not name.lower().endswith(SUFFIXES):
-                continue
-            for target, match in by_name.get(name.lower(), []):
-                if target is source or target["name"] in upstream.get(source["name"], ()) \
-                        or source["name"] in upstream.get(target["name"], ()):
-                    continue  # a table and what it's made from (dim_brands and sample_brands) share their keys
-                key = any(_same(e.get("column"), match["name"]) and e.get("type") in KEY_TYPES
-                          for e in target.get("entities") or [])
-                candidates.append((0 if key else 1, source["name"], name, target["name"], source, column, target, match))
-    candidates.sort(key=lambda item: item[:4])
+            if name.lower() not in linked and name.lower().endswith(SUFFIXES):
+                sources.append((source["name"], name, source, column))
+    sources.sort(key=lambda item: item[:2])
+
+    def candidates() -> Iterator[tuple[dict, dict, dict, dict]]:
+        """Pairs of columns with one name, keys first, made as they are asked for: hundreds of tables
+        that share an _id column have millions of pairs, and only the first few are looked at."""
+        for by_name in (keys, others):
+            for _, name, source, column in sources:
+                for target, match in by_name.get(name.lower(), ()):
+                    if target is source or target["name"] in upstream.get(source["name"], ()) \
+                            or source["name"] in upstream.get(target["name"], ()):
+                        continue  # a table and what it's made from (dim_brands and sample_brands) share their keys
+                    yield source, column, target, match
+
     dialect = getattr(ws.warehouse, "dialect", "duckdb")
     started, queries, stopped, found_links = time.monotonic(), 0, False, []
     elements = _elements(m for m in found.models if m.get("semanticModel"))
-    for _, _, _, _, source, column, target, match in candidates:
+    for source, column, target, match in candidates():
         left = SUGGESTION_SECONDS - (time.monotonic() - started)
         if queries >= SUGGESTION_QUERIES or left <= 0:
             stopped = True
