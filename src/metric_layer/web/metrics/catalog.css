@@ -528,6 +528,7 @@ h1 .bookmark { position: relative; top: -2px; }
 .defined-row code { font: inherit; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; } /* words, not code: "Revenue ÷ Orders" */
 .columns-table th, .columns-table td { padding: 9px 12px; text-align: left; white-space: normal; }
 .columns-table thead th { padding-bottom: 8px; }
+.columns-table thead th:first-child { padding-left: 0; }
 .columns-table td:first-child { padding-left: 0; font: 600 13px var(--mono); white-space: nowrap; }
 .columns-table .tag-chip { white-space: nowrap; }
 .columns-table td { font: 13px var(--mono); color: var(--ink-2); }

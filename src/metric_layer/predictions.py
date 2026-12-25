@@ -237,6 +237,7 @@ def write_dbt_files(
         models.append(
             {
                 "name": model,
+                "description": f"The forecast of {p.metric}, one row per {', '.join(p.by)}{' and ' if p.by else ''}{p.grain}",
                 "semantic_model": {"enabled": True, "name": model},
                 "agg_time_dimension": "period",
                 "columns": [

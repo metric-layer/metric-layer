@@ -2,6 +2,7 @@
 version: 2
 models:
   - name: metricflow_time_spine
+    description: One row per day, so a chart shows the days with no data
     time_spine:
       standard_granularity_column: date_day
       custom_granularities:
@@ -15,6 +16,7 @@ models:
       - {name: fiscal_year_start}
 
   - name: metricflow_time_spine_hour
+    description: One row per hour, for metrics stored by the hour
     time_spine:
       standard_granularity_column: ts_hour
     columns:

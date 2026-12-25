@@ -185,7 +185,7 @@ def test_get_models(ws):
     assert [m["name"] for m in dims["models"]] == ["dim_brands", "dim_channels", "dim_currencies"]
     assert dims["facets"]["tableTypes"] == found["facets"]["tableTypes"]  # counts ignore the type filter
     searched = catalog.models_route(ws, search="brand")
-    assert [m["name"] for m in searched["models"]] == ["dim_brands", "sample_brands"]
+    assert [m["name"] for m in searched["models"]] == ["fct_predicted_gross_adds", "dim_brands", "sample_brands"]  # the first one by its description
     paged = catalog.models_route(ws, limit="4", cursor="10")
     assert [m["name"] for m in paged["models"]] == ["currencies", "sample_brands", "sample_channels"] and paged["nextCursor"] is None
     for bad, message in (({"type": "facts"}, "type is fact, dimension or other"),

@@ -33,6 +33,7 @@ export function metricsUsing(metrics, column) {
 //   table.tableLink    (table name) -> a link to its page
 //   table.metrics      [{name, label, agg, expr, expression}], or none
 //   table.metricLink   (metric) -> a link to its page
+//   table.complete     false when some metrics may be missing: a column then isn't called unused
 export function columnUses(column, table) {
   const entities = Array.isArray(table.entities) ? table.entities : [];
   const dimensions = Array.isArray(table.dimensions) ? table.dimensions : [];
@@ -54,5 +55,6 @@ export function columnUses(column, table) {
     nodes.push(el("span", { class: "use use-metrics" }, el("span", { class: "use-word" }, "Used by "),
       users.flatMap((metric, index) => [index ? ", " : null, table.metricLink ? table.metricLink(metric) : el("b", {}, metric.label || metric.name)])));
   }
-  return { nodes: nodes.length ? nodes : [el("span", { class: "use use-none" }, "Not used")], used: nodes.length > 0 };
+  const said = table.complete === false ? [] : [el("span", { class: "use use-none" }, "Not used")];
+  return { nodes: nodes.length ? nodes : said, used: nodes.length > 0 };
 }

@@ -232,9 +232,9 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
     assert squash(card.locator(".rel-card-head").inner_text()) == squash(f"fct_marketing Fact {api(site, '/models/fct_marketing')['description'] or ''}")
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
     assert rows["fact_id bigint"] == "Key"
-    assert rows["brand_name varchar"] == "Links to dim_brands" and rows["channel_name varchar"] == "Links to dim_channels"
+    assert rows["brand_name varchar"] == "Links to dim_brands" and rows["channel_name varchar"] == "Links to dim_channels Used by Channels"
     assert rows["date date"] == "Time dimension Date"
-    assert rows["group_name varchar"] == "Not used" and rows["ad_spend integer"] == "Not used"
+    assert rows["group_name varchar"] == "Not used" and rows["ad_spend integer"] == "Used by Spend"
     assert card.get_by_role("button", name="Expose dimensions").is_visible()
     assert card.get_by_role("link", name="Open the table's page").get_attribute("href") == "/models/fct_marketing"
     # the link opens with that table selected; a key that is also a dimension says both

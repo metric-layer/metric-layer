@@ -17,14 +17,17 @@ its GitHub release has its section here as the notes.
 
 ### Changed
 
-- The Metrics, Tables and Links pages are easier to read. Headings look like headings, a table's page uses everyday
-  words, and on the map of links the arrows to one table share a line.
+- The Metrics, Tables and Links pages are easier to read. A table's page says what the table is at one look: where it
+  is, what it is built from and feeds, its links as a picture, and what each column is for. Tables are Facts,
+  Dimensions and Other. On the map of links, the arrows to one table share a line. A metric's page ends with how to
+  ask for it and where it comes from, without saying again what the page already says.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.
 - The sample's pipeline is easier to read. Each table in `models/marts` is a plain select, with its columns,
   dimensions and simple metrics in a file of the same name beside it. Metrics calculated from other metrics are in
-  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its name. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
+  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its
+  name. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
 - ml's own dbt macros, like `ml_today()` and `ml_fiscal_columns()`, are no longer files in your project. ml writes the
   ones a project uses to `pipeline/macros/ml/`, which git ignores, before it runs dbt. A project with its own copies
   keeps them.

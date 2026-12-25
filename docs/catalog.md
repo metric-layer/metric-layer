@@ -194,22 +194,23 @@ metric's own definition, so there is nothing to write twice.
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
 - **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
-  a click groups the chart, and past a dozen there is a search box), **Used in** (dashboards,
-  plans, forecasts), **Related metrics** (each with why: part of its calculation, calculated from
-  it, shares a part with it, from the same table) and **For developers** (the name to use in
-  queries, the file, the definition as written, the table and semantic model, grains, every
-  dimension's name, tags and group, an example query to copy for a terminal and as MCP arguments,
-  joins, and Recent explores). The rows you leave open stay open in that browser.
+  a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
+  metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
+  the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
+  an AI tool, each with Copy), **Where it comes from** (its table, the file that defines it, its tags)
+  and **Recent explores**. The rows you leave open stay open in that browser.
 
 ## The tables: Data › Tables
 
 In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
-the build, with what it holds (*Things that happened*, *Things you group by*, or *Other*), its
-rows (the warehouse's own estimate, no scan; views have none), how many metrics are counted from
-it, and the file that makes it, with the **Predicted** tag on what is predicted. Search by name, or
-pick one of the three kinds. A table's own page
-(Data › Tables › its name) adds the **FACT**, **DIM** or **Other** label, its semantic model, how
-it is materialized, its links, dimensions, metrics and columns. In Metric Layer Cloud the same
+the build under **Facts** (what you count, one row for each thing that happened), **Dimensions** (what
+you group by, one row for each customer, channel or day) and **Other**, with its description, its rows
+(the warehouse's own estimate, no scan; views have none), how many metrics are counted from it, and the
+file that makes it, with the **Predicted** tag on what is predicted. Search by name, or pick one of the
+three. A table's own page (Data › Tables › its name) opens with where the table is, its size, the files
+that make and describe it, and the tables it is built from and feeds. Then come its links as a picture,
+its columns, each with what it's for (the key, a link, a dimension, the metrics that use it), its
+metrics, and the SQL that makes it. In Metric Layer Cloud the same
 list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
 rule first:
 

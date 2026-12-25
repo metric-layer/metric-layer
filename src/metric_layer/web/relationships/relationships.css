@@ -126,7 +126,7 @@
    it links to. Lines are borders, so any number of boxes of any height join up, and in narrow
    space the three parts stack. ---- */
 .nb-wrap { display: flex; flex-direction: column; gap: 10px; min-width: 0; container: nb / inline-size; }
-.nb { --nb-line: var(--rel-arrow); display: flex; align-items: center; padding: 16px 20px; border: 1px solid var(--hair); border-radius: 10px; background: var(--rel-ground); }
+.nb { --nb-line: var(--rel-arrow); display: flex; align-items: center; justify-content: center; padding: 16px 20px; border: 1px solid var(--hair); border-radius: 10px; background: var(--rel-ground); }
 .nb-side { flex: 0 1 300px; min-width: 0; }
 .nb-out { flex-basis: 420px; }
 .nb-side-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -205,7 +205,7 @@
 .rel-column-type { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted); }
 .rel-suggestions { display: flex; flex-direction: column; gap: 10px; }
 .rel-columns th { overflow-wrap: normal; }
-.rel-selected .rel-column-name { overflow-wrap: anywhere; }
+.rel-selected .rel-column-name { overflow-wrap: break-word; }
 .rel-selected .uses { font-size: 13px; line-height: 18px; }
 .rel-suggestion-arrow { color: var(--muted); }
 .rel-box-title .table-kind { height: 18px; padding: 0 6px; font-size: 11px; }

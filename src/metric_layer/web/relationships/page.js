@@ -67,6 +67,9 @@ function savedSince(view) {
 const card = (title, note, ...children) => el("section", { class: "card rel-card", "aria-label": title },
   el("div", { class: "rel-card-head" }, el("h2", {}, title), note ? el("p", { class: "rel-card-note" }, note) : null), children.flat(2));
 
+// A column's name that breaks after a "_" when it has to, not inside a word.
+const breakable = (name) => String(name).split(/(?<=_)/).flatMap((part, index) => (index ? [el("wbr"), part] : [part]));
+
 // What a column is used as: "Key", "Links to brand", "time dimension", "dimension".
 function role(model, column) {
   const entity = entityOf(model, column);
@@ -80,15 +83,18 @@ function role(model, column) {
 
 export async function renderRelationships(main, view) {
   if (!main.querySelector(".rel-page")) main.replaceChildren(skeleton());
-  const [data, labels] = await Promise.all([
+  const [data, listed] = await Promise.all([
     view.api.get("/relationships"),
-    // The metrics' labels, for "Gross adds and Spend can be grouped by …"; names stand in without them.
-    view.api.get("/metrics?set=all&limit=200").then((answer) => new Map((answer.metrics || []).map((metric) => [metric.name, metric.label || metric.name])), () => new Map()),
+    // The metrics' labels, for "Gross adds and Spend can be grouped by …" (names stand in without
+    // them), and what each is counted from, for what a column is used by.
+    view.api.get("/metrics?set=all&limit=200").catch(() => ({})),
     relationshipStyles(main),
   ]);
   if (view.stale()) return;
   for (const key of ["models", "links", "unmodelled", "dangling"]) if (!Array.isArray(data[key])) data[key] = [];
-  data.labels = labels;
+  const metrics = Array.isArray(listed.metrics) ? listed.metrics : [];
+  data.labels = new Map(metrics.map((metric) => [metric.name, metric.label || metric.name]));
+  const everyMetric = metrics.length > 0 && metrics.length >= (Number(listed.total) || 0);
 
   const { basePath } = view.settings;
   const can = Boolean(view.writes);
@@ -157,6 +163,7 @@ export async function renderRelationships(main, view) {
   const uses = (model) => ({
     entities: model.entities, dimensions: model.dimensions,
     target: (entity) => (data.links.find((link) => link.from.model === model.name && link.entity === entity) || { to: {} }).to.model || null,
+    metrics: metrics.filter((metric) => metric.semanticModel === model.semanticModel), complete: everyMetric,
   });
   function drawSelected() {
     const model = data.models.find((each) => each.name === selected);
@@ -176,7 +183,7 @@ export async function renderRelationships(main, view) {
       el("table", { class: "rel-columns" },
         el("thead", {}, el("tr", {}, el("th", { scope: "col", class: "text" }, "Column"), el("th", { scope: "col", class: "text" }, plain ? "What it's for" : "Role"))),
         el("tbody", {}, model.columns.map((column) => el("tr", {},
-          el("th", { scope: "row", class: "text" }, mono(column.name, { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
+          el("th", { scope: "row", class: "text" }, mono(breakable(column.name), { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
           el("td", { class: "text" }, plain ? el("div", { class: "uses" }, columnUses(column, uses(model)).nodes) : role(model, column)))))),
       expose ? el("div", { class: "rel-buttons" }, expose) : null,
       pageLink(view, modelPath(view, model.name), inData(view) ? "Open the table's page" : "Open the model's page", { class: "rel-link" }));

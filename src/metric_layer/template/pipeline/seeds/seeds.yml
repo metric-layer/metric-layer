@@ -1,0 +1,8 @@
+version: 2
+seeds:
+  - name: currencies
+    description: The currencies the European Central Bank publishes a rate for
+  - name: sample_channels
+    description: Made-up channels, with how well each one sells and how long its customers stay
+  - name: sample_plans
+    description: Made-up plans, with their price and how many customers leave
