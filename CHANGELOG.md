@@ -7,9 +7,10 @@ its GitHub release has its section here as the notes.
 
 ### Changed
 
-- The sample's pipeline is easier to read. `models/` holds folders: `sample_data` (the made-up data), `marts` (plain
-  selects over it), `metrics` (one file per group), `currencies` and `calendar`. No metric changed its name or its
-  numbers. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
+- The sample's pipeline is easier to read. Each table in `models/marts` is a plain select, with its columns,
+  dimensions and simple metrics in a file of the same name beside it. Metrics calculated from other metrics are in
+  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its name or
+  its numbers. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
 - ml's own dbt macros, like `ml_today()` and `ml_fiscal_columns()`, are no longer files in your project. ml writes the
   ones a project uses to `pipeline/macros/ml/`, which git ignores, before it runs dbt. A project with its own copies
   keeps them.

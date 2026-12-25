@@ -1,7 +1,7 @@
-# Metrics about traffic, what it cost and what it sold. sales.yml says what each setting means.
 version: 2
 models:
   - name: fct_traffic
+    description: Traffic and marketing cost, one row per day and channel
     semantic_model: {enabled: true, name: traffic}
     agg_time_dimension: date_day
     columns:
@@ -27,13 +27,6 @@ models:
         agg: sum
         expr: clicks
         config: {tags: [marketing], meta: {format: count, good: up}}
-      - name: click_through_rate
-        label: Click-Through Rate
-        description: Clicks divided by impressions
-        type: ratio
-        numerator: clicks
-        denominator: impressions
-        config: {tags: [marketing], meta: {format: percent, good: up}}
       - name: visits
         label: Visits
         description: Traffic, counted as visits to the site from every channel
@@ -48,30 +41,3 @@ models:
         agg: sum
         expr: marketing_cost
         config: {tags: [marketing], meta: {format: currency, good: neutral}}
-
-  - name: dim_channels
-    semantic_model: {enabled: true, name: channels}
-    derived_semantics:
-      dimensions:
-        - {name: name, type: categorical, expr: channel_name, label: Channel}
-        - {name: medium, type: categorical, expr: medium, label: Medium}
-    columns:
-      - name: channel_id
-        entity: {type: primary, name: channel}
-
-# Metrics made from other metrics, also from other files.
-metrics:
-  - name: conversion_rate
-    label: Conversion Rate
-    description: Sales divided by visits
-    type: ratio
-    numerator: sales
-    denominator: visits
-    config: {tags: [marketing], meta: {format: percent, decimals: 2, good: up, featured: true}}
-  - name: cpa
-    label: CPA
-    description: Cost per acquisition, marketing cost divided by sales
-    type: ratio
-    numerator: marketing_cost
-    denominator: sales
-    config: {tags: [marketing], meta: {format: currency, good: down, featured: true}}

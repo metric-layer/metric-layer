@@ -44,7 +44,7 @@ ml query aov --by customer__plan --sql      # show the SQL instead
 ```
 my-project/
   ml.yml          the warehouse, and where each part lives
-  pipeline/       the dbt project; metrics are in models/metrics/
+  pipeline/       the dbt project; each table has its metrics beside it, in models/marts/
   predictions/    predictions.yml: metrics to predict
   dashboards/     one YAML file per dashboard
   data/           the DuckDB warehouse ml build makes; not committed

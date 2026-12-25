@@ -1,0 +1,11 @@
+version: 2
+models:
+  - name: dim_currencies
+    description: Currencies, one row each
+    semantic_model: {enabled: true, name: currencies}
+    columns:
+      - name: code
+        entity: {type: primary, name: currency}
+        dimension: {type: categorical, label: Currency}
+      - name: name
+        dimension: {type: categorical, label: Currency Name}

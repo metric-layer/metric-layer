@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import duckdb
 import pytest
+import yaml
 
 from conftest import SHIPPED_TEMPLATE
 from metric_layer import catalog, dashboard_api
@@ -54,14 +55,22 @@ def test_it_has_the_metrics_people_know_with_names_in_capitals(sample):
 
 
 def test_its_code_is_easy_to_find_and_read(sample):
-    """models/ holds only folders; the marts are plain selects, with the made-up data behind them in a
-    folder of its own; and ml's macros are ml's, written by the build."""
+    """The marts are plain selects, each with its metadata and simple metrics in a file of the same name
+    beside it; metrics.yml has the calculated ones; the made-up data has a folder of its own; and ml's
+    macros are ml's, written by the build."""
     models = SHIPPED_TEMPLATE / "pipeline" / "models"
-    assert sorted(p.name for p in models.iterdir() if p.name != ".DS_Store") == ["calendar", "currencies", "marts", "metrics", "sample_data"]
-    for mart in (models / "marts").glob("*.sql"):
-        text = mart.read_text(encoding="utf-8")
-        assert len(text.splitlines()) <= 15 and "{%" not in text, mart.name
-    assert not (SHIPPED_TEMPLATE / "pipeline" / "macros").exists()
+    assert sorted(p.name for p in models.iterdir() if p.name != ".DS_Store") == [
+        "calendar", "currencies", "exports.yml", "marts", "metrics.yml", "sample_data"]
+    for table in [*(models / "marts").glob("*.sql"), *(models / "currencies").glob("*.sql")]:
+        [model] = yaml.safe_load(table.with_suffix(".yml").read_text(encoding="utf-8"))["models"]
+        assert model["name"] == table.stem and model["description"]
+        assert {m["type"] for m in model.get("metrics", ())} <= {"simple"}, table.name
+        if table.parent.name == "marts":
+            text = table.read_text(encoding="utf-8")
+            assert len(text.splitlines()) <= 15 and "{%" not in text, table.name
+    calculated = yaml.safe_load((models / "metrics.yml").read_text(encoding="utf-8"))["metrics"]
+    assert {m["type"] for m in calculated} == {"ratio", "derived"}
+    assert not list((SHIPPED_TEMPLATE / "pipeline").rglob("macros/**/*.sql"))
     assert sorted(p.name for p in (sample.root / "pipeline" / "macros").rglob("*.sql")) == ["ml_calendar.sql", "ml_today.sql"]
 
 

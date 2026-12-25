@@ -261,7 +261,7 @@ def test_the_first_live_ingest_replaces_the_sample(project_copy, http):
     info = build(project_copy, say=lambda line: None)
     assert info["ingestion"][0]["sample"] is False and info["ingestion"][0]["tables"] == {"rates": 9}
     generated = yaml.safe_load((project_copy.pipeline / "models/ingestion/_sources.yml").read_text(encoding="utf-8"))
-    assert generated["sources"][0]["meta"] == {"ml_ingestion": True, "sample": False}
+    assert generated["sources"][0]["config"]["meta"] == {"ml_ingestion": True, "sample": False}
 
 
 def test_an_incremental_run_asks_only_for_new_days(project_copy, http):
@@ -591,7 +591,7 @@ def test_snowflake_raw_naming_compile_only(project, monkeypatch):
         "name": "exchange_rates",
         "database": "ANALYTICS",
         "schema": "ML_DEV_RAW_EXCHANGE_RATES",  # written out: an atomic build's dbt runs under another schema (D23)
-        "meta": {"ml_ingestion": True, "sample": False},
+        "config": {"meta": {"ml_ingestion": True, "sample": False}},
         "tables": [{"name": "rates"}],
     }
     assert ingest._where(project, target) == "ANALYTICS, one schema per source (ML_DEV_RAW_<SOURCE>)"
@@ -687,10 +687,12 @@ def flat(text: str) -> str:
 def test_the_ecb_attribution_is_where_the_terms_ask():
     """2.2: the source file's docstring, the models that show the rates and the docs; and on the page
     of each metric made from them, in its description."""
-    fx = TEMPLATE / "pipeline" / "models" / "currencies" / "currencies.yml"
-    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", fx, Path(__file__).parents[1] / "docs" / "ingestion.md"):
+    folder = TEMPLATE / "pipeline" / "models" / "currencies"
+    for path in (TEMPLATE / "ingestion" / "exchange_rates.py", folder / "fct_exchange_rates.yml",
+                 Path(__file__).parents[1] / "docs" / "ingestion.md"):
         assert ATTRIBUTION in flat(path.read_text(encoding="utf-8")), path
-    metrics = [m for model in yaml.safe_load(fx.read_text(encoding="utf-8"))["models"] for m in model.get("metrics", ())]
+    metrics = [m for file in folder.glob("*.yml") for model in yaml.safe_load(file.read_text(encoding="utf-8"))["models"]
+               for m in model.get("metrics", ())]
     assert {m["name"] for m in metrics} == {"exchange_rate", "revenue_converted"}
     assert all("European Central Bank reference rates via Frankfurter (frankfurter.dev)" in m["description"] for m in metrics)
 

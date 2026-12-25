@@ -1,0 +1,53 @@
+# Metrics calculated from other metrics. The simple ones, counted straight from a table, are next to
+# that table, in marts/. With many more of these, make this a folder with a file per group.
+version: 2
+metrics:
+  - name: aov
+    label: Average Order Value
+    description: Revenue divided by orders
+    type: ratio
+    numerator: revenue
+    denominator: orders
+    config: {tags: [sales], meta: {format: currency, good: up}}
+  - name: refund_rate
+    label: Refund Rate
+    description: Refunds divided by revenue
+    type: ratio
+    numerator: refunds
+    denominator: revenue
+    config: {tags: [sales], meta: {format: percent, good: down}}
+  - name: click_through_rate
+    label: Click-Through Rate
+    description: Clicks divided by impressions
+    type: ratio
+    numerator: clicks
+    denominator: impressions
+    config: {tags: [marketing], meta: {format: percent, good: up}}
+  - name: conversion_rate
+    label: Conversion Rate
+    description: Sales divided by visits
+    type: ratio
+    numerator: sales
+    denominator: visits
+    config: {tags: [marketing], meta: {format: percent, decimals: 2, good: up, featured: true}}
+  - name: cpa
+    label: CPA
+    description: Cost per acquisition, marketing cost divided by sales
+    type: ratio
+    numerator: marketing_cost
+    denominator: sales
+    config: {tags: [marketing], meta: {format: currency, good: down, featured: true}}
+  - name: churn_rate
+    label: Churn Rate
+    description: Of the customers due to renew, the share who left
+    type: derived
+    expr: cancelled_customers / nullif(cancelled_customers + renewals, 0)
+    input_metrics: [{name: cancelled_customers}, {name: renewals}]
+    config: {tags: [customers], meta: {format: percent, good: down}}
+  - name: lifetime_value
+    label: Lifetime Value
+    description: What a customer pays before they leave, estimated as average order value divided by churn rate
+    type: derived
+    expr: aov / nullif(churn_rate, 0)
+    input_metrics: [{name: aov}, {name: churn_rate}]
+    config: {tags: [customers], meta: {format: currency, good: up, featured: true}}

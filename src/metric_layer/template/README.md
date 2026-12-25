@@ -18,7 +18,7 @@ ml query sales revenue cpa --by channel__name --last 30
 
 | Folder | Holds | Who works here |
 |---|---|---|
-| `pipeline/` | the dbt project: `models/marts/` are the tables, `models/metrics/` the metrics on them, `models/sample_data/` the made-up data behind them | analytics engineers |
+| `pipeline/` | the dbt project: `models/marts/` has each table and, beside it, its metadata and metrics; `models/metrics.yml` the metrics calculated from those; `models/sample_data/` the made-up data | analytics engineers |
 | `predictions/` | `predictions.yml`: metrics to predict; each becomes a metric | data scientists |
 | `dashboards/` | one YAML file per dashboard | analysts |
 | `data/` | the DuckDB warehouse that `ml build` makes; not committed | |
