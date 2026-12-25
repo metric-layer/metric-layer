@@ -31,6 +31,10 @@
 .badge.hidden-metric { background: var(--chip); color: var(--muted); }
 .count-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 500; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; border: 1px solid var(--control-line); border-radius: 5px; background: var(--card); font: 11px/1 var(--mono); color: var(--ink-2); }
+/* A column's type: what it holds as a drawing, then its name (models/types.js). */
+.type-mark { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.type-mark > .icon, .type-blank { flex: none; width: 14px; height: 14px; color: var(--faint); }
+.rel-column-type .type-mark { gap: 6px; }
 .format-glyph { display: inline-grid; place-items: center; min-width: 22px; height: 20px; padding: 0 5px; border-radius: 6px; background: var(--chip); font: 12px/1 var(--mono); color: var(--ink-2); }
 .type-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 6px; font: 700 12px/1 var(--font); letter-spacing: 0.02em; vertical-align: middle; }
 .type-chip.fact { background: var(--accent-bg); color: var(--accent-ink); }
@@ -129,6 +133,7 @@
 .mrow.active { background: var(--accent-bg); outline: 2px solid var(--accent); outline-offset: -2px; }
 .m-name { display: flex; align-items: flex-start; gap: 8px; min-width: 0; font-weight: 400; text-align: left; }
 .m-name > .bookmark { width: 18px; height: 20px; }
+.m-name > .format-glyph, .defined-name > .format-glyph { flex: none; width: 26px; min-width: 0; padding: 0; background: none; border: 1px solid var(--hair); font-size: 11px; color: var(--muted); }
 .m-main { flex: 1 1 auto; min-width: 0; }
 /* One strong thing in a row, the name, in ink: the row is what you press, and says so when the
    pointer is on it. Everything after the name is quieter, a step at a time. */
@@ -181,7 +186,7 @@
   /* The column headings are for screen readers only: each row says itself. */
   .mhead-group { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .mrow { display: block; padding-top: 12px; padding-bottom: 12px; }
-  .m-desc, .m-calc { padding-left: 26px; font-size: 13px; }
+  .m-desc, .m-calc { padding-left: 60px; font-size: 13px; }
   .m-desc { margin-top: 2px; color: var(--muted); }
   .m-calc { margin-top: 2px; }
   .m-desc:empty, .m-calc:empty, .m-split { display: none; }
@@ -525,7 +530,8 @@ h1 .bookmark { position: relative; top: -2px; }
 .model-through { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
 .defined-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--hair); font-size: 14px; }
 .defined-row:last-child { border-bottom: none; padding-bottom: 0; }
-.defined-name { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.defined-name { display: flex; align-items: flex-start; gap: 4px 8px; min-width: 0; }
+.defined-name > .catalog-link { min-width: 0; }
 .defined-row code { font: inherit; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; } /* words, not code: "Revenue ÷ Orders" */
 .columns-table th, .columns-table td { padding: 9px 12px; text-align: left; white-space: normal; }
 .columns-table thead th { padding-bottom: 8px; }

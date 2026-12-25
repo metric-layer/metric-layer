@@ -127,10 +127,10 @@ export function pageOf(query) {
   return Number.isInteger(page) && page > 1 ? page : 1;
 }
 
-const FORMAT_GLYPHS = { count: "#", currency: "$", percent: "%", number: "0.0" };
+const FORMAT_GLYPHS = { count: ["#", "A count"], currency: ["$", "Money"], percent: ["%", "A percentage"], number: ["1.2", "A number"] };
 
-// "#", "$", "%": a format as the picker marks it.
+// "#", "$", "%": what a metric's number is, as the lists and the picker mark it.
 export function formatGlyph(format) {
-  const glyph = FORMAT_GLYPHS[String(format || "count")];
-  return glyph ? el("span", { class: "format-glyph", "aria-hidden": "true" }, glyph) : null;
+  const [glyph, says] = FORMAT_GLYPHS[String(format || "count")] || [];
+  return glyph ? el("span", { class: "format-glyph", "aria-hidden": "true", title: says }, glyph) : null;
 }

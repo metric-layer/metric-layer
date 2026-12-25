@@ -27,10 +27,11 @@ import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { pages } from "../registry.js";
 import { toast } from "../toast.js";
-import { catalogStyles, drawn, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
+import { catalogStyles, drawn, formatGlyph, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
 import { dataTitle, inData } from "../pages/data.js";
 import { sqlPart } from "../metrics/calculation.js";
 import { columnUses } from "./columns.js";
+import { typeMark } from "./types.js";
 import { TYPE_LABELS, kindChip, predictedPill, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
@@ -144,7 +145,7 @@ function metricsDefined(model, view) {
   if (!list.length) return null;
   return card("Metrics defined here", plural(list.length, "metric"),
     el("div", { class: "defined" }, list.map((metric) => el("div", { class: "defined-row" },
-      el("span", { class: "defined-name" },
+      el("span", { class: "defined-name" }, formatGlyph(metric.format),
         pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
         metric.hidden ? el("span", { class: "badge hidden-metric", title: "Left out of lists and search; still answers by name" }, "Hidden") : null),
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || "")))));
@@ -230,14 +231,14 @@ function plainPage(main, view, model, sections, buttons, kind, map) {
       el("tbody", {}, list.map((column) => {
         const uses = setUp ? columnUses(column, table) : null;
         return el("tr", { class: !uses || uses.used ? "" : "unused" },
-          el("th", { scope: "row", class: "text" }, column.name), el("td", { class: "text column-type" }, String(column.type || "").toLowerCase() || "—"),
+          el("th", { scope: "row", class: "text" }, column.name), el("td", { class: "text column-type" }, typeMark(column.type)),
           uses ? el("td", { class: "text" }, el("div", { class: "uses" }, uses.nodes)) : null);
       }))))) : null;
   if (columnsCard) columnsCard.classList.add("columns-card");
 
   const metricsCard = defined.length ? card("Metrics", `${defined.length} counted from this table`,
     el("div", { class: "defined" }, defined.map((metric) => el("div", { class: "defined-row" },
-      el("span", { class: "defined-name" },
+      el("span", { class: "defined-name" }, formatGlyph(metric.format),
         pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
         metric.hidden ? el("span", { class: "badge hidden-metric", title: "Left out of lists and search; still answers by name" }, "Hidden") : null),
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || ""))))) : null;

@@ -35,7 +35,7 @@ import { OTHER, categoryCounts, categoryHeading, grouped, hasCategories } from "
 import { FILTERS, activeFilters, canFilter, clearChip, filterButton, filterWords } from "./facets.js";
 import { bookmark, featuredCounts } from "./featured.js";
 import { predictedTag } from "./origin.js";
-import { PAGE_SIZE, catalogStyles, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
+import { PAGE_SIZE, catalogStyles, formatGlyph, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
 
 const SMALL = 20; // a project with up to this many metrics gets the list alone
 const SPLITS_SHOWN = 2;
@@ -499,6 +499,7 @@ export async function renderMetricsList(main, view) {
     const node = el("div", { class: "mrow", role: "row" },
       el("div", { class: "m-name", role: "rowheader" },
         bookmark(metric, { size: 16, off: "space", view }),
+        formatGlyph(metric.format),
         el("div", { class: "m-main" },
           el("div", { class: "m-title" },
             pageLink(view, metricPath(view, metric.name), el("span", {}, name), { class: "metric-link" }),

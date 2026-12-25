@@ -1379,8 +1379,8 @@ def model_route(ws: Workspace, name: str) -> dict:
     for metric in _shown_metrics(model, catalog):
         entry = labels.get(metric) or {}
         defined.append({"name": metric, "label": entry.get("label") or metric, "agg": entry.get("agg"),
-                        "expr": entry.get("expr"), "kind": entry.get("kind"), "hidden": bool(entry.get("hidden")),
-                        "expression": calculation.words(ws, metric)})
+                        "expr": entry.get("expr"), "kind": entry.get("kind"), "format": entry.get("format"),
+                        "hidden": bool(entry.get("hidden")), "expression": calculation.words(ws, metric)})
     first = next((m["name"] for m in defined if not m["hidden"]), None)
     return {**_model_row(model, catalog), "relation": model.get("relation"), "file": model.get("sqlFile"),
             "yamlFile": model.get("yamlFile"), "primaryEntity": primary, "entities": model.get("entities") or [],

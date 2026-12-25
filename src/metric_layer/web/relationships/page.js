@@ -22,12 +22,13 @@ import { icon } from "../icons.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
 import { dataHead, dataTitle, inData } from "../pages/data.js";
 import { columnUses } from "../models/columns.js";
+import { typeMark } from "../models/types.js";
 import { kindChip, typeChip } from "../models/list.js";
 import { allowed, pages } from "../registry.js";
 import { instantLabel } from "../shell.js";
 import { dimensionsDialog, linkDialog, removeDialog } from "./change.js";
 import { drawMap } from "./map.js";
-import { columnName, dimensionOf, entityOf, kindText, mono, notice, relationshipStyles, typeText } from "./words.js";
+import { columnName, dimensionOf, entityOf, kindText, mono, notice, relationshipStyles } from "./words.js";
 
 const PATH = "/relationships";
 
@@ -183,7 +184,7 @@ export async function renderRelationships(main, view) {
       el("table", { class: "rel-columns" },
         el("thead", {}, el("tr", {}, el("th", { scope: "col", class: "text" }, "Column"), el("th", { scope: "col", class: "text" }, plain ? "What it's for" : "Role"))),
         el("tbody", {}, model.columns.map((column) => el("tr", {},
-          el("th", { scope: "row", class: "text" }, mono(breakable(column.name), { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
+          el("th", { scope: "row", class: "text" }, mono(breakable(column.name), { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeMark(column.type, "unknown type"))),
           el("td", { class: "text" }, plain ? el("div", { class: "uses" }, columnUses(column, uses(model)).nodes) : role(model, column)))))),
       expose ? el("div", { class: "rel-buttons" }, expose) : null,
       pageLink(view, modelPath(view, model.name), inData(view) ? "Open the table's page" : "Open the model's page", { class: "rel-link" }));
