@@ -1,7 +1,7 @@
 // The rest of a metric's page, folded: one card of rows that open in place, each with a
 // one-line summary of what is inside.
 //
-//   Split it by       the ways to split it, by label; a click splits the chart above
+//   Group by          the ways to group it, by label; a click groups the chart above
 //   Used in           dashboards by title, plans, forecasts
 //   Related metrics   each a link, with why in plain words
 //   For developers    the name to use in queries, the file, the raw definition, the table,
@@ -21,7 +21,7 @@ import { groupCounts, loadDimensions } from "../controls/dimpicker.js";
 import { exampleQuery } from "./describe.js";
 import { metricPath, modelPath, pageLink } from "./tiles.js";
 
-const SEARCH_PAST = 12; // more ways to split than this get a search box
+const SEARCH_PAST = 12; // more ways to group than this get a search box
 const WHY = {
   "an input": "part of its calculation",
   "made from it": "calculated from it",
@@ -76,7 +76,7 @@ function remembered(view) {
 
 const rows = (items) => el("ul", { class: "fold-rows" }, items.map(([what, why]) => el("li", {}, el("span", { class: "fold-what" }, what), why ? el("span", { class: "fold-why" }, why) : null)));
 
-// ---- Split it by ----
+// ---- Group by ----
 
 function splits(metric, onSplit) {
   const found = list(metric.dimensions).filter((each) => each && each.name && each.kind !== "time" && each.kind !== "entity");
@@ -87,10 +87,10 @@ function splits(metric, onSplit) {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === current));
   };
   const body = () => {
-    const grid = el("div", { class: "split-grid", role: "group", "aria-label": "Split the chart by" });
+    const grid = el("div", { class: "split-grid", role: "group", "aria-label": "Group the chart by" });
     for (const each of found) {
       const text = each.label || each.name;
-      const button = el("button", { type: "button", class: "split-option", "aria-pressed": "false", title: `Split the chart by ${text}` }, text);
+      const button = el("button", { type: "button", class: "split-option", "aria-pressed": "false", title: `Group the chart by ${text}` }, text);
       button.dataset.dimension = each.name;
       button.addEventListener("click", () => onSplit(each.name === current ? "" : each.name));
       buttons.set(each.name, button);
@@ -100,7 +100,7 @@ function splits(metric, onSplit) {
     if (found.length <= SEARCH_PAST) return grid;
     const none = el("p", { class: "muted split-none", role: "status" });
     none.hidden = true;
-    const input = el("input", { type: "search", class: "field split-search", placeholder: `Search ${found.length} ways to split`, "aria-label": `Search ${found.length} ways to split`, autocomplete: "off", spellcheck: "false" });
+    const input = el("input", { type: "search", class: "field split-search", placeholder: `Search ${found.length} ways to group`, "aria-label": `Search ${found.length} ways to group`, autocomplete: "off", spellcheck: "false" });
     input.addEventListener("input", () => {
       const asked = input.value.trim().toLowerCase();
       let shown = 0;
@@ -115,7 +115,7 @@ function splits(metric, onSplit) {
     return [input, grid, none];
   };
   return {
-    key: "split", title: "Split it by", summary: some(found.map((each) => each.label || each.name)), body,
+    key: "split", title: "Group by", summary: some(found.map((each) => each.label || each.name)), body,
     setSplit(name) {
       current = name || "";
       press();

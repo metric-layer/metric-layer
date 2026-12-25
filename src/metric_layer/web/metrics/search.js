@@ -3,7 +3,7 @@
 // metric's page stays metrics.js's.
 //
 // Every project gets the same rows: the metric (a bookmark when it is featured), its
-// description, how it's calculated, and what it can be split by: two dimensions, then `+60`,
+// description, how it's calculated, and what it can be grouped by: two dimensions, then `+60`,
 // which opens all of them with a box to search them. The rows sit under category headings.
 //
 // A small project (up to 20 metrics) gets the list and nothing else. A big one also gets a
@@ -34,13 +34,13 @@ import { allowed, metricActions } from "../registry.js";
 import { OTHER, categoryCounts, categoryHeading, grouped, hasCategories } from "./categories.js";
 import { FILTERS, activeFilters, canFilter, clearChip, filterButton, filterWords } from "./facets.js";
 import { bookmark, featuredCounts } from "./featured.js";
-import { forecastOrigin, originText } from "./origin.js";
+import { predictedTag } from "./origin.js";
 import { PAGE_SIZE, catalogStyles, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
 
 const SMALL = 20; // a project with up to this many metrics gets the list alone
 const SPLITS_SHOWN = 2;
 const SPLITS_SEARCHED = 12; // a longer list of dimensions gets a box to search it
-const COLUMNS = ["Metric", "Description", "How it's calculated", "Split by"];
+const COLUMNS = ["Metric", "Description", "How it's calculated", "Group by"];
 const sizes = new Map(); // apiBase -> {all, featured}: what the project held when last asked
 
 // ---- small parts of a row, shared with a metric's page (describe.js) ----
@@ -48,9 +48,6 @@ const sizes = new Map(); // apiBase -> {all, featured}: what the project held wh
 export const certifiedBadge = (metric) => (metric.certified ? el("span", { class: "badge certified" }, icon("check", 12), "Certified") : null);
 export const planBadge = (metric) => (metric.plan ? el("span", { class: "badge plan", title: typeof metric.plan === "string" ? `A plan: ${metric.plan}` : "A plan" }, "Plan") : null);
 
-// The small dashed tag of everything predicted.
-const forecastTag = (metric, view) => (metric.predicted
-  ? el("span", { class: "forecast-tag", title: originText(forecastOrigin(metric, view)) }, "Forecast") : null);
 
 // The words of a search as the server splits them: lower case, on spaces, punctuation and
 // "_", a plural s dropped.
@@ -82,7 +79,7 @@ function marked(text, words, found = {}) {
   return parts;
 }
 
-// What a metric can be split by, as names: an entity's key and time are left out (every
+// What a metric can be grouped by, as names: an entity's key and time are left out (every
 // metric has time, and a key is for joining, not for reading).
 function splitNames(metric) {
   const seen = new Set();
@@ -91,6 +88,15 @@ function splitNames(metric) {
     seen.add(String(dimension.label || dimension.name));
   }
   return [...seen];
+}
+
+// "Sum of amount" is words. "Sum of case when plan = 'Add-on' then 0 else amount end" is words and
+// then SQL: the SQL goes in the code font, so it reads as code and wraps as code, not as a
+// sentence that got cut. The text is the server's, unchanged.
+function calcWords(expression) {
+  const found = /^([A-Z][a-z]+(?: [a-z]+)? of )(.+)$/s.exec(expression);
+  if (!found || /, where /.test(found[2]) || !/[()=<>'"*/]|\bcase\b| [-+] /i.test(found[2])) return [expression];
+  return [found[1], el("code", { class: "m-sql" }, found[2])];
 }
 
 // ---- the list ----
@@ -432,18 +438,19 @@ export async function renderMetricsList(main, view) {
     const names = splitNames(metric);
     const cell = el("div", { class: "m-split", role: "cell" });
     if (!names.length) return cell;
-    cell.append(el("span", { class: "split-names" }, names.slice(0, SPLITS_SHOWN).join(", ")));
+    const shown = names.slice(0, SPLITS_SHOWN).join(", ");
+    cell.append(el("span", { class: "split-names", title: shown }, shown));
     const rest = names.length - SPLITS_SHOWN;
     if (rest <= 0) return cell;
-    const button = el("button", { type: "button", class: "split-count", "aria-haspopup": "dialog", "aria-expanded": "false", title: "See every way to split it" }, `+${num(rest)}`);
-    button.setAttribute("aria-label", `${num(rest)} more ways to split ${label}`);
+    const button = el("button", { type: "button", class: "split-count", "aria-haspopup": "dialog", "aria-expanded": "false", title: "See every way to group it" }, `+${num(rest)}`);
+    button.setAttribute("aria-label", `${num(rest)} more ways to group ${label}`);
     let pop = null;
     button.addEventListener("click", () => {
       if (pop && pop.isOpen()) {
         pop.close();
         return;
       }
-      const title = `Split ${label} by`;
+      const title = `Group ${label} by`;
       pop = openPopover(button, { label: title, className: "menu split-pop", signal: view.signal });
       const items = names.map((name) => el("li", { title: name }, name));
       const list = el("ul", { class: "split-list", "aria-label": title, tabindex: "0" }, items);
@@ -452,7 +459,7 @@ export async function renderMetricsList(main, view) {
       pop.node.append(el("div", { class: "pop-heading" }, title));
       let first = list;
       if (names.length > SPLITS_SEARCHED) {
-        const find = el("input", { type: "search", class: "field search-field", placeholder: `Search ${num(names.length)}`, "aria-label": `Search the ${num(names.length)} ways to split ${label}`, autocomplete: "off", spellcheck: "false" });
+        const find = el("input", { type: "search", class: "field search-field", placeholder: `Search ${num(names.length)}`, "aria-label": `Search the ${num(names.length)} ways to group ${label}`, autocomplete: "off", spellcheck: "false" });
         find.addEventListener("input", () => {
           const needle = find.value.trim().toLowerCase();
           let left = 0;
@@ -495,11 +502,11 @@ export async function renderMetricsList(main, view) {
         el("div", { class: "m-main" },
           el("div", { class: "m-title" },
             pageLink(view, metricPath(view, metric.name), el("span", {}, name), { class: "metric-link" }),
-            forecastTag(metric, view), certifiedBadge(metric), planBadge(metric)),
+            predictedTag(metric, view), certifiedBadge(metric), planBadge(metric)),
           words.length ? whyMatched(metric, inLabel.any, inDescription.any) : null),
         menu),
       el("div", { class: "m-desc", role: "cell" }, description ? el("span", { class: "clamp", title: description }, about) : null),
-      el("div", { class: "m-calc", role: "cell" }, expression ? el("span", { class: "clamp", title: expression }, expression) : null),
+      el("div", { class: "m-calc", role: "cell" }, expression ? el("span", { class: "clamp", title: expression }, calcWords(expression)) : null),
       splitCell(metric, label));
     node.dataset.name = metric.name;
     node.dataset.label = label;

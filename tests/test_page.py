@@ -1285,7 +1285,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     explore = page.locator(".explore-card")
     assert explore.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     assert explore.locator(".status").count() == 0  # rows and milliseconds are said with the SQL
-    explore.get_by_role("button", name="Split by: Nothing").click()
+    explore.get_by_role("button", name="Group by: Nothing").click()
     page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.explore-result .legend button').length >= 5")
     assert query(page) == "?by=brand__name"
@@ -2444,7 +2444,7 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.dimension-counts')?.textContent")
     assert page.locator(".dimension-counts").inner_text() == "Brand 2 · Channel 3 · Time 2"
     explore = page.locator(".explore-card")
-    explore.get_by_role("button", name="Split by: Nothing").click()
+    explore.get_by_role("button", name="Group by: Nothing").click()
     pick = page.get_by_role("dialog", name="Pick a dimension")
     pick.locator(".dim-option[data-name]").first.wait_for()
     assert any(url.endswith("/api/dimensions?metrics=gross_adds") for url in o.requests)
@@ -2478,10 +2478,10 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     assert _focused(page).startswith("Brand")
     page.keyboard.press("Enter")
     page.wait_for_function("() => location.search === '?by=brand__name'")
-    assert explore.get_by_role("button", name="Split by: Brand").count() == 1
-    assert _focused(page) == "Split by: Brand"
+    assert explore.get_by_role("button", name="Group by: Brand").count() == 1
+    assert _focused(page) == "Group by: Brand"
     # Escape closes it and changes nothing
-    explore.get_by_role("button", name="Split by: Brand").click()
+    explore.get_by_role("button", name="Group by: Brand").click()
     assert page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option.on").get_attribute("data-name") == "brand__name"
     page.keyboard.press("Escape")
     assert page.get_by_role("dialog", name="Pick a dimension").count() == 0 and query(page) == "?by=brand__name"
@@ -2496,7 +2496,7 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     o2 = opened(width=390, height=844)
     o2.page.goto(f"{site}/metrics/gross_adds")
     o2.page.locator(".explore-result canvas").wait_for()
-    o2.page.locator(".explore-card").get_by_role("button", name="Split by: Nothing").click()
+    o2.page.locator(".explore-card").get_by_role("button", name="Group by: Nothing").click()
     sheet = o2.page.get_by_role("dialog", name="Pick a dimension")
     sheet.locator(".dim-option[data-name]").first.wait_for()
     assert sheet.bounding_box()["height"] == 844 and o2.page.evaluate(SHORT) == []

@@ -5,8 +5,9 @@
 // dimensions it carries. What is picked lives in the link: /models?search=fct&type=fact&page=2.
 //
 // In ml dev's own frame the same list is Data's Tables tab (pages/data.js), in everyday words:
-// the table, what it holds, its rows and metrics, and the file that makes it. The FACT and DIM
-// labels stay on a table's own page.
+// the tables under a heading for what they hold (things that happened, things you group by,
+// other), each with what it is, its rows and metrics, and the file that makes it. A table a
+// prediction makes wears the Predicted pill. The FACT and DIM labels stay on a table's own page.
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { el } from "../dom.js";
@@ -21,7 +22,15 @@ export const TYPE_LABELS = { fact: "FACT", dimension: "DIM", other: "Other" };
 const TYPE_TITLES = { fact: "A fact table: it holds metrics", dimension: "A dimension table: other models link to it", other: "Neither a fact nor a dimension table" };
 
 // The same three, as Data's Tables tab says them.
-const HOLDS = { fact: "Things that happened", dimension: "Things you split by", other: "Other" };
+const HOLDS = { fact: "Things that happened", dimension: "Things you group by", other: "Other" };
+
+// A table a prediction makes: a forecast's (ml writes those under models/predictions/), or one
+// the project's own Python file fills (`madeBy`). Both wear the pill of everything predicted.
+export const predictedTable = (model) => Boolean(model && (model.madeBy || /(^|\/)predictions\//.test(model.sqlFile || "")));
+export function predictedPill(model) {
+  if (!predictedTable(model)) return null;
+  return el("span", { class: "forecast-tag", title: model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a forecast" }, "Predicted");
+}
 
 export function typeChip(type) {
   const known = type in TYPE_LABELS ? type : "other";
@@ -129,24 +138,44 @@ export async function renderModelsList(main, view) {
     }
     const number = (n) => el("span", { class: n ? "" : "zero" }, num(n));
     if (plain) {
-      body.replaceChildren(el("section", { class: "card catalog-card", "aria-label": "Tables" },
+      showing.classList.toggle("sr", total === all); // "Showing 19 of 19 tables" says nothing new
+      const open = (name) => view.go(modelPath(view, name));
+      const line = (model) => {
+        const file = model.madeBy ? String(model.madeBy) : model.sqlFile ? String(model.sqlFile) : "";
+        const held = HOLDS[model.tableType] || HOLDS.other;
+        const row = el("tr", {},
+          el("th", { scope: "row", class: "text model-cell" }, el("span", { class: "data-name" },
+            pageLink(view, modelPath(view, model.name), model.name, { class: "model-link" }), predictedPill(model))),
+          el("td", { class: "text data-about", "data-label": "What it is" }, model.description ? el("span", { class: "clamp", title: model.description }, model.description) : null),
+          el("td", { class: "text data-holds", "data-label": "Holds" }, held),
+          el("td", { "data-label": "Rows", class: typeof model.rowsAbout === "number" ? "" : "muted" }, typeof model.rowsAbout === "number" ? num(model.rowsAbout) : "No estimate"),
+          el("td", { "data-label": "Metrics", class: model.metrics ? "" : "data-none" }, model.metrics ? num(model.metrics) : el("span", { class: "sr" }, "None")),
+          el("td", { class: "text data-made", "data-label": "Made by", ...(file ? { title: file } : {}) }, file ? file.split("/").slice(model.madeBy ? -2 : -1).join("/") : "—"));
+        row.dataset.name = model.name;
+        row.dataset.type = model.tableType || "other";
+        // The whole row opens the table, except its own link and a drag that selects text.
+        row.addEventListener("click", (event) => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          if (event.target.closest("a, button") || String(window.getSelection() || "")) return;
+          open(model.name);
+        });
+        return row;
+      };
+      // Under a heading for what they hold, in the tiles' order. Each heading is its rows' own.
+      const kinds = ["fact", "dimension", "other"];
+      const kindOf = (model) => (kinds.includes(model.tableType) ? model.tableType : "other");
+      const groups = kinds.map((kind) => ({ kind, models: models.filter((model) => kindOf(model) === kind) })).filter((group) => group.models.length);
+      body.replaceChildren(el("section", { class: "card catalog-card data-card", "aria-label": "Tables" },
         el("div", { class: "table-wrap" }, el("table", { class: "models-table data-table" },
           el("thead", {}, el("tr", {},
-            ["Table", "Holds"].map((text) => el("th", { scope: "col", class: "text" }, text)),
+            el("th", { scope: "col", class: "text" }, "Table"),
+            el("th", { scope: "col", class: "text" }, "What it is"),
+            el("th", { scope: "col", class: "text data-holds" }, "Holds"),
             ["Rows", "Metrics"].map((text) => el("th", { scope: "col" }, text)),
             el("th", { scope: "col", class: "text" }, "Made by"))),
-          el("tbody", {}, models.map((model) => {
-            const file = model.sqlFile ? String(model.sqlFile) : "";
-            const row = el("tr", {},
-              el("th", { scope: "row", class: "text model-cell" }, pageLink(view, modelPath(view, model.name), model.name, { class: "model-link" })),
-              el("td", { class: "text data-holds", "data-label": "Holds" }, HOLDS[model.tableType] || HOLDS.other),
-              el("td", { "data-label": "Rows", class: typeof model.rowsAbout === "number" ? "" : "muted" }, typeof model.rowsAbout === "number" ? num(model.rowsAbout) : "No estimate"),
-              el("td", { "data-label": "Metrics" }, model.metrics ? num(model.metrics) : el("span", { class: "sr" }, "None")),
-              el("td", { class: "text data-made", "data-label": "Made by", ...(file ? { title: file } : {}) }, file ? file.split("/").pop() : "—"));
-            row.dataset.name = model.name;
-            row.dataset.type = model.tableType || "other";
-            return row;
-          }))))));
+          groups.map((group) => el("tbody", {},
+            el("tr", { class: "data-group" }, el("th", { scope: "rowgroup", colspan: "6", class: "text" }, el("span", { class: "category-name" }, HOLDS[group.kind]))),
+            group.models.map(line)))))));
       return;
     }
     body.replaceChildren(el("section", { class: "card catalog-card", "aria-label": "Models" },
@@ -178,14 +207,14 @@ export async function renderModelsList(main, view) {
   view.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 
   if (plain) {
-    count.className = "description";
+    count.className = "description data-foot";
     main.replaceChildren(
       ...dataHead(view, "/models"),
-      el("div", { class: "data-bar" },
+      el("div", { class: "data-bar data-find" },
         el("label", { class: "control metrics-search" }, el("span", { class: "control-label" }, "Search tables"),
           el("div", { class: "search-box" }, icon("search", 15), input)),
-        count),
-      tileSlot, showing, body, pages);
+        tileSlot),
+      showing, body, pages, count);
     await load();
     return;
   }

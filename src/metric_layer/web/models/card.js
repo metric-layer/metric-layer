@@ -5,6 +5,11 @@
 // Open the file where ml dev can (else nothing: the cloud's Open on GitHub is the host's);
 // See lineage once a page answers that path; then the sections other tracks registered
 // (page.js's registerModelSection), each drawn alone so one that fails leaves the rest.
+//
+// In ml dev's own frame it is a table of Data, and reads in that order: what it holds and what
+// predicts it under the name; the metrics counted from it and what they can be grouped by;
+// its columns; how it links (the Relationships track's card, joins.js); and last, For
+// developers: the names in the files. A host's frame keeps the page above.
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
@@ -14,7 +19,7 @@ import { pages } from "../registry.js";
 import { toast } from "../toast.js";
 import { catalogStyles, drawn, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
 import { dataTitle, inData } from "../pages/data.js";
-import { TYPE_LABELS, rowsText, typeChip } from "./list.js";
+import { TYPE_LABELS, predictedPill, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
 function typeReason(model) {
@@ -28,6 +33,8 @@ function typeReason(model) {
     other: "it holds no metrics and no model links to it",
   }[model.tableTypeFrom] || "";
 }
+
+const capital = (text) => String(text).charAt(0).toUpperCase() + String(text).slice(1);
 
 const KINDS = { many_to_one: "many to one", one_to_many: "one to many", one_to_one: "one to one", many_to_many: "many to many" };
 const kindText = (kind) => KINDS[kind] || String(kind || "").replace(/_/g, " ");
@@ -70,9 +77,9 @@ function lineage(view, model) {
   return pageLink(view, `${view.settings.basePath}${path}`, "See lineage", { class: "plain" });
 }
 
-function about(model) {
+function about(model, title = "About") {
   const mono = (text) => el("span", { class: "mono" }, text);
-  return card("About", null, facts([
+  return card(title, null, facts([
     model.relation ? ["Table", mono(model.relation)] : null,
     model.file || model.sqlFile ? ["File", mono(model.file || model.sqlFile)] : null,
     ["Semantic model", model.semanticModel
@@ -109,10 +116,17 @@ function relationships(model, view) {
       : el("p", { class: "relation-none" }, "No model links here."));
 }
 
-function dimensions(model) {
+function dimensions(model, plain = false) {
   const list = Array.isArray(model.dimensions) ? model.dimensions : [];
   const out = model.links && Array.isArray(model.links.out) ? model.links.out : [];
   if (!list.length && !out.length) return null;
+  if (plain) {
+    return card("Group by", list.length ? plural(list.length, "column") : null,
+      list.map((dimension) => el("div", { class: "model-dimension" },
+        el("strong", {}, dimension.label || dimension.name), el("code", { class: "name-chip" }, dimension.name),
+        dimension.type === "time" ? el("span", { class: "muted" }, "a date") : null)),
+      out.length ? el("p", { class: "model-through" }, `${list.length ? "More" : "Its metrics are grouped"} through its links: ${out.map((link) => link.label || link.semanticModel || link.to).join(", ")}.`) : null);
+  }
   return card("Dimensions", plural(list.length, "dimension"),
     list.map((dimension) => el("div", { class: "model-dimension" },
       el("strong", {}, dimension.label || dimension.name), el("code", { class: "name-chip" }, dimension.name),
@@ -120,10 +134,10 @@ function dimensions(model) {
     out.length ? el("p", { class: "model-through" }, `More dimensions come through the links above: ${out.map((link) => link.label || link.semanticModel || link.to).join(", ")}.`) : null);
 }
 
-function metricsDefined(model, view) {
+function metricsDefined(model, view, plain = false) {
   const list = Array.isArray(model.metricsDefined) ? model.metricsDefined : [];
   if (!list.length) return null;
-  return card("Metrics defined here", plural(list.length, "metric"),
+  return card(plain ? "Metrics" : "Metrics defined here", plain ? `${list.length} counted from this table` : plural(list.length, "metric"),
     el("div", { class: "defined" }, list.map((metric) => el("div", { class: "defined-row" },
       el("span", { class: "defined-name" },
         pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
@@ -131,10 +145,18 @@ function metricsDefined(model, view) {
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || "")))));
 }
 
-function columns(model) {
+function columns(model, plain = false) {
   const list = Array.isArray(model.columns) ? model.columns : [];
   if (!list.length) return null;
-  const role = (column) => [
+  // In everyday words: the key names one row, a link points at another table's key.
+  const linked = (column) => {
+    const entity = (Array.isArray(model.entities) ? model.entities : []).find((each) => each.name === column.entity);
+    return entity && entity.type === "foreign" ? `Links to ${column.entity}` : "Key";
+  };
+  const role = plain ? (column) => [
+    column.entity ? el("span", { class: "tag-chip" }, linked(column)) : null,
+    column.dimension ? el("span", { class: "tag-chip" }, "Group by") : null,
+  ].filter(Boolean) : (column) => [
     column.entity ? el("span", { class: "tag-chip", title: `The key of the entity ${column.entity}` }, `entity: ${column.entity}`) : null,
     column.dimension ? el("span", { class: "tag-chip", title: `The dimension ${column.dimension}` }, "dimension") : null,
   ].filter(Boolean);
@@ -156,6 +178,39 @@ export async function renderModel(main, view, name, sections = []) {
   else if (view.settings.chrome === "full") document.title = `${model.name} · Models`;
   const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
+
+  if (plain) {
+    // What it holds, how big it is, and what predicts it: one quiet line under the description.
+    const holds = { fact: "Things that happened", dimension: "Things you group by" }[model.tableType] || null;
+    const first = Array.isArray(model.metricsDefined) && model.metricsDefined[0] ? model.metricsDefined[0].name : null;
+    let predictor = null;
+    if (model.madeBy && view.features.openFile && first) {
+      predictor = el("button", { type: "button", class: "file-link", title: "Open the file" }, String(model.madeBy));
+      predictor.addEventListener("click", () => view.client(view.signal).post("/open", { made: first }).catch((error) => {
+        if (error.code !== "aborted") toast(predictor.closest(".ml"), error.message);
+      }));
+    } else if (model.madeBy) predictor = el("strong", {}, String(model.madeBy));
+    const said = [
+      holds ? el("span", { class: "metric-fact" }, holds) : null,
+      typeof model.rowsAbout === "number" ? el("span", { class: "metric-fact" }, capital(rowsText(model.rowsAbout))) : null,
+      predictor ? el("span", { class: "metric-fact" }, "Predicted by ", predictor) : null,
+    ].filter(Boolean);
+    main.replaceChildren(
+      el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
+        el("span", {}, "Data"), icon("right", 12), pageLink(view, `${basePath}/models`, "Tables"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
+      el("div", { class: "head table-head" },
+        el("div", { class: "head-text" },
+          el("h1", {}, el("span", { class: "metric-title" }, model.name), " ", typeChip(model.tableType), predictedPill(model)),
+          model.description ? el("p", { class: "description metric-lede" }, model.description) : kind ? el("p", { class: "description metric-lede" }, `A dbt ${kind}.`) : null,
+          said.length ? el("p", { class: "metric-facts" }, said) : null),
+        buttons.length ? el("div", { class: "actions" }, buttons) : null),
+      el("div", { class: "model-grid" },
+        el("div", { class: "model-column" }, [metricsDefined(model, view, true), dimensions(model, true)].filter(Boolean)),
+        el("div", { class: "model-column" }, [columns(model, true)].filter(Boolean))),
+      el("div", { class: "model-sections" }, sections.map((section) => drawn(section.render, model, view)).filter(Boolean)),
+      el("div", { class: "model-developers" }, about(model, "For developers")));
+    return;
+  }
 
   main.replaceChildren(
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },

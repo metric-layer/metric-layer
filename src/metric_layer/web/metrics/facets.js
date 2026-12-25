@@ -3,7 +3,7 @@
 // A big project's list has one Filter button beside its search box. It opens a panel (a
 // sheet on a phone) with what the project's metrics can be narrowed by: Shown as (the
 // format), How it's made (the kind), Table (the semantic model), Tags, Group, and Only show:
-// Forecasts, Certified, Plans. A part with nothing to offer isn't drawn. The panel counts as
+// Predicted, Certified, Plans. A part with nothing to offer isn't drawn. The panel counts as
 // you choose (`Show 5 metrics`) and changes the list when that button is pressed. The server
 // takes one value for each part, so picking another replaces it and picking the chosen one
 // clears it. Each part's counts ignore its own filter (GET /metrics' `facets`), so the other
@@ -35,7 +35,7 @@ export const FACETS = [
   { key: "groups", param: "group", label: "Group" },
 ];
 export const SWITCHES = [
-  { key: "predicted", label: "Forecasts" },
+  { key: "predicted", label: "Predicted" },
   { key: "certified", label: "Certified" },
   { key: "plan", label: "Plans" },
 ];
@@ -63,7 +63,7 @@ export function canFilter(facets, query) {
     || SWITCHES.some((each) => switchCount(facets, each.key) || query.get(each.key));
 }
 
-// A chosen filter in words: "Shown as: Money", "Forecasts only".
+// A chosen filter in words: "Shown as: Money", "Predicted only".
 export function filterWords(param, value) {
   const facet = FACETS.find((each) => each.param === param);
   if (facet) return `${facet.one || facet.label}: ${(facet.text || String)(value)}`;

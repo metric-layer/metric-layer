@@ -7,7 +7,8 @@
 //   Suggestions                  likely links found by name and data; Link these
 //   Not in the semantic layer yet   tables with no semantic model; Add
 //
-// and Link two tables and Add a table above them. The table picked on the map is in the
+// and, quietly above them, Link two tables and Add a table: the map leads, since most people
+// come to look. The picked table's arrows are lit on the map. The table picked on the map is in the
 // link (/relationships?table=fct_marketing). Changes open a dialog (change.js); where the
 // page can neither write files nor propose (view.writes is null) it only reads.
 //
@@ -65,12 +66,12 @@ function savedSince(view) {
 const card = (title, note, ...children) => el("section", { class: "card rel-card", "aria-label": title },
   el("div", { class: "rel-card-head" }, el("h2", {}, title), note ? el("p", { class: "rel-card-note" }, note) : null), children.flat(2));
 
-// What a column is used as: "primary: fact", "foreign: brand", "time dimension", "dimension".
+// What a column is used as: "Key", "Links to brand", "time dimension", "dimension".
 function role(model, column) {
   const entity = entityOf(model, column);
   const dimension = dimensionOf(model, column);
   const parts = [
-    entity ? `${entity.type}: ${entity.name}` : null,
+    entity ? (entity.type === "foreign" ? `Links to ${entity.name}` : "Key") : null,
     dimension ? (dimension.type === "time" ? "time dimension" : "dimension") : column.dimension ? "dimension" : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : el("span", { class: "muted" }, "Not exposed");
@@ -80,7 +81,7 @@ export async function renderRelationships(main, view) {
   if (!main.querySelector(".rel-page")) main.replaceChildren(skeleton());
   const [data, labels] = await Promise.all([
     view.api.get("/relationships"),
-    // The metrics' labels, for "Gross adds and Spend can be split by …"; names stand in without them.
+    // The metrics' labels, for "Gross adds and Spend can be grouped by …"; names stand in without them.
     view.api.get("/metrics?set=all&limit=200").then((answer) => new Map((answer.metrics || []).map((metric) => [metric.name, metric.label || metric.name])), () => new Map()),
     relationshipStyles(main),
   ]);
@@ -121,33 +122,32 @@ export async function renderRelationships(main, view) {
   const builtAt = view.project && view.project.builtAt ? instantLabel(view.project.builtAt, view.project.timezone) : "";
   const mapCard = card(`${plural(data.models.length, inData(view) ? "table" : "semantic model")}, ${plural(data.links.length, "link")}`,
     `${builtAt ? `As of the build of ${builtAt}. ` : ""}Select a table to see its columns.`,
-    data.models.length ? map.node : el("div", { class: "empty" }, "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
+    data.models.length ? map.node : el("div", { class: "empty" }, inData(view) ? "No table is set up yet. Add one to give it a key and columns to group by." : "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
   mapCard.classList.add("rel-map-card");
 
   // ---- Links ----
-  const linksCard = card("Links", "The same joins as a list: a foreign entity and the primary entity it points to.",
+  const linksCard = card("Links", "The same links as a list: a column, and the key it points to.",
     data.links.length
       ? el("div", { class: "table-wrap" }, el("table", { class: "rel-links" },
         el("thead", {}, el("tr", {},
-          ["From", "Points to", "Entity", "Kind"].map((text) => el("th", { scope: "col", class: "text" }, text)),
+          ["From", "Points to", "Link"].map((text) => el("th", { scope: "col", class: "text" }, text)),
           can ? el("th", { scope: "col" }, el("span", { class: "sr" }, "Actions")) : null)),
         el("tbody", {}, data.links.map((link) => {
           // A one to one link joins two keys: it goes when one of the keys does, not from here.
-          const remove = can && link.kind === "many_to_one" ? el("button", { type: "button", class: "plain rel-remove", "aria-label": `Remove the link from ${columnName(link.from)}` }, "Remove") : null;
+          const remove = can && link.kind === "many_to_one" ? el("button", { type: "button", class: "link rel-remove", "aria-label": `Remove the link from ${columnName(link.from)}` }, "Remove") : null;
           if (remove) remove.addEventListener("click", () => removeDialog(view, data, link, { onSaved }));
           const row = el("tr", {},
             el("th", { scope: "row", class: "text rel-links-from" }, mono(columnName(link.from))),
             el("td", { class: "text rel-links-to" }, el("span", { class: "rel-links-arrow", "aria-hidden": "true" }, "→ "), mono(columnName(link.to))),
-            el("td", { class: "text rel-links-entity" }, link.entity),
-            el("td", { class: "text rel-links-kind" }, kindText(link.kind)),
+            el("td", { class: "text rel-links-kind" }, `${link.entity} · ${kindText(link.kind)}`),
             can ? el("td", { class: "rel-links-action" }, remove) : null);
           row.dataset.from = columnName(link.from);
           return row;
         }))))
-      : el("p", { class: "rel-none" }, "No links yet. Link two tables to split one table's metrics by another's dimensions."),
+      : el("p", { class: "rel-none" }, "No links yet. Link two tables to group one table's metrics by another's columns."),
     data.dangling.length
       ? el("div", { class: "rel-dangling" }, data.dangling.map((each) => el("p", {}, icon("warning", 14),
-        el("span", {}, mono(columnName(each)), " names the entity ", mono(each.entity), ", which no table has as its key yet."))))
+        el("span", {}, mono(columnName(each)), " points to ", mono(each.entity), ", which no table has as its key yet."))))
       : null);
 
   // ---- the selected table ----
@@ -157,7 +157,7 @@ export async function renderRelationships(main, view) {
       selectedSlot.replaceChildren();
       return;
     }
-    const expose = can ? el("button", { type: "button", class: "plain" }, "Expose dimensions") : null;
+    const expose = can ? el("button", { type: "button", class: "plain small" }, "Expose dimensions") : null;
     if (expose) expose.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
     const node = el("section", { class: "card rel-card rel-selected", "aria-label": `The selected table: ${model.name}` },
       el("div", { class: "rel-card-head" },
@@ -169,7 +169,7 @@ export async function renderRelationships(main, view) {
           el("th", { scope: "row", class: "text" }, mono(column.name, { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
           el("td", { class: "text" }, role(model, column)))))),
       expose ? el("div", { class: "rel-buttons" }, expose) : null,
-      pageLink(view, modelPath(view, model.name), "Open the model's page", { class: "rel-link" }));
+      pageLink(view, modelPath(view, model.name), inData(view) ? "Open the table's page" : "Open the model's page", { class: "rel-link" }));
     node.dataset.model = model.name;
     selectedSlot.replaceChildren(node);
   }
@@ -186,12 +186,12 @@ export async function renderRelationships(main, view) {
         const why = String(each.why || "");
         const tail = why.includes("; ") ? why.slice(why.indexOf("; ") + 2)
           : each.match >= 1 ? "every value matches" : typeof each.match === "number" ? `${Math.floor(each.match * 100)}% of values match` : why;
-        const button = can ? el("button", { type: "button", class: "plain" }, "Link these") : null;
+        const button = can ? el("button", { type: "button", class: "plain small" }, "Link these") : null;
         if (button) button.addEventListener("click", () => linkDialog(view, data, { from: each.from, to: each.to, onSaved }));
         const node = el("div", { class: "rel-suggestion" },
           el("div", { class: "rel-suggestion-text" }, mono(columnName(each.from)), " matches ", mono(columnName(each.to)), tail ? `: ${tail}` : ""),
-          el("div", { class: "rel-suggestion-why" }, why ? `${why} · ` : "", "entity ", mono(each.entity),
-            each.toInSemanticLayer === false ? ` · adds ${each.to.model} to the semantic layer` : ""),
+          el("div", { class: "rel-suggestion-why" }, why ? `${why} · ` : "", "key ", mono(each.entity),
+            each.toInSemanticLayer === false ? ` · sets up ${each.to.model} too` : ""),
           button);
         node.dataset.from = columnName(each.from);
         return node;
@@ -204,9 +204,11 @@ export async function renderRelationships(main, view) {
 
   // ---- Not in the semantic layer yet ----
   const waitingCard = data.unmodelled.length
-    ? card("Not in the semantic layer yet", `Tables with no semantic model.${can ? " Add one to give it a key and dimensions." : ""}`,
+    ? card(inData(view) ? "Not set up yet" : "Not in the semantic layer yet",
+      inData(view) ? `Tables your metrics can't use yet.${can ? " Add one to give it a key and columns to group by." : ""}`
+        : `Tables with no semantic model.${can ? " Add one to give it a key and dimensions." : ""}`,
       el("div", { class: "rel-waiting" }, data.unmodelled.map((model) => {
-        const add = can ? el("button", { type: "button", class: "plain", "aria-label": `Add ${model.name} to the semantic layer` }, "Add") : null;
+        const add = can ? el("button", { type: "button", class: "plain small", "aria-label": `Add ${model.name} to the semantic layer` }, "Add") : null;
         if (add) add.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
         const row = el("div", { class: "rel-waiting-row" },
           el("div", { class: "rel-waiting-text" }, mono(model.name), el("div", { class: "rel-waiting-note" }, `${model.resourceType || "model"} · ${plural((model.columns || []).length, "column")}`)),
@@ -217,9 +219,9 @@ export async function renderRelationships(main, view) {
     : null;
 
   // ---- the page ----
-  const addTable = el("button", { type: "button", class: "plain" }, "Add a table");
+  const addTable = el("button", { type: "button", class: "plain small rel-edit" }, icon("plus", 14), "Add a table");
   addTable.addEventListener("click", () => dimensionsDialog(view, data, { onSaved }));
-  const linkTables = el("button", { type: "button", class: "primary" }, "Link two tables");
+  const linkTables = el("button", { type: "button", class: "plain small rel-edit" }, icon("plus", 14), "Link two tables");
   linkTables.addEventListener("click", () => linkDialog(view, data, { from: { model: selected }, onSaved }));
   const tabs = relationshipTabs(view, PATH);
 
@@ -228,25 +230,32 @@ export async function renderRelationships(main, view) {
   const intro = el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you."
     : plain ? "How your tables join, and the columns that link them." : "How your tables join: each table's entities, and the links between them.");
   if (plain) dataTitle(view, PATH);
+  linksCard.classList.add("rel-links-card");
+  const layout = el("div", { class: "rel-layout" },
+    el("div", { class: "rel-main", style: `--rel-map: ${map.width + 42}px` }, mapCard, linksCard),
+    el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard));
   main.replaceChildren(el("div", { class: "rel-page" },
     ...(plain ? [
       ...dataHead(view, PATH),
-      el("div", { class: "data-bar" }, intro, can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+      el("div", { class: "data-bar" }, intro, can ? el("div", { class: "actions rel-actions" }, linkTables, addTable) : null),
     ] : [
       el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12), el("span", { class: "crumb-now" }, "Relationships")),
       el("div", { class: "head" },
         el("div", { class: "head-text" }, el("h1", {}, "Relationships"), intro),
-        can ? el("div", { class: "actions" }, addTable, linkTables) : null),
+        can ? el("div", { class: "actions rel-actions" }, linkTables, addTable) : null),
     ]),
     tabs,
     can ? null : el("p", { class: "rel-readonly-note" }, icon("info", 14), "Read only here: this page can't write the project's files or open a pull request, so links can't be changed."),
     pendingSlot,
-    el("div", { class: "rel-layout" },
-      el("div", { class: "rel-main" }, mapCard, linksCard),
-      el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard))));
+    layout));
   drawPending();
-  map.measure();
-  const again = () => map.measure();
+  // Where the side cards don't fit beside the map they go under it, and then the picked
+  // table's columns come straight after the map, before the long list of links.
+  const again = () => {
+    layout.classList.toggle("stacked", layout.clientWidth < map.width + 42 + 20 + 296);
+    map.measure();
+  };
+  again();
   window.addEventListener("resize", again);
   view.signal.addEventListener("abort", () => window.removeEventListener("resize", again), { once: true });
 }

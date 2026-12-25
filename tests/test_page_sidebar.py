@@ -91,7 +91,7 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     o = opened()
     page = o.page
     page.goto(f"{site}/models")
-    page.locator(".data-table tbody tr").first.wait_for()
+    page.locator(".data-table tbody tr[data-name]").first.wait_for()
     assert page.locator("h1").inner_text() == "Data" and page.title() == "Tables · Data"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
@@ -101,17 +101,19 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     total = page.evaluate("fetch('/api/models?limit=1').then((r) => r.json()).then((b) => b.all)")
     assert tabs.nth(0).inner_text().split("\n")[1] == str(total)
     # the list in everyday words; FACT and DIM are for a table's own page
-    assert page.locator(".data-table thead").inner_text().strip().split("\t") == ["Table", "Holds", "Rows", "Metrics", "Made by"]
+    # (what a table holds is its band's heading; each row keeps it for a screen reader)
+    assert [text.strip() for text in page.locator(".data-table thead th").all_text_contents()] == ["Table", "What it is", "Holds", "Rows", "Metrics", "Made by"]
+    assert page.locator(".data-table .data-group").all_text_contents() == ["Things that happened", "Things you group by", "Other"]
     row = page.locator(".data-table tr[data-name=fct_marketing]")
-    assert row.locator("td").nth(0).inner_text() == "Things that happened" and row.locator("td").nth(3).inner_text().endswith(".sql")
+    assert row.locator("td.data-holds").text_content() == "Things that happened" and row.locator("td.data-made").inner_text().endswith(".sql")
     assert page.locator(".data-table .type-chip").count() == 0
     # search and the tiles still filter, and live in the link
     page.get_by_role("searchbox", name="Search tables").fill("dim_")
     page.wait_for_function("() => location.search.includes('search=dim_')")
-    page.wait_for_function(f"() => [...{ROOT}.querySelectorAll('.data-table tbody tr')].every((row) => row.dataset.name.startsWith('dim_'))")
+    page.wait_for_function(f"() => [...{ROOT}.querySelectorAll('.data-table tbody tr[data-name]')].every((row) => row.dataset.name.startsWith('dim_'))")
     page.get_by_role("searchbox", name="Search tables").fill("")
     page.wait_for_function("() => !location.search.includes('search')")
-    page.get_by_role("button", name="Things you split by").click()
+    page.get_by_role("button", name="Things you group by").click()
     page.wait_for_function("() => location.search.includes('type=dimension')")
     # a table's page: Data › Tables › its name, with its label as a detail
     page.goto(f"{site}/models/fct_marketing")

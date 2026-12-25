@@ -180,8 +180,8 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
         "dim_brands", "dim_channels", "dim_currencies", "fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
         "fct_site_visits", "fct_spend_fx"]
     marketing = squash(page.locator(".rel-box[data-model=fct_marketing]").inner_text())
-    assert marketing == "marketing FACT fct_marketing primary: fact (fact_id) foreign: brand (brand_name) foreign: channel (channel_name) 1 dimension · 5 metrics"
-    assert "brands DIM dim_brands primary: brand (brand_name)" in squash(page.locator(".rel-box[data-model=dim_brands]").inner_text())
+    assert marketing == "marketing FACT fct_marketing Key fact_id Link brand_name Link channel_name 5 metrics · 1 to group by"
+    assert "brands DIM dim_brands Key brand_name" in squash(page.locator(".rel-box[data-model=dim_brands]").inner_text())
     # the model a prediction made keeps predictions' dashed outline
     assert page.locator(".rel-box.predicted").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_predicted_gross_adds"]
     assert page.locator(".rel-box.predicted").evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
@@ -208,8 +208,8 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
     }}""")
     assert ends == [True] * 8
     legend = squash(page.locator(".rel-legend").inner_text())
-    assert legend == ("primary: the column that names one row. foreign: a column that points to another table's primary. "
-                      "An arrow runs from the foreign entity to its primary.")
+    assert legend == ("Key: the column that names one row. Link: a column that points to another table's key. "
+                      "An arrow runs from each link to its key; the picked table's arrows are lit.")
 
     # nothing pushes the page sideways: on a phone the map swipes inside its card, and says so
     assert opened.fits()
@@ -231,19 +231,19 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
     assert page.locator(".rel-box[aria-pressed=true]").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_marketing"]
     assert squash(card.locator(".rel-card-head").inner_text()) == "marketing FACT fct_marketing · pipeline/models/metrics.yml"
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
-    assert rows["fact_id bigint"] == "primary: fact"
-    assert rows["brand_name varchar"] == "foreign: brand" and rows["channel_name varchar"] == "foreign: channel"
+    assert rows["fact_id bigint"] == "Key"
+    assert rows["brand_name varchar"] == "Links to brand" and rows["channel_name varchar"] == "Links to channel"
     assert rows["date date"] == "time dimension"
     assert rows["group_name varchar"] == "Not exposed" and rows["ad_spend integer"] == "Not exposed"
     assert card.get_by_role("button", name="Expose dimensions").is_visible()
-    assert card.get_by_role("link", name="Open the model's page").get_attribute("href") == "/models/fct_marketing"
+    assert card.get_by_role("link", name="Open the table's page").get_attribute("href") == "/models/fct_marketing"
     # the link opens with that table selected; a key that is also a dimension says both
     page = opened.relationships(site, "?table=dim_brands")
     card = page.locator(".rel-selected")
     assert card.get_attribute("data-model") == "dim_brands"
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
-    assert rows == {"brand_id integer": "Not exposed", "brand_name varchar": "primary: brand · dimension"}
-    card.get_by_role("link", name="Open the model's page").click()
+    assert rows == {"brand_id integer": "Not exposed", "brand_name varchar": "Key · dimension"}
+    card.get_by_role("link", name="Open the table's page").click()
     page.get_by_role("heading", name="dim_brands").wait_for()
     assert location(page) == "/models/dim_brands"
     assert opened.errors == []
@@ -257,8 +257,8 @@ def test_the_links_list_says_each_join_and_remove_warns_and_shows_the_diff(site,
     rows = page.locator(".rel-links tbody tr")
     assert rows.count() == 8
     assert squash(page.locator(".rel-links tr[data-from='fct_marketing.brand_name']").inner_text()) == (
-        "fct_marketing.brand_name → dim_brands.brand_name brand many to one Remove" if opened.phone  # a card: "brand · many to one"
-        else "fct_marketing.brand_name dim_brands.brand_name brand many to one Remove")
+        "fct_marketing.brand_name → dim_brands.brand_name brand · many to one Remove" if opened.phone  # a card
+        else "fct_marketing.brand_name dim_brands.brand_name brand · many to one Remove")
     assert opened.fits()
 
     page.get_by_role("button", name="Remove the link from fct_marketing.brand_name").click()
@@ -299,7 +299,7 @@ def test_a_suggestion_opens_the_link_dialog_filled_in_and_save_writes_the_file(o
     assert suggestion.count() == 1
     assert squash(suggestion.locator(".rel-suggestion-text").inner_text()) == "fct_marketing.group_name matches dim_channel_groups.group_name: every value matches"
     assert squash(suggestion.locator(".rel-suggestion-why").inner_text()) == (
-        "same name; every value matches · entity group · adds dim_channel_groups to the semantic layer")
+        "same name; every value matches · key group · sets up dim_channel_groups too")
 
     suggestion.get_by_role("button", name="Link these").click()
     dialog = page.get_by_role("dialog", name="Link two tables")
@@ -322,9 +322,9 @@ def test_a_suggestion_opens_the_link_dialog_filled_in_and_save_writes_the_file(o
     # what becomes possible, and the diff
     dialog.locator(".rel-diff").first.wait_for()
     possible = dialog.locator(".rel-notice.info")
-    assert squash(possible.inner_text()) == "After the next build, Gross adds, Spend and 3 more can be split by group__group_code and 1 more."
+    assert squash(possible.inner_text()) == "After the next build, Gross adds, Spend and 3 more can be grouped by group__group_code and 1 more."
     dialog.get_by_role("checkbox", name="group_code").uncheck()
-    page.wait_for_function(f"() => {ROOT}.querySelector('.rel-dialog .rel-notice.info').textContent.endsWith('can be split by group__owner.')")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.rel-dialog .rel-notice.info').textContent.endsWith('can be grouped by group__owner.')")
     page.wait_for_function(f"() => !{ROOT}.querySelector('.rel-dialog .rel-diff').textContent.includes('group_code')")
     assert squash(dialog.locator(".rel-diff-head").inner_text()) == "pipeline/models/metrics.yml 10 lines added"
     added = diff(dialog, "add")
@@ -502,7 +502,7 @@ def test_expose_dimensions_ticks_a_column_and_shows_what_becomes_possible(site, 
     assert diff(dialog, "add") == ["- name: brand_id", "dimension: {type: categorical, label: Brand number}"]
     # the metrics of every table that links to brands
     possible = squash(dialog.locator(".rel-notice.info").inner_text())
-    assert possible.startswith("After the next build, ") and possible.endswith(" can be split by brand__brand_id.")
+    assert possible.startswith("After the next build, ") and possible.endswith(" can be grouped by brand__brand_id.")
     assert "Gross adds" in possible or "more" in possible
     # a label is plain text: template marks and long labels are refused as they are typed
     dialog.get_by_label("Label for brand_id").fill("Brand {{ env_var('X') }}")
@@ -686,7 +686,7 @@ def test_columns_spelt_in_capitals_keep_their_roles_ticks_and_links(site, opened
     page = opened.relationships(site, "?table=dim_channels")
     card = page.locator(".rel-selected")
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
-    assert rows == {"CHANNEL_ID integer": "Not exposed", "CHANNEL_NAME varchar": "primary: channel · dimension", "GROUP_NAME varchar": "dimension"}
+    assert rows == {"CHANNEL_ID integer": "Not exposed", "CHANNEL_NAME varchar": "Key · dimension", "GROUP_NAME varchar": "dimension"}
     # the arrows still leave from each foreign entity's own line (two lines apart on marketing)
     assert page.locator(".rel-line").count() == 8
     # a one to one link joins two keys: no Remove; the others keep theirs
@@ -793,13 +793,13 @@ def test_a_metrics_page_says_what_its_model_joins_and_links_to_the_map(site, ope
     card = page.locator(".rel-joins")
     card.wait_for()
     assert card.get_by_role("heading", name="Joins").is_visible()
-    assert squash(card.locator(".rel-card-note").inner_text()) == "Spend is defined on marketing, which joins 2 tables. It can be split by their dimensions."
+    assert squash(card.locator(".rel-card-note").inner_text()) == "Spend is defined on marketing, which joins 2 tables. It can be grouped by their dimensions."
     rows = [squash(text) for text in card.locator(".rel-join").all_inner_texts()]
-    assert rows == ["fct_marketing.brand_name → points to dim_brands.brand_name brand · many to one Model",
-                    "fct_marketing.channel_name → points to dim_channels.channel_name channel · many to one Model"] or rows == [
-        "fct_marketing.brand_name → dim_brands.brand_name brand · many to one Model",
-        "fct_marketing.channel_name → dim_channels.channel_name channel · many to one Model"]
-    assert card.get_by_role("link", name="Open the model dim_brands").get_attribute("href") == "/models/dim_brands"
+    assert rows == ["fct_marketing.brand_name → points to dim_brands.brand_name brand · many to one Table",
+                    "fct_marketing.channel_name → points to dim_channels.channel_name channel · many to one Table"] or rows == [
+        "fct_marketing.brand_name → dim_brands.brand_name brand · many to one Table",
+        "fct_marketing.channel_name → dim_channels.channel_name channel · many to one Table"]
+    assert card.get_by_role("link", name="Open the table dim_brands").get_attribute("href") == "/models/dim_brands"
     assert opened.fits()
     if opened.phone:
         assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".rel-joins a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
@@ -816,7 +816,7 @@ def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened)
     card = page.locator(".model-sections .rel-joins")
     card.wait_for()
     text = squash(card.inner_text())
-    assert "Links out This model links to no other." in text
+    assert "Links to This table links to no other." in text
     froms = card.locator(".rel-join .rel-join-columns .rel-mono:first-child").all_inner_texts()
     assert froms == ["fct_marketing.brand_name", "fct_predicted_gross_adds.brand", "fct_site_visits.brand_name",
                      "fct_spend_fx.brand_name"]
@@ -826,12 +826,12 @@ def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened)
     page.goto(f"{site}/models/fct_spend_fx")
     card = page.locator(".model-sections .rel-joins")
     card.wait_for()
-    assert card.locator(".rel-join").count() == 3 and "No model links here." in card.inner_text()
+    assert card.locator(".rel-join").count() == 3 and "No table links here." in card.inner_text()
     # a table that isn't in the semantic layer says so, and points at the page that adds it
     page.goto(f"{site}/models/dim_channel_groups")
     card = page.locator(".model-sections .rel-joins")
     card.wait_for()
-    assert "This table isn't in the semantic layer yet, so it joins nothing." in card.inner_text()
+    assert "This table isn't set up for metrics yet, so it links to nothing." in card.inner_text()
     assert card.get_by_role("link", name="Open Links").get_attribute("href") == "/relationships"
     assert opened.errors == []
 
@@ -852,7 +852,7 @@ def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
     assert "Read only here" in page.locator(".rel-readonly-note").inner_text()
     for name in ("Link two tables", "Add a table", "Expose dimensions", "Link these", "Add", "Remove"):
         assert page.locator(".rel-page").get_by_role("button", name=name, exact=True).count() == 0, name
-    assert page.locator(".rel-links .rel-remove").count() == 0 and page.locator(".rel-links thead th").count() == 4
+    assert page.locator(".rel-links .rel-remove").count() == 0 and page.locator(".rel-links thead th").count() == 3
     # everything to read is still there
     assert page.locator(".rel-box").count() == 8 and page.locator(".rel-links tbody tr").count() == 8
     assert page.locator(".rel-suggestion").count() == 1 and page.locator(".rel-waiting-row").count() == 2

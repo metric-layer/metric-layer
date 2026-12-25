@@ -7,13 +7,13 @@ opens it at 1280 and 390 px, in light and in dark. How it's calculated, the page
 is in test_page_calculation.py.
 
 What is here:
-- what it is: the category above the name, no file path or code name, a Forecast tag;
+- what it is: the category above the name, no file path or code name, a Predicted tag;
 - How it's doing: the number and its change are the dashboard's stat card's, it opens on the
   last 90 days by week against the 90 days before, a link's own view still wins, and a split
   chart keeps the number for the whole;
 - the card's menu: the table, hours, conditions, the SQL with rows and milliseconds, the CSV,
   Recent explores, and only what applies;
-- the rest folded: summaries, Split it by splitting the chart, a search past a dozen, rows with
+- the rest folded: summaries, Group by grouping the chart, a search past a dozen, rows with
   nothing to say left out, the open rows remembered, and everything the old cards showed now
   under For developers;
 - everyday words outside For developers; the keyboard; a phone; names that are markup;
@@ -186,7 +186,7 @@ def test_the_top_says_what_it_is_in_everyday_words(site, opened):
 def test_a_predicted_metric_is_tagged_forecast_and_a_plain_one_has_no_bookmark(site, opened):
     o, page = opened, opened.page
     card = go(page, site, "predicted_gross_adds")
-    assert page.locator("h1 .forecast-tag").inner_text() == "Forecast"
+    assert page.locator("h1 .forecast-tag").inner_text() == "Predicted"
     assert page.locator("h1 .forecast-tag").evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
     assert page.locator(".metric-head .predicted-badge").count() == 0  # the calculation says it in words
     assert card.locator(".doing-number .predicted-key").inner_text() == "Predicted"
@@ -202,6 +202,94 @@ def test_a_predicted_metric_is_tagged_forecast_and_a_plain_one_has_no_bookmark(s
     assert detail["featured"] is False
     go(page, site, "channel_count")
     assert page.locator("h1 .bookmark").count() == 0 and page.locator("h1 .forecast-tag").count() == 0
+    assert fits(o)
+
+
+def test_a_metric_the_projects_own_python_predicts_wears_the_same_pill(site, opened):
+    """`madeBy` is the project's own Python file that predicts a metric. It gets the pill of everything
+    predicted and says where it comes from, but it is no line into the future: its chart and dates stay."""
+    o, page = opened, opened.page
+    file = "predictions/customer_ltv/model.py"
+
+    def made(route):
+        response = route.fetch()
+        body = response.json()
+        if "metrics" in body:
+            for metric in body["metrics"]:
+                if metric["name"] == "channel_count":
+                    metric["madeBy"] = file
+        elif body.get("name") == "channel_count":
+            body["madeBy"] = file
+        route.fulfill(response=response, json=body)
+    page.route("**/api/metrics?*", made)
+    page.route("**/api/metrics/channel_count", made)
+    opens: list[dict] = []
+    page.route("**/api/open", lambda route: (opens.append(route.request.post_data_json), route.fulfill(json={"opened": True}))[1])
+    # the list: the same small dashed pill as a forecast's, and its tooltip names the file
+    page.goto(f"{site}/metrics")
+    page.locator(".mrow").first.wait_for()
+    tag = page.locator(".mrow[data-name='channel_count'] .forecast-tag")
+    assert tag.inner_text() == "Predicted" and tag.get_attribute("title") == f"Predicted by {file}"
+    assert tag.evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
+    assert page.locator(".mlist .forecast-tag").all_inner_texts() == ["Predicted", "Predicted"]  # the forecast, and this one
+    # its page: the pill, and where it comes from; the file's name opens it
+    card = go(page, site, "channel_count")
+    assert page.locator("h1 .forecast-tag").inner_text() == "Predicted"
+    facts = page.locator(".metric-facts")
+    assert f"Predicted by {file}" in squash(facts.inner_text())
+    facts.get_by_role("button", name=file).click()
+    page.wait_for_function("() => true")
+    until = __import__("time").monotonic() + 5
+    while not opens and __import__("time").monotonic() < until:
+        page.wait_for_timeout(50)
+    assert opens == [{"made": "channel_count"}]
+    # not a forecast over time: no Predicted key by the number, the usual dates, a solid line's switch
+    assert card.locator(".doing-number .predicted-key").count() == 0
+    assert o.explores[-1]["dates"] == "last_90_days"
+    assert fits(o)
+
+
+def test_start_at_zero_is_a_switch_that_lives_in_the_link(site, opened):
+    o, page = opened, opened.page
+    picture = "(card) => card.querySelector('.explore-result canvas').toDataURL()"
+    card = go(page, site, "gross_adds")
+    switch = card.get_by_role("switch", name="Start at zero")
+    # on, and a bare link says so
+    assert switch.get_attribute("aria-checked") == "true" and "zero" not in location(page)
+    assert switch.evaluate("(node) => node.getBoundingClientRect().height") >= 44
+    from_zero = card.evaluate(picture)
+    # off by the keyboard: the axis fits the numbers, the link says so, and nothing is asked again
+    asked = len(o.explores)
+    switch.focus()
+    page.keyboard.press("Space")
+    page.wait_for_function("() => location.search.includes('zero=off')")
+    assert switch.get_attribute("aria-checked") == "false" and location(page) == "/metrics/gross_adds?zero=off"
+    settled(page)
+    fitted = card.evaluate(picture)
+    assert fitted != from_zero and len(o.explores) == asked
+    # a reload keeps it, with grouped lines too
+    card = go(page, site, "gross_adds?zero=off&by=brand__name")
+    switch = card.get_by_role("switch", name="Start at zero")
+    assert switch.get_attribute("aria-checked") == "false"
+    assert location(page) == "/metrics/gross_adds?by=brand__name&zero=off"
+    grouped = card.evaluate(picture)
+    switch.click()
+    page.wait_for_function("() => !location.search.includes('zero')")
+    settled(page)
+    assert switch.get_attribute("aria-checked") == "true" and card.evaluate(picture) != grouped
+    # Back undoes it
+    page.go_back()
+    page.wait_for_function("() => location.search.includes('zero=off')")
+    card = page.locator(".doing-card")
+    card.locator(".explore-result canvas").first.wait_for()
+    assert card.get_by_role("switch", name="Start at zero").get_attribute("aria-checked") == "false"
+    # a percentage has the switch too, on until turned off
+    card = go(page, site, "cpa")
+    assert card.get_by_role("switch", name="Start at zero").get_attribute("aria-checked") == "true"
+    # a table has no axis, so no switch; the link keeps the choice for the chart
+    card = go(page, site, "gross_adds?zero=off&show=table")
+    assert card.get_by_role("switch").count() == 0 and card.locator(".chart-options").is_hidden()
+    assert location(page) == "/metrics/gross_adds?show=table&zero=off"
     assert fits(o)
 
 
@@ -258,7 +346,7 @@ def test_a_links_own_view_still_wins(site, opened):
     card = go(page, site, "cpa?dates=last_10_weeks&grain=month&by=brand__name&show=table&f.channel__group_name=Social")
     assert card.locator(".date-trigger").inner_text().replace("\n", "") == "Last 10 weeks · 12 Oct – 18 Dec"
     assert card.get_by_role("group", name="Grain").locator("[aria-pressed=true]").inner_text() == "Month"
-    assert card.get_by_role("button", name="Split by: Brand").count() == 1
+    assert card.get_by_role("button", name="Group by: Brand").count() == 1
     assert card.get_by_role("button", name="Channel group: Social").count() == 1
     assert card.locator("thead th").all_inner_texts()[0] == "Month" and card.locator("canvas").count() == 0
     sent = o.explores[-1]
@@ -373,7 +461,7 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
     card = go(page, site, "cpa")
     rows = page.locator(".more-card .fold")
     assert [squash(text) for text in rows.locator(".fold-head").all_inner_texts()] == [
-        "Split it by Brand, Channel group, Channel",
+        "Group by Brand, Channel group, Channel",
         "Used in Channels and brands, Growth overview",
         "Related metrics Gross adds, Spend, Channels, Gross billings",
         "For developers Name in queries cpa, file, table, dimensions, example query",
@@ -388,16 +476,16 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
     head.click()
     body = page.locator(f".more-card #{head.get_attribute('aria-controls')}")
     assert head.get_attribute("aria-expanded") == "true" and body.is_visible()
-    options = body.get_by_role("group", name="Split the chart by").get_by_role("button")
+    options = body.get_by_role("group", name="Group the chart by").get_by_role("button")
     assert options.all_inner_texts() == ["Brand", "Channel group", "Channel"]  # the two keys are for developers
     assert body.get_by_role("searchbox").count() == 0
     options.nth(0).click()
     page.wait_for_function("() => location.search === '?by=brand__name'")
     settled(page)
-    assert card.get_by_role("button", name="Split by: Brand").count() == 1 and o.explores[-1]["by"] == ["brand__name"]
+    assert card.get_by_role("button", name="Group by: Brand").count() == 1 and o.explores[-1]["by"] == ["brand__name"]
     assert [option.get_attribute("aria-pressed") for option in options.all()] == ["true", "false", "false"]
     # picked in the control above, the row follows
-    card.get_by_role("button", name="Split by: Brand").click()
+    card.get_by_role("button", name="Group by: Brand").click()
     page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=channel__name]").click()
     page.wait_for_function("() => location.search === '?by=channel__name'")
     assert [option.get_attribute("aria-pressed") for option in options.all()] == ["false", "false", "true"]
@@ -436,10 +524,10 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
 
     changed(page, "cpa", change)
     go(page, site, "cpa")
-    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Split it by", "For developers"]
+    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "For developers"]
     assert squash(row(page, "split", open_=False).locator(".fold-sum").inner_text()) == "Way 00, Way 01, Way 02 and 12 more"
     body = row(page, "split")
-    search = body.get_by_role("searchbox", name="Search 15 ways to split")
+    search = body.get_by_role("searchbox", name="Search 15 ways to group")
     assert body.locator(".split-option:visible").count() == 15
     search.fill("way 1")
     assert body.locator(".split-option:visible").all_inner_texts() == ["Way 10", "Way 11", "Way 12", "Way 13", "Way 14"]
