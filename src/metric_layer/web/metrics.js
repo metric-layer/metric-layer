@@ -22,7 +22,7 @@
 // view.host (propose, applyOverride, removeOverride) and view.writes.
 
 import { blockMenu } from "./blockmenu.js";
-import { el } from "./dom.js";
+import { el, steadily } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
 import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
 import { icon } from "./icons.js";
@@ -427,10 +427,14 @@ async function explore(area, view, metric, page = {}) {
     by = name;
     change({}, { again: !same, ...how });
   }
-  // A row of "Group by" groups the chart, and brings it into view.
+  // A row of "Group by" groups the chart. The page moves only when less than half of the chart is on
+  // screen, and then no further than it takes to see it.
   page.split = (name) => {
     split(name || "");
-    card.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    const box = result.getBoundingClientRect();
+    const seen = Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0);
+    if (seen >= Math.min(box.height, window.innerHeight) / 2) return;
+    result.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
 
   function drawControls() {
@@ -599,7 +603,8 @@ async function explore(area, view, metric, page = {}) {
     ].filter(Boolean));
   }
 
-  function draw() {
+  const draw = () => steadily(result, view.main, drawResult);
+  function drawResult() {
     dispose();
     dispose = () => {};
     options.hidden = true;

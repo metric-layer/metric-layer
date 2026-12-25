@@ -36,3 +36,59 @@ export function keepFocus(node, event, when = () => true) {
     (event.shiftKey ? list[list.length - 1] : list[0]).focus();
   }
 }
+
+// What scrolls `node`: a box a host put the page in, or the window.
+function scrollerOf(node) {
+  for (let at = node; at; at = at.parentNode || at.host) {
+    if (at instanceof Element && at !== document.documentElement && at !== document.body
+      && at.scrollHeight > at.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+
+const spare = new WeakMap(); // page -> what gives back the room it was lent
+
+// Draws a part of the page again without moving what the reader is looking at. A part that is
+// emptied and filled makes the page shorter for a moment, and a browser that is scrolled down then
+// moves up and stays there (Safari above all). So the part keeps its height while `draw` runs. When
+// the new content is shorter for good (a search that leaves three rows), `page` keeps enough room
+// below for the same scroll position, and gives it back as the reader scrolls up.
+export function steadily(node, page, draw) {
+  if (!node.isConnected) return draw();
+  const scroller = scrollerOf(node);
+  const top = scroller.scrollTop;
+  spare.get(page)?.();
+  node.style.minHeight = `${node.offsetHeight}px`;
+  try {
+    return draw();
+  } finally {
+    node.style.minHeight = "";
+    if (scroller.scrollTop !== top || top + scroller.clientHeight > scroller.scrollHeight) {
+      // How far the page's end is from where the window's end has to be. (A page shorter than the
+      // window says it is as high as the window, so scrollHeight alone can't tell.)
+      const own = page.offsetHeight;
+      const above = scroller === (document.scrollingElement || document.documentElement) ? 0 : scroller.getBoundingClientRect().top;
+      const end = page.getBoundingClientRect().bottom - above + scroller.scrollTop;
+      const lack = Math.ceil(top + scroller.clientHeight - end);
+      if (lack > 0) page.style.minHeight = `${own + lack}px`;
+      scroller.scrollTop = top;
+      if (lack > 0) lend(page, scroller, own, lack, top);
+    }
+  }
+}
+
+function lend(page, scroller, own, lack, top) {
+  const target = scroller === (document.scrollingElement || document.documentElement) ? window : scroller;
+  const back = () => {
+    target.removeEventListener("scroll", trim);
+    page.style.minHeight = "";
+    spare.delete(page);
+  };
+  const trim = () => {
+    const left = lack - Math.max(0, top - scroller.scrollTop);
+    if (left <= 0 || scroller.scrollTop <= 0) back();
+    else page.style.minHeight = `${own + left}px`;
+  };
+  target.addEventListener("scroll", trim, { passive: true });
+  spare.set(page, back);
+}

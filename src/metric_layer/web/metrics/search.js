@@ -27,7 +27,7 @@
 import { blockMenu } from "../blockmenu.js";
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { allowed, metricActions } from "../registry.js";
@@ -208,7 +208,7 @@ export async function renderMetricsList(main, view) {
     if (call !== asked || view.stale()) return;
     const key = asking({ whole: true, limit: 1 });
     if (!featured && !query.get("category")) beside = { key, facets: answer.facets }; // the list's own answer has the counts
-    draw(answer, featured, known);
+    steadily(box, main, () => draw(answer, featured, known));
     if (isBig(known) && (!beside || beside.key !== key)) counts(call, key, answer, featured, known);
   }
 

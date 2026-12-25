@@ -31,6 +31,8 @@ its GitHub release has its section here as the notes.
 
 ### Fixed
 
+- Changing a filter, the grain or what a chart is grouped by no longer moves the page. A browser that was scrolled
+  down jumped up, on a dashboard all the way to the top, because each chart is emptied before it is drawn again.
 - An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
 - dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
   ml writes used forms dbt 2 refuses.
