@@ -52,17 +52,20 @@ const spare = new WeakMap(); // page -> what gives back the room it was lent
 // emptied and filled makes the page shorter for a moment, and a browser that is scrolled down then
 // moves up and stays there (Safari above all). So the part keeps its height while `draw` runs. When
 // the new content is shorter for good (a search that leaves three rows), `page` keeps enough room
-// below for the same scroll position, and gives it back as the reader scrolls up.
-export function steadily(node, page, draw) {
+// below for the same scroll position, and gives it back as the reader scrolls up. `anchor` is what
+// stays where it is on screen when `node` is above what the reader is looking at.
+export function steadily(node, page, draw, anchor = null) {
   if (!node.isConnected) return draw();
   const scroller = scrollerOf(node);
-  const top = scroller.scrollTop;
+  let top = scroller.scrollTop;
+  const held = anchor && anchor.isConnected ? anchor.getBoundingClientRect().top + top : null;
   spare.get(page)?.();
   node.style.minHeight = `${node.offsetHeight}px`;
   try {
     return draw();
   } finally {
     node.style.minHeight = "";
+    if (held !== null) top = Math.max(0, top + anchor.getBoundingClientRect().top + scroller.scrollTop - held);
     if (scroller.scrollTop !== top || top + scroller.clientHeight > scroller.scrollHeight) {
       // How far the page's end is from where the window's end has to be. (A page shorter than the
       // window says it is as high as the window, so scrollHeight alone can't tell.)

@@ -14,7 +14,7 @@
 //                         other modules add (registerMetricSection)
 //   Recent explores       the last ten, kept in this browser
 //
-// moreCard(metric, view, {onSplit, extras, recents}) -> {node, open(key), setSplit(name)}, or
+// moreCard(metric, view, {onSplit, onShow, extras, recents}) -> {node, open(key), setSplit(name)}, or
 // null when no row has anything to say. A row with nothing to say isn't drawn. The rows
 // someone left open are remembered in this browser (localStorage, keyed by apiBase).
 // Where it comes from keeps the key "developers", and open("developers", ".dev-recent") opens
@@ -87,13 +87,21 @@ const rows = (items) => el("ul", { class: "fold-rows" }, items.map(([what, why])
 
 // ---- Group by ----
 
-function splits(metric, onSplit) {
+function splits(metric, onSplit, onShow) {
   const found = list(metric.dimensions).filter((each) => each && each.name && each.kind !== "time" && each.kind !== "entity");
   if (!found.length) return null;
   const buttons = new Map();
   let current = "";
+  // What a pick did, said under the options: the chart is above, maybe out of sight. It always says
+  // something, so a pick changes nothing's height down here.
+  const said = el("span", {});
+  const show = el("button", { type: "button", class: "link" }, "Show the chart");
+  show.addEventListener("click", () => onShow());
+  const note = el("p", { class: "split-note", role: "status" }, said, " ", show);
   const press = () => {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === current));
+    const picked = found.find((each) => each.name === current);
+    said.textContent = picked ? `The chart is grouped by ${picked.label || picked.name}.` : "Pick one to group the chart by it.";
   };
   const body = () => {
     const grid = el("div", { class: "split-grid", role: "group", "aria-label": "Group the chart by" });
@@ -114,7 +122,7 @@ function splits(metric, onSplit) {
     const others = list(metric.dimensions).filter((each) => each && each.name && (each.kind === "time" || each.kind === "entity"));
     const also = others.length ? el("p", { class: "split-also" }, el("span", { class: "split-also-word" }, "Also in queries"),
       others.map((each) => el("code", { class: "split-name", title: `${each.label || each.name}${each.kind === "entity" ? " (a key)" : " (a date)"}` }, each.name))) : null;
-    if (found.length <= SEARCH_PAST) return [grid, also];
+    if (found.length <= SEARCH_PAST) return [grid, note, also];
     const none = el("p", { class: "muted split-none", role: "status" });
     none.hidden = true;
     const input = el("input", { type: "search", class: "field split-search", placeholder: `Search ${found.length} ways to group`, "aria-label": `Search ${found.length} ways to group`, autocomplete: "off", spellcheck: "false" });
@@ -129,7 +137,7 @@ function splits(metric, onSplit) {
       none.hidden = shown > 0;
       none.textContent = shown ? "" : `Nothing matches “${input.value.trim()}”.`;
     });
-    return [input, grid, none, also];
+    return [input, grid, none, note, also];
   };
   return {
     key: "split", title: "Group by", summary: some(found.map((each) => each.label || each.name)), body,
@@ -241,9 +249,9 @@ function recent(recents) {
 
 // ---- the card ----
 
-export function moreCard(metric, view, { onSplit = () => {}, extras = [], recents = null } = {}) {
+export function moreCard(metric, view, { onSplit = () => {}, onShow = () => {}, extras = [], recents = null } = {}) {
   const kept = remembered(view);
-  const split = splits(metric, onSplit);
+  const split = splits(metric, onSplit, onShow);
   const parts = [split, usedIn(metric, view), related(metric, view), askFor(metric), source(metric, view, extras), recent(recents)].filter(Boolean);
   const folds = new Map(parts.map((part) => [part.key, fold(part.key, part.title, part.summary, part.body, kept)]));
   const node = el("section", { class: "card more-card", "aria-label": "More about this metric" }, [...folds.values()].map((each) => each.node));

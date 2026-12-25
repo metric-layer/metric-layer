@@ -103,6 +103,26 @@ def test_a_metrics_group_by_grain_and_zero(site, page):
         assert abs(top_of(control) - before) < 3
 
 
+def test_the_group_by_row_under_the_chart(site, page):
+    """It groups the chart above it without moving: the chart gets taller by its legend, the row stays."""
+    page.goto(f"{site}/metrics/gross_adds")
+    quiet(page)
+    head = page.locator(".more-card .fold-head", has_text="Group by")
+    if head.get_attribute("aria-expanded") != "true":
+        head.click()
+    option = page.locator('.split-option[data-dimension="brand__name"]')
+    for grouped in (True, False):
+        before = put_near_the_top(page, option)
+        option.evaluate("(node) => node.click()")  # Playwright's click would scroll to it first
+        quiet(page)
+        assert option.get_attribute("aria-pressed") == str(grouped).lower() and abs(top_of(option) - before) < 3, grouped
+        assert page.locator(".split-note").inner_text() == (
+            "The chart is grouped by Brand. Show the chart" if grouped else "Pick one to group the chart by it. Show the chart")
+    page.get_by_role("button", name="Show the chart").evaluate("(node) => node.click()")
+    page.wait_for_timeout(900)
+    assert -5 < top_of(page.locator(".doing-card")) < 60
+
+
 def test_room_lent_below_is_given_back(site, page):
     """A search that leaves few rows keeps the box where it is; scrolled up, the page is its own length again."""
     page.goto(f"{site}/models")

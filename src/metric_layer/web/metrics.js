@@ -276,9 +276,10 @@ async function detailPage(main, view, name) {
 
   // The explorer and the folded rows talk to each other: a row splits the chart, the chart's
   // menu opens Recent explores, and the explorer's list of them is drawn inside a row.
-  const page = { split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
+  const page = { split: () => {}, show: () => {}, recents: el("div", { class: "recent-list" }), more: null };
   page.more = drawn(moreCard, metric, view, {
     onSplit: (dimension) => page.split(dimension),
+    onShow: () => page.show(),
     extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
     recents: page.recents,
   });
@@ -427,15 +428,14 @@ async function explore(area, view, metric, page = {}) {
     by = name;
     change({}, { again: !same, ...how });
   }
-  // A row of "Group by" groups the chart. The page moves only when less than half of the chart is on
-  // screen, and then no further than it takes to see it.
+  // The folded "Group by" row groups the chart above it. The reader is down there, so the row stays
+  // where it is, however tall the chart gets; its own "Show the chart" goes up when they ask.
+  let below = null;
   page.split = (name) => {
+    below = page.more ? page.more.node : null;
     split(name || "");
-    const box = result.getBoundingClientRect();
-    const seen = Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0);
-    if (seen >= Math.min(box.height, window.innerHeight) / 2) return;
-    result.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
+  page.show = () => card.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
   function drawControls() {
     if (page.more) page.more.setSplit(by);
@@ -443,7 +443,7 @@ async function explore(area, view, metric, page = {}) {
     const picked = info.filters.filter((filter) => state.filters[filter.dimension] || filter.dimension === adding);
     const free = info.filters.filter((filter) => !picked.includes(filter));
     const options = calendar.length ? [...grains.filter((grain) => FINE.includes(grain) && grain === grainNow()), ...calendar] : grains;
-    controls.replaceChildren(...[
+    const parts = [
       range ? dateControl(ctx, {
         range, asOf: state.asOf, presets: listed, units: project.units || [], today, dataRange: project.dataRange, file: null,
         onApply: (pickedRange) => {
@@ -489,7 +489,8 @@ async function explore(area, view, metric, page = {}) {
           load();
         },
       })) : []),
-    ].filter(Boolean));
+    ].filter(Boolean);
+    steadily(controls, view.main, () => controls.replaceChildren(...parts));
   }
 
   // ---- Start at zero: a switch, shown while there is a chart ----
@@ -603,7 +604,10 @@ async function explore(area, view, metric, page = {}) {
     ].filter(Boolean));
   }
 
-  const draw = () => steadily(result, view.main, drawResult);
+  const draw = () => {
+    steadily(card, view.main, drawResult, below);
+    below = null;
+  };
   function drawResult() {
     dispose();
     dispose = () => {};
