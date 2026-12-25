@@ -5,12 +5,13 @@
 // dimensions it carries. What is picked lives in the link: /models?search=fct&type=fact&page=2.
 //
 // In ml dev's own frame the same list is Data's Tables tab (pages/data.js), in everyday words:
-// the tables under a heading for what they hold (things that happened, things you group by,
-// other), each with what it is, its rows and metrics, and the file that makes it. A table a
-// prediction makes wears the Predicted pill. The FACT and DIM labels stay on a table's own page.
+// the tables under a heading (Facts, Dimensions, Other), each with what it is, its rows and
+// metrics, and the file that makes it. A table a prediction makes wears the Predicted pill.
+// The same two words are the chip on a table's page and on the map; the list's last line says
+// once what they mean.
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { PAGE_SIZE, catalogStyles, modelPath, num, pageLink, pageOf, pager, tiles } from "../metrics/tiles.js";
@@ -21,8 +22,16 @@ import { dataHead, dataTitle, inData } from "../pages/data.js";
 export const TYPE_LABELS = { fact: "FACT", dimension: "DIM", other: "Other" };
 const TYPE_TITLES = { fact: "A fact table: it holds metrics", dimension: "A dimension table: other models link to it", other: "Neither a fact nor a dimension table" };
 
-// The same three, as Data's Tables tab says them.
-const HOLDS = { fact: "Things that happened", dimension: "Things you group by", other: "Other" };
+// The same three, as Data's pages say them: the filter, the list's bands, and one chip.
+export const HOLDS = { fact: "Facts", dimension: "Dimensions", other: "Other" };
+const ONE = { fact: "Fact", dimension: "Dimension" };
+const MEANS = { fact: "A fact table: what you count, one row for each thing that happened", dimension: "A dimension table: what you group by, one row for each customer, product or day" };
+export const TYPES_SAID = "Facts hold what you count, one row for each thing that happened. Dimensions hold what you group by, one row for each customer, channel or day.";
+
+// Data's chip: "Fact" or "Dimension", quiet, the same wherever a table is named. Null for the rest.
+export function kindChip(type) {
+  return type in ONE ? el("span", { class: `type-chip table-kind ${type}`, title: MEANS[type] }, ONE[type]) : null;
+}
 
 // A table a prediction makes: a forecast's (ml writes those under models/predictions/), or one
 // the project's own Python file fills (`madeBy`). Both wear the pill of everything predicted.
@@ -91,7 +100,8 @@ export async function renderModelsList(main, view) {
       return;
     }
     if (call !== asked || view.stale()) return;
-    draw(answer);
+    // The old rows stay until the new ones are in, and the page never gets shorter under the reader.
+    steadily(body, main, () => draw(answer));
   }
 
   function draw(answer) {
@@ -113,7 +123,7 @@ export async function renderModelsList(main, view) {
 
     const types = new Map((answer.facets && Array.isArray(answer.facets.tableTypes) ? answer.facets.tableTypes : []).map(([key, n]) => [String(key), Number(n) || 0]));
     tileSlot.replaceChildren(tiles({
-      label: plain ? "What a table holds" : "Table type", value: type,
+      label: plain ? "Kind of table" : "Table type", value: type,
       items: ["fact", "dimension", "other"].filter((each) => types.has(each) || each === type).map((each) => ({ value: each, label: names[each], count: types.get(each) || 0 })),
       onChange: (to) => change({ type: to }),
     }));
@@ -208,13 +218,15 @@ export async function renderModelsList(main, view) {
 
   if (plain) {
     count.className = "description data-foot";
+    const foot = el("div", { class: "data-foot" }, el("p", {}, TYPES_SAID), count);
+    count.className = "";
     main.replaceChildren(
       ...dataHead(view, "/models"),
       el("div", { class: "data-bar data-find" },
         el("label", { class: "control metrics-search" }, el("span", { class: "control-label" }, "Search tables"),
           el("div", { class: "search-box" }, icon("search", 15), input)),
         tileSlot),
-      showing, body, pages, count);
+      showing, body, pages, foot);
     await load();
     return;
   }

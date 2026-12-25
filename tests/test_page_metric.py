@@ -15,8 +15,8 @@ What is here:
   Recent explores, and only what applies;
 - the rest folded: summaries, Group by grouping the chart, a search past a dozen, rows with
   nothing to say left out, the open rows remembered, and everything the old cards showed now
-  under For developers;
-- everyday words outside For developers; the keyboard; a phone; names that are markup;
+  in Ask for it and Where it comes from;
+- everyday words outside those two rows; the keyboard; a phone; names that are markup;
 - mounted by a host in a narrow frame, where the page goes by its own width; an older server.
 """
 
@@ -168,10 +168,10 @@ def test_the_top_says_what_it_is_in_everyday_words(site, opened):
     assert page.evaluate(f"""() => [...{ROOT}.querySelector('.metric-head').parentElement.children].filter((each) => !each.hidden)
         .map((each) => each.classList[each.classList.length - 1])""") == ["crumbs", "metric-head", "calc-card", "explore-area", "more-card"]
     assert page.locator(".card h2").all_inner_texts()[:2] == ["How it's calculated", "How it's doing"]
-    # outside For developers the page uses no modelling words
+    # outside the rows about queries and files the page uses no modelling words
     outside = page.evaluate(f"""() => {{
         const copy = {ROOT}.querySelector('.metric-head').parentElement.cloneNode(true);
-        copy.querySelector('[data-fold=developers]').remove();
+        for (const key of ['ask', 'developers']) copy.querySelector(`[data-fold=${{key}}]`)?.remove();
         return copy.textContent;
     }}""")
     assert DEVELOPER_WORDS.findall(outside) == []
@@ -192,7 +192,7 @@ def test_a_predicted_metric_is_tagged_forecast_and_a_plain_one_has_no_bookmark(s
     assert card.locator(".doing-number .predicted-key").inner_text() == "Predicted"
     outside = page.evaluate(f"""() => {{
         const copy = {ROOT}.querySelector('.metric-head').parentElement.cloneNode(true);
-        copy.querySelector('[data-fold=developers]').remove();
+        for (const key of ['ask', 'developers']) copy.querySelector(`[data-fold=${{key}}]`)?.remove();
         return copy.textContent;
     }}""")
     assert DEVELOPER_WORDS.findall(outside) == []
@@ -406,10 +406,10 @@ def test_the_menu_holds_what_is_used_less_and_only_what_applies(site, opened):
     page.keyboard.press("Escape")
     assert "Add conditions" not in menu(page)
 
-    # Recent explores opens For developers, where the list is
+    # Recent explores opens the row of that name, where the list is
     menu(page, "Recent explores")
     recent = page.locator(".more-card .dev-recent")
-    assert recent.is_visible() and row(page, "developers", open_=False).get_attribute("aria-expanded") == "true"
+    assert recent.is_visible() and row(page, "recent", open_=False).get_attribute("aria-expanded") == "true"
     assert recent.locator(".recent").first.inner_text().split("\n")[:2] == ["CPA", "Last 90 days · week"]
     assert page.evaluate(f"{ROOT}.activeElement.classList.contains('recent')")
     assert fits(o)
@@ -469,12 +469,14 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
         "Group by Brand, Channel group, Channel",
         "Used in Channels and brands, Growth overview",
         "Related metrics Gross adds, Spend, Channels, Gross billings",
-        "For developers Name in queries cpa, file, table, dimensions, example query",
+        "Ask for it ml query cpa --by brand__name --grain month --dates last_12_months",
+        "Where it comes from fct_marketing · pipeline/models/metrics.yml",
+        "Recent explores The last 10, kept in this browser",
     ]
     heads = rows.locator(".fold-head")
     assert {head.get_attribute("aria-expanded") for head in heads.all()} == {"false"}
     assert page.locator(".more-card .fold-body:visible").count() == 0
-    assert rows.locator("h2").count() == 4  # each row is a heading
+    assert rows.locator("h2").count() == 6  # each row is a heading
 
     # Split it by: the labels; a click splits the chart above, a second takes the split away
     head = row(page, "split", open_=False)
@@ -482,7 +484,10 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
     body = page.locator(f".more-card #{head.get_attribute('aria-controls')}")
     assert head.get_attribute("aria-expanded") == "true" and body.is_visible()
     options = body.get_by_role("group", name="Group the chart by").get_by_role("button")
-    assert options.all_inner_texts() == ["Brand", "Channel group", "Channel"]  # the two keys are for developers
+    assert options.locator(".split-label").all_inner_texts() == ["Brand", "Channel group", "Channel"]
+    # each says the name a query uses, quietly; the keys and dates are named once, under them
+    assert options.locator(".split-name").all_inner_texts() == [each["name"] for each in api(site, "/metrics/cpa")["dimensions"] if each["kind"] not in ("time", "entity")]
+    assert body.locator(".split-also .split-name").all_inner_texts() == [each["name"] for each in api(site, "/metrics/cpa")["dimensions"] if each["kind"] in ("time", "entity")]
     assert body.get_by_role("searchbox").count() == 0
     options.nth(0).click()
     page.wait_for_function("() => location.search === '?by=brand__name'")
@@ -509,11 +514,11 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
 
     # the rows left open are open the next time, on any metric
     go(page, site, "spend")
-    assert [head.get_attribute("aria-expanded") for head in page.locator(".more-card .fold-head").all()] == ["true", "true", "true", "false"]
+    assert [head.get_attribute("aria-expanded") for head in page.locator(".more-card .fold-head").all()] == ["true", "true", "true", "false", "false", "false"]
     assert json.loads(page.evaluate("localStorage.getItem('ml:/api:metric-rows')")) == ["split", "used", "related"]
     row(page, "used", open_=False).click()
     go(page, site, "cpa")
-    assert [head.get_attribute("aria-expanded") for head in page.locator(".more-card .fold-head").all()] == ["true", "false", "true", "false"]
+    assert [head.get_attribute("aria-expanded") for head in page.locator(".more-card .fold-head").all()] == ["true", "false", "true", "false", "false", "false"]
     # Used in says what predicts a metric, and what it is a target for
     go(page, site, "gross_adds")
     assert [squash(text) for text in row(page, "used").locator("li").all_inner_texts()][-1] == "predicted_gross_adds a forecast of it"
@@ -529,15 +534,15 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
 
     changed(page, "cpa", change)
     go(page, site, "cpa")
-    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "For developers"]
+    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "Ask for it", "Where it comes from", "Recent explores"]
     assert squash(row(page, "split", open_=False).locator(".fold-sum").inner_text()) == "Way 00, Way 01, Way 02 and 12 more"
     body = row(page, "split")
     search = body.get_by_role("searchbox", name="Search 15 ways to group")
     assert body.locator(".split-option:visible").count() == 15
     search.fill("way 1")
-    assert body.locator(".split-option:visible").all_inner_texts() == ["Way 10", "Way 11", "Way 12", "Way 13", "Way 14"]
+    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Way 10", "Way 11", "Way 12", "Way 13", "Way 14"]
     search.fill("way_07")  # the name finds it too
-    assert body.locator(".split-option:visible").all_inner_texts() == ["Way 07"]
+    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Way 07"]
     search.fill("zzz")
     assert body.locator(".split-option:visible").count() == 0 and body.locator(".split-none").inner_text() == "Nothing matches “zzz”."
     assert fits(o)
@@ -549,44 +554,40 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
     page.unroute("**/api/metrics/cpa")
     changed(page, "cpa", bare)
     go(page, site, "cpa")
-    assert page.locator(".more-card .fold-title").all_inner_texts() == ["For developers"]
+    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Ask for it", "Where it comes from", "Recent explores"]
 
 
-def test_for_developers_holds_everything_the_old_cards_showed(site, opened):
+def test_the_last_rows_say_how_to_ask_for_it_and_where_it_comes_from_once(site, opened):
+    """What the page above already says (type, aggregation, expression, filter, format, category, grains)
+    isn't said again; what is left is how to ask for it, where it comes from, and the explores run here."""
     o, page = opened, opened.page
     detail = api(site, "/metrics/cpa")
     go(page, site, "cpa")
-    body = row(page, "developers")
-    assert body.locator(".dev-part > h3, .dev-extra h2").evaluate_all("(nodes) => nodes.map((node) => node.firstChild.textContent)") == [
-        "Definition", "Where it's counted", "In the catalog", "Dimensions", "Ask for it", "Joins", "Recent explores"]
-    facts = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in body.locator(".dev-facts:not(.dev-dimensions) .dev-fact").all()}
-    assert facts == {
-        "Name in queries": "cpa", "File": "pipeline/models/metrics.yml Open the file", "Type": "Ratio", "Numerator": "spend", "Denominator": "gross_adds",
-        "Filter": "None", "Format": "Currency", "Change": "Down is good (guessed from the name)",
-        "Table": "fct_marketing", "Semantic model": "marketing", "Relation": detail["model"]["relation"], "Base grain": "day",
-        "Grains": "day, week, month, quarter, year", "Dashboards": "channels growth",
-        "Category": "Marketing",
-    }
-    assert body.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
-    assert body.get_by_role("link", name="growth", exact=True).get_attribute("href") == "/dashboards/growth"
-    # every dimension by label and name, keys and time marked, counted as the picker groups them
-    dimensions = [squash(text) for text in body.locator(".dev-dimensions .dev-fact").all_inner_texts()]
-    assert dimensions == [squash(f"{each['label']} {'key ' if each['kind'] == 'entity' else 'time ' if each['kind'] == 'time' else ''}{each['name']}") for each in detail["dimensions"]]
-    page.wait_for_function(f"() => {ROOT}.querySelector('.dimension-counts')?.textContent")
-    assert body.locator(".dimension-counts").inner_text() == "Brand 2 · Channel 3 · Time 2"
-    # the example to copy, the joins, the explores run here
-    assert body.locator(".dev-example pre").first.inner_text() == detail["example"]["command"]
-    body.get_by_role("button", name="Copy: In a terminal").click()
+    assert page.locator(".more-card .fold-title", has_text="For developers").count() == 0
+    # Ask for it: the name a query uses, the command and the AI tool's arguments, each with Copy
+    ask = row(page, "ask")
+    assert squash(ask.locator(".ask-name").inner_text()) == "Its name in queries cpa Copy"
+    ask.get_by_role("button", name="Copy: the name in queries").click()
+    page.locator(".toast", has_text="Name copied.").wait_for()
+    assert page.evaluate("navigator.clipboard.readText()") == "cpa"
+    assert ask.locator(".dev-example pre").first.inner_text() == detail["example"]["command"]
+    ask.get_by_role("button", name="Copy: In a terminal").click()
     page.locator(".toast", has_text="Command copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == detail["example"]["command"]
-    body.locator(".rel-joins .rel-join").first.wait_for()
-    assert body.locator(".rel-joins").get_by_role("link").count() >= 3  # each joined table, and the way to the map
-    assert body.locator(".dev-recent .recent").first.inner_text().split("\n")[:2] == ["CPA", "Last 90 days · week"]
+    assert ask.get_by_role("button", name="Copy: For an AI tool (MCP arguments)").count() == 1
+    # Where it comes from: the table and the file as links, and only what the page doesn't say elsewhere
+    source = row(page, "developers")
+    facts = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in source.locator(".dev-fact").all()}
+    assert facts == {
+        "Counted from": "fct_marketing its columns, links and SQL are on the table's page",
+        "Defined in": "pipeline/models/metrics.yml Open the file",
+        "Change": "Down is good (guessed from the name)",
+    }
+    assert source.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
+    assert source.locator(".rel-joins").count() == 0  # the table's page draws its links
+    # Recent explores: its own row
+    assert row(page, "recent").locator(".dev-recent .recent").first.inner_text().split("\n")[:2] == ["CPA", "Last 90 days · week"]
     assert fits(o)
-    # an expression and a filter as they were written
-    go(page, site, "channel_count")
-    facts = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in row(page, "developers").locator(".dev-fact").all()}
-    assert facts["Aggregation"] == "count distinct" and facts["Type"] == "Simple"
 
 
 # ---- keyboard, a phone, markup -----------------------------------------------------------------
@@ -626,7 +627,7 @@ def test_nothing_is_wider_than_the_window_and_a_finger_can_hit_everything(site, 
     go(page, site, "cpa?by=brand__name")
     for head in page.locator(".more-card .fold-head").all():
         head.click()
-    page.locator(".more-card .rel-joins .rel-join").first.wait_for()
+    page.locator(".more-card .dev-example pre").first.wait_for()
     assert fits(o)
     wide = page.evaluate(f"""() => {{
         const main = {ROOT}.querySelector('.metric-head').parentElement.getBoundingClientRect();
@@ -667,7 +668,7 @@ def test_names_that_are_markup_stay_text(site, opened):
     assert page.locator("h1 .metric-title").inner_text() == EVIL
     assert page.locator(".crumbs a").nth(1).inner_text() == EVIL
     assert page.locator(".crumbs a").nth(1).get_attribute("href") == "/metrics?category=%3Cimg+src%3Dx+onerror%3Dalert%281%29%3E"
-    assert page.locator(".split-option").first.inner_text() == EVIL
+    assert page.locator(".split-option .split-label").first.inner_text() == EVIL
     assert squash(row(page, "related").locator("li").inner_text()) == f"{EVIL} {EVIL}"
     assert page.locator(".doing-card .block-menu-button").get_attribute("aria-label") == f"More: {EVIL}"
     text = page.evaluate(f"{ROOT}.querySelector('.metric-head').parentElement.textContent")
@@ -708,13 +709,12 @@ def test_a_host_mounts_the_page_in_its_own_frame(site, opened):
     items = page.get_by_role("menuitem").all_inner_texts()
     page.keyboard.press("Escape")
     assert "Show the SQL" not in items and "Show as a table" in items and "Download CSV" in items
-    facts = squash(row(page, "developers").locator(".dev-part").first.inner_text())
-    assert "File pipeline/models/metrics.yml Type" in facts and "Open the file" not in facts
+    facts = squash(row(page, "developers").locator(".dev-facts").first.inner_text())
+    assert "Defined in pipeline/models/metrics.yml" in facts and "Open the file" not in facts
     # sized by the frame, not the window: at 560 px the controls stack as on a phone
     if not o.phone:
         assert card.locator(".controls").evaluate("(node) => getComputedStyle(node).display") == "grid"
         assert card.locator(".control-dates").bounding_box()["width"] > 400
-        assert page.locator(".dev-grid").evaluate("(node) => getComputedStyle(node).gridTemplateColumns.split(' ').length") == 1
     assert page.evaluate(f"{ROOT}.querySelector('.metric-head').parentElement.scrollWidth") <= 560
     # a pick goes to the host's router, under its base path
     row(page, "split").get_by_role("button", name="Brand").click()

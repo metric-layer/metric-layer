@@ -180,8 +180,8 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
         "dim_brands", "dim_channels", "dim_currencies", "fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
         "fct_site_visits", "fct_spend_fx"]
     marketing = squash(page.locator(".rel-box[data-model=fct_marketing]").inner_text())
-    assert marketing == "marketing FACT fct_marketing Key fact_id Link brand_name Link channel_name 5 metrics · 1 to group by"
-    assert "brands DIM dim_brands Key brand_name" in squash(page.locator(".rel-box[data-model=dim_brands]").inner_text())
+    assert marketing == "fct_marketing Fact Key fact_id Link brand_name Link channel_name 5 metrics · 1 to group by"
+    assert "dim_brands Dimension Key brand_name" in squash(page.locator(".rel-box[data-model=dim_brands]").inner_text())
     # the model a prediction made keeps predictions' dashed outline
     assert page.locator(".rel-box.predicted").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_predicted_gross_adds"]
     assert page.locator(".rel-box.predicted").evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
@@ -190,7 +190,7 @@ def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(s
     labels = page.locator(".rel-arrow-label")
     assert labels.count() == 8 and page.locator(".rel-line").count() == 8 and page.locator(".rel-head").count() == 8
     said = [squash(text) for text in labels.all_text_contents()]
-    assert sorted(said).count("From marketing to brands: brand · many to one") == 1
+    assert sorted(said).count("From fct_marketing to dim_brands: brand · many to one") == 1
     assert sum(text.endswith("brand · many to one") for text in said) == 4  # PD1's site visits link to brands too
     assert sum(text.endswith("currency · many to one") for text in said) == 2 and sum(text.endswith("channel · many to one") for text in said) == 2
     # every arrow ends at the left edge of the box it points to, inside that box's height
@@ -229,12 +229,12 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
     page.locator(".rel-box[data-model=fct_marketing]").click()
     assert location(page) == "/relationships?table=fct_marketing"
     assert page.locator(".rel-box[aria-pressed=true]").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_marketing"]
-    assert squash(card.locator(".rel-card-head").inner_text()) == "marketing FACT fct_marketing · pipeline/models/metrics.yml"
+    assert squash(card.locator(".rel-card-head").inner_text()) == squash(f"fct_marketing Fact {api(site, '/models/fct_marketing')['description'] or ''}")
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
     assert rows["fact_id bigint"] == "Key"
-    assert rows["brand_name varchar"] == "Links to brand" and rows["channel_name varchar"] == "Links to channel"
-    assert rows["date date"] == "time dimension"
-    assert rows["group_name varchar"] == "Not exposed" and rows["ad_spend integer"] == "Not exposed"
+    assert rows["brand_name varchar"] == "Links to dim_brands" and rows["channel_name varchar"] == "Links to dim_channels"
+    assert rows["date date"] == "Time dimension Date"
+    assert rows["group_name varchar"] == "Not used" and rows["ad_spend integer"] == "Not used"
     assert card.get_by_role("button", name="Expose dimensions").is_visible()
     assert card.get_by_role("link", name="Open the table's page").get_attribute("href") == "/models/fct_marketing"
     # the link opens with that table selected; a key that is also a dimension says both
@@ -242,7 +242,7 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
     card = page.locator(".rel-selected")
     assert card.get_attribute("data-model") == "dim_brands"
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
-    assert rows == {"brand_id integer": "Not exposed", "brand_name varchar": "Key · dimension"}
+    assert rows == {"brand_id integer": "Not used", "brand_name varchar": "Key Dimension Brand"}
     card.get_by_role("link", name="Open the table's page").click()
     page.get_by_role("heading", name="dim_brands").wait_for()
     assert location(page) == "/models/dim_brands"
@@ -297,9 +297,9 @@ def test_a_suggestion_opens_the_link_dialog_filled_in_and_save_writes_the_file(o
     page = opened.relationships(base)
     suggestion = page.locator(".rel-suggestion")
     assert suggestion.count() == 1
-    assert squash(suggestion.locator(".rel-suggestion-text").inner_text()) == "fct_marketing.group_name matches dim_channel_groups.group_name: every value matches"
+    assert squash(suggestion.locator(".rel-suggestion-text").inner_text()) == "fct_marketing.group_name → could link to dim_channel_groups.group_name"
     assert squash(suggestion.locator(".rel-suggestion-why").inner_text()) == (
-        "same name; every value matches · key group · sets up dim_channel_groups too")
+        "Same name; every value matches. Also sets up dim_channel_groups.")
 
     suggestion.get_by_role("button", name="Link these").click()
     dialog = page.get_by_role("dialog", name="Link two tables")
@@ -411,7 +411,7 @@ def test_tables_not_in_the_semantic_layer_are_listed_and_add_a_table_writes_one(
     waiting = page.locator(".rel-waiting-row")
     listed = [squash(text) for text in waiting.all_inner_texts()]
     # models only: dbt adds no seed or snapshot to the semantic layer, and the time spine is left out
-    assert listed == ["dim_channel_groups model · 3 columns Add", "odd_orders model · 3 columns Add"]
+    assert listed == ["dim_channel_groups 3 columns Add", "odd_orders 3 columns Add"]
 
     page.get_by_role("button", name="Add dim_channel_groups to the semantic layer").click()
     dialog = page.get_by_role("dialog", name="Add a table")
@@ -686,7 +686,7 @@ def test_columns_spelt_in_capitals_keep_their_roles_ticks_and_links(site, opened
     page = opened.relationships(site, "?table=dim_channels")
     card = page.locator(".rel-selected")
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
-    assert rows == {"CHANNEL_ID integer": "Not exposed", "CHANNEL_NAME varchar": "Key · dimension", "GROUP_NAME varchar": "dimension"}
+    assert rows == {"CHANNEL_ID integer": "Not used", "CHANNEL_NAME varchar": "Key Dimension Channel", "GROUP_NAME varchar": "Dimension Channel group"}
     # the arrows still leave from each foreign entity's own line (two lines apart on marketing)
     assert page.locator(".rel-line").count() == 8
     # a one to one link joins two keys: no Remove; the others keep theirs
@@ -786,54 +786,71 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
 # ---- the Joins cards ----------------------------------------------------------------------------
 
 
-def test_a_metrics_page_says_what_its_model_joins_and_links_to_the_map(site, opened):
+def test_a_metrics_page_links_to_its_table_and_leaves_the_links_to_that_page(site, opened):
+    """In ml dev's own frame a metric's page names its table once, as a link; the table's page draws the links."""
     page = opened.page
     page.goto(f"{site}/metrics/spend")
-    page.locator(".more-card .fold[data-fold=developers] .fold-head").click()  # joins are for developers
-    card = page.locator(".rel-joins")
-    card.wait_for()
-    assert card.get_by_role("heading", name="Joins").is_visible()
-    assert squash(card.locator(".rel-card-note").inner_text()) == "Spend is defined on marketing, which joins 2 tables. It can be grouped by their dimensions."
-    rows = [squash(text) for text in card.locator(".rel-join").all_inner_texts()]
-    assert rows == ["fct_marketing.brand_name → points to dim_brands.brand_name brand · many to one Table",
-                    "fct_marketing.channel_name → points to dim_channels.channel_name channel · many to one Table"] or rows == [
-        "fct_marketing.brand_name → dim_brands.brand_name brand · many to one Table",
-        "fct_marketing.channel_name → dim_channels.channel_name channel · many to one Table"]
-    assert card.get_by_role("link", name="Open the table dim_brands").get_attribute("href") == "/models/dim_brands"
-    assert opened.fits()
-    if opened.phone:
-        assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".rel-joins a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
-    card.get_by_role("link", name="See fct_marketing in Data, Links").click()
-    page.locator(".rel-selected[data-model=fct_marketing]").wait_for()
-    assert location(page) == "/relationships?table=fct_marketing"
-    assert page.locator(".rel-box[aria-pressed=true]").get_attribute("data-model") == "fct_marketing"
+    page.locator(".more-card .fold[data-fold=developers] .fold-head").click()
+    body = page.locator(".more-card .fold[data-fold=developers] .fold-body")
+    assert body.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
+    assert page.locator(".more-card .rel-joins").count() == 0
+    body.get_by_role("link", name="fct_marketing", exact=True).click()
+    page.locator(".model-sections .rel-joins .nb-box").first.wait_for()
     assert opened.errors == []
 
 
-def test_a_models_page_shows_its_links_out_and_in_column_to_column(site, opened):
+def test_a_tables_page_draws_its_links_as_a_picture(site, opened):
     page = opened.page
     page.goto(f"{site}/models/dim_brands")
     card = page.locator(".model-sections .rel-joins")
-    card.wait_for()
-    text = squash(card.inner_text())
-    assert "Links to This table links to no other." in text
-    froms = card.locator(".rel-join .rel-join-columns .rel-mono:first-child").all_inner_texts()
-    assert froms == ["fct_marketing.brand_name", "fct_predicted_gross_adds.brand", "fct_site_visits.brand_name",
-                     "fct_spend_fx.brand_name"]
-    assert card.get_by_role("link", name="See dim_brands in Data, Links").get_attribute("href") == "/relationships?table=dim_brands"
+    card.locator(".nb-box").first.wait_for()
+    # the tables that link to it, each a box that opens that table; the key they point to is said once, on the arrow
+    assert card.get_by_role("list", name="Link to it (4)").get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == [
+        "fct_marketing", "fct_predicted_gross_adds", "fct_site_visits", "fct_spend_fx"]
+    assert card.locator(".nb-arrow .nb-label").all_text_contents() == ["brand_name"]
+    # a table says its own column only when it is spelt differently; a predicted table keeps the dashed outline
+    assert [squash(text) for text in card.locator(".nb-in .nb-box").all_inner_texts()] == [
+        "fct_marketing", "fct_predicted_gross_adds from brand", "fct_site_visits", "fct_spend_fx"]
+    assert card.locator(".nb-box.predicted").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_predicted_gross_adds"]
+    assert squash(card.locator(".nb-centre").inner_text()) == "dim_brands this table" and card.locator(".nb-out").count() == 0
+    assert squash(card.locator(".nb-said").inner_text()).startswith("4 tables link to it. Each link is many to one")
+    assert card.locator(".nb-box[data-model=fct_marketing]").get_attribute("href") == "/models/fct_marketing"
+    assert card.get_by_role("link", name="See it on the map of every table").get_attribute("href") == "/relationships?table=dim_brands"
     assert opened.fits()
-    # a fact: links out, none in
+    if opened.phone:
+        assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".rel-joins a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
+    # a fact: the tables it links to, each with the column that links
     page.goto(f"{site}/models/fct_spend_fx")
     card = page.locator(".model-sections .rel-joins")
-    card.wait_for()
-    assert card.locator(".rel-join").count() == 3 and "No table links here." in card.inner_text()
-    # a table that isn't in the semantic layer says so, and points at the page that adds it
-    page.goto(f"{site}/models/dim_channel_groups")
+    card.locator(".nb-box").first.wait_for()
+    assert card.locator(".nb-in").count() == 0 and card.locator(".nb-out .nb-box").count() == 3
+    assert len(card.locator(".nb-stub .nb-label").all_text_contents()) == 3
+    # a long side shows its first eight and a button for the rest
+    def many(route):
+        response = route.fetch()
+        body = response.json()
+        first = next(link for link in body["links"] if link["to"]["model"] == "dim_brands")
+        for n in range(26):
+            body["models"].append({**next(model for model in body["models"] if model["name"] == first["from"]["model"]), "name": f"fct_more_{n:02d}"})
+            body["links"].append({**first, "from": {**first["from"], "model": f"fct_more_{n:02d}"}})
+        route.fulfill(response=response, json=body)
+    page.route("**/api/relationships", many)
+    page.goto(f"{site}/models/dim_brands")
     card = page.locator(".model-sections .rel-joins")
-    card.wait_for()
-    assert "This table isn't set up for metrics yet, so it links to nothing." in card.inner_text()
-    assert card.get_by_role("link", name="Open Links").get_attribute("href") == "/relationships"
-    assert opened.errors == []
+    card.locator(".nb-box").first.wait_for()
+    assert card.locator(".nb-box:visible").count() == 8
+    card.get_by_role("button", name="Show all 30").click()
+    assert card.locator(".nb-box:visible").count() == 30 and card.get_by_role("button", name="Show all 30").count() == 0
+    assert opened.fits()
+    page.unroute("**/api/relationships")
+    # a table that isn't set up says so in its opening, and points at the page that sets it up; no empty card
+    page.goto(f"{site}/models/dim_channel_groups")
+    page.locator(".table-facts").wait_for()
+    assert page.locator(".rel-joins").count() == 0
+    fact = page.locator(".table-fact", has_text="Not set up for metrics yet.")
+    assert fact.get_by_role("link", name="Set it up in Links").get_attribute("href") == "/relationships"
+    assert [error for error in opened.errors if "fct_more" not in error] == []
+    opened.errors.clear()
 
 
 # ---- read only, and proposing -------------------------------------------------------------------

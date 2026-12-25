@@ -22,7 +22,7 @@
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
-import { TYPE_LABELS, predictedTable } from "../models/list.js";
+import { TYPE_LABELS, kindChip, predictedTable } from "../models/list.js";
 import { kindText, sameName } from "./words.js";
 
 const EDGE = 16; // the canvas's padding
@@ -40,8 +40,10 @@ const LABEL_FROM = 92;
 const RADIUS = 6;
 const TRIED = 6; // up to this many trunks, every order is tried
 
-const boxHeight = (model) => PAD * 2 + TITLE + LINE * (2 + Math.max(1, model.entities.length));
-const entityY = (box, index) => box.y + PAD + TITLE + LINE + LINE * index + LINE / 2;
+// `head` is how many lines a box has above its columns' lines, its title among them: 2 with the
+// table's name under the semantic model's, 1 where the table's name is the title.
+const heightOf = (model, head) => PAD * 2 + TITLE + LINE * (head + Math.max(1, model.entities.length));
+const lineY = (box, index, head) => box.y + PAD + TITLE + LINE * (head - 1) + LINE * index + LINE / 2;
 
 // Every order of a short list.
 function orders(list) {
@@ -53,7 +55,9 @@ function orders(list) {
 //   boxes:  [{model, x, y, w, h}]
 //   arrows: [{link, d, head: [x, y], label: {x, y, w}, first}]; `first` is the one arrow of
 //           those sharing a trunk whose label is shown
-export function layout(models, links) {
+export function layout(models, links, { head = 2 } = {}) {
+  const boxHeight = (model) => heightOf(model, head);
+  const entityY = (box, index) => lineY(box, index, head);
   const byName = new Map(models.map((model) => [model.name, model]));
   const real = links.filter((link) => byName.has(link.from.model) && byName.has(link.to.model));
   const incoming = new Map(models.map((model) => [model.name, []]));
@@ -259,9 +263,10 @@ function holds(model) {
 }
 
 // drawMap({models, links}, {selected, onSelect}) -> {node, select(name)}
-export function drawMap(data, { selected = null, onSelect }) {
-  const plan = layout(data.models, data.links);
-  const labelOf = new Map(data.models.map((model) => [model.name, model.semanticModel || model.name]));
+// `plain` (Data's Links tab): a box is titled with the table's name and wears Data's chip.
+export function drawMap(data, { selected = null, onSelect, plain = false }) {
+  const plan = layout(data.models, data.links, { head: plain ? 1 : 2 });
+  const labelOf = new Map(data.models.map((model) => [model.name, plain ? model.name : model.semanticModel || model.name]));
   const buttons = new Map();
 
   const boxes = plan.boxes.map((box) => {
@@ -271,9 +276,9 @@ export function drawMap(data, { selected = null, onSelect }) {
       type: "button", class: `rel-box${predictedTable(model) ? " predicted" : ""}`, "aria-pressed": String(model.name === selected),
       style: `left: ${box.x}px; top: ${box.y}px; width: ${box.w}px; height: ${box.h}px`,
     },
-    el("span", { class: "rel-box-title" }, el("b", {}, model.semanticModel || model.name),
-      type === "other" ? null : el("span", { class: `rel-kind ${type}` }, TYPE_LABELS[type])),
-    el("span", { class: "rel-box-line rel-box-table" }, model.name),
+    el("span", { class: "rel-box-title" }, el("b", {}, plain ? model.name : model.semanticModel || model.name),
+      plain ? kindChip(type) : type === "other" ? null : el("span", { class: `rel-kind ${type}` }, TYPE_LABELS[type])),
+    plain ? null : el("span", { class: "rel-box-line rel-box-table" }, model.name),
     model.entities.length
       ? model.entities.map((entity) => el("span", { class: `rel-box-line rel-box-entity ${entity.type === "foreign" ? "is-link" : "is-key"}`,
         title: entity.type === "foreign" ? `${entity.column} points to the key ${entity.name}` : `${entity.column} names one row (the key ${entity.name})` },
@@ -315,7 +320,7 @@ export function drawMap(data, { selected = null, onSelect }) {
   };
 
   const canvas = el("div", { class: "rel-canvas", style: `width: ${plan.width}px; height: ${plan.height}px` }, lines, boxes, labels);
-  const scroller = el("div", { class: "rel-map", role: "group", "aria-label": "Map of semantic models and their links", tabindex: "0" }, canvas);
+  const scroller = el("div", { class: "rel-map", role: "group", "aria-label": plain ? "Map of tables and their links" : "Map of semantic models and their links", tabindex: "0" }, canvas);
   const swipe = el("p", { class: "rel-swipe", hidden: "" }, "Swipe sideways to see the rest of the map.");
   const node = el("div", { class: "rel-map-wrap" }, scroller, swipe,
     plan.undrawn.length

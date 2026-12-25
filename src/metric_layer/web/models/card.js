@@ -6,10 +6,20 @@
 // See lineage once a page answers that path; then the sections other tracks registered
 // (page.js's registerModelSection), each drawn alone so one that fails leaves the rest.
 //
-// In ml dev's own frame it is a table of Data, and reads in that order: what it holds and what
-// predicts it under the name; the metrics counted from it and what they can be grouped by;
-// its columns; how it links (the Relationships track's card, joins.js); and last, For
-// developers: the names in the files. A host's frame keeps the page above.
+// In ml dev's own frame it is a table of Data, and one look says what it is, how it connects,
+// what it is made of and what uses it (plainPage):
+//
+//   the opening    its name, Fact or Dimension, Predicted when it is, the description, and a
+//                  short strip of facts: where it is in the warehouse, its size, the file that
+//                  makes it and the file that describes it
+//   Links          a picture: the tables that link to it, this table, the tables it links to
+//                  (the Relationships track's section, joins.js); a table with no links says
+//                  so in the strip and has no card
+//   Columns        each column once, with its type and what it is for (columns.js)
+//   Metrics        the metrics counted from it, each with its formula
+//   the SQL        that makes it, folded, as on a metric's page
+//
+// A host's frame keeps the page above.
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
@@ -19,7 +29,9 @@ import { pages } from "../registry.js";
 import { toast } from "../toast.js";
 import { catalogStyles, drawn, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
 import { dataTitle, inData } from "../pages/data.js";
-import { TYPE_LABELS, predictedPill, rowsText, typeChip } from "./list.js";
+import { sqlPart } from "../metrics/calculation.js";
+import { columnUses } from "./columns.js";
+import { TYPE_LABELS, kindChip, predictedPill, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
 function typeReason(model) {
@@ -77,9 +89,9 @@ function lineage(view, model) {
   return pageLink(view, `${view.settings.basePath}${path}`, "See lineage", { class: "plain" });
 }
 
-function about(model, title = "About") {
+function about(model) {
   const mono = (text) => el("span", { class: "mono" }, text);
-  return card(title, null, facts([
+  return card("About", null, facts([
     model.relation ? ["Table", mono(model.relation)] : null,
     model.file || model.sqlFile ? ["File", mono(model.file || model.sqlFile)] : null,
     ["Semantic model", model.semanticModel
@@ -116,17 +128,10 @@ function relationships(model, view) {
       : el("p", { class: "relation-none" }, "No model links here."));
 }
 
-function dimensions(model, plain = false) {
+function dimensions(model) {
   const list = Array.isArray(model.dimensions) ? model.dimensions : [];
   const out = model.links && Array.isArray(model.links.out) ? model.links.out : [];
   if (!list.length && !out.length) return null;
-  if (plain) {
-    return card("Group by", list.length ? plural(list.length, "column") : null,
-      list.map((dimension) => el("div", { class: "model-dimension" },
-        el("strong", {}, dimension.label || dimension.name), el("code", { class: "name-chip" }, dimension.name),
-        dimension.type === "time" ? el("span", { class: "muted" }, "a date") : null)),
-      out.length ? el("p", { class: "model-through" }, `${list.length ? "More" : "Its metrics are grouped"} through its links: ${out.map((link) => link.label || link.semanticModel || link.to).join(", ")}.`) : null);
-  }
   return card("Dimensions", plural(list.length, "dimension"),
     list.map((dimension) => el("div", { class: "model-dimension" },
       el("strong", {}, dimension.label || dimension.name), el("code", { class: "name-chip" }, dimension.name),
@@ -134,10 +139,10 @@ function dimensions(model, plain = false) {
     out.length ? el("p", { class: "model-through" }, `More dimensions come through the links above: ${out.map((link) => link.label || link.semanticModel || link.to).join(", ")}.`) : null);
 }
 
-function metricsDefined(model, view, plain = false) {
+function metricsDefined(model, view) {
   const list = Array.isArray(model.metricsDefined) ? model.metricsDefined : [];
   if (!list.length) return null;
-  return card(plain ? "Metrics" : "Metrics defined here", plain ? `${list.length} counted from this table` : plural(list.length, "metric"),
+  return card("Metrics defined here", plural(list.length, "metric"),
     el("div", { class: "defined" }, list.map((metric) => el("div", { class: "defined-row" },
       el("span", { class: "defined-name" },
         pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
@@ -145,18 +150,10 @@ function metricsDefined(model, view, plain = false) {
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || "")))));
 }
 
-function columns(model, plain = false) {
+function columns(model) {
   const list = Array.isArray(model.columns) ? model.columns : [];
   if (!list.length) return null;
-  // In everyday words: the key names one row, a link points at another table's key.
-  const linked = (column) => {
-    const entity = (Array.isArray(model.entities) ? model.entities : []).find((each) => each.name === column.entity);
-    return entity && entity.type === "foreign" ? `Links to ${column.entity}` : "Key";
-  };
-  const role = plain ? (column) => [
-    column.entity ? el("span", { class: "tag-chip" }, linked(column)) : null,
-    column.dimension ? el("span", { class: "tag-chip" }, "Group by") : null,
-  ].filter(Boolean) : (column) => [
+  const role = (column) => [
     column.entity ? el("span", { class: "tag-chip", title: `The key of the entity ${column.entity}` }, `entity: ${column.entity}`) : null,
     column.dimension ? el("span", { class: "tag-chip", title: `The dimension ${column.dimension}` }, "dimension") : null,
   ].filter(Boolean);
@@ -169,46 +166,125 @@ function columns(model, plain = false) {
         roles ? el("td", { class: "text" }, el("div", { class: "chips" }, role(column))) : null))))));
 }
 
+// "warehouse"."main"."dim_channels" as people say it: warehouse.main.dim_channels.
+const said = (relation) => String(relation || "").replace(/"([^"]+)"/g, "$1");
+
+// ---- a table of Data, in ml dev's own frame ----
+function plainPage(main, view, model, sections, buttons, kind, map) {
+  const { basePath } = view.settings;
+  const out = model.links && Array.isArray(model.links.out) ? model.links.out : [];
+  const back = model.links && Array.isArray(model.links.in) ? model.links.in : [];
+  const defined = Array.isArray(model.metricsDefined) ? model.metricsDefined : [];
+  const list = Array.isArray(model.columns) ? model.columns : [];
+  // A path or a dotted name breaks after / and . when it must, never inside a word.
+  const mono = (text) => el("span", { class: "mono" }, String(text).split(/(?<=[/.])/).flatMap((part, index) => (index ? [el("wbr", {}), part] : [part])));
+
+  // The file that predicts it opens from its name, where ml dev can open files.
+  let predictor = null;
+  if (model.madeBy && view.features.openFile && defined[0]) {
+    predictor = el("button", { type: "button", class: "file-link", title: "Open the file" }, String(model.madeBy));
+    predictor.addEventListener("click", () => view.client(view.signal).post("/open", { made: defined[0].name }).catch((error) => {
+      if (error.code !== "aborted") toast(predictor.closest(".ml"), error.message);
+    }));
+  } else if (model.madeBy) predictor = mono(String(model.madeBy));
+
+  // What it is built from and what is built from it, each a link to that table.
+  const every = map ? [...(Array.isArray(map.models) ? map.models : []), ...(Array.isArray(map.unmodelled) ? map.unmodelled : [])] : [];
+  const parentsOf = (each) => (Array.isArray(each.parents) ? each.parents.map(String) : []);
+  const from = parentsOf(every.find((each) => each.name === model.name) || {});
+  const feeds = every.filter((each) => parentsOf(each).includes(model.name)).map((each) => each.name);
+  const addable = Boolean(map && Array.isArray(map.unmodelled) && map.unmodelled.some((each) => each.name === model.name));
+  const tables = (names) => el("span", { class: "table-fact-links" }, names.flatMap((each, index) => [index ? ", " : null, pageLink(view, modelPath(view, each), each, { class: "catalog-link" })]));
+
+  const size = [typeof model.rowsAbout === "number" ? capital(rowsText(model.rowsAbout)) : null,
+    kind === "seed" ? "a seed (a CSV file)" : kind ? `a ${kind}` : model.materialized ? `a ${model.materialized}` : null].filter(Boolean).join(", ");
+  const fact = (name, ...value) => el("div", { class: "table-fact" }, el("dt", {}, name), el("dd", {}, value.flat(2).filter(Boolean)));
+  const strip = el("dl", { class: "card table-facts" }, [
+    model.relation ? fact("In the warehouse", mono(said(model.relation))) : null,
+    size ? fact("Size", size) : null,
+    model.file || model.sqlFile ? fact("Made by", mono(model.file || model.sqlFile), predictor ? el("div", { class: "table-fact-more" }, "Predicted by ", predictor) : null) : null,
+    model.semanticModel
+      ? fact("Described in", model.yamlFile ? mono(model.yamlFile) : null, el("div", { class: "table-fact-more" }, "as ", el("code", { class: "name-chip" }, model.semanticModel)))
+      : model.yamlFile ? fact("Described in", mono(model.yamlFile)) : null,
+    // A table Links can set up says so; a seed or a calendar table has nothing to set up.
+    !model.semanticModel && (!map || addable) ? fact("Metrics", "Not set up for metrics yet. ", pageLink(view, `${basePath}/relationships`, "Set it up in Links", { class: "catalog-link" })) : null,
+    from.length ? fact("Built from", tables(from)) : null,
+    feeds.length ? fact("Feeds", tables(feeds)) : null,
+    model.semanticModel && !out.length && !back.length ? fact("Links", "None. It links to no table, and none links to it.") : null,
+    Array.isArray(model.tags) && model.tags.length ? fact("Tags", el("div", { class: "chips" }, model.tags.map((tag) => el("span", { class: "chip" }, tag)))) : null,
+    model.group ? fact("Group", String(model.group)) : null,
+  ].filter(Boolean));
+
+  // Columns: each once, with what it is for. A column nothing uses is quiet.
+  const table = {
+    entities: model.entities, dimensions: model.dimensions, metrics: defined,
+    target: (entity) => (out.find((link) => link.entity === entity) || {}).to || null,
+    tableLink: (name) => pageLink(view, modelPath(view, name), name, { class: "catalog-link" }),
+    metricLink: (metric) => pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
+  };
+  // A table that isn't set up for metrics has nothing to say a column is for: name and type only.
+  const setUp = Boolean(model.semanticModel);
+  const columnsCard = list.length ? card("Columns", plural(list.length, "column"),
+    el("div", { class: "table-wrap" }, el("table", { class: `columns-table uses-table${setUp ? "" : " bare"}` },
+      el("thead", {}, el("tr", {}, ["Column", "Type", setUp ? "What it's for" : null].filter(Boolean).map((text) => el("th", { scope: "col", class: "text" }, text)))),
+      el("tbody", {}, list.map((column) => {
+        const uses = setUp ? columnUses(column, table) : null;
+        return el("tr", { class: !uses || uses.used ? "" : "unused" },
+          el("th", { scope: "row", class: "text" }, column.name), el("td", { class: "text column-type" }, String(column.type || "").toLowerCase() || "—"),
+          uses ? el("td", { class: "text" }, el("div", { class: "uses" }, uses.nodes)) : null);
+      }))))) : null;
+  if (columnsCard) columnsCard.classList.add("columns-card");
+
+  const metricsCard = defined.length ? card("Metrics", `${defined.length} counted from this table`,
+    el("div", { class: "defined" }, defined.map((metric) => el("div", { class: "defined-row" },
+      el("span", { class: "defined-name" },
+        pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
+        metric.hidden ? el("span", { class: "badge hidden-metric", title: "Left out of lists and search; still answers by name" }, "Hidden") : null),
+      el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || ""))))) : null;
+
+  // How it connects: the Relationships track's picture, when there is something to draw.
+  const joins = sections.find((section) => section.name === "joins");
+  const picture = joins && (out.length || back.length) ? drawn(joins.render, model, view) : null;
+  const rest = sections.filter((section) => section !== joins).map((section) => drawn(section.render, model, view)).filter(Boolean);
+  const sql = kind === "seed" || !(model.file || model.sqlFile) ? null
+    : el("section", { class: "card table-sql", "aria-label": "SQL" });
+  if (sql) {
+    const [button, box] = sqlPart({ model: model.name, sqlFile: model.sqlFile }, view);
+    sql.replaceChildren(el("div", { class: "calc-node" }, el("div", { class: "calc-folds" }, button), box));
+  }
+
+  main.replaceChildren(...[
+    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
+      el("span", {}, "Data"), icon("right", 12), pageLink(view, `${basePath}/models`, "Tables"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
+    el("div", { class: "head table-head" },
+      el("div", { class: "head-text" },
+        el("h1", {}, el("span", { class: "metric-title" }, model.name), " ", kindChip(model.tableType), predictedPill(model)),
+        model.description ? el("p", { class: "description metric-lede" }, model.description) : kind === "seed" ? el("p", { class: "description metric-lede" }, "A seed: a CSV file in the project, loaded as a table.")
+            : kind ? el("p", { class: "description metric-lede" }, `A dbt ${kind}.`) : null),
+      buttons.length ? el("div", { class: "actions" }, buttons) : null),
+    strip,
+    picture ? el("div", { class: "model-sections table-links" }, picture) : null,
+    columnsCard || metricsCard ? el("div", { class: `model-grid table-grid${columnsCard && metricsCard ? "" : " one"}` }, columnsCard, metricsCard) : null,
+    sql,
+    rest.length ? el("div", { class: "model-sections" }, rest) : null,
+  ].filter(Boolean));
+}
+
 export async function renderModel(main, view, name, sections = []) {
-  const [model] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`), catalogStyles(main)]);
+  const plain = inData(view); // ml dev's own frame: a table of Data
+  // In that frame the page also says which tables this one is built from and which it feeds: the
+  // map's answer knows (each table's `parents`). Without it the page draws all the same.
+  const [model, map] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`),
+    plain ? view.api.get("/relationships").catch(() => null) : null, catalogStyles(main)]);
   if (view.stale()) return;
   const { basePath } = view.settings;
-  const plain = inData(view); // ml dev's own frame: a table of Data
   if (plain) dataTitle(view, "/models", model.name);
   else if (view.settings.chrome === "full") document.title = `${model.name} · Models`;
   const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
 
   if (plain) {
-    // What it holds, how big it is, and what predicts it: one quiet line under the description.
-    const holds = { fact: "Things that happened", dimension: "Things you group by" }[model.tableType] || null;
-    const first = Array.isArray(model.metricsDefined) && model.metricsDefined[0] ? model.metricsDefined[0].name : null;
-    let predictor = null;
-    if (model.madeBy && view.features.openFile && first) {
-      predictor = el("button", { type: "button", class: "file-link", title: "Open the file" }, String(model.madeBy));
-      predictor.addEventListener("click", () => view.client(view.signal).post("/open", { made: first }).catch((error) => {
-        if (error.code !== "aborted") toast(predictor.closest(".ml"), error.message);
-      }));
-    } else if (model.madeBy) predictor = el("strong", {}, String(model.madeBy));
-    const said = [
-      holds ? el("span", { class: "metric-fact" }, holds) : null,
-      typeof model.rowsAbout === "number" ? el("span", { class: "metric-fact" }, capital(rowsText(model.rowsAbout))) : null,
-      predictor ? el("span", { class: "metric-fact" }, "Predicted by ", predictor) : null,
-    ].filter(Boolean);
-    main.replaceChildren(
-      el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-        el("span", {}, "Data"), icon("right", 12), pageLink(view, `${basePath}/models`, "Tables"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
-      el("div", { class: "head table-head" },
-        el("div", { class: "head-text" },
-          el("h1", {}, el("span", { class: "metric-title" }, model.name), " ", typeChip(model.tableType), predictedPill(model)),
-          model.description ? el("p", { class: "description metric-lede" }, model.description) : kind ? el("p", { class: "description metric-lede" }, `A dbt ${kind}.`) : null,
-          said.length ? el("p", { class: "metric-facts" }, said) : null),
-        buttons.length ? el("div", { class: "actions" }, buttons) : null),
-      el("div", { class: "model-grid" },
-        el("div", { class: "model-column" }, [metricsDefined(model, view, true), dimensions(model, true)].filter(Boolean)),
-        el("div", { class: "model-column" }, [columns(model, true)].filter(Boolean))),
-      el("div", { class: "model-sections" }, sections.map((section) => drawn(section.render, model, view)).filter(Boolean)),
-      el("div", { class: "model-developers" }, about(model, "For developers")));
+    plainPage(main, view, model, sections, buttons, kind, map);
     return;
   }
 

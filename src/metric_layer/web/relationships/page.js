@@ -16,12 +16,13 @@
 // then the page lists what was saved since.
 
 import { skeleton } from "../blocks/frame.js";
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
 import { dataHead, dataTitle, inData } from "../pages/data.js";
-import { typeChip } from "../models/list.js";
+import { columnUses } from "../models/columns.js";
+import { kindChip, typeChip } from "../models/list.js";
 import { allowed, pages } from "../registry.js";
 import { instantLabel } from "../shell.js";
 import { dimensionsDialog, linkDialog, removeDialog } from "./change.js";
@@ -108,11 +109,11 @@ export async function renderRelationships(main, view) {
   // ---- the map ----
   const selectedSlot = el("div", { class: "rel-slot" });
   const map = drawMap(data, {
-    selected,
+    selected, plain: inData(view),
     onSelect(name) {
       selected = name;
       map.select(name);
-      drawSelected();
+      steadily(selectedSlot, main, drawSelected);
       query.set("table", name);
       view.setUrl(`${basePath}${PATH}?${query}`, { replace: true });
       const box = selectedSlot.getBoundingClientRect();
@@ -122,11 +123,11 @@ export async function renderRelationships(main, view) {
   const builtAt = view.project && view.project.builtAt ? instantLabel(view.project.builtAt, view.project.timezone) : "";
   const mapCard = card(`${plural(data.models.length, inData(view) ? "table" : "semantic model")}, ${plural(data.links.length, "link")}`,
     `${builtAt ? `As of the build of ${builtAt}. ` : ""}Select a table to see its columns.`,
-    data.models.length ? map.node : el("div", { class: "empty" }, inData(view) ? "No table is set up yet. Add one to give it a key and columns to group by." : "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
+    data.models.length ? map.node : el("div", { class: "empty" }, inData(view) ? "No table is set up yet. Add one to give it a key and dimensions." : "No table is in the semantic layer yet. Add one to give it a key and dimensions."));
   mapCard.classList.add("rel-map-card");
 
   // ---- Links ----
-  const linksCard = card("Links", "The same links as a list: a column, and the key it points to.",
+  const linksCard = card("Every link", "A column, and the key it points to.",
     data.links.length
       ? el("div", { class: "table-wrap" }, el("table", { class: "rel-links" },
         el("thead", {}, el("tr", {},
@@ -151,6 +152,12 @@ export async function renderRelationships(main, view) {
       : null);
 
   // ---- the selected table ----
+  // In Data it says each column as the table's own page does (../models/columns.js).
+  const plain = inData(view);
+  const uses = (model) => ({
+    entities: model.entities, dimensions: model.dimensions,
+    target: (entity) => (data.links.find((link) => link.from.model === model.name && link.entity === entity) || { to: {} }).to.model || null,
+  });
   function drawSelected() {
     const model = data.models.find((each) => each.name === selected);
     if (!model) {
@@ -160,14 +167,17 @@ export async function renderRelationships(main, view) {
     const expose = can ? el("button", { type: "button", class: "plain small" }, "Expose dimensions") : null;
     if (expose) expose.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
     const node = el("section", { class: "card rel-card rel-selected", "aria-label": `The selected table: ${model.name}` },
-      el("div", { class: "rel-card-head" },
-        el("h2", {}, model.semanticModel || model.name, " ", typeChip(model.tableType)),
-        el("p", { class: "rel-card-note rel-mono" }, [model.name, model.yamlFile].filter(Boolean).join(" · "))),
+      plain ? el("div", { class: "rel-card-head" },
+        el("h2", {}, model.name, " ", kindChip(model.tableType)),
+        model.description ? el("p", { class: "rel-card-note" }, model.description) : null)
+        : el("div", { class: "rel-card-head" },
+          el("h2", {}, model.semanticModel || model.name, " ", typeChip(model.tableType)),
+          el("p", { class: "rel-card-note rel-mono" }, [model.name, model.yamlFile].filter(Boolean).join(" · "))),
       el("table", { class: "rel-columns" },
-        el("thead", {}, el("tr", {}, el("th", { scope: "col", class: "text" }, "Column"), el("th", { scope: "col", class: "text" }, "Role"))),
+        el("thead", {}, el("tr", {}, el("th", { scope: "col", class: "text" }, "Column"), el("th", { scope: "col", class: "text" }, plain ? "What it's for" : "Role"))),
         el("tbody", {}, model.columns.map((column) => el("tr", {},
           el("th", { scope: "row", class: "text" }, mono(column.name, { class: "rel-column-name" }), el("span", { class: "rel-column-type" }, typeText(column.type))),
-          el("td", { class: "text" }, role(model, column)))))),
+          el("td", { class: "text" }, plain ? el("div", { class: "uses" }, columnUses(column, uses(model)).nodes) : role(model, column)))))),
       expose ? el("div", { class: "rel-buttons" }, expose) : null,
       pageLink(view, modelPath(view, model.name), inData(view) ? "Open the table's page" : "Open the model's page", { class: "rel-link" }));
     node.dataset.model = model.name;
@@ -177,7 +187,7 @@ export async function renderRelationships(main, view) {
 
   // ---- Suggestions ----
   const suggestionsBody = el("div", { class: "rel-suggestions", "aria-live": "polite" }, notice("info", "Looking for likely links…"));
-  const suggestionsCard = card("Suggestions", "Likely links, found by name and data.", suggestionsBody);
+  const suggestionsCard = card("Suggestions", plain ? null : "Likely links, found by name and data.", suggestionsBody);
   view.api.get("/relationships/suggestions").then((answer) => {
     if (view.stale()) return;
     const found = Array.isArray(answer.suggestions) ? answer.suggestions : [];
@@ -188,11 +198,16 @@ export async function renderRelationships(main, view) {
           : each.match >= 1 ? "every value matches" : typeof each.match === "number" ? `${Math.floor(each.match * 100)}% of values match` : why;
         const button = can ? el("button", { type: "button", class: "plain small" }, "Link these") : null;
         if (button) button.addEventListener("click", () => linkDialog(view, data, { from: each.from, to: each.to, onSaved }));
-        const node = el("div", { class: "rel-suggestion" },
-          el("div", { class: "rel-suggestion-text" }, mono(columnName(each.from)), " matches ", mono(columnName(each.to)), tail ? `: ${tail}` : ""),
-          el("div", { class: "rel-suggestion-why" }, why ? `${why} · ` : "", "key ", mono(each.entity),
-            each.toInSemanticLayer === false ? ` · sets up ${each.to.model} too` : ""),
-          button);
+        const node = plain ? el("div", { class: "rel-suggestion" },
+          el("div", { class: "rel-suggestion-text" }, mono(columnName(each.from)), el("span", { class: "rel-suggestion-arrow" }, el("span", { "aria-hidden": "true" }, " → "), el("span", { class: "sr" }, " could link to ")), mono(columnName(each.to))),
+          el("div", { class: "rel-suggestion-why" }, why ? `${why.charAt(0).toUpperCase()}${why.slice(1)}.` : tail ? `${tail.charAt(0).toUpperCase()}${tail.slice(1)}.` : "",
+            each.toInSemanticLayer === false ? ` Also sets up ${each.to.model}.` : ""),
+          button)
+          : el("div", { class: "rel-suggestion" },
+            el("div", { class: "rel-suggestion-text" }, mono(columnName(each.from)), " matches ", mono(columnName(each.to)), tail ? `: ${tail}` : ""),
+            el("div", { class: "rel-suggestion-why" }, why ? `${why} · ` : "", "entity ", mono(each.entity),
+              each.toInSemanticLayer === false ? ` · adds ${each.to.model} to the semantic layer` : ""),
+            button);
         node.dataset.from = columnName(each.from);
         return node;
       }) : [notice("quiet", "No likely links found.")]),
@@ -205,13 +220,13 @@ export async function renderRelationships(main, view) {
   // ---- Not in the semantic layer yet ----
   const waitingCard = data.unmodelled.length
     ? card(inData(view) ? "Not set up yet" : "Not in the semantic layer yet",
-      inData(view) ? `Tables your metrics can't use yet.${can ? " Add one to give it a key and columns to group by." : ""}`
+      inData(view) ? "Tables with no key or dimensions yet."
         : `Tables with no semantic model.${can ? " Add one to give it a key and dimensions." : ""}`,
       el("div", { class: "rel-waiting" }, data.unmodelled.map((model) => {
         const add = can ? el("button", { type: "button", class: "plain small", "aria-label": `Add ${model.name} to the semantic layer` }, "Add") : null;
         if (add) add.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
         const row = el("div", { class: "rel-waiting-row" },
-          el("div", { class: "rel-waiting-text" }, mono(model.name), el("div", { class: "rel-waiting-note" }, `${model.resourceType || "model"} · ${plural((model.columns || []).length, "column")}`)),
+          el("div", { class: "rel-waiting-text" }, mono(model.name), el("div", { class: "rel-waiting-note" }, plain ? plural((model.columns || []).length, "column") : `${model.resourceType || "model"} · ${plural((model.columns || []).length, "column")}`)),
           add);
         row.dataset.model = model.name;
         return row;
@@ -226,7 +241,6 @@ export async function renderRelationships(main, view) {
   const tabs = relationshipTabs(view, PATH);
 
   // In ml dev's own frame this is Data's Links tab: Data's title and tabs, then the page's line and buttons.
-  const plain = inData(view);
   const intro = el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you."
     : plain ? "How your tables join, and the columns that link them." : "How your tables join: each table's entities, and the links between them.");
   if (plain) dataTitle(view, PATH);

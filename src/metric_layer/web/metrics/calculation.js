@@ -106,7 +106,7 @@ function sqlLines(lines) {
 }
 
 // The folded SQL: a button, and under it the file, with Copy and "Show all N lines".
-function sqlPart(source, view) {
+export function sqlPart(source, view) {
   const model = source.model;
   const id = `calc-sql-${++made}`;
   const box = el("div", { class: "calc-sql", id, role: "group", "aria-label": `The SQL that makes ${model}` });

@@ -405,12 +405,30 @@
 .fold-name { font: 13px var(--mono); }
 .fold-why { font-size: 13px; color: var(--muted); }
 .split-search { align-self: flex-start; width: min(320px, 100%); min-height: 40px; }
-.split-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 2px 16px; }
-.split-option { display: flex; align-items: center; min-width: 0; min-height: 36px; margin: 0 -8px; padding: 4px 8px; border: none; border-radius: 6px; background: none; font: inherit; font-size: 14px; color: var(--ink); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.split-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 24px; }
+.split-option { display: flex; align-items: baseline; gap: 12px; min-width: 0; min-height: 36px; margin: 0 -8px; padding: 4px 8px; border: none; border-radius: 6px; background: none; font: inherit; font-size: 14px; color: var(--ink); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .split-option[hidden] { display: none; }
 .split-option:hover { background: var(--accent-bg); color: var(--accent-ink); }
 .split-option[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
 .split-none { margin: 0; font-size: 13px; }
+/* The name a query uses, quietly beside the label people read. */
+.split-label { min-width: 0; }
+.split-name { flex: none; max-width: 60%; font: 12px/18px var(--mono); font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-option:hover .split-name, .split-option[aria-pressed="true"] .split-name { color: inherit; }
+.split-also { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0; padding-top: 12px; border-top: 1px solid var(--hair); font-size: 13px; color: var(--muted); }
+.split-also .split-name { max-width: 100%; }
+.fold-code { font: 12.5px var(--mono); color: var(--muted); }
+/* Ask for it: the name, then each way to ask as a block of code with its Copy inside. */
+.ask { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ask-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ask-name .describe-sub { margin: 0; }
+.ask-name .dev-name { padding: 5px 10px; font-size: 13px; }
+.ask .example { position: relative; display: block; }
+.ask .example pre { padding: 13px 104px 13px 14px; }
+.ask .example .plain { position: absolute; top: 5px; right: 5px; min-height: 34px; padding: 0 10px; gap: 6px; border-color: transparent; background: none; font-size: 13px; color: var(--accent-ink); }
+.ask .example .plain:hover { background: var(--accent-bg); }
+.dev-fact .dev-note { flex: 1 1 200px; font: 12px/20px var(--font); }
+.dev-recent .recent-none { margin: 0; }
 .dev-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 40px; align-items: start; }
 .dev-part { min-width: 0; }
 .dev-wide { grid-column: 1 / -1; }
@@ -445,7 +463,9 @@
   .fold-sum { order: 3; flex: 1 1 100%; font-size: 13px; }
   .fold-head[aria-expanded="true"] .fold-sum { display: none; }
   .fold-body { padding: 2px 16px 18px; }
-  .split-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .split-grid { grid-template-columns: minmax(0, 1fr); }
+  .ask .example pre { padding: 12px 12px 50px; }
+  .ask .example .plain { top: auto; bottom: 3px; right: 3px; min-height: 44px; }
   .split-option { min-height: 44px; }
   .dev-grid, .dev-dimensions { grid-template-columns: minmax(0, 1fr); }
   .dev-dimensions .dev-fact:nth-child(2) { border-top: 1px solid var(--hair); }
@@ -556,7 +576,6 @@ h1 .bookmark { position: relative; top: -2px; }
 .data-find .tile { flex-direction: row; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 0 14px; border-radius: 999px; }
 .data-find .tile-label { font-size: 13px; line-height: 18px; font-weight: 500; color: var(--ink-2); }
 .data-find .tile-count { font-size: 12px; line-height: 18px; font-weight: 500; color: var(--muted); }
-.data-foot { margin: 12px 0 0; font-size: 13px; }
 .data-card { padding: 0 0 6px; }
 .data-card > .table-wrap { margin: 0; }
 .ml .data-card th:first-child, .ml .data-card td:first-child { padding-left: 24px; }
@@ -575,17 +594,43 @@ h1 .bookmark { position: relative; top: -2px; }
 .data-name .forecast-tag { height: 20px; padding: 0 7px; font-size: 11px; }
 .ml .data-table td.data-about { min-width: 180px; max-width: 380px; color: var(--ink-2); white-space: normal; }
 .data-table td.data-made { line-height: 20px; }
-/* A table's page: its name as a metric's, the names in the files last. */
-.table-head { margin-bottom: 24px; }
+/* Data's one chip for a table's kind: Fact is filled, Dimension outlined, both in ink, not the accent. */
+.type-chip.table-kind { position: static; flex: none; min-height: 0; height: 22px; padding: 0 8px; border-radius: 6px; font: 600 12px/1 var(--font); letter-spacing: 0; white-space: nowrap; }
+.type-chip.table-kind.fact { background: var(--chip); color: var(--ink); }
+.type-chip.table-kind.dimension { border: 1px solid var(--control-line); background: none; color: var(--ink-2); }
+.data-foot { display: flex; flex-direction: column; gap: 2px; margin: 14px 0 0; font-size: 13px; color: var(--muted); max-width: 86ch; }
+.data-foot p { margin: 0; }
+
+/* ---- a table's page (ml dev's own frame): the opening and its strip of facts, the picture of
+   its links (relationships.css), its columns with what each is for, its metrics, its SQL ---- */
+.table-head { margin-bottom: 16px; }
 .table-head h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 0; }
 .table-head h1 .type-chip { margin-left: 0; }
+.ml .table-facts { display: flex; flex-flow: row wrap; gap: 1px; margin: 0 0 16px; padding: 0; overflow: hidden; background: var(--hair); }
+.table-fact { flex: 1 1 230px; min-width: 0; padding: 12px 20px 13px; background: var(--card); }
+.table-fact dt { margin-bottom: 3px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); }
+.table-fact dd { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink); overflow-wrap: break-word; }
+.table-fact .mono { font-size: 12.5px; }
+.table-fact-more { font-size: 12px; line-height: 20px; color: var(--muted); }
+.table-fact .file-link { font-size: 12px; }
+.table-fact-links .catalog-link { font-weight: 500; }
+@media (min-width: 901px) { .ml .table-grid:not(.one) { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); } }
+.ml .table-grid.one { grid-template-columns: minmax(0, 1fr); }
+.uses-table th[scope="row"] { padding-left: 0; font: 600 13px var(--mono); color: var(--ink); white-space: nowrap; text-align: left; }
+.uses-table:not(.bare) td:last-child { width: 62%; }
+.uses-table .column-type { font-size: 12px; color: var(--muted); }
+.uses { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; font: 13px/20px var(--font); color: var(--ink); }
+.use-word { color: var(--muted); }
+.use b { font-weight: 600; }
+.use-key { align-self: center; padding: 0 7px; border-radius: 6px; background: var(--chip); font-size: 12px; font-weight: 600; }
+.use-none { color: var(--faint); }
+.uses-table.bare { width: auto; min-width: min(420px, 100%); }
+.uses-table.bare th[scope="row"] { padding-right: 48px; }
+.uses-table tr.unused th[scope="row"] { font-weight: 400; color: var(--ink-2); }
+.ml .table-sql { margin-bottom: 16px; padding: 4px 16px; gap: 0; }
+.table-sql .calc-folds { margin: 0 -8px; }
+.table-sql .calc-sql { margin: 4px 0 12px; }
 .model-sections:not(:empty) { margin-bottom: 16px; }
-.model-sections .rel-joins { margin-bottom: 0; }
-.ml .model-sections .rel-card { padding: 20px 24px 16px; }
-.model-developers .describe-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; }
-.model-developers .describe-row:nth-last-child(-n + 2) { border-bottom: none; padding-bottom: 0; }
-.model-developers h2 { font-size: 14px; color: var(--muted); }
-.model-sections + .model-sections:not(:empty) { margin-bottom: 16px; }
 .model-sections .rel-joins { margin-bottom: 0; }
 .ml .model-sections .rel-card { padding: 20px 24px 16px; }
 .model-grid:has(> .model-column:empty) { grid-template-columns: minmax(0, 1fr); }
@@ -639,8 +684,7 @@ h1 .bookmark { position: relative; top: -2px; }
   .ml .data-table td.data-about { display: block; max-width: none; padding-top: 0; text-align: left; }
   .data-table td.data-about:empty { display: none; }
   .data-table td.data-about::before { content: none; }
-  .model-developers .describe-rows { grid-template-columns: minmax(0, 1fr); }
-  .model-developers .describe-row:nth-last-child(2) { border-bottom: 1px solid var(--hair); padding-bottom: 9px; }
+
   .metric-pop .picker-list { max-height: none; flex: 1 1 auto; }
   .metric-pop .sheet-head { padding-bottom: 0; }
   .picker-foot { display: none; }

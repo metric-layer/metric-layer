@@ -8,7 +8,7 @@ terms with a 67-character label in it. Chromium opens it at 1280 and 390 px, in 
 and every test ends with no console error.
 
 What is here:
-- the formula reads as a sentence; the definition as it was written is in For developers;
+- the formula reads as a sentence; the folded rows don't repeat it;
 - a metric in the formula opens its own calculation in place, to any depth; one that is there
   twice opens one panel; nothing above the panel moves;
 - a leaf names its table (a link that stays in the app) and offers the SQL, asked for only when
@@ -16,7 +16,7 @@ What is here:
 - a predicted metric, with its notes in dashed orange; a running total's note; conditions in words;
 - the keyboard, aria-expanded and aria-controls, focus rings, 44 px targets on a phone;
 - nothing is wider than the window, however long the formula;
-- an answer with no `calculation` has no card, and the definition as written stays in For developers; a name the answer doesn't hold is plain text;
+- an answer with no `calculation` has no card, and the definition as written is under Where it comes from; a name the answer doesn't hold is plain text;
 - a label that is markup stays text.
 """
 
@@ -149,11 +149,11 @@ def sentence(node) -> str:
 
 
 def facts(page) -> dict[str, str]:
-    """The definition as it was written: For developers, the page's last row, opened."""
+    """What the row Where it comes from says (its key is still "developers"), opened."""
     fold = page.locator(".more-card .fold[data-fold=developers]")
     if fold.locator(".fold-head").get_attribute("aria-expanded") != "true":
         fold.locator(".fold-head").click()
-    return {row.locator("dt").inner_text(): squash(row.locator("dd").inner_text()) for row in fold.locator(".dev-part").first.locator(".dev-fact").all()}
+    return {row.locator("dt").inner_text(): squash(row.locator("dd").inner_text()) for row in fold.locator(".dev-facts").first.locator(".dev-fact").all()}
 
 
 def without(page, name: str, change) -> None:
@@ -185,10 +185,9 @@ def test_a_ratio_reads_as_a_sentence_and_the_definition_card_doesnt_repeat_it(si
         return kids[at - 1].classList.contains('head') && kids[at + 1].classList.contains('explore-area')
           && Math.abs(kids[at].getBoundingClientRect().width - kids[at + 1].getBoundingClientRect().width) < 1;
     }}""")
-    # the definition as it was written is folded away, for developers
+    # the card says the definition, so the folded rows don't say it again
     assert page.get_by_role("heading", name="Definition").count() == 0
-    assert list(facts(page)) == ["Name in queries", "File", "Type", "Numerator", "Denominator", "Filter", "Format", "Change"]
-    assert facts(page)["Type"] == "Ratio"
+    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
     assert fits(o)
 
 
@@ -285,7 +284,7 @@ def test_a_simple_metric_shows_its_table_and_the_sql_that_makes_it(site, opened)
     assert sentence(card.locator(".calc-formula")) == "Gross adds = Sum of gross_adds"
     assert card.locator(".calc-tok").count() == 0 and card.get_by_role("link", name="Open Gross adds").count() == 0
     assert squash(card.locator(".calc-from").inner_text()) == "From the table fct_marketing · dated by date"
-    assert list(facts(page)) == ["Name in queries", "File", "Type", "Aggregation", "Expression", "Filter", "Format", "Change"]
+    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
     fold = card.get_by_role("button", name="The SQL that makes fct_marketing")
     assert fold.get_attribute("aria-expanded") == "false"
     assert not any(url.endswith("/sql") for url in o.requests)  # asked for only when someone opens it
@@ -320,7 +319,7 @@ def test_conditions_and_running_totals_are_said_in_words(site, opened):
     card = go(page, site, "website_spend")
     assert sentence(card.locator(".calc-formula")) == (
         "Website spend = Sum of ad_spend where Channel is Paid search and Date is on or after 1 Jan 2026")
-    assert "channel__name" in facts(page)["Filter"]  # as it was written, for developers
+    assert "channel__name" in facts(page)["Filter, as written"]  # in its own words, under Where it comes from
     card = go(page, site, "big_days")
     assert sentence(card.locator(".calc-formula")) == "Big days = Count of rows where gross_adds is more than 10"
     assert card.locator(".calc-where code").all_inner_texts() == ["gross_adds"]  # a column's own name is set as code
@@ -439,7 +438,7 @@ def test_without_a_calculation_the_card_isnt_drawn_and_the_definition_is_still_t
     page.locator(".doing-card canvas").wait_for()
     assert page.locator(".calc-card").count() == 0
     assert page.locator(".card h2").first.inner_text() == "How it's doing"
-    assert facts(page)["Numerator"] == "spend" and facts(page)["Denominator"] == "gross_adds" and facts(page)["Filter"] == "None"
+    assert facts(page)["Numerator"] == "spend" and facts(page)["Denominator"] == "gross_adds" and facts(page)["Type"] == "Ratio"
     assert fits(o)
 
 
