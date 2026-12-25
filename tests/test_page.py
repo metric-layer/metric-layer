@@ -767,13 +767,22 @@ def own_site(project, tmp_path):
     _stop(process)
 
 
+SETTLED = """() => {
+  const root = document.getElementById("ml").shadowRoot;
+  const cards = [...root.querySelectorAll(".card")];
+  return cards.length > 0 && !root.querySelector(".refreshing")
+    && cards.every((card) => card.dataset.state && !card.hasAttribute("aria-busy"));
+}"""
+
+
 def settle(page) -> None:
-    """Every card has drawn its newest answer: none is loading, none is waiting on a pick."""
-    page.wait_for_function("""() => {
-      const cards = [...document.getElementById("ml").shadowRoot.querySelectorAll(".card")];
-      return cards.length > 0 && cards.every((card) => card.dataset.state && !card.hasAttribute("aria-busy"));
-    }""", timeout=30_000)
-    page.wait_for_timeout(150)
+    """Every card has drawn its newest answer: none is loading, none is waiting on a pick. Still so a
+    moment later, because just after a click or Back the old cards are there and look drawn."""
+    while True:
+        page.wait_for_function(SETTLED, timeout=30_000)
+        page.wait_for_timeout(150)
+        if page.evaluate(SETTLED):
+            return
 
 
 def query(page) -> str:
