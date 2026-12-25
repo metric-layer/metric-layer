@@ -8,12 +8,13 @@ the way you would.
 
 ## The map
 
-Each semantic model is a box: its table, FACT or DIM, its entities (the key, and the columns
-that point to other tables), and how many dimensions and metrics it has. An arrow runs from a
-foreign entity to the table whose primary entity has its name, labelled `brand · many to one`.
+Each semantic model is a box: its table, FACT or DIM, its **Key** (the primary entity), each **Link**
+(a foreign entity: a column that points to another table's key), and how many metrics and columns to
+group by it has. An arrow runs from each link to its key, labelled `brand · many to one`; arrows to
+one key share a line, and the ones of the table you pick are lit.
 The **Links** list shows the same joins in words.
 
-**Not in the semantic layer yet** lists the models with no semantic model. The time spine isn't
+**Not set up yet** lists the models with no semantic model. The time spine isn't
 listed, and neither are seeds and snapshots: dbt adds only models to the semantic layer. To add
 one, make a model that selects from it.
 

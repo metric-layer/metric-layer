@@ -611,6 +611,11 @@ h1 .bookmark { position: relative; top: -2px; }
   .pager-buttons { flex: 1 1 100%; }
   .pager-buttons > * { flex: 1 1 0; }
   .describe-row { grid-template-columns: 108px minmax(0, 1fr); }
+  .columns-table th, .columns-table td { padding-left: 6px; padding-right: 6px; }
+  .columns-table th:first-child { padding-left: 0; }
+  .columns-table :is(th, td):last-child { padding-right: 0; }
+  .columns-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
+  .columns-table .tag-chip { white-space: normal; height: auto; }
   .example { flex-direction: column; align-items: stretch; }
   /* The models: one card for each, the same way. */
   .models-table thead { display: none; }

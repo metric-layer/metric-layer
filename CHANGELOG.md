@@ -11,8 +11,15 @@ its GitHub release has its section here as the notes.
   stays, and predicts what each customer will pay over five years. It is the metric `predicted_ltv`, beside CPA in the
   Company Overview's table.
 
+- A metric that a Python file of your own predicts has the **Predicted** tag, like a forecast, and its page names the
+  file. ml sees it by itself.
+- **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
+
 ### Changed
 
+- The Metrics, Tables and Links pages are easier to read. Headings look like headings, a table's page uses everyday
+  words, and on the map of links the arrows to one table share a line.
+- "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.
 - The sample's pipeline is easier to read. Each table in `models/marts` is a plain select, with its columns,
@@ -24,6 +31,7 @@ its GitHub release has its section here as the notes.
 
 ### Fixed
 
+- An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
 - dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
   ml writes used forms dbt 2 refuses.
 

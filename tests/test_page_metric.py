@@ -283,8 +283,13 @@ def test_start_at_zero_is_a_switch_that_lives_in_the_link(site, opened):
     card = page.locator(".doing-card")
     card.locator(".explore-result canvas").first.wait_for()
     assert card.get_by_role("switch", name="Start at zero").get_attribute("aria-checked") == "false"
-    # a percentage has the switch too, on until turned off
+    # a ratio opens fitted to its numbers; its link says when it starts at zero instead
     card = go(page, site, "cpa")
+    switch = card.get_by_role("switch", name="Start at zero")
+    assert switch.get_attribute("aria-checked") == "false" and "zero" not in location(page)
+    switch.click()
+    page.wait_for_function("() => location.search.includes('zero=on')")
+    card = go(page, site, "cpa?zero=on")
     assert card.get_by_role("switch", name="Start at zero").get_attribute("aria-checked") == "true"
     # a table has no axis, so no switch; the link keeps the choice for the chart
     card = go(page, site, "gross_adds?zero=off&show=table")
@@ -715,3 +720,33 @@ def test_a_host_mounts_the_page_in_its_own_frame(site, opened):
     row(page, "split").get_by_role("button", name="Brand").click()
     page.wait_for_function("() => window.went.length > 0")
     assert page.evaluate("window.went.at(-1)") == "/acme/production/metrics/cpa?by=brand__name"
+
+
+def test_a_fitted_axis_never_writes_the_same_label_twice(site, opened):
+    """Off zero, the numbers can be close together: 1.52% to 1.69%, or $1.21M to $1.24M. An axis's labels
+    get the decimals its steps need, and an axis from zero reads as it always did."""
+    if opened.width != 1280 or opened.scheme != "light":
+        pytest.skip("the words don't change with the shape")
+    page = opened.page
+    go(page, site, "cpa")
+    found = page.evaluate("""async () => {
+      const { fmt } = await import("/assets/format.js");
+      const { axisStep } = await import("/assets/chartopts.js");
+      const axis = (values, info, from, to) => {
+        const step = axisStep(values);
+        const labels = [];
+        for (let at = from; at <= to + step / 1e6; at += step) labels.push(fmt(at, info, { compact: "axis", step }));
+        return labels;
+      };
+      return {
+        rate: axis([0.0152, 0.0169], { format: "percent" }, 0.015, 0.017),
+        money: axis([1212000, 1238000], { format: "currency" }, 1210000, 1240000),
+        ltv: axis([535.2, 570.6], { format: "currency" }, 530, 580),
+        fromZero: [0, 0.005, 0.01].map((value) => fmt(value, { format: "percent" }, { compact: "axis" })),
+        same: [axisStep([]), axisStep([3, 3]), axisStep([null, 4])],
+      };
+    }""")
+    assert found["rate"] == ["1.50%", "1.55%", "1.60%", "1.65%", "1.70%"]
+    assert found["money"] == ["$1.21M", "$1.215M", "$1.22M", "$1.225M", "$1.23M", "$1.235M", "$1.24M"]
+    assert found["ltv"] == ["$530", "$540", "$550", "$560", "$570", "$580"]
+    assert found["fromZero"] == ["0.0%", "0.5%", "1.0%"] and found["same"] == [None, None, None]

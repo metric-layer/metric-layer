@@ -125,7 +125,7 @@ The file is parsed, never run: no anchors, aliases or YAML tags.
 ## The Metrics page
 
 The list is one table, the same for every project. Each row is a metric: its name (with a
-bookmark when it is featured, and the **Certified**, **Plan** and dashed **Forecast** tags), its
+bookmark when it is featured, and the **Certified**, **Plan** and dashed **Predicted** tags), its
 description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be grouped by.
 **Group by** names the first two dimensions and then `+60`, which opens all of them with a box to
 search them; keys and time aren't counted. A long name wraps, a long description takes two lines
@@ -180,17 +180,21 @@ metric's own definition, so there is nothing to write twice.
 
 - **What it is.** Its category (a link to the list narrowed to it), its name, a bookmark when it is
   featured, a **Certified** badge, the description, and, when it has them, what else it is called
-  and who owns it. A predicted metric is tagged **Forecast**. In `ml dev` this is also where the
-  page says `Bookmarked in catalog.yml` and `Forecast set up in predictions/predictions.yml`; a
-  click on the file's name opens it.
+  and who owns it. A predicted metric is tagged **Predicted**: a forecast, and a metric counted
+  from a table that a Python file of your own makes (`@model`). ml sees that by itself; a metric on
+  such a table that isn't a prediction says `predicted: false` in its `config.meta`. In `ml dev` this
+  is also where the page says `Bookmarked in catalog.yml`, `Forecast set up in
+  predictions/predictions.yml` and `Predicted by predictions/customer_ltv/model.py`; a click on the
+  file's name opens it.
 - **How it's calculated.** The formula above.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
   the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
-  and filters change it, and the view lives in the link. The card's menu has what is used less:
+  and filters change it, and the view lives in the link. **Start at zero** says where the chart's
+  axis starts: turn it off to see only the range the numbers are in (a ratio opens that way). The card's menu has what is used less:
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
-- **The rest, folded**, each row with a one-line summary: **Split it by** (every way to split it;
-  a click splits the chart, and past a dozen there is a search box), **Used in** (dashboards,
+- **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
+  a click groups the chart, and past a dozen there is a search box), **Used in** (dashboards,
   plans, forecasts), **Related metrics** (each with why: part of its calculation, calculated from
   it, shares a part with it, from the same table) and **For developers** (the name to use in
   queries, the file, the definition as written, the table and semantic model, grains, every
@@ -202,7 +206,8 @@ metric's own definition, so there is nothing to write twice.
 In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
 the build, with what it holds (*Things that happened*, *Things you group by*, or *Other*), its
 rows (the warehouse's own estimate, no scan; views have none), how many metrics are counted from
-it, and the file that makes it. Search by name, or pick one of the three kinds. A table's own page
+it, and the file that makes it, with the **Predicted** tag on what is predicted. Search by name, or
+pick one of the three kinds. A table's own page
 (Data › Tables › its name) adds the **FACT**, **DIM** or **Other** label, its semantic model, how
 it is materialized, its links, dimensions, metrics and columns. In Metric Layer Cloud the same
 list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first

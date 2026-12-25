@@ -351,9 +351,10 @@ function whenText(at) {
 // filters, and one chart. What is used less is behind the card's menu: the table, hours,
 // conditions, the SQL, the CSV, Recent explores. The view lives in the link.
 //
-// Beside the controls is one quiet switch, "Start at zero". On (a bare link), the chart's axis
-// starts at zero, so heights can be compared. Off (`zero=off` in the link), the axis fits the
-// numbers, so a line that barely moves shows its shape. A table has no axis, and no switch.
+// Beside the controls is one quiet switch, "Start at zero". On, the chart's axis starts at zero, so
+// heights can be compared. Off, the axis fits the numbers, so a line that barely moves shows its
+// shape. It opens on, and off for a ratio (1.5% or 1.7% of what?); the link carries the other choice
+// (`zero=off`, `zero=on`). A table has no axis, and no switch.
 async function explore(area, view, metric, page = {}) {
   const project = view.project || {};
   const today = project.today;
@@ -375,7 +376,9 @@ async function explore(area, view, metric, page = {}) {
   let rest = read.rest.filter(([name]) => name !== "by" && name !== "show" && name !== "zero");
   let by = dimensions.some((dimension) => dimension.name === view.route.query.get("by")) ? view.route.query.get("by") : "";
   let show = view.route.query.get("show") === "table" ? "table" : "line";
-  let zero = view.route.query.get("zero") !== "off"; // the chart's axis starts at zero
+  const opensAtZero = metric.kind !== "ratio";
+  const askedZero = view.route.query.get("zero");
+  let zero = askedZero === "on" || (askedZero !== "off" && opensAtZero); // the chart's axis starts at zero
   let adding = null; // a filter added and not yet picked: its control is shown, waiting
   let added = {}; // what registered controls add to the request (setRequest)
   let more = Boolean(state.extra && state.extra.w); // the controls other modules add (conditions): shown once asked for
@@ -398,7 +401,7 @@ async function explore(area, view, metric, page = {}) {
     const query = new URLSearchParams(writeUrl(state, info, rest));
     if (by) query.set("by", by);
     if (show === "table") query.set("show", "table");
-    if (!zero) query.set("zero", "off");
+    if (zero !== opensAtZero) query.set("zero", zero ? "on" : "off");
     const text = query.toString();
     return `${view.path}${text ? `?${text}` : ""}`;
   };
