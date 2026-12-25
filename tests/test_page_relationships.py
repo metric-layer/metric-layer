@@ -384,9 +384,9 @@ def test_link_two_tables_starts_empty_and_an_added_target_keeps_its_entity(site,
     tables.nth(2).select_option("dim_brands")
     dialog.locator("select").nth(3).select_option("brand_name")
     dialog.locator(".rel-notice.bad").wait_for()  # dates against names again
+    tables.nth(2).select_option("dim_currencies")  # first, so no half-made choice is one the server refuses
     tables.nth(0).select_option("fct_marketing")
     dialog.locator("select").nth(1).select_option("group_name")
-    tables.nth(2).select_option("dim_currencies")
     dialog.locator("select").nth(3).select_option("code")
     warned = dialog.locator(".rel-notice.warn")
     warned.wait_for()  # rows with no match: a warning, and Save stays on
@@ -472,14 +472,15 @@ def test_tables_not_in_the_semantic_layer_are_listed_and_add_a_table_writes_one(
     assert "  - name: dim_channel_groups\n    semantic_model: {enabled: true, name: channel_groups}\n" in written
     assert "entity: {type: primary, name: channel_group}" in written and "label: Owning team" in written
     dialog.get_by_role("button", name="Done").click()
+    assert opened.errors == []
 
     # the page's own button asks which table; a table with odd column names offers only what ml can write
+    # (it starts on the table just added, which the server refuses until the next build: an error in the console)
     page.get_by_role("button", name="Add a table").click()
     dialog = page.get_by_role("dialog", name="Add a table")
     dialog.get_by_label("Table", exact=True).select_option("odd_orders")
     options = {option.inner_text(): option.is_disabled() for option in dialog.get_by_label("Its key (the primary entity)").locator("option").all()}
     assert options["Brand Name · not a plain column name"] is True and options["amount · integer"] is False
-    assert opened.errors == []
 
 
 def test_expose_dimensions_ticks_a_column_and_shows_what_becomes_possible(site, opened):

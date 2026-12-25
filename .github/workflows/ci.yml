@@ -1,21 +1,18 @@
 # CI for the ml package on macOS and Linux (contracts.md 2.10.4; Part 11, 11.6.5).
-# Windows runs in portability.yml and releases in release.yml; those two files belong to their own tracks.
+# Windows runs in portability.yml; publish.yml releases on GitHub, and release.yml on PyPI.
 # Actions are pinned by commit SHA; the comment after each pin names its release.
 #
-# Two sets, here and in portability.yml. The short one, about ten minutes, runs on every push and pull
-# request: the whole suite once (Linux, the newest Python), the page's browser tests, and the quick
-# checks, install.sh on macOS and install.ps1 on Windows among them. The full one adds the suite on the
-# other systems and Pythons, each night and when started by hand, as before a release (docs/releasing.md).
+# Two sets, here and in portability.yml. The short one, about ten minutes, runs on every pull request and
+# on main: the whole suite once (Linux, the newest Python), the page's browser tests, and the quick
+# checks, install.sh on macOS and install.ps1 on Windows among them. The full one adds the suite on macOS,
+# on Windows and on the oldest Python, once each. It runs on a pull request that changes ml's version,
+# before it is merged and published (docs/releasing.md), and by hand.
 name: CI
 
 on:
-  # A pull request from a branch of this repository runs twice (its push and its pull request); that is
-  # the price of CI on branches that have no pull request.
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
-  schedule:
-    - cron: "23 9 * * *" # the full set, each night (09:23 UTC)
   workflow_dispatch: # the full set, by hand
 
 permissions:
@@ -36,17 +33,46 @@ env:
   PINNED_UV: "0.14.0"
 
 jobs:
+  plan:
+    # Which set runs: the full one when this pull request changes ml's version (merging it publishes
+    # that version, publish.yml), or when started by hand; else the short one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # a pull request's commit here is its merge into main: HEAD^1 is main
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version() { git show "$1:src/metric_layer/__init__.py" | grep '^__version__ = '; }
+          full=false
+          if [ "$EVENT" = workflow_dispatch ]; then full=true; fi
+          if [ "$EVENT" = pull_request ]; then
+            before=$(version HEAD^1) # a version that can't be read stops here
+            after=$(version HEAD)
+            if [ "$before" != "$after" ]; then full=true; fi
+          fi
+          echo "The full set: $full"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
   test:
     # The whole suite, in two halves: the two slowest files, and every other one (so a new file is
     # always in the second).
-    runs-on: ${{ matrix.os }}
+    needs: plan
+    name: test (${{ matrix.where[0] }}, ${{ matrix.where[1] }}, ${{ matrix.part }})
+    runs-on: ${{ matrix.where[0] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # A push or a pull request: Linux and the newest Python. Otherwise the full set.
-        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-        python: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["3.14"]' || '["3.11", "3.14"]') }}
+        # The short set: Linux and the newest Python. The full one: also the oldest Python, and macOS, on
+        # Intel: GitHub is often short of Apple silicon ones, and a job that gets no machine blocks a release.
+        where: ${{ fromJSON(needs.plan.outputs.full == 'true' && '[["ubuntu-latest", "3.14"], ["ubuntu-latest", "3.11"], ["macos-15-intel", "3.14"]]' || '[["ubuntu-latest", "3.14"]]') }}
         part: [init and dbt steps, the rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +81,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.PINNED_UV }}
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.where[1] }}
       - run: uv sync --locked
       # Browser and Snowflake tests are deselected by pyproject.toml; their own jobs run them.
       # A process per core (pytest-xdist): nearly all the time goes to dbt, which uses one core. The few
@@ -141,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
