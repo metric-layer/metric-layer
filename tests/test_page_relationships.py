@@ -384,9 +384,9 @@ def test_link_two_tables_starts_empty_and_an_added_target_keeps_its_entity(site,
     tables.nth(2).select_option("dim_brands")
     dialog.locator("select").nth(3).select_option("brand_name")
     dialog.locator(".rel-notice.bad").wait_for()  # dates against names again
+    tables.nth(2).select_option("dim_currencies")  # first, so no half-made choice is one the server refuses
     tables.nth(0).select_option("fct_marketing")
     dialog.locator("select").nth(1).select_option("group_name")
-    tables.nth(2).select_option("dim_currencies")
     dialog.locator("select").nth(3).select_option("code")
     warned = dialog.locator(".rel-notice.warn")
     warned.wait_for()  # rows with no match: a warning, and Save stays on
