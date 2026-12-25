@@ -11,7 +11,9 @@ Every change reaches `main` through a pull request. One that also sets a new ver
    Linux, macOS, Windows and the oldest Python. Any other pull request runs the short ones, about ten
    minutes.
 3. When every check is green, merge it. The `Publish` workflow then makes the tag and the GitHub
-   release, in under a minute, and the install site follows within the hour.
+   release, in under a minute.
+4. The install site copies the new installers by itself, which can take GitHub several hours. To have it
+   at once: `gh workflow run sync.yml --repo metric-layer/metric-layer.github.io`.
 
 `Publish` refuses a version that came without a pull request, or whose checks didn't all pass, and says
 which. Run those checks again on the pull request, then run `Publish` again. Merging a pull request that

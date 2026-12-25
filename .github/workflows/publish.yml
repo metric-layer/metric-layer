@@ -1,5 +1,6 @@
 # Publishes ml when a pull request that changes its version is merged to main: the tag v<version> and a
-# GitHub release with the changelog's section as its text. The install site follows within the hour.
+# GitHub release with the changelog's section as its text. The install site follows by itself, hours
+# later, or at once by hand (docs/releasing.md).
 # Nobody pushes a tag by hand. .github/publish.py says what it checks first; docs/releasing.md, the steps.
 name: Publish
 
