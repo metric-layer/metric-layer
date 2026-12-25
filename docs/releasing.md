@@ -8,7 +8,7 @@ Every change reaches `main` through a pull request. One that also sets a new ver
    `docs/windows.md`, `docs/jobs.md` and `tests/test_install.py`, and give it a section in
    `CHANGELOG.md`, like `## 0.5.0`. Its text becomes the release's text.
 2. Open the pull request. Because the version changed, it runs the full checks: the whole suite on
-   Linux, macOS, Windows and the oldest Python. Any other pull request runs the short ones, about ten
+   Linux, Windows and the oldest Python, and the tests of what a system can change on macOS. Any other pull request runs the short ones, about ten
    minutes.
 3. When every check is green, merge it. The `Publish` workflow then makes the tag and the GitHub
    release, in under a minute.
