@@ -114,6 +114,7 @@ def map(ws: Any) -> dict:  # noqa: A001 - the contract's name (D15.4)
                 "description": model.get("description") or "",
                 "relation": model.get("relation"),
                 "sqlFile": model.get("sqlFile"),
+                "madeBy": model.get("madeBy"),
                 "yamlFile": _yaml_file(model),
                 "style": model.get("style") or "models",
                 "tableType": model.get("tableType"),

@@ -178,7 +178,7 @@ def test_get_models(ws):
     marketing = next(m for m in found["models"] if m["name"] == "fct_marketing")
     assert marketing == {"name": "fct_marketing", "resourceType": "model", "semanticModel": "marketing",
                          "tableType": "fact", "tableTypeFrom": "metrics", "materialized": "table", "rowsAbout": 32000,
-                         "metrics": 5, "dimensions": 1, "description": "", "sqlFile": "pipeline/models/fct_marketing.sql"}
+                         "metrics": 5, "dimensions": 1, "description": "", "sqlFile": "pipeline/models/fct_marketing.sql", "madeBy": None}
     assert [m["name"] for m in found["models"]][:5] == ["fct_exchange_rates", "fct_marketing", "fct_predicted_gross_adds",
                                                         "fct_site_visits", "fct_spend_fx"]
     dims = catalog.models_route(ws, type="dimension")

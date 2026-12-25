@@ -192,6 +192,17 @@ def test_the_lifetime_value_model_learns_who_stays(sample):
         assert value["Referral", plan] > 1.6 * value["Social", plan] and value["Email", plan] > value["Search", plan] > value["Social", plan]
 
 
+def test_a_metric_of_ones_own_model_is_marked_as_predicted(sample):
+    """The build sees that a Python file of the project's own made the table: nothing to set by hand. It isn't
+    a forecast, so its dates are the page's own."""
+    file = "predictions/customer_ltv/model.py"
+    listed = {m["name"]: m for m in catalog.metrics_route(sample.ws, predicted="true")["metrics"]}
+    assert set(listed) == {"predicted_sales", "predicted_revenue", "predicted_ltv"}
+    assert {name: m["madeBy"] for name, m in listed.items()} == {"predicted_sales": None, "predicted_revenue": None, "predicted_ltv": file}
+    assert not listed["predicted_ltv"]["predicted"] and catalog.metric_route(sample.ws, "predicted_ltv")["madeBy"] == file
+    assert {m["name"] for m in catalog.load(sample.ws).models if m["madeBy"]} == {"fct_customer_ltv"}
+
+
 def test_every_block_of_every_dashboard_draws(sample):
     listed = dashboard_api.list_dashboards(sample.ws)["dashboards"]
     assert [(d["name"], d["title"]) for d in listed] == [("overview", "Company Overview"), ("transactions", "Transactions")]

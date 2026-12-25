@@ -74,6 +74,16 @@ def discover(project: Project) -> list[Model]:
     return list(_registered)
 
 
+def files(project: Project) -> dict[str, str]:
+    """The file that makes each output, relative to the project: what the build that just ran
+    discover() stores as predictions.<output>."""
+    found = {}
+    for item in _registered:
+        if item.file.is_relative_to(project.root):
+            found[item.output] = item.file.relative_to(project.root).as_posix()
+    return found
+
+
 def _line_in(error: BaseException, file: Path) -> int | None:
     """The line of `file` the error passed through last: where the model's code
     called query()."""

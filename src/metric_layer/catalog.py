@@ -192,6 +192,7 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
     measures = {m.get("name"): sm_name for sm_name, sm in sms.items() for m in sm.get("measures") or []}
     sm_of_metric = {name: _semantic_model_of(name, defs, leaves, measures) for name in defs}
     model_ranges = _model_ranges(engine, defs, sm_of_metric) if ranges and engine is not None else {}
+    made_by = _made_by(nodes, dbt_manifest, project)
 
     metrics = []
     for name, definition in defs.items():
@@ -232,6 +233,10 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
             "inputs": _inputs(definition),
             "dataRange": model_ranges.get(sm),
             "predicts": getattr(info, "predicts", None) or meta.get("predicts") or None,
+            # The project's own Python file that predicts it. A metric counted straight from that file's
+            # table that isn't a prediction itself says `predicted: false`.
+            "madeBy": made_by.get(model_of_sm.get(sm, {}).get("unique_id"))
+            if definition.get("type") == "simple" and meta.get("predicted") is not False else None,
             "plan": _plan(meta),
             "targetFor": meta.get("target_for") if isinstance(meta.get("target_for"), str) else None,
             # Part 12 (NEW-5.4, NEW-14.2): the build-time parts; curation.resolve adds the rest when asked.
@@ -240,7 +245,7 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
         }
         metrics.append(entry)
 
-    models = _models(nodes, sms, model_of_sm, dbt_sms, defs, sm_of_metric, engine if warehouse else None)
+    models = _models(nodes, sms, model_of_sm, dbt_sms, defs, sm_of_metric, engine if warehouse else None, made_by)
     return {"format": FORMAT, "metrics": metrics, "models": models}
 
 
@@ -435,8 +440,22 @@ def _model_ranges(engine: Any, defs: dict, sm_of_metric: dict) -> dict[str, dict
 TABLE_TYPES = ("fact", "dimension", "other")
 
 
+def _made_by(nodes: dict, dbt_manifest: dict, project: Any) -> dict[str, str]:
+    """dbt models that read what a Python model of the project's own returned (@model), by the file
+    that made it: {"model.shop.fct_customer_ltv": "predictions/customer_ltv/model.py"}."""
+    from . import models
+    from .predictions import SOURCE
+
+    files = models.files(project) if project is not None else {}
+    sources = dbt_manifest.get("sources") if isinstance(dbt_manifest.get("sources"), dict) else {}
+    outputs = {key: files[source["name"]] for key, source in sources.items()
+               if source.get("source_name") == SOURCE and source.get("name") in files}
+    return {node_id: outputs[parent] for node_id, node in nodes.items() if outputs and isinstance(node, dict)
+            for parent in (node.get("depends_on") or {}).get("nodes") or [] if parent in outputs}
+
+
 def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict, sm_of_metric: dict,
-            engine: Any) -> list[dict]:
+            engine: Any, made_by: dict) -> list[dict]:
     sm_by_node = {}
     for sm_name, node in model_of_sm.items():
         if node.get("unique_id"):
@@ -478,6 +497,7 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "description": node.get("description") or "",
             "relation": relation,
             "sqlFile": _file(node.get("original_file_path")),
+            "madeBy": made_by.get(node_id),
             "yamlFile": _file(patch),
             # where the semantic model is written (an older project's semantic_models: can be anywhere; PD6 edits it)
             "semanticModelFile": _file(sm_file),
@@ -946,6 +966,11 @@ def _wanted(filters: Mapping[str, Any]) -> dict:
 _NONE: frozenset = frozenset()
 
 
+def _predicted(entry: dict) -> bool:
+    """A forecast from predictions.yml, or a metric a Python model of the project's own predicts."""
+    return bool(entry.get("predicts") or entry.get("madeBy"))
+
+
 def _failed(entry: dict, place: Any, wanted: dict) -> frozenset:
     """The filters a metric fails (none, most of the time)."""
     failed = []
@@ -963,7 +988,7 @@ def _failed(entry: dict, place: Any, wanted: dict) -> frozenset:
         failed.append("format")
     if wanted["certified"] is not None and bool(entry.get("certified")) != wanted["certified"]:
         failed.append("certified")
-    if wanted["predicted"] is not None and bool(entry.get("predicts")) != wanted["predicted"]:
+    if wanted["predicted"] is not None and _predicted(entry) != wanted["predicted"]:
         failed.append("predicted")
     if wanted["plan"] is not None and (entry.get("plan") is not None) != wanted["plan"]:
         failed.append("plan")
@@ -1005,7 +1030,7 @@ def _facets(rows: list, placed: Any) -> dict:
             counters["categories"][place.category if place is not None else "Other"] += 1
         if others(failed, "certified") and entry.get("certified"):
             counters["certified"]["true"] += 1
-        if others(failed, "predicted") and entry.get("predicts"):
+        if others(failed, "predicted") and _predicted(entry):
             counters["predicted"]["true"] += 1
         if others(failed, "plan") and entry.get("plan") is not None:
             counters["plan"]["true"] += 1
@@ -1086,6 +1111,7 @@ def describe(ws: Workspace, name: str) -> dict:
         "dashboards": dashboards,
         "predicts": info.predicts,
         "predictedBy": predicted_by,
+        "madeBy": entry.get("madeBy"),
         "targetFor": entry.get("targetFor"),
         "plans": plans,
         "plan": entry.get("plan"),
@@ -1244,7 +1270,7 @@ def _project_kinds(catalog: Catalog) -> list[str]:
     return [kind for kind in KINDS if kind in found] + sorted(found - set(KINDS))
 
 
-_LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "synonyms", "plan", "semanticModel",
+_LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "synonyms", "plan", "semanticModel", "madeBy",
                 "featured", "featuredFrom", "category", "categoryFrom")
 
 
@@ -1256,7 +1282,7 @@ def metric_route(ws: Workspace, name: str) -> dict:
 
     entry = dashboard_api.metric(ws, name)
     described = describe(ws, name)
-    for key in ("synonyms", "owner", "certified", "tags", "group", "related", "plans", "plan", "predictedBy",
+    for key in ("synonyms", "owner", "certified", "tags", "group", "related", "plans", "plan", "predictedBy", "madeBy",
                 "targetFor", "example", "dataRange", "sources", "featured", "featuredFrom", "category",
                 "categoryFrom", "hidden"):
         entry[key] = described.get(key)
@@ -1281,7 +1307,7 @@ def _model_row(model: dict, catalog: Catalog) -> dict:
             "tableType": model.get("tableType"), "tableTypeFrom": model.get("tableTypeFrom"),
             "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
             "metrics": len(_shown_metrics(model, catalog)), "dimensions": len(model.get("dimensions") or []),
-            "description": model.get("description") or "", "sqlFile": model.get("sqlFile")}
+            "description": model.get("description") or "", "sqlFile": model.get("sqlFile"), "madeBy": model.get("madeBy")}
 
 
 def models_route(ws: Workspace, search: str | None = None, type: str | None = None,
@@ -1461,8 +1487,8 @@ def cli_metrics(ws: Workspace, search: str | None = None, tags: Iterable[str] = 
     return {"search": search or None, "tags": list(tags), "featured": featured, "category": category,
             "kind": kind.lower() if kind else None,
             "total": every.total, "featuredTotal": featured_count, "matched": len(metrics),
-            "metrics": [{key: m.get(key) for key in ("name", "label", "format", "kind", "certified", "predicts", "featured",
-                                                     "category", "tags", "matched", "score")} for m in metrics]}
+            "metrics": [{key: m.get(key) for key in ("name", "label", "format", "kind", "certified", "predicts", "madeBy",
+                                                     "featured", "category", "tags", "matched", "score")} for m in metrics]}
 
 
 def cli_lines(listed: dict) -> list[str]:
@@ -1508,7 +1534,8 @@ def cli_lines(listed: dict) -> list[str]:
         label = label if len(label) <= 40 else label[:39] + "…"
         kind = str(m.get("kind") or "simple")
         extras = [kind] + (["certified"] if m.get("certified") else []) + \
-            ([f"predicts {m['predicts']}"] if m.get("predicts") else [])
+            ([f"predicts {m['predicts']}"] if m.get("predicts") else []) + \
+            ([f"predicted by {m['madeBy']}"] if m.get("madeBy") else [])
         return f"    {star} {m['name']:<{name_width}}{label:<{label_width}}{m.get('format') or ''!s:<10}{' · '.join(extras)}"
 
     if searching:  # ranked, each row ending with why it matched, in one column
