@@ -1,28 +1,35 @@
 # Releasing ml
 
-## A release on GitHub only (0.2.0 to 0.4.2)
+## A release: merge a pull request
 
-Until ml is set up on PyPI, a release is a tag and a GitHub release, and the installers get ml from
-GitHub. Turn the `Release` workflow off first (**Actions** › **Release** › **…** › **Disable
-workflow**), because it is for PyPI. Then tag the commit and publish a GitHub release with the
-changelog's section as its text. The install site follows within the hour.
+Every change reaches `main` through a pull request. One that also sets a new version is a release:
 
-The installers' `ML_FROM` stays `git` until the first PyPI publish makes the name `metric-layer`
-ours. Before that, anyone could publish a package under that name, and an installer that asked PyPI
-first would install it. After the first publish, set the default to `pypi` in `install.sh` and
-`install.ps1`. The first PyPI version is `0.4.3` or later, because `v0.4.2` is already used.
+1. On a branch, set the version in `src/metric_layer/__init__.py`, `install.sh`, `install.ps1`,
+   `docs/windows.md`, `docs/jobs.md` and `tests/test_install.py`, and give it a section in
+   `CHANGELOG.md`, like `## 0.5.0`. Its text becomes the release's text.
+2. Open the pull request. Because the version changed, it runs the full checks: the whole suite on
+   Linux, macOS, Windows and the oldest Python. Any other pull request runs the short ones, about ten
+   minutes.
+3. When every check is green, merge it. The `Publish` workflow then makes the tag and the GitHub
+   release, in under a minute, and the install site follows within the hour.
 
-## Before any release: the full checks
+`Publish` refuses a version that came without a pull request, or whose checks didn't all pass, and says
+which. Run those checks again on the pull request, then run `Publish` again. Merging a pull request that
+leaves the version alone publishes nothing, so changes can wait under `## Unreleased` in the changelog.
 
-A push runs the short checks. The suite on macOS, Windows and the older Python runs each night, so start it
-by hand on the commit you are about to release, and release when both runs are green:
+To run the full checks by hand: `gh workflow run ci.yml` and `gh workflow run portability.yml`, with
+`--ref` and the branch.
 
-```bash
-gh workflow run ci.yml --ref main
-gh workflow run portability.yml --ref main
-```
+Until ml is set up on PyPI, the installers get ml from GitHub: their `ML_FROM` stays `git` until the first
+PyPI publish makes the name `metric-layer` ours. Before that, anyone could publish a package under that
+name, and an installer that asked PyPI first would install it. After the first publish, set the default to
+`pypi` in `install.sh` and `install.ps1`. The `Release` workflow is for PyPI and stays off until then.
+The first version on PyPI is one that has no tag yet.
 
 ## Releases on PyPI
+
+Not set up yet. When it is, `Publish` has to start this workflow: a tag that a workflow makes doesn't start
+another one by itself.
 
 A release puts ml on PyPI, so anyone can run `uv tool install metric-layer` (or `pipx install
 metric-layer`, or `pip install metric-layer`). Pushing a tag starts it, and nothing reaches PyPI until
