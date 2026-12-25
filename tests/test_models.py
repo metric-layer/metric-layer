@@ -174,7 +174,8 @@ def test_row_estimates_and_column_types_on_duckdb_and_compiled_for_snowflake(tmp
 def test_get_models(ws):
     found = catalog.models_route(ws)
     assert (found["total"], found["all"], found["nextCursor"]) == (13, 13, None)
-    assert found["facets"] == {"tableTypes": [["fact", 5], ["dimension", 3], ["other", 5]]}
+    assert found["facets"] == {"tableTypes": [["fact", 5], ["dimension", 3], ["other", 5]],
+                               "roles": [["fact", 5], ["dimension", 3], ["seed", 3], ["other", 2]]}
     marketing = next(m for m in found["models"] if m["name"] == "fct_marketing")
     assert marketing == {"name": "fct_marketing", "resourceType": "model", "semanticModel": "marketing",
                          "tableType": "fact", "tableTypeFrom": "metrics", "materialized": "table", "rowsAbout": 32000,

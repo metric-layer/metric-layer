@@ -132,6 +132,7 @@ def map(ws: Any) -> dict:  # noqa: A001 - the contract's name (D15.4)
             unmodelled.append({"name": name, "relation": model.get("relation"), "columns": columns,
                                "sqlFile": model.get("sqlFile"), "yamlFile": model.get("yamlFile"),
                                "resourceType": model.get("resourceType"), "tableType": model.get("tableType"),
+                               "role": model.get("role") or catalog.role_of(model.get("resourceType"), model),
                                "rowsAbout": model.get("rowsAbout"), "parents": list(model.get("parents") or [])})
     links, dangling = _links(models)
     return {"models": models, "links": links, "unmodelled": unmodelled, "dangling": dangling,
@@ -1250,7 +1251,8 @@ def suggestions(ws: Any) -> dict:
     if kept is not None and kept[0] == cache:  # the same build: the same suggestions, without the queries again
         return kept[1]
     models = [m for m in found.models if m.get("name") and not _time_spine(m) and m.get("relation")
-              and not _generated(_yaml_file(m)) and (m.get("resourceType") or "model") == "model"]
+              and not _generated(_yaml_file(m)) and (m.get("resourceType") or "model") == "model"
+              and (m.get("role") or catalog.role_of(m.get("resourceType"), m)) != "step"]  # what is built from it is linked instead
     upstream = _ancestors(found.models)
     # Every table's _id, _key, _code and _name columns, by name, keys apart from the others.
     keys: dict[str, list[tuple[dict, dict]]] = {}

@@ -13,6 +13,8 @@ its GitHub release has its section here as the notes.
 
 - A metric that a Python file of your own predicts has the **Predicted** tag, like a forecast, and its page names the
   file. ml sees it by itself.
+- Lineage: `ml build` writes how everything connects, from sources and seeds to tables, metrics and dashboards, your own
+  Python files and forecasts included, to `lineage.json`, and `GET /lineage` answers it.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
@@ -36,6 +38,7 @@ its GitHub release has its section here as the notes.
 
 - Changing a filter, the grain or what a chart is grouped by no longer moves the page. A browser that was scrolled
   down jumped up, on a dashboard all the way to the top, because each chart is emptied before it is drawn again.
+- Seeds, and tables that only other tables are built from, are no longer offered to be set up or suggested as links.
 - An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
 - dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
   ml writes used forms dbt 2 refuses.

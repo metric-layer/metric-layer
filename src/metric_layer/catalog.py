@@ -438,6 +438,7 @@ def _model_ranges(engine: Any, defs: dict, sm_of_metric: dict) -> dict[str, dict
 # ---- models (D15.3, NEW-14.4) ----------------------------------------------------------------------
 
 TABLE_TYPES = ("fact", "dimension", "other")
+ROLES = ("fact", "dimension", "step", "seed", "other")
 
 
 def _made_by(nodes: dict, dbt_manifest: dict, project: Any) -> dict[str, str]:
@@ -520,9 +521,24 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "sources": _sources(node_id, nodes),
             "parents": _parents(node, nodes),
         })
+    feeds = {parent for model in found for parent in model["parents"]}
+    for model in found:
+        model["role"] = role_of(model["resourceType"], model, model["name"] in feeds)
     kinds, resources = {"fact": 0, "dimension": 1, "other": 2}, {"model": 0, "snapshot": 1, "seed": 2}
     found.sort(key=lambda m: (kinds.get(m["tableType"], 3), resources.get(m["resourceType"], 3), str(m["name"])))
     return found
+
+
+def role_of(resource: str | None, model: dict, feeds: bool = False) -> str:
+    """What a table is for, as people sort them: a fact, a dimension, a seed (a CSV file that comes
+    with the project), a step (a table with no semantic model that other tables are built from:
+    staging and whatever is in between), or other. Seeds and steps are never offered to be set up
+    or linked: the tables built from them are."""
+    if resource == "seed":
+        return "seed"
+    if model.get("tableType") in ("fact", "dimension"):
+        return model["tableType"]
+    return "step" if feeds and not model.get("semanticModel") and "time_spine" not in str(model.get("name")) else "other"
 
 
 def _table_type(node: dict, meta: dict, held: list, entities: list[dict], foreign: set) -> tuple[str, str]:
@@ -1305,18 +1321,21 @@ def _shown_metrics(model: dict, catalog: Catalog) -> list[str]:
 def _model_row(model: dict, catalog: Catalog) -> dict:
     return {"name": model["name"], "resourceType": model.get("resourceType"), "semanticModel": model.get("semanticModel"),
             "tableType": model.get("tableType"), "tableTypeFrom": model.get("tableTypeFrom"),
-            "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
+            "role": model.get("role") or role_of(model.get("resourceType"), model), "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
             "metrics": len(_shown_metrics(model, catalog)), "dimensions": len(model.get("dimensions") or []),
             "description": model.get("description") or "", "sqlFile": model.get("sqlFile"), "madeBy": model.get("madeBy")}
 
 
-def models_route(ws: Workspace, search: str | None = None, type: str | None = None,
+def models_route(ws: Workspace, search: str | None = None, type: str | None = None, role: str | None = None,
                  limit: str | None = None, cursor: str | None = None) -> dict:
     """GET /models (NEW-14.5): the build's dbt models and seeds, FACT, DIM or other,
     matching every word of `search` in the name, semantic model, description or
-    file; `type` is fact, dimension or other. Facet counts ignore the type filter."""
+    file; `type` is fact, dimension or other, and
+    `role` also tells steps and seeds apart (role_of). Facet counts ignore the type filter."""
     if type not in (None, "") and type not in TABLE_TYPES:
         raise ProjectError("type is fact, dimension or other.")
+    if role not in (None, "") and role not in ROLES:
+        raise ProjectError("role is fact, dimension, step, seed or other.")
     try:
         size = MODELS_LIMIT if limit in (None, "") else int(limit)
         start = int(cursor or 0)
@@ -1332,10 +1351,17 @@ def models_route(ws: Workspace, search: str | None = None, type: str | None = No
         if all(any(w == word or w.startswith(word) for w in text) for word in asked):
             matching.append(model)
     counts = Counter(m.get("tableType") or "other" for m in matching)
+    roles = {m["name"]: _model_row(m, catalog)["role"] for m in matching}
     shown = [m for m in matching if type in (None, "") or m.get("tableType") == type]
+    if role not in (None, ""):
+        shown = [m for m in shown if roles[m["name"]] == role]
+    order = {name: at for at, name in enumerate(ROLES)}
+    shown.sort(key=lambda m: order[roles[m["name"]]])  # facts, dimensions, steps, seeds, the rest; stable in each
+    by_role = Counter(roles.values())
     page = shown[start:start + size]
     return {"total": len(shown), "all": len(catalog.models), "models": [_model_row(m, catalog) for m in page],
-            "facets": {"tableTypes": [[kind, counts[kind]] for kind in TABLE_TYPES if counts[kind]]},
+            "facets": {"tableTypes": [[kind, counts[kind]] for kind in TABLE_TYPES if counts[kind]],
+                       "roles": [[name, by_role[name]] for name in ROLES if by_role[name]]},
             "nextCursor": str(start + size) if start + size < len(shown) else None}
 
 
