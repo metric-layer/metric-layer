@@ -1,16 +1,14 @@
 {%- set names = ["Maya", "Liam", "Sofia", "Noah", "Priya", "Lucas", "Emma", "Mateo", "Chloe", "Ethan", "Aisha", "Oliver", "Nina",
                  "Daniel", "Grace", "Hugo", "Leila", "Owen", "Zoe", "Marcus", "Ivy", "Theo", "Hana", "Jack", "Ruby", "Omar", "Ella",
                  "Felix", "Nora", "Caleb", "Lena"] -%}
-{%- set today = modules.datetime.date.fromisoformat((var("ml_today", modules.datetime.date.today().isoformat()) | string)[:10]) -%}
--- Customers, one row each: the plan they pay for, the channel that brought them, and the day
--- they left, if they did. Plans renew every four weeks, so a customer leaves on a day a payment
--- was due.
+-- Made-up customers: one for every sale in sample_traffic, with a name, a country and a plan.
+-- Plans renew every four weeks, so a customer leaves on a day a payment was due.
 with joined as (
     select
         days.date_day as started_on,
         days.channel_id,
         row_number() over (order by days.date_day, days.channel_id, series.generated_number) as customer_id
-    from {{ ref('sample_days') }} as days
+    from {{ ref('sample_traffic') }} as days
     inner join ({{ dbt.generate_series(100) }}) as series
         on series.generated_number <= days.sales
 ),
@@ -59,5 +57,5 @@ select
     price,
     channel_id,
     started_on,
-    case when leaves_on <= cast('{{ today.isoformat() }}' as date) then leaves_on end as cancelled_on
+    case when leaves_on <= {{ ml_today() }} then leaves_on end as cancelled_on
 from dated

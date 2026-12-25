@@ -8,7 +8,7 @@ on the current build, and `ml dev`'s **Exports** page downloads each one as CSV.
 
 ## An export
 
-`ml setup` puts one in `pipeline/models/exports.yml`:
+`ml setup` puts one in `pipeline/models/metrics/exports.yml`:
 
 ```yaml
 saved_queries:
@@ -73,7 +73,7 @@ Projects without exports keep their three steps.
 
   ```
   ✗ 4/4  exports
-    pipeline/models/exports.yml, line 18
+    pipeline/models/metrics/exports.yml, line 18
     kpis_weekly would write main.fct_orders, which the model fct_orders already uses. Give it another alias.
     Nothing was changed.
   ```
@@ -91,7 +91,7 @@ Projects without exports keep their three steps.
   at most 1,000,000 rows. More stops the build:
 
   ```
-    pipeline/models/exports.yml, line 17
+    pipeline/models/metrics/exports.yml, line 17
     kpis_daily would have 1,482,300 rows. An export that joins two queries can hold at most 1,000,000.
   ```
 

@@ -20,7 +20,7 @@ falls on 2 January 2027). Labels use two digits: FY27, Q4 FY27, P11 FY27.
 A period is known by its first day: start() finds it, shift() and following() move
 by whole periods, label() names it. The build gives dbt the same calendar (dbt_vars,
 the variable ml_fiscal), and the project's daily time spine computes the same first
-days with the ml_fiscal_columns() macro (template/pipeline/macros/ml_calendar.sql);
+days with the ml_fiscal_columns() macro (dbt_macros/ml_calendar.sql, which dbtmacros writes);
 tests compare the two for every day from 2000 to 2040.
 """
 

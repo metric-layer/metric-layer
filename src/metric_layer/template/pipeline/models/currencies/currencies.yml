@@ -47,12 +47,12 @@ models:
             decimals: 4
             one_of: {dimension: currency__code, default: EUR}
 
-  - name: fct_revenue_fx
-    semantic_model: {enabled: true, name: revenue_fx}
+  - name: fct_revenue_by_currency
+    semantic_model: {enabled: true, name: revenue_by_currency}
     agg_time_dimension: date
     columns:
-      - name: revenue_fx_id
-        entity: {type: primary, name: revenue_fx}
+      - name: revenue_by_currency_id
+        entity: {type: primary, name: revenue_by_currency}
       - name: channel_id
         entity: {type: foreign, name: channel}
       - name: currency

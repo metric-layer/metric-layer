@@ -1,0 +1,85 @@
+# Metrics about sales. Each model says what its columns mean and lists the metrics built on it;
+# dashboards and predictions ask for metrics by these names. "label" is the name people see,
+# "format" how to show the number, and "good" which way is good. The tag is the metric's group on
+# the Metrics page, and "featured: true" bookmarks it. Reference: docs/catalog.md
+version: 2
+models:
+  - name: fct_transactions
+    semantic_model: {enabled: true, name: transactions}
+    agg_time_dimension: paid_at
+    columns:
+      - name: transaction_id
+        entity: {type: primary, name: transaction}
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: paid_at
+        granularity: hour
+        dimension: {type: time, label: Paid At}
+      - name: paid_on
+        granularity: day
+        dimension: {type: time, label: Paid On}
+      - name: transaction_type
+        dimension: {type: categorical, name: type, label: Type}
+      - name: status
+        dimension: {type: categorical, label: Status}
+    metrics:
+      - name: sales
+        label: Sales
+        description: New subscriptions sold
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'New' then 1 else 0 end
+        agg_time_dimension: paid_on       # by the day, like traffic, which it is divided by
+        config: {tags: [sales], meta: {format: count, good: up, featured: true}}
+      - name: revenue
+        label: Revenue
+        description: What customers paid, before refunds
+        type: simple
+        agg: sum
+        expr: amount
+        config: {tags: [sales], meta: {format: currency, good: up, featured: true}}
+      - name: orders
+        label: Orders
+        description: Payments made, new, renewed and add-ons
+        type: simple
+        agg: count
+        expr: transaction_id
+        config: {tags: [sales], meta: {format: count, good: up}}
+      - name: aov
+        label: Average Order Value
+        description: Revenue divided by orders
+        type: ratio
+        numerator: revenue
+        denominator: orders
+        config: {tags: [sales], meta: {format: currency, good: up}}
+      - name: refunds
+        label: Refunds
+        description: What was paid back to customers
+        type: simple
+        agg: sum
+        expr: refunded_amount
+        config: {tags: [sales], meta: {format: currency, good: down}}
+      - name: refund_rate
+        label: Refund Rate
+        description: Refunds divided by revenue
+        type: ratio
+        numerator: refunds
+        denominator: revenue
+        config: {tags: [sales], meta: {format: percent, good: down}}
+      - name: renewals
+        label: Renewals
+        description: Customers who paid for another four weeks
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'Renewal' then 1 else 0 end
+        agg_time_dimension: paid_on
+        config: {tags: [customers], meta: {format: count, good: up}}
+      - name: subscription_revenue
+        label: Subscription Revenue
+        description: Revenue from plans, without add-ons
+        type: simple
+        agg: sum
+        expr: case when transaction_type = 'Add-on' then 0 else amount end
+        config: {tags: [sales], meta: {format: currency, good: up}}

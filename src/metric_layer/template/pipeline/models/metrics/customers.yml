@@ -1,0 +1,53 @@
+# Metrics about customers: who stays, who leaves, and what they are worth.
+version: 2
+models:
+  - name: dim_customers
+    semantic_model: {enabled: true, name: customers}
+    derived_semantics:
+      dimensions:
+        - {name: name, type: categorical, expr: customer_name, label: Customer}
+    columns:
+      - name: customer_id
+        entity: {type: primary, name: customer}
+      - name: plan
+        dimension: {type: categorical, label: Plan}
+      - name: country
+        dimension: {type: categorical, label: Country}
+
+  - name: fct_cancellations
+    semantic_model: {enabled: true, name: cancellations}
+    agg_time_dimension: cancelled_on
+    primary_entity: cancellation
+    columns:
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: cancelled_on
+        granularity: day
+        dimension: {type: time, label: Cancelled On}
+    metrics:
+      - name: cancelled_customers
+        label: Cancelled Customers
+        description: Customers who left when their next payment was due
+        type: simple
+        agg: count
+        expr: customer_id
+        config: {tags: [customers], meta: {format: count, good: down}}
+
+# Metrics made from other metrics, also from other files.
+metrics:
+  - name: churn_rate
+    label: Churn Rate
+    description: Of the customers due to renew, the share who left
+    type: derived
+    expr: cancelled_customers / nullif(cancelled_customers + renewals, 0)
+    input_metrics: [{name: cancelled_customers}, {name: renewals}]
+    config: {tags: [customers], meta: {format: percent, good: down}}
+  - name: lifetime_value
+    label: Lifetime Value
+    description: What a customer pays before they leave, estimated as average order value divided by churn rate
+    type: derived
+    expr: aov / nullif(churn_rate, 0)
+    input_metrics: [{name: aov}, {name: churn_rate}]
+    config: {tags: [customers], meta: {format: currency, good: up, featured: true}}

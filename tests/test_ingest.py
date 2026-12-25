@@ -187,9 +187,11 @@ def test_the_first_build_loads_the_sample_offline(tmp_path, monkeypatch):
     assert generated.startswith("# Written by ml build from the ingested data. Edit ingestion/, not this file.\n")
     assert yaml.safe_load(generated) == {"version": 2, "sources": [{
         "name": "exchange_rates", "database": "raw", "schema": "exchange_rates",
-        "meta": {"ml_ingestion": True, "sample": True},
-        "freshness": {"warn_after": {"count": 4, "period": "day"}, "error_after": {"count": 7, "period": "day"}},
-        "loaded_at_field": "to_timestamp(epoch(date))", "tables": [{"name": "rates"}]}]}
+        "config": {  # beside the name, dbt 2 refuses them
+            "meta": {"ml_ingestion": True, "sample": True},
+            "freshness": {"warn_after": {"count": 4, "period": "day"}, "error_after": {"count": 7, "period": "day"}},
+            "loaded_at_field": "to_timestamp(epoch(date))"},
+        "tables": [{"name": "rates"}]}]}
     # A second build finds data and says nothing about samples.
     again: list[str] = []
     build(project, say=again.append)
@@ -685,7 +687,7 @@ def flat(text: str) -> str:
 def test_the_ecb_attribution_is_where_the_terms_ask():
     """2.2: the source file's docstring, the models that show the rates and the docs; and on the page
     of each metric made from them, in its description."""
-    fx = TEMPLATE / "pipeline" / "models" / "fx.yml"
+    fx = TEMPLATE / "pipeline" / "models" / "currencies" / "currencies.yml"
     for path in (TEMPLATE / "ingestion" / "exchange_rates.py", fx, Path(__file__).parents[1] / "docs" / "ingestion.md"):
         assert ATTRIBUTION in flat(path.read_text(encoding="utf-8")), path
     metrics = [m for model in yaml.safe_load(fx.read_text(encoding="utf-8"))["models"] for m in model.get("metrics", ())]

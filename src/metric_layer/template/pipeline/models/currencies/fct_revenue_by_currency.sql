@@ -12,7 +12,7 @@ with daily as (
 )
 
 select
-    {{ dbt.concat(["cast(daily.date as " ~ dbt.type_string() ~ ")", "'-'", "cast(daily.channel_id as " ~ dbt.type_string() ~ ")", "'-'", "currencies.code"]) }} as revenue_fx_id,
+    {{ dbt.concat(["cast(daily.date as " ~ dbt.type_string() ~ ")", "'-'", "cast(daily.channel_id as " ~ dbt.type_string() ~ ")", "'-'", "currencies.code"]) }} as revenue_by_currency_id,
     daily.date,
     daily.channel_id,
     currencies.code as currency,

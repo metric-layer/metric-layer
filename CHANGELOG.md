@@ -3,6 +3,22 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Changed
+
+- The sample's pipeline is easier to read. `models/` holds folders: `sample_data` (the made-up data), `marts` (plain
+  selects over it), `metrics` (one file per group), `currencies` and `calendar`. No metric changed its name or its
+  numbers. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
+- ml's own dbt macros, like `ml_today()` and `ml_fiscal_columns()`, are no longer files in your project. ml writes the
+  ones a project uses to `pipeline/macros/ml/`, which git ignores, before it runs dbt. A project with its own copies
+  keeps them.
+
+### Fixed
+
+- dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
+  ml writes used forms dbt 2 refuses.
+
 ## 0.4.2
 
 One fix. Install or upgrade with the same line as 0.4.0.

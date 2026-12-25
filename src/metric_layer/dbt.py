@@ -9,8 +9,8 @@ Everything dbt needs comes from the build (warehouse.BuildContext):
 - ML_WAREHOUSE_PATH, the DuckDB file being built, and ML_RAW_PATH, the raw store
   the profile attaches read-only as `raw`;
 - TZ, the project's zone, so dates in SQL fall on the same days everywhere;
-- --vars {"ml_today": ...}, today in the project's zone, which the template's
-  ml_today() macro reads, so sample data ends on the same day on every warehouse
+- --vars {"ml_today": ...}, today in the project's zone, which ml's
+  ml_today() macro (dbtmacros) reads, so sample data ends on the same day on every warehouse
   (and ML_TODAY fixes it in tests);
 - --profiles-dir: the project's own pipeline/profiles.yml (`profiles: pipeline`,
   the template), or one ml writes to data/dbt/ for every run (`profiles: generate`,
@@ -112,8 +112,12 @@ def dbt_env(context: BuildContext, base: Mapping[str, str] | None = None) -> dic
 
 
 def dbt_args(context: BuildContext) -> list[str]:
-    """--project-dir, --profiles-dir, --target and --vars for every dbt command."""
+    """--project-dir, --profiles-dir, --target and --vars for every dbt command. The macros ml
+    brings are written first, so dbt finds the ones the project uses (dbtmacros)."""
+    from . import dbtmacros
+
     project, target = context.project, context.target
+    dbtmacros.write(project)
     folder = project.pipeline.as_posix()  # paths handed to dbt use / everywhere (rule 17)
     args = ["--project-dir", folder, "--target-path", project.dbt_target.as_posix(), "--no-use-colors"]
     if project.adopted:  # the profile ml writes, also when dbt_project.yml names none

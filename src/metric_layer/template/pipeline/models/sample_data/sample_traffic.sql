@@ -4,9 +4,9 @@
 {%- set days = (today - launch).days + 1 -%}
 {#- The Tuesday seven weeks ago, or up to six days before it. -#}
 {%- set written_up = 49 + (today.weekday() - 1) % 7 -%}
--- The made-up part of the sample: how many people saw My Business, visited it and bought a
--- subscription, for each day and channel since it launched. The other models read this one
--- the way they would read your own data. Point them at your tables and delete this file.
+-- Made-up traffic: how many people saw My Business, visited it and bought a subscription, for
+-- each day and channel since it launched. The models in marts/ read this folder the way they would
+-- read your own tables: point them at yours, delete the folder, and every metric keeps working.
 --
 -- Nothing here is random: each number is arithmetic on the day and the channel, so the
 -- business looks the same on every computer and every warehouse. What there is to find:
@@ -76,7 +76,7 @@ sold as (
 )
 
 select
-    day_index * 10 + channel_id as sample_day_id,
+    day_index * 10 + channel_id as traffic_id,
     date_day,
     channel_id,
     day_impressions as impressions,

@@ -53,6 +53,18 @@ def test_it_has_the_metrics_people_know_with_names_in_capitals(sample):
     assert {name: info.label for name, info in sample.engine.metrics.items()} == LABELS
 
 
+def test_its_code_is_easy_to_find_and_read(sample):
+    """models/ holds only folders; the marts are plain selects, with the made-up data behind them in a
+    folder of its own; and ml's macros are ml's, written by the build."""
+    models = SHIPPED_TEMPLATE / "pipeline" / "models"
+    assert sorted(p.name for p in models.iterdir() if p.name != ".DS_Store") == ["calendar", "currencies", "marts", "metrics", "sample_data"]
+    for mart in (models / "marts").glob("*.sql"):
+        text = mart.read_text(encoding="utf-8")
+        assert len(text.splitlines()) <= 15 and "{%" not in text, mart.name
+    assert not (SHIPPED_TEMPLATE / "pipeline" / "macros").exists()
+    assert sorted(p.name for p in (sample.root / "pipeline" / "macros").rglob("*.sql")) == ["ml_calendar.sql", "ml_today.sql"]
+
+
 def test_every_metric_is_what_its_name_says(sample):
     asked = ["revenue", "orders", "aov", "refund_rate", "visits", "clicks", "impressions", "marketing_cost", "sales",
              "click_through_rate", "conversion_rate", "cpa", "cancelled_customers", "renewals", "churn_rate", "lifetime_value"]
@@ -104,7 +116,7 @@ def test_one_row_per_payment_on_the_projects_clock(sample):
 
 
 def test_it_has_four_years_that_grow(sample):
-    [(first, last)] = raw(sample, "select min(date_day), max(date_day) from main.sample_days")
+    [(first, last)] = raw(sample, "select min(date_day), max(date_day) from main.sample_traffic")
     assert first == date(2023, 1, 1) and last == sample.today
     quarters = sample.engine.query(["revenue"], ["metric_time__quarter"], order_by=["metric_time__quarter"])["revenue"].astype(float)
     whole = list(quarters)[:-1]

@@ -30,11 +30,11 @@ jobs:
     environments: [production]        # only these cloud environments; default: all
     timeout: 45m                      # default 20m, at most 60m
 
-  hourly_fx:
+  hourly_rates:
     title: Exchange rates, hourly on weekdays
     steps:
       - ml ingest exchange_rates
-      - ml build --select +fct_revenue_fx   # part of the pipeline: these models and what they read
+      - ml build --select +fct_revenue_by_currency   # part of the pipeline: these models and what they read
     schedule: "0 * * * 1-5"
 
   slow_models:
@@ -116,8 +116,8 @@ ml stores each step in one form: `ml ingest --full-refresh exchange_rates` becom
 ### Building part of the pipeline
 
 `ml build --select` and `--exclude` take dbt node selectors: `fct_orders`,
-`+fct_revenue_fx` (a model and what it reads), `fct_orders+` (a model and what reads it),
-`tag:slow`, `path:models/fx`, `fct_a,fct_b` (models in both). At most 20 per flag. A
+`+fct_revenue_by_currency` (a model and what it reads), `fct_orders+` (a model and what reads it),
+`tag:slow`, `path:models/currencies`, `fct_a,fct_b` (models in both). At most 20 per flag. A
 selector uses letters, digits and `_ . : + * @ / , -`, and doesn't start with `-`.
 
 A partial build starts from a copy of the current build: ml copies the warehouse, has dbt
@@ -216,7 +216,7 @@ When a step fails:
   ── 2/2  ml build
   ✗ 1/3  pipeline
   ✗ Step 2/2 (ml build) failed.
-    pipeline/models/fct_revenue_fx.sql, line 12
+    pipeline/models/currencies/fct_revenue_by_currency.sql, line 12
     No column named amont in fct_orders. Did you mean amount?
 
   Job daily stopped. Nothing after step 1 ran.
@@ -258,7 +258,7 @@ runner to follow:
 {"event": "step_started", "index": 1, "command": "ml ingest", "attempt": 1, "at": "2026-12-18T15:30:02+00:00"}
 {"event": "step_finished", "index": 1, "command": "ml ingest", "attempt": 1, "ok": true, "seconds": 1.4, "warnings": ["rates: 0 new rows (min_new_rows 1)"], "at": "2026-12-18T15:30:04+00:00"}
 {"event": "step_started", "index": 2, "command": "ml build", "attempt": 1, "at": "2026-12-18T15:30:04+00:00"}
-{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "warnings": [], "error": "pipeline/models/fct_revenue_fx.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
+{"event": "step_finished", "index": 2, "command": "ml build", "attempt": 1, "ok": false, "seconds": 3.2, "warnings": [], "error": "pipeline/models/currencies/fct_revenue_by_currency.sql, line 12\n...", "at": "2026-12-18T15:30:07+00:00"}
 {"event": "job_finished", "job": "daily", "ok": false, "failed_step": 2, "seconds": 4.6, "at": "2026-12-18T15:30:07+00:00"}
 ```
 
