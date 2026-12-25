@@ -32,6 +32,7 @@ import { chip, listPopover, neighbourhood } from "./picture.js";
 
 const PATH = "/relationships";
 const NAMED = 3; // a stage of the path names this many things, then counts the rest
+const COLUMNS = 8; // a table's columns in the panel; the rest are on its own page
 const STARTS = 5; // a stage of the first view offers this many places to start
 const calm = () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -188,7 +189,7 @@ export async function renderLineage(main, view) {
       return el("li", { class: `lg-path-stage${join ? " lg-path-join" : ""}`, ...(join ? { title: "Tables that join to it, or to something built from it" } : {}) },
         el("div", { class: "lg-path-title" }, join ? icon("key", 14) : kindIcon(graph.nodes.get(group.ids[0]), 14), group.ids.length === 1 ? group.stage.one : group.stage.many, el("span", { class: "lg-count" }, num(group.ids.length))),
         el("ul", { class: "lg-path-names" }, few.map((each) => {
-          const link = el("a", { class: "lg-path-name", href: href(graph.nodes.get(each)), title: label(graph.nodes.get(each)) }, label(graph.nodes.get(each)));
+          const link = el("a", { class: "lg-path-name", href: href(graph.nodes.get(each)), title: label(graph.nodes.get(each)) }, soft(label(graph.nodes.get(each))));
           link.addEventListener("click", (event) => {
             if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
@@ -206,14 +207,19 @@ export async function renderLineage(main, view) {
     const within = new Set([id, ...reach(graph, id, "down")]);
     const joined = [...new Set([...within].flatMap((each) => (graph.joinedBy.get(each) || []).map((link) => link.from)))].filter((each) => !within.has(each));
     const joinStage = joined.length ? stage({ stage: { one: "Joins to it", many: "Join to it" }, ids: joined }, true) : null;
+    // What a change to it reaches, said in words: what is built from it, and what those joins carry.
+    const past = new Set(joined.flatMap((each) => reach(graph, each, "down")).filter((each) => !within.has(each)));
+    const of = (kind) => [...past].filter((each) => graph.nodes.get(each).kind === kind).length;
+    const reaches = joined.length ? ` \u00b7 ${plural(joined.length, "table")} ${joined.length === 1 ? "joins" : "join"} to ${count(down) ? "that" : "it"}${of("metric")
+      ? `, with ${plural(of("metric"), "metric")}${of("dashboard") ? ` on ${plural(of("dashboard"), "dashboard")}` : ""}` : ""}` : "";
     const end = (text) => el("li", { class: "lg-path-stage lg-path-end" }, el("p", { class: "lg-path-none" }, text));
     // One row, in the order the data moves: what it comes from, the thing, what it goes into.
     return el("section", { class: "card lg-path", "aria-label": "From raw data to dashboards" },
       el("div", { class: "lg-path-head" }, el("h2", {}, "From raw data to dashboards"),
-        el("p", { class: "lg-path-note" }, `${count(up) ? `${plural(count(up), "thing")} upstream` : "Nothing upstream"}, ${count(down) ? `${num(count(down))} downstream` : "nothing downstream"}`)),
+        el("p", { class: "lg-path-note" }, `${count(up) ? `Built from ${num(count(up))}` : "Built from nothing"} \u00b7 ${count(down) ? `${num(count(down))} built from it` : "nothing built from it"}${reaches}`)),
       el("ol", { class: "lg-path-body" },
         ...(up.length ? up.map((group) => stage(group)) : [end("The data starts here.")]),
-        el("li", { class: "lg-path-stage lg-path-here" }, el("span", { class: "lg-mark" }, kindIcon(node, 16)), el("b", {}, label(node))),
+        el("li", { class: "lg-path-stage lg-path-here" }, el("span", { class: "lg-mark" }, kindIcon(node, 16)), el("b", {}, soft(label(node)))),
         ...(down.length ? down.map((group) => stage(group)) : joinStage ? [] : [end(node.kind === "dashboard" ? "This is where people read it." : "Nothing is built from it yet.")]), joinStage));
   }
 
@@ -258,11 +264,11 @@ export async function renderLineage(main, view) {
         const table = { entities: detail.entities, dimensions: detail.dimensions, metrics: detail.metricsDefined, target: (entity) => (out.find((link) => link.entity === entity) || {}).to || null };
         const set = Boolean(detail.semanticModel);
         more.replaceChildren(...[columns.length ? el("div", { class: "lg-panel-part" }, el("h3", {}, "Columns", el("span", { class: "lg-count" }, String(columns.length))),
-          el("ul", { class: "lg-columns" }, columns.map((column) => {
+          el("ul", { class: "lg-columns" }, columns.slice(0, columns.length > COLUMNS + 1 ? COLUMNS : columns.length).map((column) => {
             const uses = set ? columnUses(column, table) : null;
             return el("li", { class: uses && !uses.used ? "unused" : "" }, el("span", { class: "lg-column" }, el("b", {}, column.name), typeMark(column.type)),
               uses && uses.used ? el("span", { class: "uses" }, uses.nodes) : null);
-          }))) : null].filter(Boolean));
+          })), columns.length > COLUMNS + 1 ? el("p", { class: "lg-panel-what lg-columns-more" }, `${num(columns.length - COLUMNS)} more on the table's page`) : null) : null].filter(Boolean));
       }, () => {});
     }
     return el("aside", { class: "card lg-panel", "aria-label": `About ${label(node)}` },
@@ -288,8 +294,8 @@ export async function renderLineage(main, view) {
     }
     dataTitle(view, PATH, label(node));
     const picture = neighbourhood(view, graph, focus, { href, onPick: pick });
-    body.replaceChildren(el("div", { class: "lg-focus" },
-      el("div", { class: "lg-main" }, path(focus),
+    body.replaceChildren(path(focus), el("div", { class: "lg-focus" },
+      el("div", { class: "lg-main" },
         el("section", { class: "card lg-around", "aria-label": `Around ${label(node)}` }, el("h2", {}, "One step each way"),
           picture || el("p", { class: "lg-path-none" }, "Nothing is built from it, and it is built from nothing the project knows."))),
       panel(focus)));

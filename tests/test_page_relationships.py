@@ -868,6 +868,8 @@ def test_lineage_puts_one_thing_in_focus_and_walks_from_it(site, opened):
     path = squash(page.locator(".lg-path-body").inner_text())
     assert path.index("fct_marketing") < path.index("CPA") < path.index("Dashboard")
     assert "Growth overview" in path
+    if opened.width == 1280:  # one row, whatever the number of stages
+        assert page.locator(".lg-path-stage").evaluate_all("(nodes) => new Set(nodes.map((node) => Math.round(node.offsetTop / 20))).size") == 1
     # one step each way: built from two metrics, feeds dashboards; every thing says its kind
     flow = page.locator(".lg-band:not(.lg-join)")
     assert flow.get_by_role("list", name=re.compile("^Built from")).get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.id)") == ["metric.gross_adds", "metric.spend"]

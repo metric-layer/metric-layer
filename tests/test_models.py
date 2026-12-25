@@ -232,6 +232,8 @@ def test_opening_a_models_file(project_copy, monkeypatch):
         answer = catalog.open_model(workspace, "fct_marketing")
         assert opened == [(project_copy.root / "pipeline" / "models" / "fct_marketing.sql").resolve()]
         assert answer == {"opened": True, "path": str(opened[0])}
+        catalog.open_model(workspace, "fct_marketing", {"file": "yaml"})  # the file that describes it
+        assert opened.pop() == (project_copy.root / catalog.load(workspace).model("fct_marketing")["yamlFile"]).resolve()
 
         def fail(path):
             raise app.OpenFailed(path)

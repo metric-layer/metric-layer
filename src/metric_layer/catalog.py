@@ -1454,9 +1454,9 @@ class OpenModelFailed(ProjectError):
         self.path = str(path)
 
 
-def open_model(ws: Workspace, name: str) -> dict:
+def open_model(ws: Workspace, name: str, body: dict | None = None) -> dict:
     """POST /models/{name}/open (ml dev): opens the model's SQL file the way POST
-    /open opens a metric's. The name goes through the catalog: no path from the
+    /open opens a metric's; {"file": "yaml"} the file that describes it. The name goes through the catalog: no path from the
     browser is ever opened."""
     from . import curation
     from .dashboard_api import NotFound, clip
@@ -1465,7 +1465,7 @@ def open_model(ws: Workspace, name: str) -> dict:
     if model is None:
         raise NotFound(f"No model named {clip(name)}.")
     root = curation.project_root(ws)
-    file = model.get("sqlFile")
+    file = model.get("yamlFile" if isinstance(body, dict) and body.get("file") == "yaml" else "sqlFile")
     if root is None or not file or ":" in file:
         raise ProjectError(f"ml can't tell which file defines {name} here. Run ml build, then try again.")
     from .devserver import app as devserver

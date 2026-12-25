@@ -213,7 +213,7 @@ function plainPage(main, view, model, sections, buttons, kind, graph) {
     model.relation ? el("span", { class: "table-where mono", title: "Where it is in the warehouse" }, dotted(said(model.relation))) : null,
     size ? el("span", { class: "table-size" }, size) : null,
     model.file || model.sqlFile ? fileChip(model.file || model.sqlFile, kind === "seed" ? "The CSV file it is loaded from" : "The file that makes it", () => api().post(`/models/${encodeURIComponent(model.name)}/open`, {})) : null,
-    model.yamlFile ? fileChip(model.yamlFile, model.semanticModel ? `The file that describes it, as the semantic model ${model.semanticModel}` : "The file that describes it", null) : null,
+    model.yamlFile ? fileChip(model.yamlFile, model.semanticModel ? `The file that describes it, as the semantic model ${model.semanticModel}` : "The file that describes it", () => api().post(`/models/${encodeURIComponent(model.name)}/open`, { file: "yaml" })) : null,
     model.madeBy ? el("span", { class: "table-by" }, "predicted by ", fileChip(model.madeBy, "The Python file that predicts it", defined[0] ? () => api().post("/open", { made: defined[0].name }) : null)) : null,
     // A table Links can set up says so; a seed, a step or a calendar table has nothing to set up.
     !model.semanticModel && role === "other" && !kind && !model.yamlFile

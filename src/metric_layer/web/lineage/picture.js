@@ -26,7 +26,7 @@ export function chip(node, { href = null, onPick = null, note = null, hint = nul
   const sub = note || [kindWord(node), isTable(node) && node.metrics ? plural(node.metrics, "metric") : null].filter(Boolean).join(" \u00b7 ");
   const inside = [
     el("span", { class: "lg-mark", title: kindWord(node) }, kindIcon(node, 16)),
-    el("span", { class: "lg-text" }, el("b", { title: label(node) }, focus ? soft(label(node)) : label(node)), el("span", { class: "lg-sub" }, sub)),
+    el("span", { class: "lg-text" }, el("b", { title: label(node) }, soft(label(node))), el("span", { class: "lg-sub" }, sub)),
     hint ? el("span", { class: "lg-hint", title: hint.says }, hint.text) : null,
   ];
   const kind = `lg-node${node.predicted || node.kind === "forecast" || node.kind === "python" ? " predicted" : ""}${focus ? " lg-here" : ""}`;

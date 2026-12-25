@@ -15,13 +15,19 @@ its GitHub release has its section here as the notes.
   file. ml sees it by itself.
 - Lineage: `ml build` writes how everything connects, from sources and seeds to tables, metrics and dashboards, your own
   Python files and forecasts included, to `lineage.json`, and `GET /lineage` answers it.
+- **Data › Lineage** explores it, in place of the map of links. Find any table, metric or dashboard and see its whole
+  path, what it is built from and feeds, what it joins to, and how many tables, metrics and dashboards a change to it
+  reaches. A click moves to the next thing. It never draws the whole project, so hundreds of tables stay readable.
+  Linking tables is under **Edit links**.
+- A drawing for each type of column, and `$`, `#` or `%` beside a metric.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
 
 - The Metrics, Tables and Links pages are easier to read. A table's page says what the table is at one look: where it
   is, what it is built from and feeds, its links as a picture, and what each column is for. Tables are Facts,
-  Dimensions and Other. On the map of links, the arrows to one table share a line. A metric's page ends with how to
+  Dimensions and Other. Seeds and Steps (tables only
+  other tables are built from) are groups of their own. A metric's page ends with how to
   ask for it and where it comes from, without saying again what the page already says.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a

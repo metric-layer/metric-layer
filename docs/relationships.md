@@ -1,10 +1,28 @@
 # Relationships: how your tables join
 
-Data › **Links** in `ml dev` (`/relationships`; **Relationships** in Metric Layer Cloud) shows how your tables join: a map of the semantic layer,
-the links between tables, and the tables that aren't in it yet. From the page you can link two
-tables, add a table, expose dimensions and remove a link. ml checks the data first and shows the
-YAML it will write. Relationships stay in dbt's YAML: the page reads that YAML and writes it
-the way you would.
+Data › **Lineage** in `ml dev` (`/relationships`) is where you explore how a project connects, from the
+raw data to the dashboards, and how its tables join. **Edit links** there (`/relationships?edit=1`;
+**Relationships** in Metric Layer Cloud) is where you change the joins: link two tables, add a table,
+expose dimensions and remove a link. ml checks the data first and shows the YAML it will write.
+Relationships stay in dbt's YAML: the page reads that YAML and writes it the way you would.
+
+## Lineage
+
+It starts with the whole project by stage (raw data, steps, tables, metrics, dashboards), each with its
+count and places to start. Find any table, metric or dashboard (`/` puts you in the search box), and it is
+in focus:
+
+- **From raw data to dashboards** is its whole path: everything it is built from, and everything built from
+  it. A line above says what a change to it reaches: `1 built from it · 40 tables join to that, with 152
+  metrics on 8 dashboards`.
+- **One step each way** is what it is built from and what it feeds, and under that, apart, what it joins
+  to and by which column. A side with many shows a few and `34 more`, a list to search.
+- Beside it: what it is, its rows, its columns with what each is for, or its formula.
+
+A click on anything puts that in focus, and Back returns. The page never draws the whole project, so it reads
+the same with twenty tables or with hundreds. It comes from `lineage.json`, which `ml build` writes: sources,
+seeds, tables, your own Python files (`@model`, with the metrics they read), forecasts and metrics.
+`GET /lineage` answers it all as a graph.
 
 ## The map
 
@@ -14,8 +32,8 @@ group by it has. An arrow runs from each link to its key, labelled `brand · man
 one key share a line, and the ones of the table you pick are lit.
 The **Links** list shows the same joins in words.
 
-**Not set up yet** lists the models with no semantic model. The time spine isn't
-listed, and neither are seeds and snapshots: dbt adds only models to the semantic layer. To add
+**Not set up yet** lists the models with no semantic model that nothing else is built from. The time spine
+isn't listed, and neither are steps (staging and in-between tables), seeds and snapshots: dbt adds only models to the semantic layer. To add
 one, make a model that selects from it.
 
 Everything comes from `data/catalog.json`, which `ml build` writes. A table you've just added
