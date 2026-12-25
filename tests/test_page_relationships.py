@@ -124,8 +124,8 @@ class Opened:
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
 
     def relationships(self, base: str, query: str = ""):
-        """The page, once the map and the suggestions are in."""
-        self.page.goto(f"{base}/relationships{query}")
+        """The page that edits links (Lineage's "Edit links"), once the map and the suggestions are in."""
+        self.page.goto(f"{base}/relationships?edit=1{query.replace('?', '&')}")
         self.page.locator(".rel-box").first.wait_for()
         self.page.get_by_text("Looking for likely links").wait_for(state="detached")
         return self.page
@@ -170,9 +170,9 @@ def api(base: str, path: str) -> dict:
 def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(site, opened):
     page = opened.relationships(site)
     assert theme(page) == opened.scheme
-    assert page.title() == "Links · Data"
+    assert page.title() == "Lineage · Data"
     # ml dev's own frame: the Links tab of Data, and Data is lit in the sidebar
-    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Links"
+    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Lineage"
     assert page.evaluate(f"{ROOT}.querySelector('.side-nav [aria-current=page]').textContent") == "Data"
     assert page.get_by_role("heading", name="8 tables, 8 links").is_visible()
     boxes = page.locator(".rel-box")
@@ -227,7 +227,7 @@ def test_selecting_a_table_shows_its_columns_and_roles_and_keeps_it_in_the_link(
     card = page.locator(".rel-selected")
     assert card.get_attribute("data-model") == "fct_exchange_rates"  # the first one, until one is picked
     page.locator(".rel-box[data-model=fct_marketing]").click()
-    assert location(page) == "/relationships?table=fct_marketing"
+    assert location(page) == "/relationships?edit=1&table=fct_marketing"
     assert page.locator(".rel-box[aria-pressed=true]").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_marketing"]
     assert squash(card.locator(".rel-card-head").inner_text()) == squash(f"fct_marketing Fact {api(site, '/models/fct_marketing')['description'] or ''}")
     rows = {squash(row.locator("th").inner_text()): squash(row.locator("td").inner_text()) for row in card.locator("tbody tr").all()}
@@ -770,8 +770,9 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     tabs = page.get_by_role("navigation", name="Relationships").get_by_role("link")
     assert tabs.all_inner_texts() == ["Map", "Generate"] and tabs.nth(1).get_attribute("aria-current") == "page"
     tabs.nth(0).click()
-    page.locator(".rel-box").first.wait_for()
+    page.locator(".lg-page").wait_for()  # Map is the page itself: in ml dev's own frame, Lineage, which keeps the row
     assert location(page) == "/relationships"
+    assert page.get_by_role("navigation", name="Relationships").get_by_role("link").all_inner_texts() == ["Map", "Generate"]
     # opened on its own, the child page's row is styled: the row loads the stylesheet itself
     page.goto(f"{site}/relationships/generate")
     row = page.get_by_role("navigation", name="Relationships")
@@ -786,71 +787,168 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
 # ---- the Joins cards ----------------------------------------------------------------------------
 
 
-def test_a_metrics_page_links_to_its_table_and_leaves_the_links_to_that_page(site, opened):
-    """In ml dev's own frame a metric's page names its table once, as a link; the table's page draws the links."""
+def test_a_metrics_page_links_to_its_table_and_to_its_lineage(site, opened):
+    """In ml dev's own frame a metric's page names its table once, as a link, and leads into the explorer."""
     page = opened.page
     page.goto(f"{site}/metrics/spend")
     page.locator(".more-card .fold[data-fold=developers] .fold-head").click()
     body = page.locator(".more-card .fold[data-fold=developers] .fold-body")
     assert body.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
     assert page.locator(".more-card .rel-joins").count() == 0
-    body.get_by_role("link", name="fct_marketing", exact=True).click()
-    page.locator(".model-sections .rel-joins .nb-box").first.wait_for()
+    body.get_by_role("link", name="See what it is built from, and where it is used").click()
+    page.locator(".lg-path-here", has_text="Spend").wait_for()
+    assert location(page) == "/relationships?focus=metric.spend"
     assert opened.errors == []
 
 
-def test_a_tables_page_draws_its_links_as_a_picture(site, opened):
+def test_a_tables_page_draws_its_place_in_the_lineage(site, opened):
     page = opened.page
     page.goto(f"{site}/models/dim_brands")
-    card = page.locator(".model-sections .rel-joins")
-    card.locator(".nb-box").first.wait_for()
-    # the tables that link to it, each a box that opens that table; the key they point to is said once, on the arrow
-    assert card.get_by_role("list", name="Link to it (4)").get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == [
-        "fct_marketing", "fct_predicted_gross_adds", "fct_site_visits", "fct_spend_fx"]
-    assert card.locator(".nb-arrow .nb-label").all_text_contents() == ["brand_name"]
+    card = page.locator(".table-lineage")
+    card.locator(".lg-node").first.wait_for()
+    # joins are drawn apart from the data flow: the tables that join to it, the key said once, on the line in
+    joins = card.locator(".lg-join")
+    assert joins.get_by_role("list", name="Joined by (4)").get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.id)") == [
+        "model.fct_marketing", "model.fct_predicted_gross_adds", "model.fct_site_visits", "model.fct_spend_fx"]
+    assert joins.locator(".lg-arrow .lg-label").all_text_contents() == ["brand_name"]
     # a table says its own column only when it is spelt differently; a predicted table keeps the dashed outline
-    assert [squash(text) for text in card.locator(".nb-in .nb-box").all_inner_texts()] == [
-        "fct_marketing", "fct_predicted_gross_adds from brand", "fct_site_visits", "fct_spend_fx"]
-    assert card.locator(".nb-box.predicted").evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)") == ["fct_predicted_gross_adds"]
-    assert squash(card.locator(".nb-centre").inner_text()) == "dim_brands this table" and card.locator(".nb-out").count() == 0
-    assert squash(card.locator(".nb-said").inner_text()).startswith("4 tables link to it. Each link is many to one")
-    assert card.locator(".nb-box[data-model=fct_marketing]").get_attribute("href") == "/models/fct_marketing"
-    assert card.get_by_role("link", name="See it on the map of every table").get_attribute("href") == "/relationships?table=dim_brands"
+    assert squash(joins.locator("a.lg-node[data-id='model.fct_predicted_gross_adds']").inner_text()) == "fct_predicted_gross_adds from brand"
+    assert "predicted" in joins.locator("a.lg-node[data-id='model.fct_predicted_gross_adds']").get_attribute("class").split()
+    # each thing opens its own page, and the explorer is one press away, with this table in focus
+    assert joins.locator("a.lg-node[data-id='model.fct_marketing']").get_attribute("href") == "/models/fct_marketing"
+    assert card.get_by_role("link", name="Explore from here").get_attribute("href") == "/relationships?focus=model.dim_brands"
     assert opened.fits()
     if opened.phone:
-        assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".rel-joins a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
-    # a fact: the tables it links to, each with the column that links
+        assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".table-lineage a")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
+    # a fact: what it is built from and feeds, and the tables it joins to, each with the column that does it
     page.goto(f"{site}/models/fct_spend_fx")
-    card = page.locator(".model-sections .rel-joins")
-    card.locator(".nb-box").first.wait_for()
-    assert card.locator(".nb-in").count() == 0 and card.locator(".nb-out .nb-box").count() == 3
-    assert len(card.locator(".nb-stub .nb-label").all_text_contents()) == 3
-    # a long side shows its first eight and a button for the rest
-    def many(route):
+    card = page.locator(".table-lineage")
+    card.locator(".lg-node").first.wait_for()
+    assert card.locator(".lg-join .lg-out a.lg-node").count() == 3 and len(card.locator(".lg-join .lg-stub .lg-label").all_text_contents()) == 3
+    assert card.locator(".lg-band:not(.lg-join) .lg-out a.lg-node").count() >= 1  # its metrics
+    # a seed has nothing to set up, and says so nowhere
+    page.goto(f"{site}/models/sample_brands")
+    page.locator(".table-meta").wait_for()
+    assert page.locator("h1 .type-chip").inner_text() == "Seed" and page.locator(".table-setup").count() == 0
+    assert opened.errors == []
+
+
+def test_lineage_opens_on_the_project_by_stage_and_never_draws_everything(site, opened):
+    page = opened.page
+    page.goto(f"{site}/relationships")
+    page.locator(".lg-stage").first.wait_for()
+    graph = api(site, "/lineage")
+    assert page.title() == "Lineage · Data"
+    titles = page.locator(".lg-stage h2").all_inner_texts()
+    assert titles[0] == "Raw data" and titles[-2:] == ["Metrics", "Dashboards"]
+    metrics = [node for node in graph["nodes"] if node["kind"] == "metric"]
+    assert page.locator(".lg-stage", has=page.get_by_role("heading", name="Metrics")).locator(".lg-stage-count").inner_text() == str(len(metrics))
+    # a few places to start in each stage, never a wall: the rest is a list to search
+    assert all(count <= 5 for count in page.locator(".lg-stage").evaluate_all("(nodes) => nodes.map((node) => node.querySelectorAll('.lg-starts a').length)"))
+    assert page.locator(".lg-node").count() < len(graph["nodes"])
+    assert page.get_by_role("button", name="Link two tables").count() == 0 and page.get_by_role("link", name="Edit links").is_visible()
+    stage = page.locator(".lg-stage", has=page.get_by_role("heading", name="Metrics"))
+    stage.get_by_role("button", name=re.compile("^All ")).click()
+    pop = page.get_by_role("dialog", name="Metrics")
+    assert pop.locator(".lg-pop-list li").count() == len(metrics)
+    pop.get_by_role("searchbox").fill("cpa")
+    assert pop.locator(".lg-pop-list li:visible b").all_inner_texts() == ["CPA"]
+    page.keyboard.press("Enter")
+    page.locator(".lg-path-here", has_text="CPA").wait_for()
+    assert location(page) == "/relationships?focus=metric.cpa"
+    assert opened.fits() and opened.errors == []
+
+
+def test_lineage_puts_one_thing_in_focus_and_walks_from_it(site, opened):
+    page = opened.page
+    page.goto(f"{site}/relationships?focus=metric.cpa")
+    page.locator(".lg-path-here", has_text="CPA").wait_for()
+    assert page.title() == "CPA · Lineage · Data"
+    # the whole path by stage: what it comes from, the thing, what it goes into
+    path = squash(page.locator(".lg-path-body").inner_text())
+    assert path.index("fct_marketing") < path.index("CPA") < path.index("Dashboard")
+    assert "Growth overview" in path
+    # one step each way: built from two metrics, feeds dashboards; every thing says its kind
+    flow = page.locator(".lg-band:not(.lg-join)")
+    assert flow.get_by_role("list", name=re.compile("^Built from")).get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.id)") == ["metric.gross_adds", "metric.spend"]
+    assert squash(flow.locator(".lg-here").inner_text()) == "CPA Metric"
+    assert page.locator(".lg-join").count() == 0  # a metric joins nothing
+    # the quiet panel: what it is, its formula, the way to its page
+    panel = page.locator(".lg-panel")
+    panel.locator(".lg-formula").wait_for()
+    assert squash(panel.locator(".lg-formula").inner_text()).endswith("Spend ÷ Gross adds")
+    assert panel.get_by_role("link", name="Open the metric's page").get_attribute("href") == "/metrics/cpa"
+    # a click puts that thing in focus: the address changes, nothing else is fetched, Back returns
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if "/api/lineage" in request.url else None)
+    flow.locator("a.lg-node[data-id='metric.spend']").click()
+    page.locator(".lg-path-here", has_text="Spend").wait_for()
+    assert location(page) == "/relationships?focus=metric.spend" and asked == []
+    page.locator(".lg-band:not(.lg-join) a.lg-node[data-id='model.fct_marketing']").click()
+    page.locator(".lg-path-here", has_text="fct_marketing").wait_for()
+    # a table has joins too, drawn apart and dashed, with the column on the line
+    joins = page.locator(".lg-join")
+    assert joins.get_by_role("list", name="Joins to (2)").get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.dataset.id)") == ["model.dim_brands", "model.dim_channels"]
+    assert joins.locator(".lg-stub .lg-label").all_text_contents() == ["brand_name", "channel_name"]
+    if not opened.phone:  # stacked, a phone says the column above each table in place of a line
+        assert joins.locator(".lg-stub").first.evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
+    panel = page.locator(".lg-panel")
+    panel.locator(".lg-columns li").first.wait_for()
+    assert panel.locator(".lg-columns li b").first.inner_text() == "fact_id" and "Key" in panel.locator(".lg-columns li").first.inner_text()
+    page.go_back()
+    page.locator(".lg-path-here", has_text="Spend").wait_for()
+    assert location(page) == "/relationships?focus=metric.spend"
+    # a link from before the explorer opens that table in focus
+    page.goto(f"{site}/relationships?table=dim_brands")
+    page.locator(".lg-path-here", has_text="dim_brands").wait_for()
+    assert opened.fits()
+    if opened.phone:
+        assert page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".lg-picture a, .lg-more")].every((node) => node.getBoundingClientRect().height >= 43.5)""")
+    assert opened.errors == []
+
+
+def test_lineage_finds_anything_by_keyboard_and_folds_a_long_side(site, opened):
+    page = opened.page
+
+    def many(route):  # a dimension thirty more tables join to
         response = route.fetch()
         body = response.json()
-        first = next(link for link in body["links"] if link["to"]["model"] == "dim_brands")
-        for n in range(26):
-            body["models"].append({**next(model for model in body["models"] if model["name"] == first["from"]["model"]), "name": f"fct_more_{n:02d}"})
-            body["links"].append({**first, "from": {**first["from"], "model": f"fct_more_{n:02d}"}})
+        like = next(node for node in body["nodes"] if node["id"] == "model.fct_marketing")
+        link = next(each for each in body["links"] if each["from"] == "model.fct_marketing" and each["to"] == "model.dim_brands")
+        for n in range(30):
+            body["nodes"].append({**like, "id": f"model.fct_more_{n:02d}", "name": f"fct_more_{n:02d}", "label": f"fct_more_{n:02d}"})
+            body["links"].append({**link, "from": f"model.fct_more_{n:02d}"})
         route.fulfill(response=response, json=body)
-    page.route("**/api/relationships", many)
-    page.goto(f"{site}/models/dim_brands")
-    card = page.locator(".model-sections .rel-joins")
-    card.locator(".nb-box").first.wait_for()
-    assert card.locator(".nb-box:visible").count() == 8
-    card.get_by_role("button", name="Show all 30").click()
-    assert card.locator(".nb-box:visible").count() == 30 and card.get_by_role("button", name="Show all 30").count() == 0
-    assert opened.fits()
-    page.unroute("**/api/relationships")
-    # a table that isn't set up says so in its opening, and points at the page that sets it up; no empty card
-    page.goto(f"{site}/models/dim_channel_groups")
-    page.locator(".table-facts").wait_for()
-    assert page.locator(".rel-joins").count() == 0
-    fact = page.locator(".table-fact", has_text="Not set up for metrics yet.")
-    assert fact.get_by_role("link", name="Set it up in Links").get_attribute("href") == "/relationships"
-    assert [error for error in opened.errors if "fct_more" not in error] == []
-    opened.errors.clear()
+    page.route("**/api/lineage", many)
+    page.goto(f"{site}/relationships")
+    page.locator(".lg-stage").first.wait_for()
+    # `/` focuses the box; typing lists matches with their kind; the arrows move, Enter picks
+    page.keyboard.press("/")
+    box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
+    assert box.evaluate("(node) => node === node.getRootNode().activeElement")
+    page.keyboard.type("dim brands")
+    rows = page.get_by_role("listbox", name="Matches").get_by_role("option")
+    assert squash(rows.first.inner_text()) == "dim_brands Dimension" and rows.first.get_attribute("aria-selected") == "true"
+    page.keyboard.press("Enter")
+    page.locator(".lg-path-here", has_text="dim_brands").wait_for()
+    assert location(page) == "/relationships?focus=model.dim_brands"
+    # 34 tables join to it: six are drawn, the rest are one button that opens a list to search
+    joins = page.locator(".lg-join")
+    assert joins.locator(".lg-in a.lg-node").count() == 6
+    more = joins.get_by_role("button", name="28 more: Joined by")
+    more.click()
+    pop = page.get_by_role("dialog", name="Joined by (34)")
+    assert pop.locator(".lg-pop-list li").count() == 34
+    pop.get_by_role("searchbox").fill("more 07")
+    assert pop.locator(".lg-pop-list li:visible b").all_inner_texts() == ["fct_more_07"]
+    page.keyboard.press("Escape")
+    assert page.get_by_role("dialog").count() == 0
+    # nothing by that name says so
+    page.keyboard.press("/")
+    page.keyboard.type("zzzz")
+    assert "Nothing is called" in page.get_by_role("listbox", name="Matches").inner_text()
+    page.keyboard.press("Escape")
+    assert opened.fits() and opened.errors == []
 
 
 # ---- read only, and proposing -------------------------------------------------------------------

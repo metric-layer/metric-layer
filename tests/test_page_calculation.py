@@ -187,7 +187,7 @@ def test_a_ratio_reads_as_a_sentence_and_the_definition_card_doesnt_repeat_it(si
     }}""")
     # the card says the definition, so the folded rows don't say it again
     assert page.get_by_role("heading", name="Definition").count() == 0
-    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
+    assert list(facts(page)) == ["Counted from", "Defined in", "Lineage", "Change"]
     assert fits(o)
 
 
@@ -284,7 +284,7 @@ def test_a_simple_metric_shows_its_table_and_the_sql_that_makes_it(site, opened)
     assert sentence(card.locator(".calc-formula")) == "Gross adds = Sum of gross_adds"
     assert card.locator(".calc-tok").count() == 0 and card.get_by_role("link", name="Open Gross adds").count() == 0
     assert squash(card.locator(".calc-from").inner_text()) == "From the table fct_marketing · dated by date"
-    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
+    assert list(facts(page)) == ["Counted from", "Defined in", "Lineage", "Change"]
     fold = card.get_by_role("button", name="The SQL that makes fct_marketing")
     assert fold.get_attribute("aria-expanded") == "false"
     assert not any(url.endswith("/sql") for url in o.requests)  # asked for only when someone opens it

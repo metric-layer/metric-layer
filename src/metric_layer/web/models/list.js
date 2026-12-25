@@ -23,10 +23,14 @@ export const TYPE_LABELS = { fact: "FACT", dimension: "DIM", other: "Other" };
 const TYPE_TITLES = { fact: "A fact table: it holds metrics", dimension: "A dimension table: other models link to it", other: "Neither a fact nor a dimension table" };
 
 // The same three, as Data's pages say them: the filter, the list's bands, and one chip.
-export const HOLDS = { fact: "Facts", dimension: "Dimensions", other: "Other" };
-const ONE = { fact: "Fact", dimension: "Dimension" };
-const MEANS = { fact: "A fact table: what you count, one row for each thing that happened", dimension: "A dimension table: what you group by, one row for each customer, product or day" };
-export const TYPES_SAID = "Facts hold what you count, one row for each thing that happened. Dimensions hold what you group by, one row for each customer, channel or day.";
+export const HOLDS = { fact: "Facts", dimension: "Dimensions", step: "Steps", seed: "Seeds", other: "Other" };
+const ROLES = ["fact", "dimension", "step", "seed", "other"];
+// A table's role: the server's, or worked out from what an older server says.
+export const roleOf = (model) => (ROLES.includes(model.role) ? model.role : model.resourceType === "seed" ? "seed" : ["fact", "dimension"].includes(model.tableType) ? model.tableType : "other");
+const ONE = { fact: "Fact", dimension: "Dimension", step: "Step", seed: "Seed" };
+const MEANS = { fact: "A fact table: what you count, one row for each thing that happened", dimension: "A dimension table: what you group by, one row for each customer, product or day",
+  step: "A step: a table only other tables are built from", seed: "A seed: a CSV file kept in the project and loaded as a table" };
+export const TYPES_SAID = "Facts hold what you count. Dimensions hold what you group by. Steps are tables only other tables are built from. Seeds are CSV files kept in the project.";
 
 // Data's chip: "Fact" or "Dimension", quiet, the same wherever a table is named. Null for the rest.
 export function kindChip(type) {
@@ -58,6 +62,8 @@ export async function renderModelsList(main, view) {
   const unit = plain ? "table" : "model";
   const names = plain ? HOLDS : TYPE_LABELS;
   if (plain) dataTitle(view, "/models");
+  if (plain && query.get("type") && !query.get("role")) query.set("role", query.get("type")); // a link from before the roles
+  if (plain) query.delete("type");
   else if (view.settings.chrome === "full") document.title = "Models";
 
   const input = el("input", { type: "search", class: "field search-field", placeholder: plain ? "Find a table" : "Name or semantic model", "aria-label": plain ? "Search tables" : "Search models", autocomplete: "off", spellcheck: "false" });
@@ -87,7 +93,7 @@ export async function renderModelsList(main, view) {
   async function load() {
     const call = ++asked;
     const params = new URLSearchParams();
-    for (const param of ["search", "type"]) if (query.get(param)) params.set(param, query.get(param));
+    for (const param of plain ? ["search", "role"] : ["search", "type"]) if (query.get(param)) params.set(param, query.get(param));
     params.set("limit", String(PAGE_SIZE));
     if (pageOf(query) > 1) params.set("cursor", String((pageOf(query) - 1) * PAGE_SIZE));
     let answer;
@@ -109,7 +115,7 @@ export async function renderModelsList(main, view) {
     const total = typeof answer.total === "number" ? answer.total : models.length;
     const all = typeof answer.all === "number" ? answer.all : total;
     const search = (query.get("search") || "").trim();
-    const type = query.get("type");
+    const type = query.get(plain ? "role" : "type");
     // The whole list is in hand: say how many are dbt models and how many seeds.
     const whole = !search && !type && models.length === all;
     const seeds = models.filter((each) => each.resourceType === "seed").length;
@@ -121,11 +127,13 @@ export async function renderModelsList(main, view) {
       ? `${plural(all, unit)} · ${num(total)} match${total === 1 ? "es" : ""} "${search}"`
       : plain ? `${made}.` : `${made}. FACT tables hold metrics; DIM tables are what they link to.`;
 
-    const types = new Map((answer.facets && Array.isArray(answer.facets.tableTypes) ? answer.facets.tableTypes : []).map(([key, n]) => [String(key), Number(n) || 0]));
+    const counted = answer.facets && Array.isArray(plain && answer.facets.roles ? answer.facets.roles : answer.facets.tableTypes) ? (plain && answer.facets.roles ? answer.facets.roles : answer.facets.tableTypes) : [];
+    const types = new Map(counted.map(([key, n]) => [String(key), Number(n) || 0]));
     tileSlot.replaceChildren(tiles({
       label: plain ? "Kind of table" : "Table type", value: type,
-      items: ["fact", "dimension", "other"].filter((each) => types.has(each) || each === type).map((each) => ({ value: each, label: names[each], count: types.get(each) || 0 })),
-      onChange: (to) => change({ type: to }),
+      // A kind this project has none of isn't offered.
+      items: (plain ? ROLES : ["fact", "dimension", "other"]).filter((each) => (plain ? types.get(each) > 0 : types.has(each)) || each === type).map((each) => ({ value: each, label: names[each], count: types.get(each) || 0 })),
+      onChange: (to) => change(plain ? { role: to } : { type: to }),
     }));
     showing.replaceChildren(el("span", {}, `Showing ${num(total)} of ${plural(all, unit)}`));
     const page = pageOf(query);
@@ -139,7 +147,7 @@ export async function renderModelsList(main, view) {
       const clear = el("button", { type: "button", class: "plain" }, search ? "Clear search" : "Show all");
       clear.addEventListener("click", () => {
         input.value = "";
-        change({ search: null, type: search ? type : null });
+        change({ search: null, [plain ? "role" : "type"]: search ? type : null });
       });
       body.replaceChildren(el("div", { class: "empty with-action" },
         el("span", {}, search ? `No ${unit} matches "${search}"${type ? (plain ? ` among "${names[type] || type}"` : ` among ${TYPE_LABELS[type] || type} tables`) : ""}.`
@@ -152,7 +160,7 @@ export async function renderModelsList(main, view) {
       const open = (name) => view.go(modelPath(view, name));
       const line = (model) => {
         const file = model.madeBy ? String(model.madeBy) : model.sqlFile ? String(model.sqlFile) : "";
-        const held = HOLDS[model.tableType] || HOLDS.other;
+        const held = HOLDS[roleOf(model)];
         const row = el("tr", {},
           el("th", { scope: "row", class: "text model-cell" }, el("span", { class: "data-name" },
             pageLink(view, modelPath(view, model.name), model.name, { class: "model-link" }), predictedPill(model))),
@@ -163,6 +171,7 @@ export async function renderModelsList(main, view) {
           el("td", { class: "text data-made", "data-label": "Made by", ...(file ? { title: file } : {}) }, file ? file.split("/").slice(model.madeBy ? -2 : -1).join("/") : "—"));
         row.dataset.name = model.name;
         row.dataset.type = model.tableType || "other";
+        row.dataset.role = roleOf(model);
         // The whole row opens the table, except its own link and a drag that selects text.
         row.addEventListener("click", (event) => {
           if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -172,9 +181,7 @@ export async function renderModelsList(main, view) {
         return row;
       };
       // Under a heading for what they hold, in the tiles' order. Each heading is its rows' own.
-      const kinds = ["fact", "dimension", "other"];
-      const kindOf = (model) => (kinds.includes(model.tableType) ? model.tableType : "other");
-      const groups = kinds.map((kind) => ({ kind, models: models.filter((model) => kindOf(model) === kind) })).filter((group) => group.models.length);
+      const groups = ROLES.map((kind) => ({ kind, models: models.filter((model) => roleOf(model) === kind) })).filter((group) => group.models.length);
       body.replaceChildren(el("section", { class: "card catalog-card data-card", "aria-label": "Tables" },
         el("div", { class: "table-wrap" }, el("table", { class: "models-table data-table" },
           el("thead", {}, el("tr", {},
@@ -184,7 +191,7 @@ export async function renderModelsList(main, view) {
             ["Rows", "Metrics"].map((text) => el("th", { scope: "col" }, text)),
             el("th", { scope: "col", class: "text" }, "Made by"))),
           groups.map((group) => el("tbody", {},
-            el("tr", { class: "data-group" }, el("th", { scope: "rowgroup", colspan: "6", class: "text" }, el("span", { class: "category-name" }, HOLDS[group.kind]))),
+            el("tr", { class: "data-group" }, el("th", { scope: "rowgroup", colspan: "6", class: "text" }, el("span", { class: "data-band" }, icon(group.kind === "other" ? "table" : group.kind, 14), el("span", { class: "category-name" }, HOLDS[group.kind])))),
             group.models.map(line)))))));
       return;
     }
@@ -218,7 +225,8 @@ export async function renderModelsList(main, view) {
 
   if (plain) {
     count.className = "description data-foot";
-    const foot = el("div", { class: "data-foot" }, el("p", {}, TYPES_SAID), count);
+    const foot = el("div", { class: "data-foot" }, count);
+    const saying = el("p", { class: "data-said" }, TYPES_SAID);
     count.className = "";
     main.replaceChildren(
       ...dataHead(view, "/models"),
@@ -226,7 +234,7 @@ export async function renderModelsList(main, view) {
         el("label", { class: "control metrics-search" }, el("span", { class: "control-label" }, "Search tables"),
           el("div", { class: "search-box" }, icon("search", 15), input)),
         tileSlot),
-      showing, body, pages, foot);
+      saying, showing, body, pages, foot);
     await load();
     return;
   }

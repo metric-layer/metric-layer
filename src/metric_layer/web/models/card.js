@@ -30,9 +30,12 @@ import { toast } from "../toast.js";
 import { catalogStyles, drawn, formatGlyph, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
 import { dataTitle, inData } from "../pages/data.js";
 import { sqlPart } from "../metrics/calculation.js";
+import { explorePath, loadGraph, pagePath, soft } from "../lineage/graph.js";
+import { neighbourhood } from "../lineage/picture.js";
+import { relationshipStyles } from "../relationships/words.js";
 import { columnUses } from "./columns.js";
 import { typeMark } from "./types.js";
-import { TYPE_LABELS, kindChip, predictedPill, rowsText, typeChip } from "./list.js";
+import { TYPE_LABELS, kindChip, predictedPill, roleOf, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
 function typeReason(model) {
@@ -171,49 +174,52 @@ function columns(model) {
 const said = (relation) => String(relation || "").replace(/"([^"]+)"/g, "$1");
 
 // ---- a table of Data, in ml dev's own frame ----
-function plainPage(main, view, model, sections, buttons, kind, map) {
+function plainPage(main, view, model, sections, buttons, kind, graph) {
   const { basePath } = view.settings;
   const out = model.links && Array.isArray(model.links.out) ? model.links.out : [];
-  const back = model.links && Array.isArray(model.links.in) ? model.links.in : [];
   const defined = Array.isArray(model.metricsDefined) ? model.metricsDefined : [];
   const list = Array.isArray(model.columns) ? model.columns : [];
-  // A path or a dotted name breaks after / and . when it must, never inside a word.
-  const mono = (text) => el("span", { class: "mono" }, String(text).split(/(?<=[/.])/).flatMap((part, index) => (index ? [el("wbr", {}), part] : [part])));
+  const role = roleOf(model);
 
-  // The file that predicts it opens from its name, where ml dev can open files.
-  let predictor = null;
-  if (model.madeBy && view.features.openFile && defined[0]) {
-    predictor = el("button", { type: "button", class: "file-link", title: "Open the file" }, String(model.madeBy));
-    predictor.addEventListener("click", () => view.client(view.signal).post("/open", { made: defined[0].name }).catch((error) => {
-      if (error.code !== "aborted") toast(predictor.closest(".ml"), error.message);
-    }));
-  } else if (model.madeBy) predictor = mono(String(model.madeBy));
-
-  // What it is built from and what is built from it, each a link to that table.
-  const every = map ? [...(Array.isArray(map.models) ? map.models : []), ...(Array.isArray(map.unmodelled) ? map.unmodelled : [])] : [];
-  const parentsOf = (each) => (Array.isArray(each.parents) ? each.parents.map(String) : []);
-  const from = parentsOf(every.find((each) => each.name === model.name) || {});
-  const feeds = every.filter((each) => parentsOf(each).includes(model.name)).map((each) => each.name);
-  const addable = Boolean(map && Array.isArray(map.unmodelled) && map.unmodelled.some((each) => each.name === model.name));
-  const tables = (names) => el("span", { class: "table-fact-links" }, names.flatMap((each, index) => [index ? ", " : null, pageLink(view, modelPath(view, each), each, { class: "catalog-link" })]));
-
+  // The small print under the description: where it is, how big, and its files by their short
+  // names (the whole path on hover). Nothing in it breaks inside a word.
+  const dotted = (text) => String(text).split(/(?<=\.)/).flatMap((part, index) => (index ? [el("wbr", {}), part] : [part]));
+  // A file: its name, and a press opens it where ml dev can, else copies its path.
+  const fileChip = (path, says, open) => {
+    const name = String(path).split("/").pop();
+    const can = Boolean(open && view.features.openFile);
+    const button = el("button", { type: "button", class: "table-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, name));
+    button.setAttribute("aria-label", `${says}: ${path}. ${can ? "Open the file" : "Copy the path"}`);
+    button.addEventListener("click", async () => {
+      const root = button.closest(".ml");
+      if (!can) {
+        copyText(root, String(path), "Path copied.");
+        return;
+      }
+      try {
+        await open();
+      } catch (error) {
+        if (error.code === "aborted") return;
+        if (error.path) copyText(root, error.path, "No editor opened it. Path copied.");
+        else toast(root, error.message);
+      }
+    });
+    return button;
+  };
+  const api = () => view.client(view.signal);
   const size = [typeof model.rowsAbout === "number" ? capital(rowsText(model.rowsAbout)) : null,
-    kind === "seed" ? "a seed (a CSV file)" : kind ? `a ${kind}` : model.materialized ? `a ${model.materialized}` : null].filter(Boolean).join(", ");
-  const fact = (name, ...value) => el("div", { class: "table-fact" }, el("dt", {}, name), el("dd", {}, value.flat(2).filter(Boolean)));
-  const strip = el("dl", { class: "card table-facts" }, [
-    model.relation ? fact("In the warehouse", mono(said(model.relation))) : null,
-    size ? fact("Size", size) : null,
-    model.file || model.sqlFile ? fact("Made by", mono(model.file || model.sqlFile), predictor ? el("div", { class: "table-fact-more" }, "Predicted by ", predictor) : null) : null,
-    model.semanticModel
-      ? fact("Described in", model.yamlFile ? mono(model.yamlFile) : null, el("div", { class: "table-fact-more" }, "as ", el("code", { class: "name-chip" }, model.semanticModel)))
-      : model.yamlFile ? fact("Described in", mono(model.yamlFile)) : null,
-    // A table Links can set up says so; a seed or a calendar table has nothing to set up.
-    !model.semanticModel && (!map || addable) ? fact("Metrics", "Not set up for metrics yet. ", pageLink(view, `${basePath}/relationships`, "Set it up in Links", { class: "catalog-link" })) : null,
-    from.length ? fact("Built from", tables(from)) : null,
-    feeds.length ? fact("Feeds", tables(feeds)) : null,
-    model.semanticModel && !out.length && !back.length ? fact("Links", "None. It links to no table, and none links to it.") : null,
-    Array.isArray(model.tags) && model.tags.length ? fact("Tags", el("div", { class: "chips" }, model.tags.map((tag) => el("span", { class: "chip" }, tag)))) : null,
-    model.group ? fact("Group", String(model.group)) : null,
+    kind === "seed" ? null : kind ? `a ${kind}` : model.materialized ? `a ${model.materialized}` : null].filter(Boolean).join(", ");
+  const strip = el("p", { class: "table-meta" }, [
+    model.relation ? el("span", { class: "table-where mono", title: "Where it is in the warehouse" }, dotted(said(model.relation))) : null,
+    size ? el("span", { class: "table-size" }, size) : null,
+    model.file || model.sqlFile ? fileChip(model.file || model.sqlFile, kind === "seed" ? "The CSV file it is loaded from" : "The file that makes it", () => api().post(`/models/${encodeURIComponent(model.name)}/open`, {})) : null,
+    model.yamlFile ? fileChip(model.yamlFile, model.semanticModel ? `The file that describes it, as the semantic model ${model.semanticModel}` : "The file that describes it", null) : null,
+    model.madeBy ? el("span", { class: "table-by" }, "predicted by ", fileChip(model.madeBy, "The Python file that predicts it", defined[0] ? () => api().post("/open", { made: defined[0].name }) : null)) : null,
+    // A table Links can set up says so; a seed, a step or a calendar table has nothing to set up.
+    !model.semanticModel && role === "other" && !kind && !model.yamlFile
+      ? el("span", { class: "table-setup" }, "Not set up for metrics. ", pageLink(view, `${basePath}/relationships?edit=1`, "Set it up", { class: "catalog-link" })) : null,
+    ...(Array.isArray(model.tags) ? model.tags.map((tag) => el("span", { class: "chip" }, tag)) : []),
+    model.group ? el("span", {}, `Group ${model.group}`) : null,
   ].filter(Boolean));
 
   // Columns: each once, with what it is for. A column nothing uses is quiet.
@@ -243,10 +249,17 @@ function plainPage(main, view, model, sections, buttons, kind, map) {
         metric.hidden ? el("span", { class: "badge hidden-metric", title: "Left out of lists and search; still answers by name" }, "Hidden") : null),
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || ""))))) : null;
 
-  // How it connects: the Relationships track's picture, when there is something to draw.
-  const joins = sections.find((section) => section.name === "joins");
-  const picture = joins && (out.length || back.length) ? drawn(joins.render, model, view) : null;
-  const rest = sections.filter((section) => section !== joins).map((section) => drawn(section.render, model, view)).filter(Boolean);
+  // How it connects: the lineage picture, one step each way, and the way into the explorer.
+  const node = graph ? ["model", "seed", "snapshot"].map((each) => graph.nodes.get(`${each}.${model.name}`)).find(Boolean) : null;
+  const around = node ? neighbourhood(view, graph, node.id, { href: (each) => pagePath(view, each) || explorePath(view, each.id), onPick: (id) => {
+    const to = graph.nodes.get(id);
+    view.go(pagePath(view, to) || explorePath(view, id));
+  } }) : null;
+  const picture = node ? el("section", { class: "card table-lineage", "aria-label": "Lineage" },
+    el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, "Lineage")),
+      pageLink(view, explorePath(view, node.id), ["Explore from here", icon("right", 12)], { class: "plain small table-explore" })),
+    around || el("p", { class: "lg-path-none" }, "Nothing is built from it, and it is built from nothing the project knows.")) : null;
+  const rest = sections.filter((section) => section.name !== "joins").map((section) => drawn(section.render, model, view)).filter(Boolean);
   const sql = kind === "seed" || !(model.file || model.sqlFile) ? null
     : el("section", { class: "card table-sql", "aria-label": "SQL" });
   if (sql) {
@@ -254,17 +267,18 @@ function plainPage(main, view, model, sections, buttons, kind, map) {
     sql.replaceChildren(el("div", { class: "calc-node" }, el("div", { class: "calc-folds" }, button), box));
   }
 
+  const see = buttons.find((button) => button.tagName === "A") || null; // See lineage, where a host's page answers it
   main.replaceChildren(...[
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
       el("span", {}, "Data"), icon("right", 12), pageLink(view, `${basePath}/models`, "Tables"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
     el("div", { class: "head table-head" },
       el("div", { class: "head-text" },
-        el("h1", {}, el("span", { class: "metric-title" }, model.name), " ", kindChip(model.tableType), predictedPill(model)),
+        el("h1", {}, el("span", { class: "metric-title" }, soft(model.name)), " ", kindChip(role), predictedPill(model)),
         model.description ? el("p", { class: "description metric-lede" }, model.description) : kind === "seed" ? el("p", { class: "description metric-lede" }, "A seed: a CSV file in the project, loaded as a table.")
-            : kind ? el("p", { class: "description metric-lede" }, `A dbt ${kind}.`) : null),
-      buttons.length ? el("div", { class: "actions" }, buttons) : null),
-    strip,
-    picture ? el("div", { class: "model-sections table-links" }, picture) : null,
+            : kind ? el("p", { class: "description metric-lede" }, `A dbt ${kind}.`) : null,
+        strip),
+      see ? el("div", { class: "actions" }, see) : null),
+    picture,
     columnsCard || metricsCard ? el("div", { class: `model-grid table-grid${columnsCard && metricsCard ? "" : " one"}` }, columnsCard, metricsCard) : null,
     sql,
     rest.length ? el("div", { class: "model-sections" }, rest) : null,
@@ -273,10 +287,9 @@ function plainPage(main, view, model, sections, buttons, kind, map) {
 
 export async function renderModel(main, view, name, sections = []) {
   const plain = inData(view); // ml dev's own frame: a table of Data
-  // In that frame the page also says which tables this one is built from and which it feeds: the
-  // map's answer knows (each table's `parents`). Without it the page draws all the same.
+  // In that frame the page draws the table's place in the lineage; without the graph it draws the rest.
   const [model, map] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`),
-    plain ? view.api.get("/relationships").catch(() => null) : null, catalogStyles(main)]);
+    plain ? loadGraph(view).catch(() => null) : null, plain ? relationshipStyles(main) : catalogStyles(main)]);
   if (view.stale()) return;
   const { basePath } = view.settings;
   if (plain) dataTitle(view, "/models", model.name);

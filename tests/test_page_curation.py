@@ -1039,16 +1039,18 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     found = api(site, "/models")
     counts = dict(found["facets"]["tableTypes"])
     assert found["total"] == 13 and counts == {"fact": 5, "dimension": 3, "other": 5}
-    assert tiles(page) == ["All 13", "Facts 5", "Dimensions 3", "Other 5"]
+    roles = dict(found["facets"]["roles"])
+    assert roles == {"fact": 5, "dimension": 3, "seed": 3, "other": 2}  # no steps in this project, so no Steps
+    assert tiles(page) == ["All 13", "Facts 5", "Dimensions 3", "Seeds 3", "Other 2"]
     assert squash(page.locator(".showing").text_content()) == "Showing 13 of 13 tables"  # for a screen reader: it says nothing new
     assert "sr" in page.locator(".showing").get_attribute("class").split()
-    # what a fact and a dimension are is said once, quietly, under the list
-    assert page.locator(".data-foot p").all_inner_texts() == [
-        "Facts hold what you count, one row for each thing that happened. Dimensions hold what you group by, one row for each customer, channel or day.",
-        "10 dbt models and 3 seeds."]
+    # what the kinds are is said once, quietly, above the list
+    assert page.locator(".data-said").inner_text() == ("Facts hold what you count. Dimensions hold what you group by. "
+                                                       "Steps are tables only other tables are built from. Seeds are CSV files kept in the project.")
+    assert page.locator(".data-foot").inner_text() == "10 dbt models and 3 seeds."
     # under a band for what they hold, in the tiles' order
-    assert page.locator(".models-table .data-group").all_text_contents() == ["Facts", "Dimensions", "Other"]
-    held = {"Facts": "FACT", "Dimensions": "DIM", "Other": "Other"}
+    assert page.locator(".models-table .data-group").all_text_contents() == ["Facts", "Dimensions", "Seeds", "Other"]
+    held = {"Facts": "FACT", "Dimensions": "DIM", "Seeds": "Seed", "Other": "Other"}
     labels = {name: held[text] for name, text in page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr[data-name]')].map((row) => [row.dataset.name, row.querySelector('.data-holds').textContent])")}
     assert len(labels) == 13
     facts = [name for name in labels if name.startswith("fct_")]
@@ -1069,10 +1071,10 @@ def test_the_models_page_labels_fact_and_dim_and_its_tiles_filter(site, opened):
     fact = page.get_by_role("group", name="Kind of table").get_by_role("button", name="Facts")
     fact.click()
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr[data-name]').length === 5")
-    assert location(page) == "/models?type=fact" and fact.get_attribute("aria-pressed") == "true"
+    assert location(page) == "/models?role=fact" and fact.get_attribute("aria-pressed") == "true"
     assert sorted(page.evaluate(f"[...{ROOT}.querySelectorAll('.models-table tbody tr[data-name]')].map((row) => row.dataset.name)")) == sorted(facts)
     assert squash(page.locator(".showing").inner_text()) == "Showing 5 of 13 tables" and page.locator(".showing.sr").count() == 0
-    assert tiles(page) == ["All 13", "Facts 5", "Dimensions 3", "Other 5"]
+    assert tiles(page) == ["All 13", "Facts 5", "Dimensions 3", "Seeds 3", "Other 2"]
     fact.click()
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.models-table tbody tr[data-name]').length === 13")
     assert location(page) == "/models"
@@ -1098,23 +1100,26 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     assert squash(page.locator("h1").inner_text()) == "fct_marketing Fact"
     assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables fct_marketing"  # ml dev's own frame
     assert page.get_by_role("navigation", name="Breadcrumb").get_by_role("link").all_inner_texts() == ["Tables"]
-    # one look: the opening's strip of facts, the picture of its links, its columns, its metrics, its SQL
+    # one look: the small print under the description, its place in the lineage, its columns, its metrics, its SQL
     assert page.locator(".model-card h2").all_inner_texts() == ["Columns", "Metrics"]
     assert page.get_by_role("heading", name="For developers").count() == 0
     detail = api(site, "/models/fct_marketing")
-    strip = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in page.locator(".table-facts .table-fact").all()}
-    assert strip["In the warehouse"] == "warehouse.main.fct_marketing" and strip["Size"] == "About 32,000 rows, a table"
-    assert strip["Made by"] == "pipeline/models/fct_marketing.sql" and strip["Described in"] == "pipeline/models/metrics.yml as marketing"
-    assert "Type" not in strip and "Primary entity" not in strip  # the chip and the Key column say them
+    meta = page.locator(".table-meta")
+    assert squash(meta.inner_text()) == "warehouse.main.fct_marketing About 32,000 rows, a table fct_marketing.sql metrics.yml"
+    # a file is its short name; the whole path is on hover, and nothing breaks inside a word
+    files = meta.locator(".table-file")
+    assert files.nth(0).get_attribute("title") == "The file that makes it: pipeline/models/fct_marketing.sql"
+    assert files.nth(1).get_attribute("title").startswith("The file that describes it, as the semantic model marketing: pipeline/models/metrics.yml")
+    assert meta.locator("*").evaluate_all("(nodes) => nodes.every((node) => !['anywhere', 'break-word'].includes(getComputedStyle(node).overflowWrap) && getComputedStyle(node).wordBreak === 'normal')")
     assert page.locator("h1 .type-chip").get_attribute("title").startswith("A fact table")
-    # its links are a picture, the Relationships track's (tests/test_page_relationships.py)
-    relations = page.locator(".model-sections .rel-joins")
-    relations.locator(".nb-box").first.wait_for()
-    assert page.get_by_role("heading", name="Relationships").count() == 0 and relations.get_by_role("heading", name="Links").is_visible()
-    assert relations.locator(".nb-out .nb-box b").all_inner_texts() == ["dim_brands", "dim_channels"]
+    # its place in the lineage is the explorer's picture, one step each way (tests/test_page_relationships.py)
+    relations = page.locator(".table-lineage")
+    relations.locator(".lg-node").first.wait_for()
+    assert page.get_by_role("heading", name="Relationships").count() == 0 and relations.get_by_role("heading", name="Lineage").is_visible()
+    assert relations.locator(".lg-join .lg-out a.lg-node b").all_inner_texts() == ["dim_brands", "dim_channels"]
     defined = page.locator(".model-card").filter(has=page.get_by_role("heading", name="Metrics", exact=True))
-    assert [squash(text) for text in defined.locator(".defined-row").all_inner_texts()][:3] == [
-        "Gross adds Sum of gross_adds", "Spend Sum of ad_spend", "CPA Spend ÷ Gross adds"]
+    assert [squash(text).split(" ", 1)[1] for text in defined.locator(".defined-row").all_inner_texts()][:3] == [
+        "Gross adds Sum of gross_adds", "Spend Sum of ad_spend", "CPA Spend ÷ Gross adds"]  # after each one's $, # or %
     # each column once: its type, and what it is for (the key, a link and to where, a dimension by its label, the metrics that use it)
     columns = {squash(row.locator("th").inner_text()): [squash(cell) for cell in row.locator("td").all_inner_texts()] for row in page.locator(".columns-table tbody tr").all()}
     assert len(columns) == len(detail["columns"])
@@ -1134,9 +1139,8 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     assert page.locator(".model-sections .test-section").inner_text() == "Preview rows of fct_marketing: function"
     assert [error for error in o.errors if "a section that fails" not in error] == [] and len(o.errors) == 1
     o.errors.clear()
-    # Open the file: when no editor opens, the path can be copied
-    page.get_by_role("button", name="Open the file").click()
-    page.get_by_role("button", name="Copy path").click()
+    # the file's name opens it; when no editor opens, its path is copied
+    files.nth(0).click()
     page.locator(".toast", has_text="Path copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == "/tmp/demo/pipeline/models/fct_marketing.sql"
     assert [error for error in o.errors if "422" not in error] == []  # the browser logs the 422 itself
@@ -1144,16 +1148,16 @@ def test_a_models_page_shows_its_links_metrics_and_columns(site, opened):
     assert fits(o)
 
     # a link out goes to the other model, whose page lists the links in
-    relations.locator(".nb-box[data-model=dim_brands]").click()
+    relations.locator(".lg-join a.lg-node[data-id='model.dim_brands']").click()
     page.wait_for_function("() => location.pathname === '/models/dim_brands'")
     page.locator("h1", has_text="dim_brands").wait_for()
     assert squash(page.locator("h1").inner_text()) == "dim_brands Dimension"
-    relations = page.locator(".model-sections .rel-joins")
-    relations.locator(".nb-box").first.wait_for()
-    assert relations.locator(".nb-in .nb-box").count() == len(api(site, "/models/dim_brands")["links"]["in"])
-    assert relations.locator(".nb-out").count() == 0
+    relations = page.locator(".table-lineage")
+    relations.locator(".lg-node").first.wait_for()
+    assert relations.locator(".lg-join .lg-in a.lg-node").count() == len(api(site, "/models/dim_brands")["links"]["in"])
+    assert relations.locator(".lg-join .lg-out").count() == 0 or relations.locator(".lg-join .lg-out a.lg-node").count() == 0
     assert page.locator(".model-card h2").all_inner_texts() == ["Columns"]  # no metrics: no card
-    relations.locator(".nb-box[data-model=fct_marketing]").click()
+    relations.locator(".lg-join a.lg-node[data-id='model.fct_marketing']").click()
     page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
     # a seed, and a model that isn't there
     page.goto(f"{site}/models/sample_brands")

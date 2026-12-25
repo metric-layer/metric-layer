@@ -2,7 +2,7 @@
 // from, how they link, and what is sent out. Its tabs are three pages that keep their addresses:
 //
 //   Tables    /models          every dbt model and seed (../models/list.js)
-//   Links     /relationships   the map of tables and the links between them (../relationships/page.js)
+//   Lineage   /relationships   everything from raw data to dashboards, one thing at a time (../lineage/page.js)
 //   Exports   /exports         the tables written for other tools (../exports.js), when the server has them
 //
 // Each of those pages draws dataHead() where its own title was. In a host's frame (chrome
@@ -13,10 +13,10 @@ import { allowed, pages } from "../registry.js";
 
 export const DATA_TABS = [
   { path: "/models", label: "Tables" },
-  { path: "/relationships", label: "Links" },
+  { path: "/relationships", label: "Lineage" },
   { path: "/exports", label: "Exports" },
 ];
-const INTRO = "The tables your metrics are counted from, how they link, and what you send out.";
+const INTRO = "The tables your metrics are counted from, how everything connects, and what you send out.";
 
 // Whether this page draws Data's title and tabs: ml dev's own frame does, a host's doesn't.
 export const inData = (view) => view.settings.chrome === "full" && !view.settings.embed;

@@ -608,20 +608,29 @@ h1 .bookmark { position: relative; top: -2px; }
 .type-chip.table-kind.dimension { border: 1px solid var(--control-line); background: none; color: var(--ink-2); }
 .data-foot { display: flex; flex-direction: column; gap: 2px; margin: 14px 0 0; font-size: 13px; color: var(--muted); max-width: 86ch; }
 .data-foot p { margin: 0; }
+.data-said { margin: -6px 0 12px; font-size: 12px; line-height: 18px; color: var(--muted); max-width: 110ch; }
+.data-band { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); }
 
 /* ---- a table's page (ml dev's own frame): the opening and its strip of facts, the picture of
    its links (relationships.css), its columns with what each is for, its metrics, its SQL ---- */
 .table-head { margin-bottom: 16px; }
 .table-head h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 0; }
 .table-head h1 .type-chip { margin-left: 0; }
-.ml .table-facts { display: flex; flex-flow: row wrap; gap: 1px; margin: 0 0 16px; padding: 0; overflow: hidden; background: var(--hair); }
-.table-fact { flex: 1 1 230px; min-width: 0; padding: 12px 20px 13px; background: var(--card); }
-.table-fact dt { margin-bottom: 3px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted); }
-.table-fact dd { margin: 0; font-size: 13px; line-height: 20px; color: var(--ink); overflow-wrap: break-word; }
-.table-fact .mono { font-size: 12.5px; }
-.table-fact-more { font-size: 12px; line-height: 20px; color: var(--muted); }
-.table-fact .file-link { font-size: 12px; }
-.table-fact-links .catalog-link { font-weight: 500; }
+/* The small print under a table's description: where it is, how big, its files by their short names. */
+.ml .table-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 12px 0 0; font-size: 13px; line-height: 24px; color: var(--muted); }
+.table-where { font-size: 12.5px; color: var(--ink-2); }
+.table-file { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 0; border: none; background: none; font: 12.5px/24px var(--mono); color: var(--accent-ink); white-space: nowrap; cursor: pointer; position: relative; }
+.table-file::after { content: ""; position: absolute; inset: -8px -4px; }
+.table-file span { overflow: hidden; text-overflow: ellipsis; }
+.table-file svg { flex: none; color: var(--muted); }
+.table-file:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.table-by { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.table-meta .chip { line-height: 18px; }
+.ml .table-lineage { margin-bottom: 16px; gap: 14px; padding-bottom: 20px; }
+.table-lineage > .card-head { align-items: center; }
+.ml .table-explore { gap: 6px; background: none; color: var(--accent-ink); text-decoration: none; }
+.ml .table-explore:hover { background: var(--accent-bg); }
+@media (max-width: 640px), (pointer: coarse) { .ml .table-explore { min-height: 44px; } }
 @media (min-width: 901px) { .ml .table-grid:not(.one) { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); } }
 .ml .table-grid.one { grid-template-columns: minmax(0, 1fr); }
 .uses-table th[scope="row"] { padding-left: 0; font: 600 13px var(--mono); color: var(--ink); white-space: nowrap; text-align: left; }

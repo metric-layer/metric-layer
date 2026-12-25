@@ -581,8 +581,10 @@ def test_the_last_rows_say_how_to_ask_for_it_and_where_it_comes_from_once(site, 
     assert facts == {
         "Counted from": "fct_marketing its columns, links and SQL are on the table's page",
         "Defined in": "pipeline/models/metrics.yml Open the file",
+        "Lineage": "See what it is built from, and where it is used",
         "Change": "Down is good (guessed from the name)",
     }
+    assert source.get_by_role("link", name="See what it is built from, and where it is used").get_attribute("href") == "/relationships?focus=metric.cpa"
     assert source.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
     assert source.locator(".rel-joins").count() == 0  # the table's page draws its links
     # Recent explores: its own row

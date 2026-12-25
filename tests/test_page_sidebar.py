@@ -96,14 +96,14 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
     page.wait_for_function(f"() => {ROOT}.querySelector('.line-tab-count').textContent !== ''")
-    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Links", "Exports"]
+    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Lineage", "Exports"]
     assert tabs.nth(0).get_attribute("aria-current") == "page" and tabs.nth(1).get_attribute("href") == "/relationships"
     total = page.evaluate("fetch('/api/models?limit=1').then((r) => r.json()).then((b) => b.all)")
     assert tabs.nth(0).inner_text().split("\n")[1] == str(total)
     # the list under Facts, Dimensions and Other; one chip, Fact or Dimension, on a table's own page
     # (what a table holds is its band's heading; each row keeps it for a screen reader)
     assert [text.strip() for text in page.locator(".data-table thead th").all_text_contents()] == ["Table", "What it is", "Holds", "Rows", "Metrics", "Made by"]
-    assert page.locator(".data-table .data-group").all_text_contents() == ["Facts", "Dimensions", "Other"]
+    assert page.locator(".data-table .data-group").all_text_contents() == ["Facts", "Dimensions", "Seeds", "Other"]
     row = page.locator(".data-table tr[data-name=fct_marketing]")
     assert row.locator("td.data-holds").text_content() == "Facts" and row.locator("td.data-made").inner_text().endswith(".sql")
     assert page.locator(".data-table .type-chip").count() == 0
@@ -114,7 +114,7 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     page.get_by_role("searchbox", name="Search tables").fill("")
     page.wait_for_function("() => !location.search.includes('search')")
     page.get_by_role("button", name="Dimensions").click()
-    page.wait_for_function("() => location.search.includes('type=dimension')")
+    page.wait_for_function("() => location.search.includes('role=dimension')")
     # a table's page: Data › Tables › its name, with its label as a detail
     page.goto(f"{site}/models/fct_marketing")
     page.locator(".crumbs").wait_for()
@@ -123,13 +123,17 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     page.locator(".crumbs").get_by_role("link", name="Tables").click()
     page.wait_for_function("() => location.pathname === '/models'")
-    # Links: the map, with its buttons
-    page.get_by_role("navigation", name="Data").get_by_role("link", name="Links").click()
-    page.locator(".rel-layout").wait_for()
-    assert page.url.endswith("/relationships") and page.title() == "Links · Data"
+    # Lineage: the project by stage; changing links is one quiet button away
+    page.get_by_role("navigation", name="Data").get_by_role("link", name="Lineage").click()
+    page.locator(".lg-stage").first.wait_for()
+    assert page.url.endswith("/relationships") and page.title() == "Lineage · Data"
     assert page.locator("h1").inner_text() == "Data" and page.locator(".crumbs").count() == 0
+    assert page.get_by_role("button", name="Link two tables").count() == 0
+    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Lineage"
+    page.get_by_role("link", name="Edit links").click()
+    page.locator(".rel-layout").wait_for()
+    assert page.url.endswith("/relationships?edit=1")
     assert page.get_by_role("button", name="Link two tables").is_visible() and page.get_by_role("button", name="Add a table").is_visible()
-    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Links"
     # Exports: the cards and the how-to cards
     page.get_by_role("navigation", name="Data").get_by_role("link", name="Exports").click()
     page.locator(".exports-item").first.wait_for()
@@ -145,8 +149,8 @@ def test_data_has_no_exports_tab_when_the_server_has_none(site, opened):  # noqa
     page = o.page
     _edit(page, "**/api/project", lambda body: body["features"].update(exports=False))
     page.goto(f"{site}/relationships")
-    page.locator(".rel-layout").wait_for()
-    assert [text.split("\n")[0] for text in page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Links"]
+    page.locator(".lg-stage").first.wait_for()
+    assert [text.split("\n")[0] for text in page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Lineage"]
     # a role that may not explore has no Data at all
     o2 = opened()
     _edit(o2.page, "**/api/project", lambda body: body.update(can={"explore": False}))
