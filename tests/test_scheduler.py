@@ -918,7 +918,10 @@ def test_a_broken_jobs_yml_keeps_the_last_good_jobs(proj):
         assert len(body["jobs"]) == 6  # the last good ones
 
 
-def test_ml_dev_stopping_records_the_running_job_canceled(proj, capsys):
+def test_ml_dev_stopping_records_the_running_job_canceled(proj, capsys, monkeypatch):
+    # What it records, not how fast: a busy computer can need longer than ml dev's 1.5 s to end a process
+    # (the next reader then records the run as canceled: _recover).
+    monkeypatch.setattr(dev, "STOP_SECONDS", 30)
     app = create_app(Workspace.for_project(proj), project=proj, port=4000)
     with TestClient(app, base_url=BASE) as client:
         run = client.post("/api/jobs/slow/run").json()["run"]

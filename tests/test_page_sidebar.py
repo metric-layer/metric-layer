@@ -20,7 +20,7 @@ import json
 
 import pytest
 
-from test_page import DRAWN, _edit, _focused, opened, settle, site  # noqa: F401 (fixtures)
+from test_page import DRAWN, _edit, _focused, opened, settle, site, until  # noqa: F401 (fixtures)
 
 pytestmark = pytest.mark.browser
 
@@ -274,8 +274,11 @@ def test_this_computer_says_when_and_where_and_holds_the_theme_and_refresh(site,
     o.requests.clear()
     menu.get_by_role("button", name="Refresh the numbers").click()
     assert menu.count() == 0
+    cards = page.locator(".card").count()
+    asked = lambda: len([url for url in o.requests if "/blocks/" in url])  # noqa: E731
+    until(page, lambda: asked() >= cards)  # until then the old cards are still on screen, and look settled
     settle(page)
-    assert len([url for url in o.requests if "/blocks/" in url]) == page.locator(".card").count()
+    assert asked() == cards == page.locator(".card").count()
     # Escape closes the menu and the keyboard goes back to the button
     here.click()
     page.keyboard.press("Escape")

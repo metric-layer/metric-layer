@@ -1233,7 +1233,7 @@ def test_the_sidebar_the_theme_and_the_build_line(site, opened):
     posted = []
     page.on("request", lambda r: posted.append(r.post_data_json) if "/blocks/" in r.url else None)
     page.get_by_role("button", name="Refresh the numbers").click()
-    page.wait_for_timeout(300)
+    until(page, lambda: len(posted) >= 5)  # until then the old cards are still on screen, and look settled
     settle(page)
     assert len(posted) == 5 and all(body == {"refresh": True} for body in posted)
     assert o.errors == []
