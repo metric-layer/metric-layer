@@ -1,15 +1,22 @@
 # CI for the ml package on macOS and Linux (contracts.md 2.10.4; Part 11, 11.6.5).
 # Windows runs in portability.yml and releases in release.yml; those two files belong to their own tracks.
 # Actions are pinned by commit SHA; the comment after each pin names its release.
+#
+# Two sets, here and in portability.yml. The short one, about ten minutes, runs on every push and pull
+# request: the whole suite once (Linux, the newest Python), the page's browser tests, and the quick
+# checks, install.sh on macOS and install.ps1 on Windows among them. The full one adds the suite on the
+# other systems and Pythons, each night and when started by hand, as before a release (docs/releasing.md).
 name: CI
 
 on:
-  # Every push and every pull request. A pull request from a branch of this repository runs twice
-  # (its push and its pull request); that is the price of CI on branches that have no pull request.
+  # A pull request from a branch of this repository runs twice (its push and its pull request); that is
+  # the price of CI on branches that have no pull request.
   push:
     branches: ["**"]
   pull_request:
-  workflow_dispatch:
+  schedule:
+    - cron: "23 9 * * *" # the full set, each night (09:23 UTC)
+  workflow_dispatch: # the full set, by hand
 
 permissions:
   contents: read
@@ -30,13 +37,17 @@ env:
 
 jobs:
   test:
+    # The whole suite, in two halves: the two slowest files, and every other one (so a new file is
+    # always in the second).
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.11", "3.14"]
+        # A push or a pull request: Linux and the newest Python. Otherwise the full set.
+        os: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        python: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'pull_request') && '["3.14"]' || '["3.11", "3.14"]') }}
+        part: [init and dbt steps, the rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,16 +61,22 @@ jobs:
       # A process per core (pytest-xdist): nearly all the time goes to dbt, which uses one core. The few
       # tests with a tight time limit skip there, so they run after it, alone.
       - name: uv run pytest -q -n auto, then -m timed
+        env:
+          PART: ${{ matrix.part }}
         run: |
+          strict=()
           if [ "$RUNNER_OS" = Linux ]; then
             # Part 11 rule 16: a text file opened without encoding="utf-8" fails here,
             # before it fails on Windows.
             export PYTHONWARNDEFAULTENCODING=1
-            uv run pytest -q -n auto --dist worksteal -W error::EncodingWarning
-            uv run pytest -q -m timed -W error::EncodingWarning
+            strict=(-W error::EncodingWarning)
+          fi
+          slowest=(tests/test_init.py tests/test_dbtsteps.py)
+          if [ "$PART" = "the rest" ]; then
+            uv run pytest -q -n auto --dist worksteal "${strict[@]}" "${slowest[@]/#/--ignore=}"
+            uv run pytest -q -m timed "${strict[@]}"
           else
-            uv run pytest -q -n auto --dist worksteal
-            uv run pytest -q -m timed
+            uv run pytest -q -n auto --dist worksteal "${strict[@]}" "${slowest[@]}"
           fi
 
   snowflake-offline:

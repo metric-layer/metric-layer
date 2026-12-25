@@ -2,13 +2,18 @@
 # PowerShell 5.1 and PowerShell 7 from a fresh profile, the smoke on x64 and Arm, and a bundle built on
 # Windows served on Linux. PP-win owns this file; ci.yml covers macOS and Linux.
 # Actions are pinned by commit SHA; the comment after each pin names its release.
+#
+# As in ci.yml, two sets: every push and pull request runs the quick jobs (the installs, the Windows
+# tests, Snowflake offline, the bundle check). The whole suite on Windows runs each night and by hand.
 name: Portability
 
 on:
   push:
     branches: ["**"]
   pull_request:
-  workflow_dispatch:
+  schedule:
+    - cron: "43 9 * * *" # the full set, each night (09:43 UTC)
+  workflow_dispatch: # the full set, by hand
 
 permissions:
   contents: read
@@ -24,9 +29,8 @@ env:
 jobs:
   windows-test:
     # The whole suite on x64, in two halves of about the same length: the two slowest files, and every
-    # other one (so a new file is always in the second), each with a process per core. On Arm, oscompat's
-    # tests and the Windows ones (V29: a swap under a DuckDB reader), with the x64 Python that install.ps1
-    # picks there.
+    # other one (so a new file is always in the second), each with a process per core. The full set only.
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     name: windows-test (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -38,7 +42,6 @@ jobs:
           - { os: windows-latest, python: "3.11", part: the rest, tests: "-n auto --dist worksteal --ignore=tests/test_init.py --ignore=tests/test_dbtsteps.py" }
           - { os: windows-latest, python: "3.14", part: init and dbt steps, tests: "-n auto --dist worksteal tests/test_init.py tests/test_dbtsteps.py" }
           - { os: windows-latest, python: "3.14", part: the rest, tests: "-n auto --dist worksteal --ignore=tests/test_init.py --ignore=tests/test_dbtsteps.py" }
-          - { os: windows-11-arm, python: "cpython-3.12-windows-x86_64", part: the Windows tests, tests: "tests/test_oscompat.py tests/test_windows.py" }
     defaults:
       run:
         shell: pwsh
@@ -65,6 +68,29 @@ jobs:
         env:
           PYTHONWARNDEFAULTENCODING: "1"
         run: uv run pytest -q -W error::EncodingWarning -m timed
+
+  windows-arm-test:
+    # On every push: oscompat's tests and the Windows ones (V29: a swap under a DuckDB reader), on Arm with
+    # the x64 Python that install.ps1 picks there.
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.PINNED_UV }}
+          python-version: cpython-3.12-windows-x86_64
+      - run: uv sync --locked
+      - name: uv run pytest -q -W error::EncodingWarning tests/test_oscompat.py tests/test_windows.py
+        env:
+          PYTHONWARNDEFAULTENCODING: "1"
+        run: uv run pytest -q -W error::EncodingWarning tests/test_oscompat.py tests/test_windows.py
 
   windows-snowflake-offline:
     runs-on: windows-latest
@@ -214,7 +240,9 @@ jobs:
         run: uv run python tests/fixtures/windows/crosscheck.py "$RUNNER_TEMP/linux" "$RUNNER_TEMP"/windows/bundle-*
 
   encoding:
-    # Fast feedback without Windows: the whole suite with encoding warnings as errors.
+    # The whole suite with encoding warnings as errors, on the Python between ci.yml's two. The full set
+    # only: ci.yml's Linux jobs have the same setting on every push.
+    if: github.event_name != 'push' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -12,6 +12,16 @@ ours. Before that, anyone could publish a package under that name, and an instal
 first would install it. After the first publish, set the default to `pypi` in `install.sh` and
 `install.ps1`. The first PyPI version is `0.4.2` or later, because `v0.4.1` is already used.
 
+## Before any release: the full checks
+
+A push runs the short checks. The suite on macOS, Windows and the older Python runs each night, so start it
+by hand on the commit you are about to release, and release when both runs are green:
+
+```bash
+gh workflow run ci.yml --ref main
+gh workflow run portability.yml --ref main
+```
+
 ## Releases on PyPI
 
 A release puts ml on PyPI, so anyone can run `uv tool install metric-layer` (or `pipx install
