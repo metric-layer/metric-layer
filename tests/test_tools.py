@@ -2,7 +2,7 @@
 
 Tools that save dashboards get a store of their own (a copy of the folder, or a
 dict standing in for the hosted service's database), so the shared project keeps
-exactly the dashboards `ml setup` made.
+exactly the dashboards `ml demo` made.
 """
 
 from __future__ import annotations

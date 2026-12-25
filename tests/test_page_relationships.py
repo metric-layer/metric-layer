@@ -482,13 +482,16 @@ def test_tables_not_in_the_semantic_layer_are_listed_and_add_a_table_writes_one(
     assert "  - name: dim_channel_groups\n    semantic_model: {enabled: true, name: channel_groups}\n" in written
     assert "entity: {type: primary, name: channel_group}" in written and "label: Owning team" in written
     dialog.get_by_role("button", name="Done").click()
+    # the table just added waits for the build: it isn't offered again
+    assert [squash(text) for text in waiting.all_inner_texts()] == ["odd_orders 3 columns Add"]
 
     # the page's own button asks which table; a table with odd column names offers only what ml can write
     page.get_by_role("button", name="Add a table").click()
     dialog = page.get_by_role("dialog", name="Add a table")
-    dialog.get_by_label("Table", exact=True).select_option("odd_orders")
+    assert dialog.get_by_label("Table", exact=True).locator("option").all_inner_texts() == ["odd_orders"]
     options = {option.inner_text(): option.is_disabled() for option in dialog.get_by_label("Its key (the primary entity)").locator("option").all()}
     assert options["Brand Name · not a plain column name"] is True and options["amount · integer"] is False
+    page.wait_for_timeout(400)  # its first check and diff are asked for by now
     assert opened.errors == []
 
 

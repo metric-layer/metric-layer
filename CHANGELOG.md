@@ -5,8 +5,18 @@ its GitHub release has its section here as the notes.
 
 ## Unreleased
 
+Two ways to start: `ml demo` to try ml, and `ml init` for a project of your own.
+
+**When you upgrade:** `ml setup` is gone. Typing it names the two commands that replaced it. Your projects are
+unchanged.
+
 ### Added
 
+- **`ml demo`** makes My Business, the sample project, in a folder called `demo` or the name you give.
+- **`ml init NAME`** starts a project with no data in it, and so does `ml init` in an empty folder or a new
+  repository. It builds as it is, and its README leads to a first metric and dashboard in four small files. In a
+  dbt project, `ml init` works as before.
+- `--git` in both makes the new project a git repository with a first commit.
 - The sample has a model of its own in Python: `predictions/customer_ltv/model.py` learns from every renewal who
   stays, and predicts what each customer will pay over five years. It is the metric `predicted_ltv`, beside CPA in the
   Company Overview's table.
@@ -61,6 +71,7 @@ its GitHub release has its section here as the notes.
 
 ### Changed
 
+- `ml setup NAME --dbt-cloud` is now `ml init NAME --dbt-cloud`.
 - **Data** in the sidebar is **Developers**, and it opens on **Overview**, then Tables and Exports. The addresses
   are the ones they were (`/relationships`, `/models`, `/exports`).
 - One search bar on every page that is searched (the Metrics list, Tables, Overview): full width under the title,
@@ -94,6 +105,9 @@ its GitHub release has its section here as the notes.
 
 ### Fixed
 
+- **Add a table** no longer offers a table you added since the last build, which the server then refused.
+- In a dashboard inside another web page, dates that look ahead fit their button: "Last 90 days + next month".
+- A build with one metric says "1 metric run".
 - Changing a filter, the grain or what a chart is grouped by no longer moves the page. A browser that was scrolled
   down jumped up, on a dashboard all the way to the top, because each chart is emptied before it is drawn again.
 - Seeds, and tables that only other tables are built from, are no longer offered to be set up or suggested as links.

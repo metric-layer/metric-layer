@@ -454,7 +454,7 @@ def test_spine_problems():
 
 
 def test_the_template_spine_has_calendar_columns_without_a_calendar(project):
-    """The template as ml setup makes it (built once per session): its spine keeps
+    """The template as ml demo makes it (built once per session): its spine keeps
     its days and adds calendar months, quarters and years; its metrics declare
     the three custom granularities."""
     with duckdb.connect(str(project.warehouse), read_only=True) as connection:

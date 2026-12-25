@@ -191,10 +191,10 @@ jobs:
       - name: ml --version
         shell: /tmp/ml-smoke/clean {0}
         run: ml --version
-      - name: ml setup demo
+      - name: ml demo
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke
-        run: ml setup demo
+        run: ml demo
       - name: ml build (the offline sample)
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke/demo

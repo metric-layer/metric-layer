@@ -81,14 +81,17 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--select", nargs="+", action="extend", metavar="SELECTOR", help=f"only these dbt {what}")
         sub.add_argument("--exclude", nargs="+", action="extend", metavar="SELECTOR", help=f"leave these dbt {what} out")
 
-    setup = command("setup", "scaffold:run", "create a new project with sample data")
-    setup.add_argument("name", help="folder to create")
-    setup.add_argument("--empty", action="store_true", help="only what a project needs, with no sample data")
-    setup.add_argument("--git", action="store_true", help="also run git init and make a first commit")
-    setup.add_argument("--dbt-cloud", action="store_true", help="a project that reads metrics from dbt Cloud")
+    demo = command("demo", "scaffold:demo", "try ml with a sample project")
+    demo.add_argument("name", nargs="?", metavar="NAME", help="folder to create (default: demo)")
+    demo.add_argument("--git", action="store_true", help="also make it a git repository, with a first commit")
 
-    init = command("init", "init:run", "use ml with a dbt project you already have")
-    init.add_argument("path", nargs="?", metavar="PATH", help="the dbt project's folder (default: here, or just below)")
+    init = command("init", "init:run", "start your own project, new or on your dbt project")
+    init.add_argument("path", nargs="?", metavar="NAME",
+                      help="a folder to create for a new project, or your dbt project's folder (default: here)")
+    fresh = init.add_argument_group("for a new project")
+    fresh.add_argument("--git", action="store_true", help="also make it a git repository, with a first commit")
+    fresh.add_argument("--dbt-cloud", action="store_true", help="read the metrics from dbt Cloud")
+    init = init.add_argument_group("for a dbt project you already have")
     init.add_argument("--dashboards", action="store_true", help="also write a first dashboard, dashboards/overview.yml")
     init.add_argument("--duckdb", action="store_true", help="build on DuckDB, a file here, whatever the dbt profile says")
     init.add_argument("--profiles-dir", metavar="DIR", help="the folder of profiles.yml (default: as dbt finds it)")
@@ -300,6 +303,11 @@ def main(argv: list[str] | None = None) -> int:
 
     oscompat.configure_console()  # first: ✓ and · must never fail in a pipe (D19.3)
     argv = _order_values(list(sys.argv[1:] if argv is None else argv))
+    if argv[:1] == ["setup"]:  # until 0.4.2; not in --help
+        from .scaffold import RETIRED
+
+        print("\n  " + RETIRED.replace("\n", "\n  ").replace("  \n", "\n") + "\n", file=sys.stderr)
+        return 2
     args = parser().parse_args(argv)
     if args.command == "dbt":
         _target_after_dbt_args(args)

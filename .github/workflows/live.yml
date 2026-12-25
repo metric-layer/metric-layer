@@ -31,8 +31,8 @@ jobs:
           version: ${{ env.PINNED_UV }}
           python-version: "3.12"
       - run: uv sync --locked
-      - name: ml setup live
-        run: uv run ml setup "$RUNNER_TEMP/live"
+      - name: ml demo live
+        run: uv run ml demo "$RUNNER_TEMP/live"
       - name: ml ingest (live)
         id: ingest
         working-directory: ${{ runner.temp }}/live

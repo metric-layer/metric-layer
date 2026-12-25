@@ -6,7 +6,7 @@ partial periods are constants and the sample data ends on that day.
 
 - project: the marketing sample (tests/fixtures/marketing_project), built once per session. Tests that change its files
   copy what they change, or put it back, so the others still see the sample as
-  `ml setup` made it.
+  `ml demo` made it.
 - project_copy: a copy of that built project in the test's own folder, for tests
   that change files or build again.
 - weekly_project: the template plus a weekly prediction, running totals (7-day,
@@ -63,7 +63,7 @@ TODAY = date(2026, 12, 18)
 FIXTURES = Path(__file__).parent / "fixtures"
 
 # The project the engine's tests run on: gross adds, spend, cost per add, hourly visits and two
-# levels of channels, in tests/fixtures/marketing_project. The sample `ml setup` ships is a simple
+# levels of channels, in tests/fixtures/marketing_project. The sample `ml demo` ships is a simple
 # online store (test_sample_project.py), so it can change without touching what these tests check.
 SHIPPED_TEMPLATE = scaffold.TEMPLATE
 MARKETING = FIXTURES / "marketing_project"
@@ -1318,7 +1318,7 @@ MESSY_EDITS = {
 @pytest.fixture
 def messy_yaml(tmp_path) -> SimpleNamespace:
     """A project whose YAML `ml format` puts back (key order, an enum's case, a
-    blank line), next to the same project as `ml setup` makes it: `root` (messy),
+    blank line), next to the same project as `ml demo` makes it: `root` (messy),
     `clean`, and `files` (the paths changed, relative)."""
     messy = create_project(tmp_path / "messy", zone=LOS_ANGELES)
     clean = create_project(tmp_path / "clean", zone=LOS_ANGELES)

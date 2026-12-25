@@ -50,7 +50,7 @@ push tag v0.2.0
 | `check` | The tag is `v` plus the version in `src/metric_layer/__init__.py`; the version isn't a `.dev` one; `CHANGELOG.md` has a section for it with something in it (that becomes the GitHub release's text); and the README has no relative links, which PyPI's page can't open. For a final release it also makes sure the `pypi` environment has a required reviewer and deploys only `v*` tags, so the run can't publish without you. |
 | `build` | Builds the wheel and the source archive with a pinned build backend, checks that PyPI will render them (`twine check --strict`), and keeps them for the next jobs. |
 | `dist-test` | `tests/test_dist.py` on those very files: what the wheel holds and leaves out, its metadata, both command names, and an install that builds a project with no network. |
-| `smoke` | On Linux, macOS and Windows: installs the wheel as a person would, then `ml setup demo`, `ml build`, `ml query` and `ml dev`. |
+| `smoke` | On Linux, macOS and Windows: installs the wheel as a person would, then `ml demo`, `ml build`, `ml query` and `ml dev`. |
 | `testpypi` | Publishes to TestPyPI, the practice index. |
 | `testpypi-verify` | On all three systems, installs `metric-layer` from TestPyPI (and only it: everything else comes from PyPI), checks it is this run's very wheel, and runs the same steps. |
 | `pypi` | Waits for your Approve, makes sure the tag still names the commit it built, then publishes to PyPI. Each file gets an attestation that ties it to this workflow, which PyPI shows as provenance. |

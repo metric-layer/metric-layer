@@ -81,6 +81,19 @@ def test_an_embeds_dates_are_a_plain_menu_of_the_files_ranges(site, opened):  # 
     assert o.errors == []
 
 
+def test_an_embeds_dates_that_look_ahead_fit_their_button(site, opened):  # noqa: F811
+    o = opened()
+    page = embed(o, site, embed={"blocks": [0], "controls": ["dates"], "dates": "presets"})
+    page.evaluate("window.handle.navigate('/dashboards/growth?dates=last_90_days_and_next_month')")
+    trigger = page.locator(".control-dates .trigger", has_text="next month")
+    trigger.wait_for()
+    assert trigger.inner_text() == "Last 90 days + next month"  # its days are in the menu, and here:
+    assert trigger.get_attribute("title").startswith("Last 90 days and next month · 20 Sep")
+    assert trigger.get_attribute("aria-label").startswith("Dates: Last 90 days and next month, 20 Sep")
+    assert trigger.locator(".trigger-text").evaluate("(text) => text.scrollWidth - text.clientWidth") <= 0
+    assert o.errors == []
+
+
 def test_an_embed_with_no_controls_is_only_its_blocks(site, opened):  # noqa: F811
     o = opened()
     page = embed(o, site, embed={"blocks": [1], "controls": False})

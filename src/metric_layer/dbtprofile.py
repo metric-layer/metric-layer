@@ -253,7 +253,7 @@ def load(folder: Path, config: Mapping[str, Any], env: Mapping[str, str] | None 
         what = f"the profile {named}" if named else "where it builds"
         raise ProjectError(f"dbt keeps {what} in profiles.yml, and there's none in the dbt project or in ~/.dbt.\n"
                            "If the project can run on DuckDB, a file on this computer, run ml init --duckdb.\n"
-                           "If you use dbt Cloud and want its metrics as they are, run ml setup NAME --dbt-cloud instead.")
+                           "If you use dbt Cloud and want its metrics as they are, run ml init NAME --dbt-cloud instead.")
     shown = _shown(path)
     if not named:
         raise ProjectError(f"dbt_project.yml has no profile:. Name one from {shown} with ml init --profile NAME.")

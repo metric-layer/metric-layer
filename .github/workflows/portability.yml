@@ -257,7 +257,7 @@ jobs:
       - name: A Linux bundle with the same ML_TODAY
         working-directory: ${{ runner.temp }}
         run: |
-          uv run --project "$GITHUB_WORKSPACE" ml setup demo
+          uv run --project "$GITHUB_WORKSPACE" ml demo
           cd demo || exit 1
           uv run --project "$GITHUB_WORKSPACE" ml build
           uv run --project "$GITHUB_WORKSPACE" ml bundle ../linux

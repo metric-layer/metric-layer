@@ -846,7 +846,7 @@ def test_the_new_flags_are_there():
         ("schedule",): {"--project", "--environment", "--on-commit", "--catch-up", "--once"},
         ("query",): {"--where", "--output", "--order", "--plan"},
         ("metrics",): {"--search", "--tag", "--featured", "--category", "--kind"},
-        ("setup",): {"--dbt-cloud"}, ("test",): {"--select", "--exclude", "--target"},
+        ("init",): {"--dbt-cloud", "--git"}, ("demo",): {"--git"}, ("test",): {"--select", "--exclude", "--target"},
         ("snapshot",): {"--select", "--exclude"}, ("format",): {"--check", "--diff"},
         ("preview",): {"--limit", "--format", "--target"},
         ("generate", "models"): {"--all", "--key", "--time", "--dimension", "--sum", "--yes", "--diff", "--replace"},

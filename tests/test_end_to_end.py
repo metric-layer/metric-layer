@@ -1,4 +1,4 @@
-"""End to end: ml setup, ml build, then metrics, dashboards and the dev server's
+"""End to end: ml demo, ml build, then metrics, dashboards and the dev server's
 answers, all on the sample project.
 
 The sample data's dates run up to today, so these tests compare the engine with

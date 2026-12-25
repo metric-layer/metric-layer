@@ -922,7 +922,7 @@ def target_entry(project: Project, name: str, env: Mapping[str, str] | None = No
 
 
 def _dbt_cloud_project(project: Project, env: Mapping[str, str]) -> bool:
-    """A project that reads metrics from dbt Cloud (ml setup --dbt-cloud): its
+    """A project that reads metrics from dbt Cloud (ml init NAME --dbt-cloud): its
     default target is a dbt_cloud one, and ml.yml writes no warehouse:, so local is
     only implied and builds nothing."""
     written = [key for key in project.target_configs.get("local") or {} if not str(key).startswith("__")]

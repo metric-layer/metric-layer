@@ -510,6 +510,7 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .trigger-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trigger > svg { flex: none; color: var(--muted); }
 .date-trigger { justify-content: flex-start; max-width: none; }
+.control-dates > .trigger { max-width: 100%; }
 .date-trigger .trigger-text { flex: 1 1 auto; }
 .trigger strong { font-weight: 600; }
 .trigger-days { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }

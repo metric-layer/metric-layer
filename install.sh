@@ -72,9 +72,7 @@ esac
 cat <<EOF
 
   Next:
-    ml setup my-project
-    cd my-project
-    ml build
-    ml dev        # http://localhost:4000
+    ml demo                try it with sample data
+    ml init my-company     or start your own project
 
 EOF

@@ -10,7 +10,7 @@ Cloud when a block, a tool or a query needs it.
 ## Set up
 
 ```
-$ ml setup acme --dbt-cloud
+$ ml init acme --dbt-cloud
 $ cd acme
 $ export DBT_CLOUD_TOKEN=…          # a service token
 $ ml dbt-cloud sync
@@ -45,7 +45,7 @@ works with no entry in `ml.yml` at all, as `--target snowflake` does. The Discov
 derived where dbt documents it (from a cell host such as `ab123.semantic-layer.us1.dbt.com`, and from
 North America's `semantic-layer.cloud.getdbt.com`); elsewhere set it, or lineage is skipped.
 
-`ml setup --dbt-cloud` writes no `pipeline/`: `ml.yml` with the target (its host and environment ID
+`ml init NAME --dbt-cloud` writes no `pipeline/`: `ml.yml` with the target (its host and environment ID
 commented until you fill them in), `dashboards/overview.yml` (a placeholder the first sync fills with
 the first three metrics by name), `formats.yml` with formats guessed from names (currency for revenue,
 billings, price, cost and spend; percent for percent, percentage, `_rate`, `_ratio` and margin),

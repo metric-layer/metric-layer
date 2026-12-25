@@ -325,7 +325,7 @@ def _run_steps(project, target, context: BuildContext, select, exclude, env, sta
     curation.check(project, engine)
     checked = _checked_files(project)  # in the check step, so a bad file name fails it with its ✗ line
     plural = "" if len(dashboards) == 1 else "s"
-    steps.done("check", f"{len(metrics)} metrics run, {len(dashboards)} dashboard{plural} valid")
+    steps.done("check", f"{len(metrics)} metric{'' if len(metrics) == 1 else 's'} run, {len(dashboards)} dashboard{plural} valid")
     for note in calendar.spine_notes(engine):  # D11.4: hours without an hourly time spine
         say(f"    ! {note}")
 

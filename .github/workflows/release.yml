@@ -211,7 +211,7 @@ jobs:
           test "$(ml --version | tr -d '\r')" = "ml $VERSION"
           test "$(metric-layer --version | tr -d '\r')" = "ml $VERSION"
           cd "$RUNNER_TEMP" || exit 1
-          ml setup demo
+          ml demo
           cd demo || exit 1
           ml build
           ml query revenue --last 30
@@ -297,7 +297,7 @@ jobs:
           fi
           export PATH
           test "$(ml --version | tr -d '\r')" = "ml $VERSION"
-          ml setup demo
+          ml demo
           cd demo || exit 1
           ml build
           ml query revenue --last 30

@@ -86,6 +86,7 @@ def test_the_wheel_holds_exactly_the_packages_files(wheel):
     shipped = {name for name in names_in(wheel) if ".dist-info/" not in name}
     assert shipped == expected
     for needed in ("metric_layer/template/ml.yml", "metric_layer/template/dashboards/overview.yml",
+                   "metric_layer/template_new/README.md", "metric_layer/template_new/dashboards/.gitkeep",
                    "metric_layer/web/ml.js", "metric_layer/web/vendor/echarts.esm.min.js", "metric_layer/web/vendor/NOTICE"):
         assert needed in shipped, needed
 
@@ -165,7 +166,7 @@ def test_the_wheel_installs_and_builds_a_project_offline(wheel, tmp_path):
     prefix, with_env = no_network(env)
     assert run(*prefix, str(ml), "--version", env=with_env).stdout.strip() == f"ml {__version__}"
     assert run(*prefix, str(long_name), "--version", env=with_env).stdout.strip() == f"ml {__version__}"
-    done = run(*prefix, str(ml), "setup", "demo", cwd=tmp_path, env=with_env)
+    done = run(*prefix, str(ml), "demo", cwd=tmp_path, env=with_env)
     assert done.returncode == 0, done.stdout + done.stderr
     done = run(*prefix, str(ml), "build", cwd=tmp_path / "demo", env=with_env)
     assert done.returncode == 0 and "Ready." in done.stdout, done.stdout + done.stderr

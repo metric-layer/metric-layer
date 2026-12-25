@@ -52,7 +52,7 @@ $ ml format --check
   2 files aren't formatted. Run ml format to fix them.
 ```
 
-When everything is formatted: `✓ 14 files are formatted.` A fresh `ml setup` project is already
+When everything is formatted: `✓ 14 files are formatted.` A fresh `ml demo` or `ml init` project is already
 formatted.
 
 ## Which files

@@ -455,7 +455,7 @@ function addDialog(view, data, start, onSaved) {
     return Boolean(entityWrong || taking || modelWrong || (rows && rows.bad()));
   };
   const flow = changeFlow(view, dialog, {
-    slot, onSaved,
+    slot, onSaved: (saved) => onSaved?.({ ...saved, added: tableSelect.value }),
     blocked: () => !keyCheck || !keyCheck.toUnique,
     refused(error) {
       const where = refusedField(error);

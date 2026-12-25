@@ -408,7 +408,7 @@ export async function renderMetricsList(main, view) {
   }
 
   function nothing({ search, all, elsewhere, page, inCategory }) {
-    if (!all) return emptyState("No metrics yet. Add one in pipeline/models/ (docs/metrics.md).");
+    if (!all) return emptyState("No metrics yet. The project's README.md shows how to add the first one.");
     if (page > 1) return action("No metrics on this page.", "Go to the first page", () => turn(1));
     if (search && elsewhere > 0) return action(`No featured metric matches "${search}".`, `${plural(elsewhere, "match", "matches")} in All metrics`, () => change({ set: "all" }));
     if (search && inCategory > 0) return action(`No metric in ${query.get("category")} matches "${search}".`, `${plural(inCategory, "match", "matches")} in All metrics`, () => change({ category: null, set: "all" }));

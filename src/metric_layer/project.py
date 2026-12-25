@@ -1,6 +1,6 @@
 """Finds an ml project and reads its ml.yml.
 
-A project is the folder that holds ml.yml. Every command except `ml setup` works
+A project is the folder that holds ml.yml. Every command except `ml demo` and `ml init` works
 from anywhere inside it, the way git does.
 
 ml.yml says where the project builds (the DuckDB warehouse, called the target
@@ -274,7 +274,7 @@ def find_project(start: Path | None = None, fetch_parts: bool = False) -> Projec
         raise ProjectError("This is a dbt project without an ml.yml. Run ml init to use ml with it.")
     raise ProjectError(
         "No ml.yml here or in any folder above.\n"
-        "Run `ml setup <name>` to create a project, or cd into one."
+        "Go into a project first. To start one: ml init NAME. To try ml with sample data: ml demo."
     )
 
 
