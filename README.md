@@ -68,7 +68,7 @@ predictions:
 
 `ml build` writes the dbt files for it, reads `sales` per channel and day, runs the method, stores the result and builds the metric `predicted_sales`. It is joined to `channel`, so every channel dimension applies to it, and it adds up to weeks and months like the actuals. Your own method is a file in `predictions/` with `def predict(history, periods)` that returns a pandas DataFrame. Predictions are stored in the warehouse schema `predictions`, and the generated dbt model `fct_predicted_sales` puts each one on the semantic layer.
 
-For anything that isn't a prediction, a function marked `@model(output="name")` in `predictions/<folder>/model.py` can read metrics with `query()` and return any table. It is stored next to the predictions, and dbt models read it as `source('predictions', 'name')` without declaring that source.
+For anything that isn't a prediction, a function marked `@model(output="name")` in `predictions/<folder>/model.py` can read metrics with `query()` and return any table. It is stored next to the predictions, and dbt models read it as `source('predictions', 'name')` without declaring that source. The demo has one: `predictions/customer_ltv/model.py` learns which customers stay, and `models/marts/fct_customer_ltv` makes its answer the metric `predicted_ltv`. Such a file can use the libraries that come with `ml`, pandas and numpy among them.
 
 A dashboard looks like this:
 

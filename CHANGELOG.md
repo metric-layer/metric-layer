@@ -5,12 +5,19 @@ its GitHub release has its section here as the notes.
 
 ## Unreleased
 
+### Added
+
+- The sample has a model of its own in Python: `predictions/customer_ltv/model.py` learns from every renewal who
+  stays, and predicts what each customer will pay over five years. It is the metric `predicted_ltv`, beside CPA in the
+  Company Overview's table.
+
 ### Changed
 
+- Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
+  little. Sales, traffic and marketing cost are as they were.
 - The sample's pipeline is easier to read. Each table in `models/marts` is a plain select, with its columns,
   dimensions and simple metrics in a file of the same name beside it. Metrics calculated from other metrics are in
-  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its name or
-  its numbers. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
+  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its name. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
 - ml's own dbt macros, like `ml_today()` and `ml_fiscal_columns()`, are no longer files in your project. ml writes the
   ones a project uses to `pipeline/macros/ml/`, which git ignores, before it runs dbt. A project with its own copies
   keeps them.

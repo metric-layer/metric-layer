@@ -30,7 +30,8 @@ LABELS = {
     "click_through_rate": "Click-Through Rate", "visits": "Visits", "marketing_cost": "Marketing Cost",
     "conversion_rate": "Conversion Rate", "cpa": "CPA", "sales": "Sales", "predicted_sales": "Predicted Sales",
     "cancelled_customers": "Cancelled Customers", "churn_rate": "Churn Rate", "lifetime_value": "Lifetime Value",
-    "predicted_revenue": "Predicted Revenue", "revenue_converted": "Revenue in the Chosen Currency", "exchange_rate": "Exchange Rate"}
+    "predicted_revenue": "Predicted Revenue", "predicted_ltv": "Predicted Lifetime Value",
+    "revenue_converted": "Revenue in the Chosen Currency", "exchange_rate": "Exchange Rate"}
 FIVE = ["day", "week", "month", "quarter", "year"]
 
 
@@ -175,6 +176,20 @@ def test_the_forecasts_are_close_and_reach_two_whole_months_ahead(sample):
         end = date(2026 + (month + 2) // 12, (month + 2) % 12 + 1, 1) - timedelta(days=1)
         assert (end - start).days <= 92
     assert (last if isinstance(last, date) else last.date()) == sample.today + timedelta(days=92)
+
+
+def test_the_lifetime_value_model_learns_who_stays(sample):
+    """predictions/customer_ltv/model.py: a model of one's own that becomes a metric. Whoever left is worth
+    what they paid; the others, more. It finds what the plan alone doesn't say: which channels' customers stay."""
+    [(customers, left_exact, more)] = raw(sample, """
+        select count(*), bool_and(predicted_ltv = paid_so_far) filter (cancelled_on is not null),
+               bool_and(predicted_ltv > paid_so_far) filter (cancelled_on is null)
+        from main.fct_customer_ltv join main.dim_customers using (customer_id)""")
+    assert left_exact and more and [(customers,)] == raw(sample, "select count(*) from main.dim_customers")
+    assert raw(sample, "select round(sum(paid_so_far), 2) from main.fct_customer_ltv") == raw(sample, "select sum(amount) from main.fct_transactions")
+    value = sample.engine.query(["predicted_ltv"], ["channel__name", "customer__plan"]).set_index(["channel__name", "customer__plan"])["predicted_ltv"]
+    for plan in ("Starter", "Pro", "Team"):
+        assert value["Referral", plan] > 1.6 * value["Social", plan] and value["Email", plan] > value["Search", plan] > value["Social", plan]
 
 
 def test_every_block_of_every_dashboard_draws(sample):

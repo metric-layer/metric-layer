@@ -1,0 +1,23 @@
+version: 2
+models:
+  - name: fct_customer_ltv
+    description: What each customer is predicted to pay in total, one row each
+    semantic_model: {enabled: true, name: customer_ltv}
+    agg_time_dimension: started_on
+    primary_entity: customer_ltv
+    columns:
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: started_on
+        granularity: day
+        dimension: {type: time, label: Started On}
+    metrics:
+      - name: predicted_ltv
+        label: Predicted Lifetime Value
+        description: What a customer is predicted to pay over five years, by when they started
+        type: simple
+        agg: average
+        expr: predicted_ltv
+        config: {tags: [customers], meta: {format: currency, good: up}}
