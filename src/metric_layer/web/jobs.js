@@ -344,10 +344,22 @@ function createLog(view, run) {
 async function renderJobsPage(main, view) {
   await styles(view.root);
   if (view.stale()) return;
-  const [listing, recent] = await Promise.all([view.api.get("/jobs"), view.api.get("/jobs/runs?limit=20")]);
+  const hub = HUBS.get(view.root) || hubFor({ root: view.root, settings: view.settings, features: view.features, client: view.client, signal: view.signal });
+  // The jobs and the runs, asked for again when a run changed meanwhile: that answer can be older than
+  // the event, and a run that has ended would show as running until the next one.
+  let heard = 0;
+  const hearing = hub.on((name) => { if (name !== "job-log") heard += 1; });
+  view.signal.addEventListener("abort", hearing, { once: true });
+  async function ask({ jobs = true } = {}) {
+    for (;;) {
+      const before = heard;
+      const found = await Promise.all([jobs ? view.api.get("/jobs") : null, view.api.get("/jobs/runs?limit=20")]);
+      if (heard === before || view.stale()) return found;
+    }
+  }
+  const [listing, recent] = await ask();
   if (view.stale()) return;
 
-  const hub = HUBS.get(view.root) || hubFor({ root: view.root, settings: view.settings, features: view.features, client: view.client, signal: view.signal });
   const state = {
     scheduler: listing.scheduler || {},
     error: (listing.jobsFile && listing.jobsFile.error) || null,
@@ -660,7 +672,7 @@ async function renderJobsPage(main, view) {
   // ---- keeping current ----
   async function again({ jobs = true } = {}) {
     try {
-      const [fresh, runs] = await Promise.all([jobs ? view.api.get("/jobs") : null, view.api.get("/jobs/runs?limit=20")]);
+      const [fresh, runs] = await ask({ jobs });
       if (view.stale()) return;
       if (fresh) {
         state.scheduler = fresh.scheduler || state.scheduler;

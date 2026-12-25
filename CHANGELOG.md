@@ -3,6 +3,13 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Fixed
+
+- The Runs page no longer shows a job as running after it ended. That happened when the job ended in the moment
+  the page was drawing itself again, and lasted until the page was reloaded.
+
 ## 0.4.1
 
 Two fixes. Install or upgrade with the same line as 0.4.0.

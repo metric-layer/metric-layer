@@ -9,8 +9,11 @@ row, the list of recent runs, the run's steps and its log, and the line in the t
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
+import time
+import urllib.request
 
 import pytest
 
@@ -116,6 +119,46 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
     phone.page.locator(".jobs-lg").first.wait_for(timeout=30_000)
     assert phone.page.evaluate("document.documentElement.scrollWidth") <= 390
     assert phone.errors == [], phone.errors
+
+
+def test_a_run_that_ends_while_the_page_asks_shows_as_ended(project, tmp_path, opened):
+    """A finished build draws the page again, just before its job ends: the answer that says running can
+    come after the event that says it ended. The run then showed as running for good."""
+    root = tmp_path / "demo"
+    shutil.copytree(project.root, root, ignore=shutil.ignore_patterns(".lock", "building"))
+    (root / "jobs.yml").write_text("version: 1\njobs:\n  refresh:\n    steps: [ml build, ml test]\n", encoding="utf-8")
+    process, base = _serve(root)
+    try:
+        page = opened().page
+        page.goto(f"{base}/jobs")
+        row = page.locator('.jobs-row[data-job="refresh"]')
+        row.get_by_role("button", name="Run now").click()
+        row.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
+        late = []
+
+        def status():
+            with urllib.request.urlopen(f"{base}/api/jobs/runs?limit=20", timeout=30) as answer:
+                return json.load(answer)["items"][0]["status"]
+
+        def answer_late(route):  # what the server said when it was asked, once the run has ended
+            answer = route.fetch()
+            late.append(answer.json()["items"][0]["status"])
+            deadline = time.monotonic() + RUN_TIMEOUT / 1000
+            while status() == "running" and time.monotonic() < deadline:
+                time.sleep(0.1)
+            time.sleep(1)  # the event that it ended has come by now
+            late.append(status())
+            route.fulfill(response=answer)
+
+        page.route("**/api/jobs/runs?limit=20", answer_late, times=1)
+        deadline = time.monotonic() + RUN_TIMEOUT / 1000
+        while len(late) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert late == ["running", "succeeded"], late
+        row.locator(".jobs-pill.ok").wait_for(timeout=15_000)
+        assert row.get_by_role("button", name="Run now").is_enabled()
+    finally:
+        _stop(process)
 
 
 def test_three_tabs_on_jobs_leave_ml_dev_answering(jobs_site, browser):
