@@ -68,7 +68,7 @@ DEFAULT_DATES = "last_90_days"
 DEFAULT_LIMITS = {"table": 100, "bar": 20, "series": 10, "x": 20}
 MAX_LIMIT = 1000
 MAX_PICKS = 200
-MAX_BY = 12  # columns a table splits by: a list of payments names who, what and when
+MAX_BY = 12  # columns a table groups by: a list of payments names who, what and when
 STAT_COMPARE = ("page", *ranges.COMPARE)
 BAR_SORTS = ("desc", "asc", "label")
 FORECAST_STYLES = ("dashed", "area")
@@ -711,9 +711,9 @@ def limit_of(block: Block) -> int | None:
 def _by(block: Block, item: dict, kind: str, version: int, need: Callable, fail: Fail) -> None:
     if "by" not in item:
         if kind == "bar":
-            fail(kind, "A bar block needs `by:`, the dimension to split by.")
+            fail(kind, "A bar block needs `by:`, the dimension to group by.")
         if kind == "table" and version == 1:
-            fail(kind, "A table block needs `by:`, the dimension to split by.")
+            fail(kind, "A table block needs `by:`, the dimension to group by.")
         if kind == "table":
             need(kind, "A table without by")
         return
@@ -722,9 +722,9 @@ def _by(block: Block, item: dict, kind: str, version: int, need: Callable, fail:
         if not value or not all(isinstance(v, str) and v for v in value):
             fail("by", "by is a dimension, like brand__name, or a list of them.")
         if len(value) > MAX_BY:
-            fail("by", f"A table splits by at most {MAX_BY} dimensions.")
+            fail("by", f"A table groups by at most {MAX_BY} dimensions.")
         if len(value) > 1:
-            need("by", "A table split by several dimensions")
+            need("by", "A table grouped by several dimensions")
         block.by = list(dict.fromkeys(value)) if len(value) > 1 else value[0]
         if any(date_column(v) for v in value):
             need("by", "A table with a date column")
@@ -776,7 +776,7 @@ def _series(block: Block, item: dict, kind: str, fail: Fail, version: int = LATE
     x = chartopts.x_dimension(chart)
     if x is not None:
         if block.by is not None:
-            fail("x", "A chart with x: a dimension can't also split by. Remove one.")
+            fail("x", "A chart with x: a dimension can't also group by. Remove one.")
         if "grain" in item:
             fail("x", "grain doesn't apply when x is a dimension. Remove one.")
         block.limit = _limit(item["limit"], "limit", fail) if "limit" in item else None
@@ -912,7 +912,7 @@ def check_block(block: Block, engine: Engine, dashboard: Dashboard | None = None
                 if date_column(dimension) is not None:
                     continue
                 fail(f"{dimension} is a date. As a column of a table it needs its grain, like {dimension}__day.")
-            fail(f"{dimension} is a date. Split by time with grain: instead.")
+            fail(f"{dimension} is a date. Group by time with grain: instead.")
     if block.type == "table" and any(c.get("kind") == "sparkline" for c in block.columns or ()) \
             and any(date_column(d) for d in (block.by if isinstance(block.by, list) else [block.by] if block.by else [])):
         fail("A table with a date column has a row for each date, so it takes no sparklines. Remove one or the other.")

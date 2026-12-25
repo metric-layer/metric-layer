@@ -1646,7 +1646,7 @@ def _period(value: object, grain: str, ws: Workspace) -> str | None:
 
 
 def _series_chart(run: BlockRun) -> dict:
-    """line, area and column: metrics over time (or along a dimension), split by `by`, with
+    """line, area and column: metrics over time (or along a dimension), grouped by `by`, with
     a right axis. A predicted metric shows only when the dates look ahead, as far as they do:
     by its own grain, with its held-out days beside the actuals; by a longer one, as whole
     periods (_whole_periods)."""
@@ -1905,7 +1905,7 @@ def _dimension_chart(run: BlockRun, x: str) -> dict:
 
 
 def _table(run: BlockRun) -> dict:
-    """Metrics split by dimensions (or one row of totals), with sparkline
+    """Metrics grouped by dimensions (or one row of totals), with sparkline
     columns, predicted columns showing the days ahead, totals from the engine and
     the file's sort and limit (2.5.4)."""
     engine = run.ws.engine()

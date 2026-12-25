@@ -695,7 +695,7 @@ def _check_names(ws: Workspace, node, rows: set[str]) -> None:
                 raise ProjectError(f"{found.by} identifies single rows, so a metric condition can't keep it (2.4.4). "
                                    f"Use one of its dimensions as by.")
             if found.by not in usable:
-                raise ProjectError(f"{found.metric} can't be split by {found.by}, so a metric condition can't keep it."
+                raise ProjectError(f"{found.metric} can't be grouped by {found.by}, so a metric condition can't keep it."
                                    f"{suggestion(found.by, usable)}")
 
 
@@ -1127,7 +1127,7 @@ def _metric_problem(engine, metric: object, by: object) -> str | None:
         return f"{by} is a date. Use `dates:` for the date range instead."
     usable = _usable(engine, [str(metric)])
     if by not in usable:
-        return f"{metric} can't be split by {by}, so a metric condition can't keep it.{suggestion(str(by), sorted(usable))}"
+        return f"{metric} can't be grouped by {by}, so a metric condition can't keep it.{suggestion(str(by), sorted(usable))}"
     return None
 
 

@@ -78,7 +78,7 @@ def test_grains_time_dimensions_splits_as_of_and_labels(engine):
     month = ranges.resolve("this_month", TODAY)
     assert summary.block_summary(engine, split, range=month, grain="month", compare=None, filters=None, where=None,
                                  as_of=date(2026, 6, 30)) == \
-        "Gross adds, split by brand, monthly, this month (1 – 18 Dec), as of 30 Jun 2026."
+        "Gross adds, grouped by brand, monthly, this month (1 – 18 Dec), as of 30 Jun 2026."
     assert summary.block_summary(engine, other_time, range=month, grain="week", compare=None, filters=None,
                                  where=None, as_of=None) == "Spend, weekly by signup date, this month (1 – 18 Dec)."
     assert summary.block_summary(engine, bar, range=month, grain="day", compare=None, filters=None, where=None,

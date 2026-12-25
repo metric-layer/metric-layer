@@ -1222,7 +1222,7 @@ def _free(name: str, taken: dict) -> str:
 
 
 def _new_dimensions(source_model: dict, target_model: dict, entity: str, new_model: NewModel | None) -> dict:
-    """What the source's metrics can be split by after the next build: the target's
+    """What the source's metrics can be grouped by after the next build: the target's
     dimensions through the link's entity (D15.1)."""
     names = []
     for dimension in target_model.get("dimensions") or []:

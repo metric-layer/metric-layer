@@ -56,7 +56,7 @@ group_name is already a dimension of channels. Pick another name.
 ```
 
 The dialog also says what becomes possible: `After the next build, Gross adds, Spend and 3 more
-can be split by channel_group__owner.`
+can be grouped by channel_group__owner.`
 
 If the target table isn't in the semantic layer yet, linking adds it. You name its semantic
 model and choose which columns become dimensions, each with a label.

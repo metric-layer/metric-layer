@@ -397,7 +397,7 @@ def _sm_dimensions(sm: str | None, sms: dict) -> list[dict]:
 
 
 def _dimensions(engine: Any, name: str) -> list[dict] | None:
-    """What a metric can be split by, as the Metrics page lists them: categorical
+    """What a metric can be grouped by, as the Metrics page lists them: categorical
     dimensions with their labels (time and the metric's own row keys left out).
     None when the engine can't say (the snapshot's or the semantic model's own then)."""
     if engine is None or not callable(getattr(engine, "dimensions", None)):
@@ -1606,7 +1606,7 @@ def describe_metric(
                                max_length=200)],
 ) -> dict:
     """Reads one metric in full: its definition in words, synonyms, tags, owner, whether it is
-    certified, its grains and dimensions (what it can be split and filtered by), the semantic
+    certified, its grains and dimensions (what it can be grouped and filtered by), the semantic
     model and dbt model behind it, the dates its data covers, the dashboards and plans that use
     it, related metrics, and an example query whose metrics, group_by, grain and dates
     query_metrics takes as they are."""

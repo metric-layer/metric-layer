@@ -640,7 +640,7 @@ cross join {{{{ ref('dim_brands') }}}} b
 @pytest.fixture(scope="session")
 def big_catalog(tmp_path_factory) -> Project:
     """The template plus 500 synthetic metrics over two semantic models, with
-    synonyms, tags, owners, certified and hidden metrics (D25.2). The first 250 can be split
+    synonyms, tags, owners, certified and hidden metrics (D25.2). The first 250 can be grouped
     by 60 more dimensions, from one table of accounts. Built once per
     session (its check runs every metric, so it takes a while)."""
     root = create_project(tmp_path_factory.mktemp("projects") / "catalog")

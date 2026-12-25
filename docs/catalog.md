@@ -126,8 +126,8 @@ The file is parsed, never run: no anchors, aliases or YAML tags.
 
 The list is one table, the same for every project. Each row is a metric: its name (with a
 bookmark when it is featured, and the **Certified**, **Plan** and dashed **Forecast** tags), its
-description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be split by.
-**Split by** names the first two dimensions and then `+60`, which opens all of them with a box to
+description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be grouped by.
+**Group by** names the first two dimensions and then `+60`, which opens all of them with a box to
 search them; keys and time aren't counted. A long name wraps, a long description takes two lines
 (the whole text is on hover and on the metric's page), and a metric with no description shows
 none. A forecast nobody described says what its method does. The rows sit under the categories'
@@ -185,7 +185,7 @@ metric's own definition, so there is nothing to write twice.
   click on the file's name opens it.
 - **How it's calculated.** The formula above.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
-  the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Split by
+  the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
   and filters change it, and the view lives in the link. The card's menu has what is used less:
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
@@ -200,7 +200,7 @@ metric's own definition, so there is nothing to write twice.
 ## The tables: Data › Tables
 
 In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
-the build, with what it holds (*Things that happened*, *Things you split by*, or *Other*), its
+the build, with what it holds (*Things that happened*, *Things you group by*, or *Other*), its
 rows (the warehouse's own estimate, no scan; views have none), how many metrics are counted from
 it, and the file that makes it. Search by name, or pick one of the three kinds. A table's own page
 (Data › Tables › its name) adds the **FACT**, **DIM** or **Other** label, its semantic model, how

@@ -732,7 +732,7 @@ def test_ml_build_checks_every_kind(orders_board):
 
 def test_one_currency_at_a_time_with_every_operator(demo):
     """2.2's one-value rule (one_of, currency:) holds for D13's operators: a rate
-    shows for one currency picked, or split by currency (review)."""
+    shows for one currency picked, or grouped by currency (review)."""
     from metric_layer import tools
 
     c = "currency__code"
