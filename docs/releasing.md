@@ -1,6 +1,6 @@
 # Releasing ml
 
-## A release on GitHub only (0.2.0 to 0.4.1)
+## A release on GitHub only (0.2.0 to 0.4.2)
 
 Until ml is set up on PyPI, a release is a tag and a GitHub release, and the installers get ml from
 GitHub. Turn the `Release` workflow off first (**Actions** › **Release** › **…** › **Disable
@@ -10,7 +10,7 @@ changelog's section as its text. The install site follows within the hour.
 The installers' `ML_FROM` stays `git` until the first PyPI publish makes the name `metric-layer`
 ours. Before that, anyone could publish a package under that name, and an installer that asked PyPI
 first would install it. After the first publish, set the default to `pypi` in `install.sh` and
-`install.ps1`. The first PyPI version is `0.4.2` or later, because `v0.4.1` is already used.
+`install.ps1`. The first PyPI version is `0.4.3` or later, because `v0.4.2` is already used.
 
 ## Before any release: the full checks
 

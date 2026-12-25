@@ -325,7 +325,7 @@ Every mistake names the file, the line and the fix:
 ```
 jobs.yml, line 10
 Unknown setting shedule. Did you mean schedule?
-(If this is a new setting, it may need a newer ml; you have 0.4.1.)
+(If this is a new setting, it may need a newer ml; you have 0.4.2.)
 ```
 
 | Mistake | Message |

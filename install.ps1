@@ -15,7 +15,7 @@ function Install-Ml {
   # redirected, and Stop would end the install at uv's first progress line. Each step checks itself.
   $ErrorActionPreference = 'Continue'
   $PSNativeCommandUseErrorActionPreference = $false
-  $Version = if ($env:ML_VERSION) { $env:ML_VERSION } else { 'v0.4.1' }
+  $Version = if ($env:ML_VERSION) { $env:ML_VERSION } else { 'v0.4.2' }
   # GitHub, until metric-layer is ours on PyPI: before that, anyone could publish under the name there.
   $From = if ($env:ML_FROM) { $env:ML_FROM } else { 'git' }
   $Repo = 'https://github.com/metric-layer/metric-layer'
