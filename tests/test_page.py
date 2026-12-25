@@ -776,6 +776,11 @@ def settle(page) -> None:
     page.wait_for_timeout(150)
 
 
+def shows(page, dates: str) -> None:
+    """The dates' button says this: Back has reached the page, whose cards are still the ones before it until then."""
+    page.wait_for_function("(dates) => document.getElementById('ml').shadowRoot.querySelector('.date-trigger')?.textContent === dates", arg=dates)
+
+
 def query(page) -> str:
     return page.evaluate("location.search")
 
@@ -812,10 +817,12 @@ def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
     assert page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
     # Back and Forward step through views
     page.go_back()
+    shows(page, "Last 90 days · 20 Sep – 18 Dec")
     settle(page)
     assert query(page) == "" and page.locator(".b-stat .stat-note").first.inner_text() == "20 Sep – 18 Dec"
     assert page.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     page.go_forward()
+    shows(page, "Last 10 weeks · 12 Oct – 18 Dec")
     settle(page)
     assert query(page) == "?dates=last_10_weeks" and page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
     assert o.errors == []
