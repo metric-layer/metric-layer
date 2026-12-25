@@ -70,8 +70,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The short set: Linux and the newest Python. The full one: also the oldest Python, and macOS.
-        where: ${{ fromJSON(needs.plan.outputs.full == 'true' && '[["ubuntu-latest", "3.14"], ["ubuntu-latest", "3.11"], ["macos-latest", "3.14"]]' || '[["ubuntu-latest", "3.14"]]') }}
+        # The short set: Linux and the newest Python. The full one: also the oldest Python, and macOS, on
+        # Intel: GitHub is often short of Apple silicon ones, and a job that gets no machine blocks a release.
+        where: ${{ fromJSON(needs.plan.outputs.full == 'true' && '[["ubuntu-latest", "3.14"], ["ubuntu-latest", "3.11"], ["macos-15-intel", "3.14"]]' || '[["ubuntu-latest", "3.14"]]') }}
         part: [init and dbt steps, the rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
