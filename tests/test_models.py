@@ -188,7 +188,8 @@ def test_get_models(ws):
     searched = catalog.models_route(ws, search="brand")
     assert [m["name"] for m in searched["models"]] == ["fct_predicted_gross_adds", "dim_brands", "sample_brands"]  # the first one by its description
     paged = catalog.models_route(ws, limit="4", cursor="10")
-    assert [m["name"] for m in paged["models"]] == ["currencies", "sample_brands", "sample_channels"] and paged["nextCursor"] is None
+    assert [m["name"] for m in paged["models"]] == [  # seeds, then the rest
+        "sample_channels", "metricflow_time_spine", "metricflow_time_spine_hour"] and paged["nextCursor"] is None
     for bad, message in (({"type": "facts"}, "type is fact, dimension or other"),
                          ({"limit": "0"}, "limit is a whole number from 1 to 200"), ({"cursor": "x"}, "whole numbers")):
         with pytest.raises(ProjectError, match=message):
