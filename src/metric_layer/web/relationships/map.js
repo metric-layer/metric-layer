@@ -254,7 +254,7 @@ export function layout(models, links, { head = 2 } = {}) {
 // A key names one row; a link is a column that points at another table's key.
 const roleOf = (entity) => (entity.type === "foreign" ? "Link" : "Key");
 
-// "10 metrics · 4 to group by": what a table holds, in the words of Data's other pages.
+// "10 metrics · 4 to group by": what a table holds, in the words of the other pages of Developers.
 function holds(model) {
   const metrics = model.metrics.length;
   const columns = model.dimensions.length;
@@ -263,7 +263,7 @@ function holds(model) {
 }
 
 // drawMap({models, links}, {selected, onSelect}) -> {node, select(name)}
-// `plain` (Data's Links tab): a box is titled with the table's name and wears Data's chip.
+// `plain` (the page that edits links, in Developers): a box is titled with the table's name and wears its kind's chip.
 export function drawMap(data, { selected = null, onSelect, plain = false }) {
   const plan = layout(data.models, data.links, { head: plain ? 1 : 2 });
   const labelOf = new Map(data.models.map((model) => [model.name, plain ? model.name : model.semanticModel || model.name]));

@@ -6,7 +6,7 @@
 // See lineage once a page answers that path; then the sections other tracks registered
 // (page.js's registerModelSection), each drawn alone so one that fails leaves the rest.
 //
-// In ml dev's own frame it is a table of Data, and its page is the one every kind of thing has
+// In ml dev's own frame it is a table of Developers, and its page is the one every kind of thing has
 // there (../lineage/thing.js): what it is, where it sits between the raw data and the dashboards,
 // how it is made, what it connects to, and what is in it. A host's frame keeps the page above.
 
@@ -155,7 +155,7 @@ function columns(model) {
 }
 
 export async function renderModel(main, view, name, sections = []) {
-  const plain = inData(view); // ml dev's own frame, or a host's that asked for it: a table of Data
+  const plain = inData(view); // ml dev's own frame, or a host's that asked for it: a table of Developers
   // In that frame the page says where the table sits in the lineage; without the graph it draws the table alone.
   // A name the project doesn't have is said as that, with the way back to the list (a host's
   // frame says it in its own way).

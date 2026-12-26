@@ -1,5 +1,5 @@
 // What each column of a table is for, said once and the same way on a table's page (card.js)
-// and on the picked table's card of Data's Links tab (../relationships/page.js):
+// and on the picked table's card of the page that edits links (../relationships/page.js):
 //
 //   the key                  the column that names one row
 //   a link, and to where     a column that points at another table's key

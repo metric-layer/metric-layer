@@ -1,7 +1,7 @@
 // The page of one thing that holds rows, in ml dev's own frame: a fact, a dimension, another
 // table, a step, a seed, a raw table or a model (a prediction made in Python, a forecast). A table
 // of the project is at /models/{name} (../models/card.js asks for its columns and calls this); a
-// raw table and a model have no page elsewhere, so theirs is Lineage with them in focus
+// raw table and a model have no page elsewhere, so theirs is Overview's address with them in focus
 // (/relationships?focus=source.shop.orders, page.js).
 //
 // Top to bottom, the same for every kind:
@@ -17,8 +17,8 @@
 //                                    it), In the project (its folders, each a link to the Tables
 //                                    list on that folder, and its file: a press opens it, or
 //                                    copies its path), Described in (the file that describes it)
-//   where it sits   the line of stops with this thing in the middle: how much is behind it and how
-//                   much is built on it; each number opens the list, nearest first (parts.js's
+//   where it sits   the line of stops with this thing in the middle: how much is Upstream of it and
+//                   how much Downstream; each number opens the list, nearest first (parts.js's
 //                   strip). A thing with nothing around it says so in a sentence
 //   How it's made   a sentence, `name = input + input + 3 more`, one way back to the raw data in
 //                   one line, and the SQL, folded: the names in its ref() and source() are links
@@ -247,7 +247,7 @@ function madeLine(view, graph, node, sql = false) {
   const rest = from.slice(4);
   line.append(...[subject(), word("="), ...shown.flatMap((each, at) => [at ? word("+") : null, thing(view, each, { boxed: true })]),
     rest.length ? more(view, { text: `+ ${num(rest.length)} more`, className: "made-more", items: rest, right: (each) => kindWord(each),
-      says: `${plural(rest.length, "more input")}: show ${rest.length === 1 ? "it" : "them"}`, title: `${plural(rest.length, "more input")} of ${label(node)}` }) : null].filter(Boolean));
+      says: `${num(rest.length)} more upstream: show ${rest.length === 1 ? "it" : "them"}`, title: `${num(rest.length)} more upstream of ${label(node)}` }) : null].filter(Boolean));
   return line;
 }
 
@@ -420,7 +420,7 @@ function shelves(view, graph, node, model, page) {
   // The tables it joins are what its numbers are grouped by; with no metric of its own it has no
   // numbers, and the shelf says only what it is: the tables it joins to.
   const found = [
-    shelf(page, "Metrics", `${num(metrics.length)} defined on this ${isTable(node) ? "table" : "one"}`, metrics, (each) => scard(view, graph, each, [built(graph, each.id) ? el("span", {}, `${num(built(graph, each.id))} made from it`) : null].filter(Boolean)), { view }),
+    shelf(page, "Metrics", `${num(metrics.length)} defined on this ${isTable(node) ? "table" : "one"}`, metrics, (each) => scard(view, graph, each, [built(graph, each.id) ? el("span", {}, `${num(built(graph, each.id))} downstream`) : null].filter(Boolean)), { view }),
     shelf(page, metrics.length ? "Group by" : "Joins to", metrics.length ? `${plural(out.length, "table")} it joins, so its numbers can be grouped by ${out.length === 1 ? "it" : "them"}` : plural(out.length, "table"),
       out, (link) => scard(view, graph, graph.nodes.get(link.to), by(link)), { view, named: (link) => `${label(graph.nodes.get(link.to))} ${link.column}` }),
     shelf(page, "Groups the numbers of", `${plural(from.length, "table")} that ${from.length === 1 ? "joins" : "join"} it`, byBuilt(graph, from), (each) => scard(view, graph, each), { view }),
@@ -489,7 +489,7 @@ function alone(node) {
 //   model      the answer of GET /models/{name}, for a table of the project; null for the rest
 //   sections   what other modules add to a table's page (registerModelSection)
 //   why        why a table is a fact, a dimension or neither ("because its semantic model holds metrics")
-// Every thing drawn here is under Data > Tables, where its crumbs lead: the window's title says so
+// Every thing drawn here is under Developers > Tables, where its crumbs lead: the window's title says so
 // too, for a raw table and a model as for a table of the project.
 export function drawThing(main, view, graph, node, { model = null, sections = [], why = "" } = {}) {
   const group = groupOf(node);

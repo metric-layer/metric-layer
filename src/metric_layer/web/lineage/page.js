@@ -1,4 +1,4 @@
-// Data > Lineage, in ml dev's own frame (the address is still /relationships): where to begin.
+// Developers > Overview, in ml dev's own frame (the address is still /relationships): where to begin.
 // Every table, metric and dashboard has a page of its own that says where it sits between the raw
 // data and the dashboards; this page is the way in.
 //
@@ -67,7 +67,7 @@ export async function renderLineage(main, view) {
   const asked = query.get("focus") || table;
   const missing = asked ? el("div", { class: "lin-missing", role: "alert" }, icon("info", 16),
     el("span", {}, `Nothing in the project is named ${String(asked).replace(/^(model|seed|snapshot|source|metric|dashboard|python|forecast)\./, "")}.`),
-    pageLink(view, `${basePath}${PATH}`, "Show the whole lineage", { class: "catalog-link" })) : null;
+    pageLink(view, `${basePath}${PATH}`, "Show the overview", { class: "catalog-link" })) : null;
 
   const all = [...graph.nodes.values()];
   const of = (...groups) => all.filter((node) => groups.includes(groupOf(node)));

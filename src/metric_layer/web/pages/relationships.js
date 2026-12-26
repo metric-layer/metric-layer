@@ -7,10 +7,10 @@
 //   a metric's page      a Joins card: what the metric's semantic model joins
 //   a model's page       a Joins card: its links out and in, column to column
 //
-// In ml dev's own frame the same address is Data's Lineage tab: where the project begins, from raw
+// In ml dev's own frame the same address is the Overview tab of Developers: where the project begins, from raw
 // data to dashboards (../lineage/page.js), with the page above one quiet link away, at
 // /relationships?edit=1. A host's frame draws it that way too once the host turns the feature
-// `data` on (./data.js's inData), and its bar then calls the tab Lineage (ml.js).
+// `data` on (./data.js's inData), and its bar then has Developers (ml.js).
 //
 // A page registered with nav: {parent: "/relationships"} is a tab beside the map (Part 12's
 // Generate). On such a page the shell's own row reads "Relationships | Generate" (ml.js

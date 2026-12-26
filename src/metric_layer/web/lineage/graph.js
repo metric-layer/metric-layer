@@ -219,6 +219,17 @@ export function leans(graph, node) {
       others ? `${plural(others, "dashboard")} ${others === 1 ? "shows" : "show"} it` : null].filter(Boolean).join(", ") };
 }
 
+// What a table is made from, as a row sums it up: the tables one step back (and, for a model
+// that predicts from metrics, those metrics). The other side of leans().
+export function madeOf(graph, node) {
+  const ups = parents(graph, node.id).map((id) => graph.nodes.get(id)).filter(Boolean);
+  const tables = ups.filter(isData).length;
+  const metrics = ups.filter((each) => each.kind === "metric").length;
+  return { tables, metrics, sum: tables + metrics,
+    says: [tables ? plural(tables, "table") : null, metrics ? plural(metrics, "metric") : null].filter(Boolean).join(" · "),
+    title: tables || metrics ? `It is made from ${[tables ? plural(tables, "table") : null, metrics ? plural(metrics, "metric") : null].filter(Boolean).join(" and ")}` : "It is made from nothing else in the project" };
+}
+
 // What a thing is made from, the input closest to it by name first and look-ups last.
 const stem = (name) => String(name).toLowerCase().split(".").pop().replace(/^(fct|fact|dim|stg|int|raw|seed|mt)_/, "");
 const RANK = { metric: 3, step: 2, fact: 2, other: 2, predicted: 2, source: 1, seed: 0, dimension: 0, dashboard: 0 };
@@ -431,7 +442,7 @@ export function found(graph, text, most = 12) {
 
 // ---- addresses ----
 
-// A thing in focus on Lineage: the page of what has no page elsewhere (a raw table, a model).
+// A thing in focus on Overview: the page of what has no page elsewhere (a raw table, a model).
 export const explorePath = (view, id = null) => `${view.settings.basePath}/relationships${id ? `?${new URLSearchParams({ focus: id })}` : ""}`;
 
 // A thing's own page, when it has one under Tables, Metrics or Dashboards.

@@ -1,7 +1,7 @@
 # The metric catalog: search, featured metrics, categories and models
 
 With a few metrics, a list is enough. With hundreds, you need to find the right one, see why it
-matched, and know which ones to trust. The catalog is what `ml dev`'s Metrics page and its Data page's Tables,
+matched, and know which ones to trust. The catalog is what `ml dev`'s Metrics page and the Tables of its Developers page,
 `ml metrics` and the AI tools read. It never changes a number or a query: every metric stays
 queryable by name.
 
@@ -135,12 +135,14 @@ headings, the featured metrics first in each, and a click anywhere on a row open
 
 - **A small project** (up to 20 metrics) gets the list and nothing else.
 - **A big project** also gets what it takes to find one metric among hundreds:
-  - **Search** leads the page (`Search 800 metrics`) and always searches every metric. It ranks as
+  - **Search** leads the page (`Find any of 800 metrics`, in the same bar every page that is searched has:
+    full width under the title, with the `/` key at its right) and always searches every metric. It ranks as
     you type, over names, labels, synonyms, tags, the dbt group, descriptions, semantic models and
     dimensions. Small typos still match (`refnd` finds refunds) and so do word beginnings (`renew`
     finds renewals). The matched words are marked, and a result says why it matched when its name
     doesn't show it: `Matches synonym: new signups`, `Matches tag: finance`. `/` jumps to the
-    search box; the arrows move through the results and Enter opens one. Results come 50 at a time.
+    search bar (unless you are typing in another field) and Escape empties it; the arrows move through
+    the results and Enter opens one. Results come 50 at a time.
   - **A list down the side** has Featured, All metrics and every category with its count; one
     click narrows the list, and the counts follow the search and the filters. In narrow space it
     is one menu, `Showing: Featured`. The page opens on Featured when the project features
@@ -188,8 +190,8 @@ metric's own definition, so there is nothing to write twice.
   file's name opens it.
 - **How it's calculated.** The formula above. In `ml dev` it ends with **Back to raw data**: one line from the
   metric, through the tables it is counted from, to the raw data under them. Where a table on the way is made
-  from several, the line follows the one with the shortest way to raw data, a `+3` beside it opens the inputs it
-  did not follow, and the line is called **One way back to raw data**. A long way folds its middle to `3 more`.
+  from several, the line follows the one with the shortest way to raw data, a `+3` beside it opens the ones
+  upstream that it did not follow, and the line is called **One way back to raw data**. A long way folds its middle to `3 more`.
   In the SQL of a table, the names inside `ref()` and `source()` are links to those tables' pages.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
   the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
@@ -198,36 +200,43 @@ metric's own definition, so there is nothing to write twice.
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
 - **Where it sits**, in `ml dev`: a line of stops from raw data to dashboards with the metric on it. The stops
-  before it count what is behind it (raw data, steps, tables, other metrics), the ones after it what is
-  built on it (metrics, dashboards). A count opens its list where it is, nearest first. The first stop is
-  **Raw data**, raw tables and seeds alike: its list is headed by how many of each (`Raw data: 1 raw table
-  and 2 seeds behind fct_orders`).
+  before it are headed **Upstream** and count what it is made from (raw data, steps, tables, other metrics);
+  the ones after it are headed **Downstream** and count what is built on it (metrics, dashboards). The same
+  two words head the same two ideas on every page. A count opens its list where it is, nearest first. The
+  first stop is **Raw data**, raw tables and seeds alike: its list is headed by how many of each (`Raw data:
+  1 raw table and 2 seeds upstream of fct_orders`).
 - **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
   a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
   metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
   the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
   an AI tool, each with Copy), **Where it's defined** (its table, the file that defines it, its tags;
-  **Where it comes from** in another app's frame that hasn't turned the pages of Data on, see
+  **Where it comes from** in another app's frame that hasn't turned the pages of Developers on, see
   [below](#in-another-apps-frame)) and **Recent explores**. The rows you leave open stay open in that browser.
 
-## The tables: Data › Tables
+## The tables: Developers › Tables
 
-In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`), laid out like the Metrics list: a
-search box, the kinds of table down the side, and the tables under a heading for each kind. The kinds are
+In `ml dev`, **Developers** in the sidebar has three tabs: **Overview** (where it opens, see
+[relationships](relationships.md#overview)), **Tables** and **Exports**. Tables (`/models`) is laid out like
+the Metrics list: the search bar (`Find any of 22 tables`; `/` jumps to it), the kinds of table down the
+side, and the tables under a heading for each kind. The kinds are
 **Facts** (what you count, one row for each thing that happened), **Dimensions** (what you group by, one row
 for each customer, channel or day), **Models** (a forecast, or a Python file of your own), **Other tables**,
 **Steps** (tables only other tables are built from), **Seeds** (CSV files kept in the project) and **Raw
-tables** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page. A
-row says what the project says of the table (**No description yet** where it says nothing), what leans on it
-(`4 metrics · 2 tables`: the metrics defined on it and the tables built straight from it, the same two numbers
-wherever a table is summed up) and about how many rows it holds (the warehouse's own estimate, no scan; views
-have none), with the **Predicted** pill on what is predicted. A table nothing is built from that other tables
-join says so instead (`groups 7 tables`): their numbers can be grouped by it. Search by name or description,
-or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
+tables** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page.
+
+The list's columns are **Table**, **Description**, **Upstream** and **Downstream**, read the way the data
+flows. Description is what the project says of the table (**No description yet** where it says nothing).
+Upstream is what it is made from, one step back (`2 tables`). Downstream is what leans on it (`4 metrics ·
+2 tables`: the metrics defined on it and the tables built straight from it, the same two numbers wherever a
+table is summed up); a table nothing is built from that other tables join says so instead (`groups 7
+tables`): their numbers can be grouped by it. Where the warehouse counted them, a narrow last column,
+**Rows**, says about how many rows the table holds (its own estimate, no scan; views have none); it is the
+first to go when the list is narrow, and on a phone each table is a short stack with Upstream and Downstream
+on a line each. What is predicted wears the **Predicted** pill. Search by name or description, or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
 them, and a search finds them too. A long kind shows its first hundred and **Show all**, which folds back with
 **Show fewer**.
 
-Two stops of the Lineage line are several kinds together, and open the list under the stop's own name and
+Two stops of Overview's line are several kinds together, and open the list under the stop's own name and
 number: **Tables** (`/models?role=tables`: facts, dimensions and other tables) and **Raw data**
 (`/models?role=raw`: raw tables and seeds).
 
@@ -247,7 +256,7 @@ table's SQL) may come in late: the page is where you left it at once, and again 
 you have scrolled it yourself meanwhile. An address that names nothing says so: `No table
 named …` or `No metric named …`, with the closest names and the way to the list.
 
-A table's own page (Data › Tables › its kind) reads top to bottom:
+A table's own page (Developers › Tables › its kind) reads top to bottom:
 
 - its name, its kind and the first paragraph of what the project says of it, on two lines at most;
   **Show all of it** opens the whole of it over the page, with its headings and lists as they were
@@ -265,7 +274,8 @@ A table's own page (Data › Tables › its kind) reads top to bottom:
     the file of the project that names it, and a table a Python file predicts has **Predicted by**.
 
   On a phone the facts are two to a line and the places one under another;
-- **where it sits**: the same line of stops a metric's page has, from raw data to dashboards. A table
+- **where it sits**: the same line of stops a metric's page has, from raw data to dashboards, under the
+  same two captions, **Upstream** and **Downstream**. A table
   nothing is built on, that other tables join, isn't the end of the line: its far side says what it
   **groups the numbers of** (the tables that join it, the metrics that can be grouped by it, and the
   dashboards that show them), tied to it by a dashed line, because that is a join and not a build. A
@@ -302,21 +312,22 @@ model's page says which of the two it is: `A forecast`, or `A prediction written
 ### In another app's frame
 
 An app that mounts the page (Metric Layer Cloud does) draws its own bar around it, and the page draws a
-top bar under that, with no sidebar and no **Data**. The app says what the page offers with `features`,
+top bar under that, with no sidebar. The app says what the page offers with `features`,
 and one of them is these pages:
 
 ```js
 mount(element, { apiBase, basePath, chrome: "embedded", features: { data: true }, onNavigate });
 ```
 
-| `features.data` | The tabs beside Metrics | What they open |
+| `features.data` | In the page's bar | What it opens |
 |---|---|---|
-| off (where it starts) | **Models**, **Relationships** | the list of models with their labels, and the map of links, as before |
-| on | **Tables**, **Lineage** | the pages described here, at the same addresses (`/models`, `/relationships`) |
+| off (where it starts) | **Models** and **Relationships**, as tabs of Metrics | the list of models with their labels, and the map of links, as before |
+| on | **Developers**, beside Metrics | the pages described here, at the same addresses (`/relationships`, `/models`, `/exports`) |
 
-With `data` on, the Tables list, a table's page, Lineage and the lineage parts of a metric's page read as
-they do in `ml dev`. The page leaves out the **Data** title and its row of tabs, since the app's bar names
-the pages, and a table's crumbs begin at **Tables**. **Exports** stays the link it is in the app's bar.
+With `data` on, the bar reads Metrics, Developers, and Developers is the same place as in `ml dev`: its
+title, its tabs (**Overview** first, then **Tables**, and **Exports** where the app has that feature, which
+then leaves the bar), a table's crumbs (`Developers › Tables › Facts`) and the lineage parts of a metric's
+page. The feature's key is still `data`, and the addresses are the ones the pages always had.
 `ml dev`'s own frame always draws these pages, whatever `data` says.
 
 What only `ml dev` can do stays off, as the app's other features say:

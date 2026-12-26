@@ -19,7 +19,7 @@ What is here:
 - Not in the semantic layer yet, and Add a table; Expose dimensions;
 - refusals: a target that isn't unique, a label with `{{`, a file that changed after the diff;
 - the Generate tab, once a page is registered under /relationships;
-- in ml dev's own frame, the pages laid out as shelves: Lineage (a line of stops from raw data to
+- in ml dev's own frame, the pages laid out as shelves: Overview (a line of stops from raw data to
   dashboards, shelves of places to start, a box that finds anything), a table's page (where it
   sits, how it is made, what is built on it, its columns, its joins folded away), and what a
   metric's page gains (the way back to raw data, and the line of stops); a table nothing is built
@@ -134,7 +134,7 @@ class Opened:
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
 
     def relationships(self, base: str, query: str = ""):
-        """The page that edits links (Lineage's "Edit links"), once the map and the suggestions are in."""
+        """The page that edits links (Overview's "Edit links"), once the map and the suggestions are in."""
         self.page.goto(f"{base}/relationships?edit=1{query.replace('?', '&')}")
         self.page.locator(".rel-box").first.wait_for()
         self.page.get_by_text("Looking for likely links").wait_for(state="detached")
@@ -180,10 +180,10 @@ def api(base: str, path: str) -> dict:
 def test_the_map_draws_a_box_for_each_model_and_a_labelled_arrow_for_each_link(site, opened):
     page = opened.relationships(site)
     assert theme(page) == opened.scheme
-    assert page.title() == "Lineage · Data"
-    # ml dev's own frame: the Links tab of Data, and Data is lit in the sidebar
-    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Lineage"
-    assert page.evaluate(f"{ROOT}.querySelector('.side-nav [aria-current=page]').textContent") == "Data"
+    assert page.title() == "Overview · Developers"
+    # ml dev's own frame: under the Overview tab of Developers, and Developers is lit in the sidebar
+    assert page.get_by_role("navigation", name="Developers").locator("[aria-current=page]").inner_text() == "Overview"
+    assert page.evaluate(f"{ROOT}.querySelector('.side-nav [aria-current=page]').textContent") == "Developers"
     assert page.get_by_role("heading", name="8 tables, 8 links").is_visible()
     boxes = page.locator(".rel-box")
     assert sorted(boxes.evaluate_all("(nodes) => nodes.map((node) => node.dataset.model)")) == [
@@ -780,7 +780,7 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     tabs = page.get_by_role("navigation", name="Relationships").get_by_role("link")
     assert tabs.all_inner_texts() == ["Map", "Generate"] and tabs.nth(1).get_attribute("aria-current") == "page"
     tabs.nth(0).click()
-    page.locator(".lin-page").wait_for()  # Map is the page itself: in ml dev's own frame, Lineage, which keeps the row
+    page.locator(".lin-page").wait_for()  # Map is the page itself: in ml dev's own frame, Overview, which keeps the row
     assert location(page) == "/relationships"
     assert page.get_by_role("navigation", name="Relationships").get_by_role("link").all_inner_texts() == ["Map", "Generate"]
     # opened on its own, the child page's row is styled: the row loads the stylesheet itself
@@ -794,7 +794,7 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
     assert opened.errors == []
 
 
-# ---- a metric's page, a table's page and Lineage, as shelves --------------------------------------
+# ---- a metric's page, a table's page and Overview, as shelves --------------------------------------
 
 
 def held(control) -> bool:
@@ -836,10 +836,10 @@ def test_a_metrics_page_says_the_way_back_to_raw_data_and_where_it_sits(site, op
     # they tie), says it is one way of several, and the "+1" beside the table it followed opens the other as a link
     assert back.locator(".wayback-label").inner_text() == "One way back to raw data"
     assert hrefs(back) == ["/metrics/spend", "/models/fct_marketing", "/models/dim_brands", "/models/sample_brands"]
-    fork = back.get_by_role("button", name="1 more input of fct_marketing: show it")
+    fork = back.get_by_role("button", name="1 more upstream of fct_marketing: show it")
     assert fork.inner_text() == "+1" and back.locator(".wayback-fork").count() == 1
     assert held(fork) and fork.get_attribute("aria-expanded") == "true"
-    others = page.get_by_role("dialog", name="1 more input of fct_marketing")
+    others = page.get_by_role("dialog", name="1 more upstream of fct_marketing")
     assert hrefs(others) == ["/models/dim_channels"]
     page.keyboard.press("Escape")
     assert others.count() == 0 and fork.get_attribute("aria-expanded") == "false"
@@ -852,9 +852,9 @@ def test_a_metrics_page_says_the_way_back_to_raw_data_and_where_it_sits(site, op
       const before = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
       return before(at(".doing-card"), at(".metric-flow")) && before(at(".metric-flow"), at(".more-card"));
     }}""")  # under How it's doing, above the folded rows
-    stop = flow.get_by_role("button", name="1 metric built on it")
+    stop = flow.get_by_role("button", name="1 metric downstream", exact=True)
     assert held(stop) and stop.get_attribute("aria-expanded") == "true"
-    panel = page.get_by_role("region", name="1 metric built on Spend")
+    panel = page.get_by_role("region", name="1 metric downstream of Spend")
     assert hrefs(panel) == ["/metrics/cpa"] and squash(panel.locator(".thing-row").inner_text()).endswith("1 step on")
     assert held(stop) and stop.get_attribute("aria-expanded") == "false" and panel.count() == 0
     # the folded row says where it is defined: its table once, as a link; nothing leads to another picture of it
@@ -901,9 +901,9 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     page.goto(f"{site}/models/dim_brands")
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
     flow.wait_for()
-    assert page.title() == "dim_brands · Tables · Data"
+    assert page.title() == "dim_brands · Tables · Developers"
     crumbs = page.get_by_role("navigation", name="Breadcrumb")
-    assert squash(crumbs.inner_text()) == "Data Tables Dimensions" and hrefs(crumbs) == ["/models", "/models", "/models?role=dimension"]
+    assert squash(crumbs.inner_text()) == "Developers Tables Dimensions" and hrefs(crumbs) == ["/relationships", "/models", "/models?role=dimension"]
     assert squash(page.locator("h1").inner_text()) == "dim_brands Dimension"
     # the project says nothing of it: the page says that, and then what a dimension is. It never makes a description up
     assert page.locator(".thing-what").inner_text() == "No description yet · What you group by: one row for each customer, product or day"
@@ -911,13 +911,13 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     # the line of stops, with this table on it; a stop opens its list where it is, nearest first
     assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw data", "dim_brands Dimension", "5 Tables", "1 Model", "8 Metrics", "4 Dashboards"]
     # the first stop is raw tables and seeds alike, so it is "Raw data" and says which it holds: here a seed
-    raw = flow.get_by_role("button", name="Raw data: 1 seed behind it")
-    assert held(raw) and hrefs(page.get_by_role("region", name="Raw data: 1 seed behind dim_brands")) == ["/models/sample_brands"]
-    assert page.get_by_role("region", name="Raw data: 1 seed behind dim_brands").get_by_role("heading").inner_text() == "Raw data: 1 seed behind dim_brands"
+    raw = flow.get_by_role("button", name="Raw data: 1 seed upstream", exact=True)
+    assert held(raw) and hrefs(page.get_by_role("region", name="Raw data: 1 seed upstream of dim_brands")) == ["/models/sample_brands"]
+    assert page.get_by_role("region", name="Raw data: 1 seed upstream of dim_brands").get_by_role("heading").inner_text() == "Raw data: 1 seed upstream of dim_brands"
     assert held(raw) and raw.get_attribute("aria-expanded") == "false"
-    stop = flow.get_by_role("button", name="8 metrics built on it")
+    stop = flow.get_by_role("button", name="8 metrics downstream", exact=True)
     assert held(stop)
-    panel = page.get_by_role("region", name="8 metrics built on dim_brands")
+    panel = page.get_by_role("region", name="8 metrics downstream of dim_brands")
     assert panel.locator(".thing-row").count() == 8 and "CPA" in panel.inner_text()
     assert held(stop) and panel.count() == 0
     # how it is made, in a line, and the way back to the raw data under it
@@ -987,7 +987,7 @@ def test_lineage_opens_on_the_line_of_stops_and_its_shelves(site, opened):
     flow = page.get_by_role("region", name="How the data flows")
     flow.wait_for()
     graph = api(site, "/lineage")
-    assert page.title() == "Lineage · Data" and page.locator("h1").inner_text() == "Data"
+    assert page.title() == "Overview · Developers" and page.locator("h1").inner_text() == "Developers"
     # the whole project as one line of stops, each a count and the way to its list
     assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == [
         "4 Raw data 1 raw table · 3 seeds", "12 Tables 5 facts · 4 dimensions · 3 other", "1 Model Forecasts of metrics", "9 Metrics 4 bookmarked",
@@ -1050,23 +1050,23 @@ def test_lineage_opens_on_the_line_of_stops_and_its_shelves(site, opened):
         assert squash(page.locator(".tlist-now-title").inner_text()) == f"{name} {count}" and page.locator(".tlist-now-says").inner_text() == says
         assert page.locator(".tlist-row[data-name]").count() == count
         assert page.locator(".tlist-rows").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == kinds
-        assert page.title() == "Tables · Data" and opened.fits()
+        assert page.title() == "Tables · Developers" and opened.fits()
     assert opened.errors == []
 
 
 def test_a_thing_in_focus_on_lineage_is_that_things_own_page(site, opened):
-    """Links from before the shelves (?focus=, ?table=) open the thing's page; what has no page elsewhere is drawn on Lineage."""
+    """Links from before the shelves (?focus=, ?table=) open the thing's page; what has no page elsewhere is drawn on Overview."""
     page = opened.page
     for old, own in (("focus=metric.cpa", "/metrics/cpa"), ("table=dim_brands", "/models/dim_brands"), ("focus=seed.sample_brands", "/models/sample_brands"),
                      ("focus=dashboard.growth", "/dashboards/growth")):
         page.goto(f"{site}/relationships?{old}")
         page.wait_for_function(f"() => location.pathname + location.search === '{own}'")
-    # a forecast: Data › Tables › Models, with the Predicted pill, the metric it reads and the table it writes
+    # a forecast: Developers › Tables › Models, with the Predicted pill, the metric it reads and the table it writes
     page.goto(f"{site}/relationships?focus=forecast.predicted_gross_adds")
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
     flow.wait_for()
-    assert location(page) == "/relationships?focus=forecast.predicted_gross_adds" and page.title() == "predicted_gross_adds · Tables · Data"
-    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables Models"
+    assert location(page) == "/relationships?focus=forecast.predicted_gross_adds" and page.title() == "predicted_gross_adds · Tables · Developers"
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Developers Tables Models"
     assert squash(page.locator("h1").inner_text()) == "predicted_gross_adds Model Predicted"
     # its page knows which kind of model it is: a forecast here, a prediction written in Python on that one's page
     assert page.locator(".thing-what").inner_text() == "No description yet · A forecast" and page.locator("h1 .kind-pill").get_attribute("title") == "A forecast"
@@ -1076,19 +1076,19 @@ def test_a_thing_in_focus_on_lineage_is_that_things_own_page(site, opened):
     page.goto(f"{site}/relationships?focus=source.exchange_rates.rates")
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
     assert squash(page.locator("h1").inner_text()) == "exchange_rates.rates Raw data"
-    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables Raw tables"
-    assert page.title() == "exchange_rates.rates · Tables · Data"  # the tab says what the crumbs say
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Developers Tables Raw tables"
+    assert page.title() == "exchange_rates.rates · Tables · Developers"  # the tab says what the crumbs say
     assert hrefs(shelf_of(page, "Downstream models")) == ["/models/fct_exchange_rates"]
     assert squash(page.get_by_role("region", name="Columns").inner_text()) == "Columns Raw data comes in as it is: its columns aren't described in the project."
     assert opened.fits()
     if opened.phone:
         assert page.evaluate(SHORT) == []
-    # a name that isn't in the project opens Lineage itself, and says so over it
+    # a name that isn't in the project opens Overview itself, and says so over it
     page.goto(f"{site}/relationships?focus=model.no_such_table")
     page.get_by_role("region", name="How the data flows").wait_for()
     missing = page.locator(".lin-missing")
-    assert squash(missing.inner_text()) == "Nothing in the project is named no_such_table. Show the whole lineage"
-    missing.get_by_role("link", name="Show the whole lineage").click()
+    assert squash(missing.inner_text()) == "Nothing in the project is named no_such_table. Show the overview"
+    missing.get_by_role("link", name="Show the overview").click()
     page.wait_for_function("() => location.pathname + location.search === '/relationships'")
     page.locator(".lin-missing").wait_for(state="detached")
     page.goto(f"{site}/relationships?table=no_such_table")
@@ -1166,9 +1166,9 @@ def test_lineage_finds_anything_by_keyboard_and_a_long_shelf_opens_in_place(site
     assert groups.locator(".shelf-none").inner_text() == 'Nothing here matches "zzzz".'
     assert held(see) and groups.locator("a.scard").count() == 12 and narrow.is_hidden()
     # a long list behind a stop starts with eight, and can be searched or shown whole
-    stop = page.get_by_role("region", name="Where it sits, from raw data to dashboards").get_by_role("button", name="20 tables built on it")
+    stop = page.get_by_role("region", name="Where it sits, from raw data to dashboards").get_by_role("button", name="20 tables downstream", exact=True)
     assert held(stop)
-    panel = page.get_by_role("region", name="20 tables built on dim_brands")
+    panel = page.get_by_role("region", name="20 tables downstream of dim_brands")
     assert panel.locator(".thing-row").count() == 8
     panel.get_by_role("searchbox", name="Find in these 20").fill("more 1")
     assert panel.locator(".thing-row").count() == 5  # fct_more_10 to 14
@@ -1185,7 +1185,7 @@ def test_lineage_finds_anything_by_keyboard_and_a_long_shelf_opens_in_place(site
 
 
 def test_back_returns_to_the_place_that_was_left_with_the_same_things_open(site, opened):
-    """Back returns to a page as it was left: as far down, and on Lineage, a table's page and the Tables list with the same
+    """Back returns to a page as it was left: as far down, and on Overview, a table's page and the Tables list with the same
     shelves, lists, rows and folds open. That is kept with the history entry: the address says nothing of it."""
     page = opened.page
     page.set_viewport_size({"width": opened.width, "height": 560})  # short enough that every page here scrolls
@@ -1206,7 +1206,7 @@ def test_back_returns_to_the_place_that_was_left_with_the_same_things_open(site,
         page.wait_for_function("(path) => location.pathname + location.search === path", arg=path)
         page.wait_for_function("(was) => Math.abs(document.scrollingElement.scrollTop - was) <= 2", arg=was)
 
-    # Lineage: a shelf shown whole, and a place of raw data with its tables listed
+    # Overview: a shelf shown whole, and a place of raw data with its tables listed
     page.goto(f"{site}/relationships")
     core = shelf_of(page, "Core tables")
     core.wait_for()
@@ -1412,9 +1412,9 @@ def test_names_in_the_sql_are_links_and_folding_it_back_keeps_the_button_in_plac
     assert ["rates", "/relationships?focus=source.exchange_rates.rates"] in code.locator("a.sql-link").evaluate_all("(nodes) => nodes.map((node) => [node.textContent, node.getAttribute('href')])")
     # and the first stop of its line is "Raw data", for a raw table as for a seed: it says how many of each
     raw = page.get_by_role("region", name="Where it sits, from raw data to dashboards").locator("button.stop").first
-    assert squash(raw.inner_text()) == "2 Raw data" and raw.get_attribute("aria-label") == "Raw data: 1 raw table and 1 seed behind it"
+    assert squash(raw.inner_text()) == "2 Raw data" and raw.get_attribute("aria-label") == "Raw data: 1 raw table and 1 seed upstream"
     raw.click()
-    assert page.get_by_role("region", name="Raw data: 1 raw table and 1 seed behind fct_exchange_rates").get_by_role("link").count() == 2
+    assert page.get_by_role("region", name="Raw data: 1 raw table and 1 seed upstream of fct_exchange_rates").get_by_role("link").count() == 2
     assert opened.fits() and opened.errors == []
 
 
@@ -1506,9 +1506,9 @@ def test_a_stops_list_folds_back_and_its_box_finds_by_what_the_rows_say(site, op
     page.goto(f"{site}/models/dim_brands")
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
     flow.wait_for()
-    stop = flow.get_by_role("button", name="25 tables built on it")
+    stop = flow.get_by_role("button", name="25 tables downstream", exact=True)
     assert held(stop)
-    panel = page.get_by_role("region", name="25 tables built on dim_brands")
+    panel = page.get_by_role("region", name="25 tables downstream of dim_brands")
     assert panel.locator(".thing-row").count() == 8
     every = panel.locator("button.lin-more")
     assert every.inner_text() == "Show all 25"
@@ -1630,13 +1630,13 @@ def test_a_table_nothing_is_built_on_says_what_it_groups(site, opened):
     flow.wait_for()
     assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw data", "dim_channels Dimension", "2 Tables", "7 Metrics", "3 Dashboards"]
     # each side has its caption: above a wide line, over the side's first stop on a phone's upright one
-    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Behind it", "", "Groups the numbers of", "", ""]
+    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Upstream", "", "Groups the numbers of", "", ""]
     on_stops = flow.locator(".flowline-row > li[data-cap]").evaluate_all("(nodes) => nodes.map((node) => getComputedStyle(node, '::before').content)")
     above = flow.locator(".flowline-caps span")
     if opened.phone:
-        assert on_stops == ['"Behind it"', '"Groups the numbers of"'] and not above.first.is_visible()
+        assert on_stops == ['"Upstream"', '"Groups the numbers of"'] and not above.first.is_visible()
     else:
-        assert on_stops == ["none", "none"] and above.all_inner_texts() == ["BEHIND IT", "GROUPS THE NUMBERS OF"] and above.first.is_visible()
+        assert on_stops == ["none", "none"] and above.all_inner_texts() == ["UPSTREAM", "GROUPS THE NUMBERS OF"] and above.first.is_visible()
     # the stretch from the table to what it groups is dashed, because it is a join and not a build; the others are whole
     masks = flow.locator(".stop").evaluate_all("""(nodes) => nodes.map((node) => {
       const style = getComputedStyle(node, "::before");
@@ -1687,8 +1687,8 @@ def test_a_table_nothing_is_built_on_says_what_it_groups(site, opened):
     page.goto(f"{site}/models/dim_brands")
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
     flow.wait_for()
-    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Behind it", "", "Built on it", "", "", ""]
-    assert flow.locator(".stop.joins-on").count() == 0 and flow.get_by_role("button", name="5 tables built on it").count() == 1
+    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Upstream", "", "Downstream", "", "", ""]
+    assert flow.locator(".stop.joins-on").count() == 0 and flow.get_by_role("button", name="5 tables downstream", exact=True).count() == 1
     assert opened.errors == []
 
 
@@ -1818,10 +1818,10 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
     assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
     assert facts_of(page) == [["Type: Python model"], ["In the project: predictions customer_ltv model.py"]]
     assert page.locator(".about .thing-file").inner_text() == "model.py"  # the file is the link at the end of its folders
-    assert page.title() == "ltv_scores · Tables · Data"
+    assert page.title() == "ltv_scores · Tables · Developers"
     # it is found by its table's name and by its file's
     box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
-    assert box.count() == 0  # a thing's page has no box: the search is on Lineage
+    assert box.count() == 0  # a thing's page has no box: the search is on Overview
     page.goto(f"{site}/relationships")
     box.wait_for()
     for typed in ("ltv scores", "customer_ltv/model.py"):
@@ -2027,9 +2027,9 @@ def test_a_count_that_stands_for_more_opens_what_it_stands_for(site, opened):
     assert listed.count() == 0 and plus.get_attribute("aria-expanded") == "false"
     # How it's made: four inputs, and the rest behind "+ 2 more", each saying what kind of thing it is
     made = page.get_by_role("region", name="How it's made")
-    rest = made.get_by_role("button", name="2 more inputs: show them")
+    rest = made.get_by_role("button", name="2 more upstream: show them")
     assert rest.inner_text() == "+ 2 more" and made.locator(".made-line a.thing").count() == 4
-    listed = opens(rest, "2 more inputs of fct_marketing")
+    listed = opens(rest, "2 more upstream of fct_marketing")
     assert len(hrefs(listed)) == 2 and listed.locator(".thing-right").count() == 2
     assert sorted(hrefs(made.locator(".made-line")) + hrefs(listed)) == sorted(f"/models/{name}" for name in inputs)
     # an entry is a link: it goes to the thing, and the list goes with the page
@@ -2063,7 +2063,7 @@ def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
 
 
 def test_in_a_hosts_frame_links_are_changed_only_where_the_host_can_propose(site, opened):
-    """A host that turned the pages of Data on (test_page_sidebar.py's DATA_HOST, where the rest of
+    """A host that turned the pages of Developers on (test_page_sidebar.py's DATA_HOST, where the rest of
     that frame is checked): a table that is not set up for metrics says so, with the way to set it
     up only where the host can open a proposal. Nothing is ever written from there."""
     from test_page_sidebar import DATA_HOST
@@ -2089,7 +2089,9 @@ def test_in_a_hosts_frame_links_are_changed_only_where_the_host_can_propose(site
     assert link.get_attribute("href") == "/relationships?edit=1"
     link.click()
     page.locator(".rel-page .rel-box").first.wait_for()
-    assert page.locator("h1").all_inner_texts() == ["Edit links"] and page.locator(".rel-readonly-note").count() == 0
+    # under the place's title and tabs, as in ml dev: the way back to Overview, then what the page is for
+    assert page.locator("h1").all_inner_texts() == ["Developers"] and page.locator(".rel-readonly-note").count() == 0
+    assert squash(page.locator(".rel-edit-head").inner_text()) == "Overview Edit links: how your tables join, and the columns that link them."
     # a change there is a proposal: the dialog offers the pull request, not a save
     page.get_by_role("button", name="Add odd_orders to the semantic layer").click()
     dialog = page.get_by_role("dialog", name="Add a table")

@@ -20,7 +20,7 @@ import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
-import { dataHead, dataTitle, inData, ownFrame } from "../pages/data.js";
+import { dataHead, dataTitle, inData } from "../pages/data.js";
 import { columnUses } from "../models/columns.js";
 import { typeMark } from "../models/types.js";
 import { kindChip, typeChip } from "../models/list.js";
@@ -31,7 +31,7 @@ import { drawMap } from "./map.js";
 import { columnName, dimensionOf, entityOf, kindText, mono, notice, relationshipStyles } from "./words.js";
 
 const PATH = "/relationships";
-const MAP_UP_TO = 24; // Data draws the editing map up to this many tables
+const MAP_UP_TO = 24; // Developers draws the editing map up to this many tables
 
 // The page's own row of tabs: Map, then every page registered as a tab of /relationships
 // (Part 12's Generate), for this build and this role. Such a page draws the same row with
@@ -118,8 +118,8 @@ export async function renderRelationships(main, view) {
 
   // ---- the map ----
   const selectedSlot = el("div", { class: "rel-slot" });
-  // In Data, a project with more tables than fit a readable map gets a list to pick from in
-  // its place: the map is for editing a handful of links, and Lineage is the place to look.
+  // In Developers, a project with more tables than fit a readable map gets a list to pick from in
+  // its place: the map is for editing a handful of links, and Overview is the place to look.
   const big = inData(view) && data.models.length > MAP_UP_TO;
   const chooser = big ? el("select", { class: "field rel-input rel-chooser", "aria-label": "The table to edit" },
     data.models.map((model) => el("option", { value: model.name, ...(model.name === selected ? { selected: "" } : {}) }, model.name))) : null;
@@ -180,7 +180,7 @@ export async function renderRelationships(main, view) {
   narrow();
 
   // ---- the selected table ----
-  // In Data it says each column as the table's own page does (../models/columns.js).
+  // In Developers it says each column as the table's own page does (../models/columns.js).
   const plain = inData(view);
   const uses = (model) => ({
     entities: model.entities, dimensions: model.dimensions,
@@ -269,10 +269,10 @@ export async function renderRelationships(main, view) {
   linkTables.addEventListener("click", () => linkDialog(view, data, { from: { model: selected }, onSaved }));
   const tabs = relationshipTabs(view, PATH);
 
-  // In ml dev's own frame this is under Data's Lineage tab: Data's title and tabs, then the page's
-  // line and buttons. In a host's that draws Data's pages the page is named for what it does.
+  // Where Developers is drawn this is under its Overview tab: the place's title and tabs, then
+  // the way back to Overview, the page's line and its buttons.
   const intro = el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you."
-    : plain ? (ownFrame(view) ? "Edit links: how your tables join, and the columns that link them." : "How your tables join, and the columns that link them.")
+    : plain ? "Edit links: how your tables join, and the columns that link them."
       : "How your tables join: each table's entities, and the links between them.");
   if (plain) dataTitle(view, PATH);
   linksCard.classList.add("rel-links-card");
@@ -281,8 +281,8 @@ export async function renderRelationships(main, view) {
     el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard));
   main.replaceChildren(el("div", { class: "rel-page" },
     ...(plain ? [
-      ...dataHead(view, PATH, "Edit links"),
-      el("div", { class: "data-bar" }, el("div", { class: "rel-edit-head" }, pageLink(view, `${basePath}${PATH}`, [icon("right", 12), "Lineage"], { class: "rel-back" }), intro),
+      ...dataHead(view, PATH),
+      el("div", { class: "data-bar" }, el("div", { class: "rel-edit-head" }, pageLink(view, `${basePath}${PATH}`, [icon("right", 12), "Overview"], { class: "rel-back" }), intro),
         can ? el("div", { class: "actions rel-actions" }, linkTables, addTable) : null),
     ] : [
       el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12), el("span", { class: "crumb-now" }, "Relationships")),

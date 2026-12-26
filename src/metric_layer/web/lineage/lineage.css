@@ -1,4 +1,4 @@
-/* Lineage, a table's page and the Tables list, in ml dev's own frame. Linked into the page's root
+/* Overview, a table's page and the Tables list, in ml dev's own frame. Linked into the page's root
    after catalog.css (parts.js's lineageStyles). Every table, metric and dashboard is a page; what it
    connects to sits on shelves of cards, and one line of stops says where it sits between the raw
    data and the dashboards.
@@ -121,13 +121,10 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 .area-dots { display: flex; gap: 3px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; }
 .area-dots i { width: 7px; height: 7px; border-radius: 2.5px; background: var(--k); opacity: 0.85; }
 
-/* ---- the Lineage page: where to begin ---- */
+/* ---- Overview: where to begin ---- */
+/* the search bar is the lists' own (catalog.css's .find-bar); its matches hang under it */
 .lin-begin { position: relative; margin: 4px 0 18px; }
-.ml .lin-find { margin: 0; }
-.lin-find > svg { left: 18px; }
-.ml .lin-find .search-field { min-height: 56px; padding: 0 52px 0 50px; border-radius: 16px; border-color: var(--line); font-size: 17px; }
-.lin-find .kbd { position: absolute; right: 16px; pointer-events: none; }
-.lin-find .search-field:focus ~ .kbd, .lin-find .search-field:not(:placeholder-shown) ~ .kbd { display: none; }
+.ml .lin-begin > .find-bar { margin: 0; }
 .lin-found { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; right: 0; max-height: 380px; margin: 0; padding: 6px; overflow: auto; list-style: none; border: 1px solid var(--control-line); border-radius: 14px; background: color-mix(in oklab, var(--raised) 82%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: var(--shadow-pop); }
 .lin-found-row { border-radius: 9px; }
 .ml .lin-found-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; border-radius: 9px; color: inherit; font-weight: 400; text-decoration: none; } /* a match is a link: it opens in a new tab as any link does */
@@ -297,7 +294,6 @@ a.made-code::after { content: ""; position: absolute; inset: -8px 0; }
 .thing-page > .flowline { margin-bottom: 16px; }
 
 /* ---- the Tables list: the Metrics list's layout, a row for each table ---- */
-.tlist-find { margin-bottom: 16px; }
 /* the project's folders in the side list: a tree, each folder under the one it is in */
 .rail-row { display: flex; align-items: center; flex: none; padding-left: calc(var(--depth, 0) * 14px); }
 .rail-row > .rail-item { flex: 1; min-width: 0; padding: 4px 10px 4px 4px; text-align: left; }
@@ -318,7 +314,15 @@ button.rail-twist { cursor: pointer; }
 .ml .tlist-crumbs a[aria-current] { color: var(--ink); font-weight: 600; }
 @media (hover: hover) { .ml .tlist-crumbs a:hover { color: var(--accent-ink); } }
 .ml .tlist-card { gap: 0; padding: 0 24px 8px; }
-.tlist { --cols: minmax(200px, 1.25fr) minmax(0, 1.4fr) 216px 84px; font-variant-numeric: tabular-nums; }
+/* Table, Description, then the way the data flows: Upstream, Downstream. Rows, where the
+   warehouse counted them, is a narrow last column, and the first to go when the card is narrow. */
+.ml .tlist-card { container: tcard / inline-size; }
+.tlist { --cols: minmax(200px, 1.25fr) minmax(0, 1.4fr) 104px 208px; font-variant-numeric: tabular-nums; }
+.tlist.has-rows { --cols: minmax(190px, 1.2fr) minmax(0, 1.3fr) 104px 208px 56px; }
+@container tcard (max-width: 839px) {
+  .tlist.has-rows { --cols: minmax(200px, 1.25fr) minmax(0, 1.4fr) 104px 208px; }
+  .tlist-count { display: none; }
+}
 .tlist-head, .tlist-row { display: grid; grid-template-columns: var(--cols); column-gap: 18px; align-items: center; }
 .tlist-head { min-height: 44px; font-size: 12px; font-weight: 500; color: var(--muted); border-bottom: 1px solid var(--line); }
 .tlist-row { position: relative; cursor: pointer; margin: 0 -12px; padding: 9px 12px; min-height: 56px; border-radius: 8px; font-size: 14px; line-height: 20px; color: inherit; text-decoration: none; }
@@ -387,18 +391,26 @@ button.rail-twist { cursor: pointer; }
 
 /* ---- narrow space: a phone, or a small frame ---- */
 @container lin (max-width: 860px) {
-  .tlist { --cols: minmax(150px, 1fr) minmax(0, 1.5fr) 190px 72px; }
+  .tlist, .tlist.has-rows { --cols: minmax(150px, 1fr) minmax(0, 1.3fr) 88px 184px; }
+  .tlist-count { display: none; }
   .tlist-head, .tlist-row { column-gap: 14px; }
   .tlist-track { width: 40px; }
   .tlist-word { -webkit-line-clamp: 3; }
 }
+/* A phone: each table is a short stack. Its name, then Upstream and Downstream on a line each, with
+   the column's name before the value (the header row is left to screen readers). */
 @container lin (max-width: 700px) {
-  .tlist { --cols: minmax(0, 1fr) auto; }
-  .tlist-head > :nth-child(2), .tlist-head > :nth-child(4), .tlist-row > .tlist-desc, .tlist-row > .tlist-end { display: none; }
+  .tlist, .tlist.has-rows { --cols: minmax(0, 1fr); }
+  .tlist-head { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
+  .tlist-row > .tlist-desc { display: none; }
+  .tlist-row { row-gap: 2px; padding-top: 12px; padding-bottom: 12px; }
+  .tlist-row > .tlist-name { margin-bottom: 4px; }
+  .tlist-row > .tlist-up, .tlist-row > .tlist-leans { display: grid; grid-template-columns: 92px minmax(0, 1fr) 40px; align-items: center; gap: 0 8px; padding-left: 34px; font-size: 13px; line-height: 20px; white-space: normal; }
+  .tlist-row > .tlist-up::before, .tlist-row > .tlist-leans::before { content: attr(data-label); grid-column: 1; grid-row: 1; color: var(--muted); }
+  .tlist-row > [data-label] > .tlist-says { grid-column: 2; grid-row: 1; min-width: 0; }
+  .tlist-row > .tlist-leans > .tlist-track { grid-column: 3; grid-row: 1; width: 40px; } /* the bars in one column at the end */
   .ml .tlist-card { padding: 0 16px 6px; }
   .tlist-group { margin: 0 -16px; padding: 14px 16px 8px; }
-  .tlist-leans { flex-direction: row-reverse; justify-content: flex-start; font-size: 13px; } /* the bars in one column at the end, the words before them */
-  .tlist-track { width: 40px; }
 }
 /* A column in less room (a phone, a laptop with the sidebar open): its name whole, what it holds
    under it, and what it links to or counts on a line of its own, so nothing is squeezed to a few letters. */
@@ -443,8 +455,6 @@ button.rail-twist { cursor: pointer; }
   .shelf-row { grid-auto-columns: 200px; margin-right: -16px; padding-right: 16px; }
   .shelf.is-big .shelf-row { grid-auto-columns: 244px; }
   .shelf.is-all .shelf-row { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); margin-right: -3px; padding-right: 3px; }
-  .ml .lin-find .search-field { min-height: 50px; font-size: 16px; padding-right: 16px; }
-  .lin-find .kbd { display: none; }
   .thing-hero { gap: 12px; }
   /* what it is, two to a line (a long value has the line to itself); where it is, one under another */
   .about-line { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }

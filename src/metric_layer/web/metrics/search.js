@@ -7,8 +7,9 @@
 // which opens all of them with a box to search them. The rows sit under category headings.
 //
 // A small project (up to 20 metrics) gets the list and nothing else. A big one also gets a
-// search box that leads (`Search 800 metrics`; it always searches every metric, ranks as you
-// type, marks the words it matched, and `/` focuses it), a slim list down the side (Featured,
+// search bar that leads (`Find any of 800 metrics`, the bar every list has: ../controls/findbar.js;
+// it always searches every metric, ranks as you type, marks the words it matched, `/` focuses
+// it and Escape empties it), a slim list down the side (Featured,
 // All metrics, then each category with its count; one click narrows) and one Filter button
 // (facets.js). In narrow space the side list is one `Showing: Featured` menu, and under that
 // each metric is a short stack. The space is the page's own (a container query), not the
@@ -25,6 +26,7 @@
 // it says what is left out and how to see everything again.
 
 import { blockMenu } from "../blockmenu.js";
+import { findBar, findWords } from "../controls/findbar.js";
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
 import { el, steadily } from "../dom.js";
@@ -109,10 +111,12 @@ export async function renderMetricsList(main, view) {
   if (view.settings.chrome === "full") document.title = "Metrics";
   const actions = metricActions().filter((action) => allowed(view, action.action));
 
-  const input = el("input", { type: "search", class: "field search-field", placeholder: "Search metrics", "aria-label": "Search metrics", autocomplete: "off", spellcheck: "false" });
+  // The lists' one search bar (`/` focuses it, Escape empties it), with Filter beside it.
+  const bar = findBar(view, { label: "Search metrics", ...findWords(null, "metrics", "metric") });
+  const { input } = bar;
   input.value = query.get("search") || "";
   const filterSlot = el("div", { class: "filter-slot" });
-  const finder = el("div", { class: "finder", hidden: "" }, el("div", { class: "search-box finder-search" }, icon("search", 16), input), filterSlot);
+  const finder = el("div", { class: "finder", hidden: "" }, bar.node, filterSlot);
   const chosen = el("div", { class: "chosen" });
   const pick = el("div", { class: "showing-slot" });
   const rail = el("nav", { class: "rail", "aria-label": "Which metrics to list" });
@@ -240,7 +244,8 @@ export async function renderMetricsList(main, view) {
 
     // The search box and Filter: a big project's only.
     finder.hidden = !big;
-    input.placeholder = `Search ${plural(known.all, "metric")}`;
+    const asks = findWords(known.all, "metrics", "metric");
+    bar.say(asks.long, asks.short);
     filterSlot.replaceChildren(...(big && canFilter(facets, query) ? [filterButton({
       facets, query, total, signal: view.signal,
       onChange: (patch) => change(patch),
@@ -535,7 +540,7 @@ export async function renderMetricsList(main, view) {
     });
   }
 
-  // ---- the keyboard: `/` focuses the search, the arrows move the outline, Enter opens ----
+  // ---- the keyboard: the arrows move the outline, Enter opens (`/` is the search bar's own key) ----
   function mark(index, { quiet = false } = {}) {
     rows[active]?.classList.remove("active");
     active = Math.max(-1, Math.min(rows.length - 1, index));
@@ -555,14 +560,6 @@ export async function renderMetricsList(main, view) {
     const outer = document.activeElement;
     if (outer && outer !== document.body && outer !== host && !main.contains(outer)) return; // the focus is in the host's own page
     const focus = root.activeElement || null;
-    const typing = Boolean(focus && focus.matches("input, textarea, select, [contenteditable]"));
-    if (event.key === "/" && !typing) {
-      if (finder.hidden) return; // a small project has no search box
-      event.preventDefault();
-      input.focus();
-      input.select();
-      return;
-    }
     if (focus && focus !== input && !body.contains(focus)) return; // a menu, the side list, a popover: its own keys
     if (focus && focus.closest(".pop")) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {

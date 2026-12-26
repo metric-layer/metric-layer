@@ -1,16 +1,16 @@
 // The Models list at /models (contract Part 12, NEW-14.1; board P12-Models): tiles
-// `All 11 · FACT 4 · DIM 3 · Other 4` that filter, a search by name or semantic model, and
+// `All 11 · FACT 4 · DIM 3 · Other 4` that filter, the lists' search bar (by name or semantic model), and
 // one row for each dbt model or seed: its name and file, its semantic model, the FACT or DIM
 // label, how it is materialized, about how many rows it holds, and how many metrics and
 // dimensions it carries. What is picked lives in the link: /models?search=fct&type=fact&page=2.
 //
-// In ml dev's own frame the same address is Data's Tables tab, drawn by tables.js. The chips
+// In ml dev's own frame the same address is the Tables tab of Developers, drawn by tables.js. The chips
 // here are still what the page that edits links wears (../relationships/).
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
+import { findBar, findWords } from "../controls/findbar.js";
 import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
-import { icon } from "../icons.js";
 import { PAGE_SIZE, catalogStyles, modelPath, num, pageLink, pageOf, pager, tiles } from "../metrics/tiles.js";
 import { inData } from "../pages/data.js";
 import { renderTables } from "./tables.js";
@@ -27,7 +27,7 @@ const ONE = { fact: "Fact", dimension: "Dimension", step: "Step", seed: "Seed" }
 const MEANS = { fact: "A fact table: what you count, one row for each thing that happened", dimension: "A dimension table: what you group by, one row for each customer, product or day",
   step: "A step: a table only other tables are built from", seed: "A seed: a CSV file kept in the project and loaded as a table" };
 
-// Data's chip: "Fact" or "Dimension", quiet, the same wherever a table is named. Null for the rest.
+// The chip of Developers: "Fact" or "Dimension", quiet, the same wherever a table is named. Null for the rest.
 export function kindChip(type) {
   return type in ONE ? el("span", { class: `type-chip table-kind ${type}`, title: MEANS[type] }, ONE[type]) : null;
 }
@@ -45,7 +45,7 @@ export function typeChip(type) {
 export const rowsText = (rows) => (typeof rows === "number" ? `about ${plural(rows, "row")}` : "No estimate");
 
 export async function renderModelsList(main, view) {
-  if (inData(view)) { // Data's Tables tab in ml dev's own frame, and the same list in a host's that asked for it
+  if (inData(view)) { // the Tables tab of Developers in ml dev's own frame, and the same list in a host's that asked for it
     await renderTables(main, view);
     return;
   }
@@ -55,7 +55,9 @@ export async function renderModelsList(main, view) {
   const query = new URLSearchParams(view.route.query);
   if (view.settings.chrome === "full") document.title = "Models";
 
-  const input = el("input", { type: "search", class: "field search-field", placeholder: "Name or semantic model", "aria-label": "Search models", autocomplete: "off", spellcheck: "false" });
+  // The lists' one search bar, under the title; it finds a model by its name or its semantic model's.
+  const bar = findBar(view, { label: "Search models", ...findWords(null, "models", "model") });
+  const { input } = bar;
   input.value = query.get("search") || "";
   const count = el("p", { class: "description", "aria-live": "polite" });
   const tileSlot = el("div", { class: "tile-slot" });
@@ -106,6 +108,8 @@ export async function renderModelsList(main, view) {
     const search = (query.get("search") || "").trim();
     const type = query.get("type");
     // The whole list is in hand: say how many are dbt models and how many seeds.
+    const words = findWords(all, "models", "model");
+    bar.say(words.long, words.short);
     const whole = !search && !type && models.length === all;
     const seeds = models.filter((each) => each.resourceType === "seed").length;
     const snapshots = models.filter((each) => each.resourceType === "snapshot").length;
@@ -171,10 +175,7 @@ export async function renderModelsList(main, view) {
   view.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 
   main.replaceChildren(
-    el("div", { class: "head" },
-      el("div", { class: "head-text" }, el("h1", {}, "Models"), count),
-      el("label", { class: "control metrics-search" }, el("span", { class: "control-label" }, "Search models"),
-        el("div", { class: "search-box" }, icon("search", 15), input))),
-    tileSlot, showing, body, pages);
+    el("div", { class: "head" }, el("div", { class: "head-text" }, el("h1", {}, "Models"), count)),
+    bar.node, tileSlot, showing, body, pages);
   await load();
 }

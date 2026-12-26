@@ -1196,9 +1196,9 @@ def test_the_sidebar_the_theme_and_the_build_line(site, opened):
     features = project.get("features", {})
     listed = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => d.title))")
     assert 1 < len(listed) <= 8  # up to 8 dashboards are listed under Dashboards; past that, the first six
-    # Jobs is Runs and MCP is Connect AI, as in the cloud's sidebar; Models, Relationships and Exports are Data.
+    # Jobs is Runs and MCP is Connect AI, as in the cloud's sidebar; Models, Relationships and Exports are Developers.
     expected = (["Dashboards", *listed, "Metrics"] + (["Explore"] if features.get("explore") else [])
-                + ["Data"] + (["Runs"] if features.get("jobs") else []))
+                + ["Developers"] + (["Runs"] if features.get("jobs") else []))
     main = page.get_by_role("navigation", name="Main")
     assert [text for text in main.inner_text().split("\n") if text.strip()] == expected
     assert side.locator(".side-foot").get_by_role("link").all_inner_texts() == (["Connect AI"] if features.get("mcp") else [])
@@ -3203,7 +3203,7 @@ def test_the_sheets_keep_the_focus_and_a_hosts_dashboards_become_a_menu_past_six
         page.keyboard.press("Tab")
         assert inside(".side"), _focused(page)
         seen.add(_focused(page).split("\n")[0])
-    assert {"Close menu", "Metrics", "Data"} <= seen and any(name.startswith("This computer") for name in seen)  # it went round
+    assert {"Close menu", "Metrics", "Developers"} <= seen and any(name.startswith("This computer") for name in seen)  # it went round
     page.keyboard.press("Shift+Tab")
     assert inside(".side")
     page.keyboard.press("Escape")

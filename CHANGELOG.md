@@ -15,11 +15,11 @@ its GitHub release has its section here as the notes.
   file. ml sees it by itself.
 - Lineage: `ml build` writes how everything connects, from sources and seeds to tables, metrics and dashboards, your own
   Python files and forecasts included, to `lineage.json`, and `GET /lineage` answers it.
-- **Data › Lineage** is where a project begins, in place of the map of links: a box that finds any table, metric or
+- **Developers › Overview** is where a project begins, in place of the map of links: a bar that finds any table, metric or
   dashboard, one line of stops from raw data to dashboards, and shelves of places to start (dashboards, bookmarked
   metrics, the tables most is built on, raw data by where it comes in, and the project's areas). A table's page and
-  a metric's page carry the same line with the thing on it: what is behind it and what is built on it, each a count
-  that opens its list. A dimension that tables only join says what it groups the numbers of, on the line and in the
+  a metric's page carry the same line with the thing on it: what is **Upstream** of it and what is **Downstream**,
+  each a count that opens its list. A dimension that tables only join says what it groups the numbers of, on the line and in the
   Tables list (`groups 7 tables`). Nothing draws the whole project, so hundreds of tables stay readable. Linking
   tables is under **Edit links**.
 - One colour and one drawing for each kind of thing (raw data, seeds, steps, facts, dimensions, other tables, metrics
@@ -40,11 +40,11 @@ its GitHub release has its section here as the notes.
   or a sheet from the bottom on a phone.
 - A metric's card says its type in dbt's words (Simple, Ratio, Derived, Cumulative, Conversion), and `GET /lineage`
   says it as `metricKind`.
-- **Back** returns to a page as you left it: as far down, and on the Tables list, a table's page and Lineage
+- **Back** returns to a page as you left it: as far down, and on the Tables list, a table's page and Overview
   with the same lists, shelves, rows and folds open. Where a part that was open comes in late (a table's SQL),
   the page still ends where you left it.
 - In the Tables list a kind and a folder filter together (`/models?folder=…&role=fact`), and the two stops of the
-  Lineage line that are several kinds open under their own name and number (`?role=tables`, `?role=raw`).
+  line on Overview that are several kinds open under their own name and number (`?role=tables`, `?role=raw`).
 - A column's row opens where it is: all of its description, every table it links to and every metric that counts
   it. Code written in backticks is drawn as code, and a table named that way is a link to its page.
 - In a table's SQL the names inside `ref()` and `source()` are links to those tables' pages, and every folder of a
@@ -52,18 +52,24 @@ its GitHub release has its section here as the notes.
 - A list shown whole folds back with **Show fewer**, and Escape closes a stop's list.
 - An address that names nothing says `No table named …` or `No metric named …`, with the way back to the list.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
-- An app that mounts the page in its own frame (Metric Layer Cloud does) can turn the pages of Data on there with
-  the feature `data`: `mount(element, {chrome: "embedded", features: {data: true}})`. Its bar then says **Tables**
-  and **Lineage** where it said Models and Relationships, at the same addresses, and the Tables list, a table's
-  page, Lineage and a metric's page read as they do in `ml dev`. Off, which is where it starts, such a page is as
-  it was. What only `ml dev` can do stays off there: a file's link copies its path, and **Edit links** shows only
+- An app that mounts the page in its own frame (Metric Layer Cloud does) can turn the pages of Developers on there
+  with the feature `data`: `mount(element, {chrome: "embedded", features: {data: true}})`. Its bar then reads Metrics,
+  **Developers**, where Models and Relationships were tabs of Metrics, and Developers is the place it is in `ml dev`:
+  its title and its tabs (Overview, Tables, and Exports where the app has it) at the same addresses, a table's page
+  and a metric's page. Off, which is where it starts, such a page is as it was. What only `ml dev` can do stays off there: a file's link copies its path, and **Edit links** shows only
   where the app can open a pull request. The app's API has to answer `GET /lineage`.
 
 ### Changed
 
-- The Metrics, Tables and Links pages are easier to read. The Tables list is laid out like the Metrics list: a search
-  box, the kinds of table down the side (Facts, Dimensions, Models, Other tables, Steps, Seeds and Raw data), and each
-  row with what is built on it. A table's page reads top to bottom: what it is, where it sits between raw data and
+- **Data** in the sidebar is **Developers**, and it opens on **Overview**, then Tables and Exports. The addresses
+  are the ones they were (`/relationships`, `/models`, `/exports`).
+- One search bar on every page that is searched (the Metrics list, Tables, Overview): full width under the title,
+  `Find any of 22 tables`, with the `/` key at its right. `/` jumps to it unless you are typing in another field,
+  and Escape empties it.
+- The Metrics, Tables and Links pages are easier to read. The Tables list is laid out like the Metrics list: the
+  search bar, the kinds of table down the side (Facts, Dimensions, Models, Other tables, Steps, Seeds and Raw data),
+  and each row with its **Description**, what it is made from (**Upstream**) and what is built on it
+  (**Downstream**), and its **Rows** where the warehouse counted them. A table's page reads top to bottom: what it is, where it sits between raw data and
   dashboards, how it is made, shelves of its metrics, the tables it can be grouped by and the dashboards it shows
   on, its **Columns** under what they are for, and its joins, folded. A metric's page says the way back to raw data
   under its calculation and where it sits under its chart, and ends with how to ask for it and where it is defined,
@@ -102,7 +108,7 @@ its GitHub release has its section here as the notes.
   `grouped by it`).
 - Pressing Copy again and again leaves one message, not a pile of them. A long folder name wraps in the Tables
   list's side instead of being cut.
-- The first stop of a table's or a metric's line is **Raw data**, as on Lineage: it said "Raw table" for a seed
+- The first stop of a table's or a metric's line is **Raw data**, as on Overview: it said "Raw table" for a seed
   too. Its list says how many raw tables and how many seeds.
 - A model with no description says which kind it is (`A forecast`, `A prediction written in Python`), not both.
 

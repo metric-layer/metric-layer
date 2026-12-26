@@ -75,15 +75,15 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
-// What only a host turns on. data: in its frame the pages of Data draw as ml dev draws them (the
-// Tables list, Lineage, a table's page, the lineage parts of a metric's page), and its bar names
-// them Tables and Lineage. ml dev's own frame draws them that way whatever this says.
+// What only a host turns on. data: in its frame the pages of Developers draw as ml dev draws them
+// (Overview, the Tables list, a table's page, the lineage parts of a metric's page), and its bar
+// has Developers beside Metrics. ml dev's own frame draws them that way whatever this says.
 const HOSTED = { data: false };
 // The built-in pages a registered page can be a tab of, and their names.
 const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
 // ml dev's own frame (chrome "full") names its places as Metric Layer Cloud's sidebar does:
-// the tables, their links and the exports are the tabs of Data (pages/data.js draws them), the
-// Jobs page is Runs, and MCP is Connect AI. Every address stays as it was.
+// the overview, the tables and the exports are the tabs of Developers (pages/data.js draws them),
+// the Jobs page is Runs, and MCP is Connect AI. Every address stays as it was.
 const RUNS = "/jobs";
 const FULL_TITLES = { [RUNS]: "Runs" };
 // Before the first build, or after an older ml's (contracts.md 2.1): the server's own
@@ -346,15 +346,13 @@ export function mount(root, options = {}) {
     // The section the page belongs to: itself, or the page it is a tab of.
     const builtIn = route.page === "metrics" || route.page === "metric" ? "/metrics" : route.page === "explore" ? "/explore" : route.page === "mcp" ? "/mcp" : null;
     const parentOf = (page) => (page.nav && typeof page.nav === "object" ? extra.find((each) => each.path === page.nav.parent) || null : null);
-    // The sidebar's Data: the tab the shown page is, or is a page under.
-    const dataTabs = sidebar ? DATA_TABS.filter((tab) => extra.some((page) => page.path === tab.path)) : [];
+    // Developers, in the sidebar and in the bar of a host that turned `data` on: the tab the shown
+    // page is, or is a page under.
+    const dataTabs = sidebar || hostData({ settings, features }) ? DATA_TABS.filter((tab) => extra.some((page) => page.path === tab.path)) : [];
     let dataTab = null;
     for (let page = added; page && dataTabs.length && !dataTab; page = parentOf(page)) dataTab = dataTabs.find((tab) => tab.path === page.path) || null;
     const section = dataTab ? "/data" : added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
-    const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar
-    // A host that turned `data` on: its bar says Tables and Lineage where it said Models and Relationships.
-    const hosted = hostData({ settings, features }) ? new Map(DATA_TABS.map((tab) => [tab.path, tab.label])) : new Map();
-    const said = (page, own) => hosted.get(page.path) || own;
+    const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar, or is a tab of Developers
     const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section && !named(page));
     const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS) && !named(page))
       .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
@@ -364,12 +362,12 @@ export function mount(root, options = {}) {
     };
     shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section, places });
     const parent = extra.find((page) => page.path === section);
-    // A Data tab draws Data's title and tabs itself; a page under one gets them as the shell's row.
+    // A tab of Developers draws the place's title and tabs itself; a page under one gets them as the shell's row.
     const dataRow = dataTab && added.path !== dataTab.path
       ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
     shell.tabs(dataRow || (tabs.length ? [
-      { href: `${settings.basePath}${section}`, label: parent ? said(parent, parent.title) : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
-      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: said(page, page.nav.label || page.title), on: page === added })),
+      { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
+      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
     ] : null));
     shell.busy(false);
     if (!hooks) { // registerMount: once, now that the server has said what it serves

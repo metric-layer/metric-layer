@@ -19,7 +19,7 @@ What is here:
 - a metric's page: the folded rows (Used in, Related metrics, Ask for it's example with Copy), the badges;
 - the shared picker (mounted from a test-only page, the way test_page.py serves its plug-in):
   it opens on Featured, All metrics is one click away, the keyboard, the format lock;
-- Data's Tables: the list under a heading for each kind, its side list and its search; a
+- the Tables tab of Developers: the list under a heading for each kind, its side list and its search; a
   table's page: where it sits, the metrics counted from it, its columns by what they are for,
   the file's Copy path, and the sections other tracks register.
 """
@@ -438,7 +438,7 @@ def test_a_big_project_opens_on_featured_and_the_side_list_narrows(big_site, ope
     assert page.get_by_role("table", name="Featured metrics").count() == 1
     # search leads, and says how many metrics it searches; one Filter button
     search = page.get_by_label("Search metrics")
-    assert search.is_visible() and search.get_attribute("placeholder") == f"Search {whole['all']} metrics"
+    assert search.is_visible() and search.get_attribute("placeholder") == ("Find a metric" if o.phone else f"Find any of {whole['all']:,} metrics")
     assert page.get_by_role("button", name="Filter").count() == 1
     for gone in (".tiles", ".set-switch", ".key-hints", ".catalog-note", ".facet-chip", ".facet-switch"):
         assert page.locator(gone).count() == 0, gone
@@ -852,7 +852,7 @@ def test_a_metrics_page_shows_related_used_in_and_an_example(site, big_site, ope
     assert "predicted_gross_adds" in opened_row("used").inner_text()  # what predicts it
     opened_row("developers").locator(".dev-fact").filter(has_text="Counted from").get_by_role("link", name="fct_marketing").click()
     page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
-    stop = page.get_by_role("region", name="Where it sits, from raw data to dashboards").get_by_role("button", name=re.compile("metrics built on it$"))
+    stop = page.get_by_role("region", name="Where it sits, from raw data to dashboards").get_by_role("button", name=re.compile("metrics downstream$"))
     stop.click()  # every metric built on the table, however far: CPA is made from two that are counted from it
     page.locator(".strip-panel").get_by_role("link", name=re.compile("CPA")).click()
     page.wait_for_function("() => location.pathname === '/metrics/cpa'")
@@ -1030,7 +1030,7 @@ def test_the_pickers_format_lock_refuses_other_formats_and_says_why(site, opened
     assert o.errors == []
 
 
-# ---- Data's Tables: the list and a table's page ----------------------------------------------
+# ---- the Tables tab of Developers: the list and a table's page ----------------------------------------------
 
 
 def tables(page) -> list[str]:
@@ -1068,25 +1068,25 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     o, page = opened, opened.page
     page.goto(f"{site}/metrics")
     listed(page, 9)
-    # ml dev's own frame: the list is Data's Tables tab, in everyday words (a host's page keeps Models,
+    # ml dev's own frame: the list is the Tables tab of Developers, in everyday words (a host's page keeps Models,
     # a tab of Metrics, with FACT and DIM in the list: tests/test_page_sidebar.py)
     assert page.get_by_role("navigation", name="Sections").is_hidden()
     page.goto(f"{site}/models")
     page.locator(".tlist-row").first.wait_for()
     assert location(page) == "/models"
-    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text().split("\n")[0] == "Tables"
+    assert page.get_by_role("navigation", name="Developers").locator("[aria-current=page]").inner_text().split("\n")[0] == "Tables"
     found = api(site, "/models")
     assert found["total"] == 13 and dict(found["facets"]["roles"]) == {"fact": 5, "dimension": 3, "seed": 3, "other": 2}  # no steps in this project, so no Steps
     # every kind the project has, with its count: a forecast is a model, and raw data is a kind of its own, outside All tables
     assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw tables 1"]
     assert showing(page) == "All tables"
-    assert page.get_by_label("Search tables").get_attribute("placeholder") == "Search 14 tables"  # the number All tables says; a search finds the raw table too
+    assert page.get_by_label("Search tables").get_attribute("placeholder") == ("Find a table" if o.phone else "Find any of 14 tables")  # the number All tables says; a search finds the raw table too
     # what the kinds are is said once, quietly, under the list
     assert page.locator(".tlist-said").inner_text() == ("Facts hold what you count. Dimensions hold what you group by. "
                                                         "Steps are tables only other tables are built from. Seeds are CSV files kept in the project.")
     # under a heading for each kind, in the side list's order
     assert page.locator(".tlist-rows").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == ["Facts", "Dimensions", "Models", "Other tables", "Seeds"]
-    assert page.locator(".tlist-head [role=columnheader]").all_text_contents() == ["Table", "What it is", "Built on it", "Rows"]
+    assert page.locator(".tlist-head [role=columnheader]").all_text_contents() == ["Table", "Description", "Upstream", "Downstream", "Rows"]
     roles = dict(page.evaluate(f"[...{ROOT}.querySelectorAll('.tlist-row[data-name]')].map((row) => [row.dataset.name, row.dataset.role])"))
     assert len(roles) == 14
     facts = [name for name in roles if name.startswith("fct_")]
@@ -1094,10 +1094,22 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     assert len(facts) == 5 and len(dims) == 3
     assert all(roles[name] == "fact" for name in facts) and all(roles[name] == "dimension" for name in dims)
     assert roles["metricflow_time_spine"] == "other" and roles["sample_brands"] == "seed" and roles["predicted_gross_adds"] == "predicted"
-    # a row: the table, what it is, what is built straight from it, and about how many rows it holds
+    # a row: the table, what the project says of it, what it is made from, what is built straight from it, and about how many rows it holds
     row = page.locator(".tlist-row[data-name=fct_marketing]")
     assert [squash(text) for text in row.locator("[role=cell]").all_text_contents()] == [
-        "fct_marketing", api(site, "/models/fct_marketing")["description"] or "No description yet", "5 metrics · 1 table", "32K"]
+        "fct_marketing", api(site, "/models/fct_marketing")["description"] or "No description yet", "2 tables", "5 metrics · 1 table", "32K"]
+    assert [cell.get_attribute("title") for cell in row.locator("[role=cell]").all()[2:4]] == ["It is made from 2 tables", "5 metrics are defined on it, 1 table is built straight from it"]
+    # a seed is made from nothing; both columns are there on every row, also in narrow space, where each says its name
+    seed = page.locator(".tlist-row[data-name=sample_brands]")
+    assert seed.locator(".tlist-up").get_attribute("title") == "It is made from nothing else in the project"
+    assert row.locator(".tlist-up").is_visible() and row.locator(".tlist-leans").is_visible()
+    labels = row.locator("[data-label]").evaluate_all("(nodes) => nodes.map((node) => [node.dataset.label, getComputedStyle(node, '::before').content])")
+    assert [label for label, _ in labels] == ["Upstream", "Downstream"]
+    stacked = page.locator(".tlist-head").evaluate("(node) => node.getBoundingClientRect().height < 2")  # a phone: no header row to look at
+    assert [content for _, content in labels] == (['"Upstream"', '"Downstream"'] if stacked else ["none", "none"]) and stacked == o.phone
+    # the columns' own words, on hover; Rows is the narrow last one
+    assert page.locator(".tlist-head [role=columnheader]").evaluate_all("(nodes) => nodes.map((node) => node.title)") == [
+        "", "", "The tables it is made from, one step back", "The metrics defined on it and the tables built straight from it", "The rows the warehouse counted"]
     assert row.get_by_role("link").get_attribute("href") == "/models/fct_marketing"
     # a table a forecast makes wears the pill of everything predicted
     assert page.locator(".tlist-row[data-name=fct_predicted_gross_adds] .forecast-tag").inner_text() == "Predicted"
@@ -1154,7 +1166,7 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     page.locator(".thing-page .flowline").wait_for()
     assert location(page) == "/models/fct_marketing"
     assert squash(page.locator("h1").inner_text()) == "fct_marketing Fact"
-    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables Facts"  # ml dev's own frame
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Developers Tables Facts"  # ml dev's own frame
     assert page.locator("h1 .kind-pill").get_attribute("title").startswith("What you count")
     # one look, top to bottom: where it sits, how it is made, what is built on it, what is in it, and the rest folded
     assert page.locator(".thing-page > section, .thing-page .shelf").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == [
@@ -1172,7 +1184,7 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     # the metrics defined on it, each after its $, # or % and with its type in dbt's words; simple ones first
     counted = page.locator(".shelf[aria-label='Metrics'] .scard")
     assert page.locator(".shelf[aria-label='Metrics'] .shelf-count").inner_text() == "5 defined on this table"
-    assert [squash(text).rsplit(" ", 4)[0] for text in counted.all_inner_texts()][:2] == ["# Simple Gross adds Sum of gross_adds", "$ Simple Spend Sum of ad_spend"]
+    assert [squash(text).rsplit(" ", 2)[0] for text in counted.all_inner_texts()][:2] == ["# Simple Gross adds Sum of gross_adds", "$ Simple Spend Sum of ad_spend"]
     assert counted.locator(".scard-kind").all_inner_texts() == ["Simple", "Simple", "Simple", "Simple", "Ratio"]
     assert page.locator(".shelf[aria-label='Group by'] a.scard").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))") == ["/models/dim_brands", "/models/dim_channels"]
     # each column once, under what it is for: the key, a link and to where, a date, the rest; the metrics that count a column are on its row
@@ -1242,9 +1254,9 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     page.goto(f"{site}/models/{missing}")
     lost = page.locator(".lost-card")
     lost.wait_for()
-    assert lost.get_by_role("heading").inner_text() == "No table named no such model" and page.title() == "No table named no such model · Tables · Data"
+    assert lost.get_by_role("heading").inner_text() == "No table named no such model" and page.title() == "No table named no such model · Tables · Developers"
     assert lost.get_by_role("link", name="All tables").get_attribute("href") == "/models"
-    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables"
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Developers Tables"
     page.goto(f"{site}/models/fct_marketin")  # a slip of the hand: the closest names are offered, as links
     lost.wait_for()
     assert "/models/fct_marketing" in lost.get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))")
@@ -1345,7 +1357,7 @@ def test_the_tables_list_has_the_projects_folders_as_a_tree(site, opened):
     rows(14)
     assert showing(page) == "All tables" and fits(o)
     assert squash(page.locator(".lin-missing").inner_text()) == "The project has no folder named no/such. Every table is listed."
-    # on Lineage, an area that is a folder opens the Tables list on that folder, and counts the tables listed there
+    # on Overview, an area that is a folder opens the Tables list on that folder, and counts the tables listed there
     page.goto(f"{site}/relationships")
     card = page.locator(".shelf[aria-label='Areas'] a.scard", has_text="Core")
     card.wait_for()
@@ -1400,6 +1412,180 @@ def test_a_long_kind_shows_a_hundred_then_all_and_folds_back(site, opened):
         assert text.inner_text() == "marketing_platforms_and_partners" and item.get_attribute("title") == "pipeline/models/marketing_platforms_and_partners"
         assert text.evaluate("(node) => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().height > 20")  # wrapped, not cut
     assert fits(o) and o.errors == []
+
+
+def test_one_search_bar_leads_overview_tables_and_the_metrics_list(big_site, opened):
+    """One bar on every page that is searched: full width under the title and tabs, the magnifier, the "/" key at its
+    right. "/" puts the cursor in it, unless the reader is typing somewhere else, and Escape empties it. What each
+    bar searches is its own page's."""
+    o, page = opened, opened.page
+    look = f"""(label) => {{
+      const input = [...{ROOT}.querySelectorAll('.find-bar input')].find((node) => node.getAttribute('aria-label') === label);
+      const bar = input.closest('.find-bar'), style = getComputedStyle(input), box = bar.getBoundingClientRect(), key = bar.querySelector('.kbd');
+      const row = bar.closest('.finder') || bar;  // on the Metrics list the Filter button shares the bar's line
+      return {{ bars: {ROOT}.querySelectorAll('.find-bar').length, left: Math.round(box.left), right: Math.round(row.getBoundingClientRect().right),
+        height: Math.round(input.getBoundingClientRect().height), radius: style.borderTopLeftRadius, size: style.fontSize,
+        glyph: Boolean(bar.querySelector('svg')), key: key.textContent, keyShown: getComputedStyle(key).display !== 'none',
+        under: Math.round(box.top - ({ROOT}.querySelector('.line-tabs') || {ROOT}.querySelector('h1')).getBoundingClientRect().bottom), says: input.placeholder }};
+    }}"""
+    things = api(big_site, "/lineage")["nodes"]
+    held = [node for node in things if node["kind"] not in ("metric", "dashboard", "source")]
+    whole = api(big_site, "/metrics")["all"]
+    pages = [
+        ("/relationships", "Find a table, metric or dashboard", f"Find any of {len(things):,} tables, metrics and dashboards", "Find a table or a metric", ".lin-page .shelf"),
+        ("/models", "Search tables", f"Find any of {len(held):,} tables", "Find a table", ".tlist-row"),
+        ("/metrics", "Search metrics", f"Find any of {whole:,} metrics", "Find a metric", ".mlist .mrow"),
+    ]
+    seen = []
+    for path, label, long, short, drawn in pages:
+        page.goto(f"{big_site}{path}")
+        page.locator(drawn).first.wait_for()
+        if path == "/metrics":
+            page.wait_for_function(f"(text) => {ROOT}.querySelector('.find-bar input').placeholder === text", arg=short if o.phone else long)
+        found = page.evaluate(look, label)
+        assert found["says"] == (short if o.phone else long), path
+        seen.append(found)
+        # "/" from anywhere on the page that is not a field; a "/" typed in the bar is a letter like any other
+        field = page.locator(".find-bar input")
+        assert focused(page) != label
+        page.keyboard.press("/")
+        assert focused(page) == label, path
+        page.keyboard.type("a/")
+        assert field.input_value() == "a/"
+        # Escape empties it, and keeps the cursor there
+        page.keyboard.press("Escape")
+        assert field.input_value() == "" and focused(page) == label, path
+        field.evaluate("(node) => node.blur()")
+    # the same bar: its place, its size, its corners, its type, its key
+    for found in seen:
+        assert found["bars"] == 1 and found["glyph"] and found["key"] == "/" and found["keyShown"] == (not o.phone)
+        assert (found["height"], found["radius"], found["size"]) == ((50, "16px", "16px") if o.phone else (56, "16px", "17px"))  # 16px on a phone: Safari doesn't zoom
+        assert (found["left"], found["right"]) == (seen[0]["left"], seen[0]["right"])  # full width, the same on each
+    assert seen[0]["under"] == seen[1]["under"] and 0 < seen[0]["under"] <= 40 and 0 < seen[2]["under"] <= 40  # under the title and tabs
+    # "/" typed in another field stays there
+    if wide(page):
+        metric = api(big_site, "/metrics/signup_metric_000")
+        page.goto(f"{big_site}/metrics?search=signup_metric_000")
+        page.locator(".mrow[data-name='signup_metric_000'] .m-split").get_by_role("button").click()
+        find = page.get_by_role("dialog", name=f"Group {metric['label']} by").get_by_role("searchbox")
+        find.wait_for()
+        page.keyboard.press("/")
+        assert find.input_value() == "/" and focused(page) == find.get_attribute("aria-label")
+    assert fits(o) and o.errors == []
+
+
+def test_a_pick_low_in_a_tall_side_list_leaves_the_row_where_it_is(site, browser):
+    """A project with more folders than the window is high: its side list scrolls inside itself. Whatever is pressed
+    in it (a folder in the middle or at the very end, the same folder again, the mark that opens a folder, a kind)
+    stays under the pointer, to the pixel, also when the pick leaves one table listed and the list becomes far
+    shorter than the side list, and at the page's very end. The short list is then in view beside the side list.
+    In narrower space the Showing menu stands for the side list, and a pick there leaves the page where it is."""
+
+    def tall(route):  # forty more folders: three tables in most, one in the last, and a folder inside the one before it
+        response = route.fetch()
+        body = response.json()
+        like = next(node for node in body["nodes"] if node["id"] == "model.fct_marketing")
+        for n in range(40):
+            for m in range(1 if n == 39 else 3):
+                name = f"fct_team_{n:02d}_{m}"
+                folder = f"team_{n:02d}/inner" if n == 38 and m == 2 else f"team_{n:02d}"
+                body["nodes"].append({**like, "id": f"model.{name}", "name": name, "label": name, "metrics": 0, "file": f"pipeline/models/{folder}/{name}.sql"})
+        route.fulfill(response=response, json=body)
+
+    place = f"""(value) => {{
+      const rail = {ROOT}.querySelector('.rail');
+      const item = [...rail.querySelectorAll('[data-value]')].find((node) => node.dataset.value === value);
+      return item ? {{ y: item.getBoundingClientRect().top, page: scrollY, side: rail.scrollTop }} : null;
+    }}"""
+    settled = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    count = f"() => {ROOT}.querySelectorAll('.tlist-row[data-name]').length"
+    for width, height in ((1440, 900), (1280, 720)):
+        context = browser.new_context(viewport={"width": width, "height": height}, color_scheme="dark")
+        page = context.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))  # noqa: B023
+        page.route("**/api/lineage", tall)
+        page.goto(f"{site}/models")
+        page.locator(".tlist-row").first.wait_for()
+        rail = page.locator(".rail")
+        assert rail.is_visible()
+        assert rail.evaluate("(node) => node.scrollHeight > node.clientHeight + 400 && node.scrollHeight > innerHeight")  # it scrolls inside itself
+
+        def press(value: str, rows: int | None = None) -> None:
+            """Presses one thing of the side list and checks it did not move, nor the page, nor the side list in itself."""
+            item = page.locator(f".rail [data-value='{value}']")  # noqa: B023
+            item.scroll_into_view_if_needed()
+            page.evaluate(settled)  # noqa: B023
+            before = page.evaluate(place, value)  # noqa: B023
+            item.click()
+            if rows is not None:
+                page.wait_for_function(f"(n) => ({count})() === n", arg=rows)  # noqa: B023
+            page.evaluate(settled)  # noqa: B023
+            after = page.evaluate(place, value)  # noqa: B023
+            assert after and abs(after["y"] - before["y"]) < 0.5, (width, value, before, after)  # noqa: B023
+            assert (after["page"], after["side"]) == (before["page"], before["side"]), (width, value, before, after)  # noqa: B023
+
+        every = page.evaluate(count)
+        # down the page first, as a reader deep in a long list is: the side list is stuck under the window's top
+        page.evaluate("scrollTo(0, 420)")
+        # a folder in the middle, then the same folder again to unpick it
+        press("folder pipeline/models/team_20", 3)
+        press("folder pipeline/models/team_20", every)
+        # the folder at the very end, which leaves one table listed; and again
+        press("folder pipeline/models/team_39", 1)
+        assert page.evaluate("scrollY") > 300  # still down the page: the short list did not pull it up
+        # and its one table is in view, beside the side list: not left above the window, where the list began
+        row = page.locator(".tlist-row[data-name]").bounding_box()
+        assert row["y"] > 0 and row["y"] + row["height"] < height, (width, row)
+        assert abs(page.locator(".catalog-main").bounding_box()["y"] - rail.bounding_box()["y"]) <= 1
+        press("folder pipeline/models/team_39", every)
+        # the mark that opens a folder low in the tree, and closes it
+        press("twist pipeline/models/team_38")
+        assert page.locator(".rail [data-value='folder pipeline/models/team_38/inner']").count() == 1
+        press("twist pipeline/models/team_38")
+        assert page.locator(".rail [data-value='folder pipeline/models/team_38/inner']").count() == 0
+        # the side list at its own end, and a folder closed above: the tree gets shorter under the pointer
+        press("twist pipeline/models/team_38")
+        rail.evaluate("(node) => { node.scrollTop = node.scrollHeight; }")
+        press("twist pipeline/models/team_38")
+        # at the page's very end, where the box's end has carried the side list part of the way up: it stays
+        # there when a pick leaves a short list, and when the next one makes the list longer again
+        page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+        page.evaluate(settled)
+        assert rail.bounding_box()["y"] < 0, width
+        press("seed", 3)
+        assert rail.bounding_box()["y"] < 0, width
+        press("seed", every)
+        assert rail.bounding_box()["y"] < 0, width
+        page.evaluate("scrollTo(0, 420)")
+        # a kind, from deep in the side list; then a folder at the end, inside that kind: one table again
+        press("dimension", 3)
+        press("dimension", every)
+        press("fact")
+        press("folder pipeline/models/team_39", 1)
+        press("folder pipeline/models/team_39")
+        assert errors == []
+        context.close()
+
+    # narrower: the Showing menu in place of the side list. A pick keeps the page, and the menu, where they are
+    context = browser.new_context(viewport={"width": 1024, "height": 768}, color_scheme="dark")
+    page = context.new_page()
+    page.route("**/api/lineage", tall)
+    page.goto(f"{site}/models")
+    page.locator(".tlist-row").first.wait_for()
+    assert not page.locator(".rail").is_visible()
+    every = page.evaluate(count)
+    page.evaluate("scrollTo(0, 150)")
+    menu = page.locator(".showing-pick")
+    for name, rows in (("team_39", 1), ("team_20", 3), ("All tables", every)):
+        page.evaluate(settled)
+        before = (menu.bounding_box()["y"], page.evaluate("scrollY"))
+        menu.click()
+        page.get_by_role("listbox", name="Which tables to list").get_by_role("option", name=re.compile(f"^{name}")).click()
+        page.wait_for_function(f"(n) => ({count})() === n", arg=rows)
+        page.evaluate(settled)
+        assert (menu.bounding_box()["y"], page.evaluate("scrollY")) == before, name
+    context.close()
 
 
 def test_each_kind_of_thing_has_its_own_colour_and_none_is_yellow(site, opened):

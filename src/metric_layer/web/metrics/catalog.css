@@ -43,12 +43,26 @@
 .catalog-link { color: var(--accent-ink); font-weight: 600; text-decoration: none; }
 .catalog-link:hover { text-decoration: underline; }
 
-/* ---- the Metrics list: search and Filter (a big project's), then what is chosen ---- */
-.finder { display: flex; gap: 12px; margin-bottom: 16px; }
+/* ---- the one search bar of the lists (controls/findbar.js): Overview, Tables, the Metrics list
+   and a host's Models list. The same bar in the same place, full width under the page's title
+   and tabs: the magnifier, the words, the "/" key at the right. Its type is never under 16px, so
+   Safari on a phone doesn't zoom the page on a press. ---- */
+.ml .find-bar { margin: 4px 0 18px; }
+.find-bar > svg { left: 18px; }
+.ml .find-bar .search-field { min-height: 56px; padding: 0 52px 0 50px; border-radius: 16px; border-color: var(--line); font-size: 17px; }
+.find-bar .kbd { position: absolute; right: 16px; pointer-events: none; }
+.find-bar .search-field:focus ~ .kbd, .find-bar .search-field:not(:placeholder-shown) ~ .kbd { display: none; }
+@media (max-width: 640px) {
+  .ml .find-bar .search-field { min-height: 50px; font-size: 16px; padding-right: 16px; }
+  .find-bar .kbd { display: none; }
+}
+
+/* ---- the Metrics list: the search bar with Filter beside it (a big project's), then what is chosen ---- */
+.finder { display: flex; gap: 12px; margin: 4px 0 18px; }
 .finder[hidden] { display: none; }
-.ml .finder-search { flex: 1 1 auto; min-width: 0; margin: 0; }
-.finder-search > svg { left: 14px; }
-.finder-search .search-field { padding-left: 42px; }
+.ml .finder > .find-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
+.finder .add-filter { min-height: 56px; padding: 0 18px; border-radius: 16px; }
+@media (max-width: 640px) { .finder .add-filter { min-height: 50px; padding: 0 14px; } }
 .add-filter { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 1px dashed var(--control-line); border-radius: 8px; background: none; font-size: 14px; font-weight: 500; color: var(--accent-ink); white-space: nowrap; }
 .add-filter:hover, .add-filter[aria-expanded="true"] { background: var(--card); }
 .add-filter.on { border-style: solid; border-color: var(--accent); background: var(--accent-bg); }
@@ -577,7 +591,7 @@ h1 .bookmark { position: relative; top: -2px; }
 .picker-foot { justify-content: flex-start; gap: 6px; padding: 9px 14px; font-size: 12px; color: var(--muted); }
 .picker-foot .kbd + span { margin-right: 8px; }
 
-/* ---- Data's Tables tab (ml dev's own frame): the search and what to show in one row, then the
+/* ---- the Tables tab of Developers (ml dev's own frame): the search and what to show in one row, then the
    tables under a band for what they hold, as the Metrics list's categories ---- */
 .data-find { justify-content: flex-start; gap: 12px 16px; }
 .data-find .tiles { gap: 6px; }
@@ -602,7 +616,7 @@ h1 .bookmark { position: relative; top: -2px; }
 .data-name .forecast-tag { height: 20px; padding: 0 7px; font-size: 11px; }
 .ml .data-table td.data-about { min-width: 180px; max-width: 380px; color: var(--ink-2); white-space: normal; }
 .data-table td.data-made { line-height: 20px; }
-/* Data's one chip for a table's kind: Fact is filled, Dimension outlined, both in ink, not the accent. */
+/* The one chip for a table's kind: Fact is filled, Dimension outlined, both in ink, not the accent. */
 .type-chip.table-kind { position: static; flex: none; min-height: 0; height: 22px; padding: 0 8px; border-radius: 6px; font: 600 12px/1 var(--font); letter-spacing: 0; white-space: nowrap; }
 .type-chip.table-kind.fact { background: var(--chip); color: var(--ink); }
 .type-chip.table-kind.dimension { border: 1px solid var(--control-line); background: none; color: var(--ink-2); }
@@ -690,7 +704,7 @@ h1 .bookmark { position: relative; top: -2px; }
   .model-link { display: inline-flex; align-items: center; min-height: 44px; }
   .model-file { margin-top: 0; }
   .defined-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  /* Data's tables: the band is a small heading over its cards; what a table is goes under its name. */
+  /* The tables of Developers: the band is a small heading over its cards; what a table is goes under its name. */
   .data-find .tiles { display: flex; flex-wrap: wrap; }
   .data-card { padding: 0; }
   .ml .data-card th:first-child, .ml .data-card td:first-child, .ml .data-card th:last-child, .ml .data-card td:last-child { padding-left: 0; padding-right: 0; }

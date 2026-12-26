@@ -3,9 +3,9 @@
 Run with: uv run --with playwright pytest -m browser tests/test_page_sidebar.py
 
 What is here:
-- the sidebar's places (Dashboards with the dashboards under it, Metrics, Data, Runs, Connect AI),
+- the sidebar's places (Dashboards with the dashboards under it, Metrics, Developers, Runs, Connect AI),
   what is lit, and the skip link;
-- Data's three tabs at their old addresses, a table's page, and the names Runs and Connect AI;
+- the three tabs of Developers at their old addresses, a table's page, and the names Runs and Connect AI;
 - Collapse sidebar (a rail with tooltips, remembered, no jump on load, charts drawn again),
   the arrow that folds the dashboards, and This computer's menu;
 - more than 8 dashboards: the first six, "All 40 dashboards", its search, a broken one;
@@ -58,7 +58,7 @@ def test_the_sidebar_holds_the_places_and_the_dashboards(site, opened):  # noqa:
     assert page.locator(".side .brand").inner_text().split("\n") == ["Demo"]
     main = page.get_by_role("navigation", name="Main")
     expected = (["Dashboards", *listed, "Metrics"] + (["Explore"] if features.get("explore") else [])
-                + ["Data"] + (["Runs"] if features.get("jobs") else []))
+                + ["Developers"] + (["Runs"] if features.get("jobs") else []))
     assert [text for text in main.inner_text().split("\n") if text.strip()] == expected
     assert page.locator(".side-foot").inner_text().split("\n")[:3] == (["Connect AI"] if features.get("mcp") else []) + ["Collapse sidebar", "This computer"][: 3 - int(bool(features.get("mcp")))]
     # the dashboard on screen has the pill; Dashboards is only blue while its list is in view
@@ -77,7 +77,7 @@ def test_the_sidebar_holds_the_places_and_the_dashboards(site, opened):  # noqa:
     main.get_by_role("link", name="Metrics").click()
     page.wait_for_function("() => location.pathname === '/metrics'")
     page.wait_for_function(f"() => {ROOT}.querySelector('.side-nav [aria-current=page]')?.textContent === 'Metrics'")
-    assert page.locator(".page-tabs").is_hidden()  # Models and Relationships moved to Data
+    assert page.locator(".page-tabs").is_hidden()  # Models and Relationships moved to Developers
     # the keyboard: the skip link comes first and moves to the page
     page.reload()
     page.locator(".side-nav [aria-current=page]").wait_for()
@@ -88,22 +88,24 @@ def test_the_sidebar_holds_the_places_and_the_dashboards(site, opened):  # noqa:
     assert o.errors == []
 
 
-def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
+def test_developers_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     o = opened()
     page = o.page
     page.goto(f"{site}/models")
     page.locator(".tlist-row[data-name]").first.wait_for()
-    assert page.locator("h1").inner_text() == "Data" and page.title() == "Tables · Data"
-    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
-    tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
-    page.wait_for_function(f"() => {ROOT}.querySelector('.line-tab-count').textContent !== ''")
-    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Lineage", "Exports"]
-    assert tabs.nth(0).get_attribute("aria-current") == "page" and tabs.nth(1).get_attribute("href") == "/relationships"
+    assert page.locator("h1").inner_text() == "Developers" and page.title() == "Tables · Developers"
+    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Developers"
+    tabs = page.get_by_role("navigation", name="Developers").get_by_role("link")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.line-tabs a[aria-current=page] .line-tab-count').textContent !== ''")
+    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Overview", "Tables", "Exports"]
+    assert tabs.nth(1).get_attribute("aria-current") == "page" and tabs.nth(0).get_attribute("href") == "/relationships"
+    # the place opens on its first tab, Overview
+    assert page.locator(".side-nav").get_by_role("link", name="Developers").get_attribute("href") == "/relationships"
     # the tab counts what the list holds under All tables: every table of the project and what a model writes, not the raw data
     held = [node for node in page.evaluate("fetch('/api/lineage').then((r) => r.json())")["nodes"] if node["kind"] not in ("metric", "dashboard", "source")]
-    assert tabs.nth(0).inner_text().split("\n")[1] == str(len(held)) == page.locator(".rail-item[data-value=all] .rail-count").inner_text()
-    # the list under a heading for each kind, laid out like the Metrics list; a row says what is built on it
-    assert page.locator(".tlist-head [role=columnheader]").all_text_contents() == ["Table", "What it is", "Built on it", "Rows"]
+    assert tabs.nth(1).inner_text().split("\n")[1] == str(len(held)) == page.locator(".rail-item[data-value=all] .rail-count").inner_text()
+    # the list under a heading for each kind, laid out like the Metrics list; a row reads the way the data flows
+    assert page.locator(".tlist-head [role=columnheader]").all_text_contents() == ["Table", "Description", "Upstream", "Downstream", "Rows"]
     assert page.locator(".tlist-rows").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == ["Facts", "Dimensions", "Models", "Other tables", "Seeds"]
     row = page.locator(".tlist-row[data-name=fct_marketing]")
     assert row.get_attribute("data-role") == "fact" and row.get_by_role("link").get_attribute("href") == "/models/fct_marketing"
@@ -116,47 +118,47 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     page.wait_for_function("() => !location.search.includes('search')")
     page.get_by_role("navigation", name="Which tables to list").get_by_role("button", name="Dimensions").click()
     page.wait_for_function("() => location.search.includes('role=dimension')")
-    # a table's page: Data › Tables › its kind, with its kind as a pill beside its name
+    # a table's page: Developers › Tables › its kind, with its kind as a pill beside its name
     page.goto(f"{site}/models/fct_marketing")
     page.locator(".crumbs").wait_for()
-    assert page.locator(".crumbs").inner_text().replace("\n", " ").split() == ["Data", "Tables", "Facts"]
-    assert page.title() == "fct_marketing · Tables · Data" and page.locator("h1 .kind-pill").inner_text() == "Fact"
-    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
+    assert page.locator(".crumbs").inner_text().replace("\n", " ").split() == ["Developers", "Tables", "Facts"]
+    assert page.title() == "fct_marketing · Tables · Developers" and page.locator("h1 .kind-pill").inner_text() == "Fact"
+    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Developers"
     page.locator(".crumbs").get_by_role("link", name="Tables").click()
     page.wait_for_function("() => location.pathname === '/models'")
-    # Lineage: the project as a line of stops and shelves; changing links is one quiet link away
-    page.get_by_role("navigation", name="Data").get_by_role("link", name="Lineage").click()
+    # Overview: the project as a line of stops and shelves; changing links is one quiet link away
+    page.get_by_role("navigation", name="Developers").get_by_role("link", name="Overview").click()
     page.locator(".lin-page .flowline").wait_for()
-    assert page.url.endswith("/relationships") and page.title() == "Lineage · Data"
-    assert page.locator("h1").inner_text() == "Data" and page.locator(".crumbs").count() == 0
+    assert page.url.endswith("/relationships") and page.title() == "Overview · Developers"
+    assert page.locator("h1").inner_text() == "Developers" and page.locator(".crumbs").count() == 0
     assert page.get_by_role("button", name="Link two tables").count() == 0
-    assert page.get_by_role("navigation", name="Data").locator("[aria-current=page]").inner_text() == "Lineage"
+    assert page.get_by_role("navigation", name="Developers").locator("[aria-current=page]").inner_text() == "Overview"
     page.get_by_role("link", name="Edit links").click()
     page.locator(".rel-layout").wait_for()
     assert page.url.endswith("/relationships?edit=1")
     assert page.get_by_role("button", name="Link two tables").is_visible() and page.get_by_role("button", name="Add a table").is_visible()
     # Exports: the cards and the how-to cards
-    page.get_by_role("navigation", name="Data").get_by_role("link", name="Exports").click()
+    page.get_by_role("navigation", name="Developers").get_by_role("link", name="Exports").click()
     page.locator(".exports-item").first.wait_for()
-    assert page.url.endswith("/exports") and page.title() == "Exports · Data"
-    assert page.locator("h1").inner_text() == "Data"
+    assert page.url.endswith("/exports") and page.title() == "Exports · Developers"
+    assert page.locator("h1").inner_text() == "Developers"
     assert page.get_by_role("link", name="Download CSV").count() >= 1 and "Read them anywhere" in page.locator(".exports-side").inner_text()
-    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
+    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Developers"
     assert o.errors == []
 
 
-def test_data_has_no_exports_tab_when_the_server_has_none(site, opened):  # noqa: F811
+def test_developers_has_no_exports_tab_when_the_server_has_none(site, opened):  # noqa: F811
     o = opened()
     page = o.page
     _edit(page, "**/api/project", lambda body: body["features"].update(exports=False))
     page.goto(f"{site}/relationships")
     page.locator(".lin-page .flowline").wait_for()
-    assert [text.split("\n")[0] for text in page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Lineage"]
-    # a role that may not explore has no Data at all
+    assert [text.split("\n")[0] for text in page.get_by_role("navigation", name="Developers").get_by_role("link").all_inner_texts()] == ["Overview", "Tables"]
+    # a role that may not explore has no Developers at all
     o2 = opened()
     _edit(o2.page, "**/api/project", lambda body: body.update(can={"explore": False}))
     o2.dashboard(site, "growth")
-    assert o2.page.get_by_role("navigation", name="Main").get_by_role("link", name="Data").count() == 0
+    assert o2.page.get_by_role("navigation", name="Main").get_by_role("link", name="Developers").count() == 0
     assert o.errors == [] and o2.errors == []
 
 
@@ -371,7 +373,7 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
         page.keyboard.press("Tab")
         assert inside(".side"), _focused(page)
         seen.add(_focused(page).split("\n")[0])
-    assert {"Close menu", "Metrics", "Data", "Dashboards list"} <= seen  # it went round
+    assert {"Close menu", "Metrics", "Developers", "Dashboards list"} <= seen  # it went round
     page.keyboard.press("Shift+Tab")
     assert inside(".side")
     # This computer's menu opens inside the sheet; Escape closes the menu first, then the sheet
@@ -528,10 +530,11 @@ def _local_only(asked: list[str]) -> list[str]:
     return [each for each in asked if any(each.split(" ")[0] == method and path.match(each.split(" ")[1]) for method, path in local)]
 
 
-def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(site, opened):  # noqa: F811
-    """The feature `data`: in a host's frame the Tables list, a table's page, Lineage and the lineage
-    parts of a metric's page draw as ml dev draws them, the host's bar names them, and nothing that
-    only ml dev can do is offered. The history and the window's title stay the host's."""
+def test_a_host_that_turns_data_on_draws_the_pages_of_developers_under_its_own_bar(site, opened):  # noqa: F811
+    """The feature `data`: in a host's frame the pages of Developers (Overview, the Tables list, a
+    table's page, Exports) and the lineage parts of a metric's page draw as ml dev draws them, under
+    the same title and tabs; the host's bar reads Metrics, Developers; and nothing that only ml dev
+    can do is offered. The history and the window's title stay the host's."""
     for o in (opened(), opened(width=390, height=844)):
         phone = o.page.viewport_size["width"] < 700
         o.context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -542,17 +545,29 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(sit
         page.evaluate(DATA_HOST, {})
         root = page.locator("#ml")
         sections = page.get_by_role("navigation", name="Sections")
-        named = lambda: [link.inner_text() + ("*" if "on" in (link.get_attribute("class") or "").split() else "") for link in sections.get_by_role("link").all()]  # noqa: E731
+        tabs = page.get_by_role("navigation", name="Developers")
+        named = lambda: [link.inner_text().split("\n")[0] + ("*" if link.get_attribute("aria-current") == "page" else "") for link in tabs.get_by_role("link").all()]  # noqa: E731
+        # the bar's links, the one the page is under marked; on a phone they are in its menu
+        bar = lambda: [link.inner_text() + ("*" if link.get_attribute("aria-current") == "page" else "") for link in page.locator(".top nav a").all() if link.inner_text() != "Dashboards"]  # noqa: E731
 
         # ---- the Tables list, where the host's bar said Models ----
         page.locator(".tlist-page .tlist-row").first.wait_for()
-        assert page.locator(".side, .phone-bar, .skip-link, .frame, .line-tabs, .models-table").count() == 0
-        assert named() == ["Metrics", "Tables*", "Lineage"]
-        assert [link.get_attribute("href") for link in sections.get_by_role("link").all()] == ["/metrics", "/models", "/relationships"]
-        if not phone:  # on a phone the bar's links are in its menu
-            assert [link for link in page.locator(".top nav a").all_inner_texts() if link != "Dashboards"] == ["Metrics", "Exports"]
-        assert page.locator("h1").all_inner_texts() == ["Tables"]  # the page's own name: no "Data" over it, no second row of tabs
+        assert page.locator(".side, .phone-bar, .skip-link, .frame, .models-table").count() == 0
+        # the place's own title and tabs, as in ml dev: Overview first, Exports where the host has it
+        assert page.locator("h1").all_inner_texts() == ["Developers"] and named() == ["Overview", "Tables*", "Exports"]
+        assert [link.get_attribute("href") for link in tabs.get_by_role("link").all()] == ["/relationships", "/models", "/exports"]
+        assert sections.count() == 0  # Models and Relationships are no tabs of Metrics here
+        if not phone:
+            assert bar() == ["Metrics", "Developers*"]  # Exports left the bar: it is a tab of Developers
+            assert page.locator(".top nav").get_by_role("link", name="Developers").get_attribute("href") == "/relationships"
         assert "GET /lineage" in asked and "GET /models" not in asked
+        # one search bar, the same as everywhere, and "/" puts the cursor in it
+        find = page.get_by_role("searchbox", name="Search tables")
+        assert find.get_attribute("placeholder") == ("Find a table" if phone else f"Find any of {page.locator('.rail .rail-item .rail-count').first.inner_text()} tables")
+        if not phone:
+            page.keyboard.press("/")
+            assert find.evaluate("(node) => node.getRootNode().activeElement === node")
+            find.blur()
         if not phone:
             assert page.locator(".rail .rail-item").first.inner_text().split("\n")[0] == "All tables"
         # a kind is picked: the host's router is handed the address, and the list stays where it is
@@ -568,10 +583,12 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(sit
         # ---- a table's page ----
         page.locator(".tlist-row[data-name=fct_marketing] a.tlist-link").click()
         page.locator(".thing-page .about").wait_for()
-        assert page.evaluate("location.pathname") == "/models/fct_marketing" and named() == ["Metrics", "Tables*", "Lineage"]
+        assert page.evaluate("location.pathname") == "/models/fct_marketing" and tabs.count() == 0 and sections.count() == 0
+        if not phone:
+            assert bar() == ["Metrics", "Developers*"]
         crumbs = page.locator(".thing-head nav.crumbs a")
-        assert crumbs.all_inner_texts() == ["Tables", "Facts"]  # no "Data" before them: the host's bar has none
-        assert [link.get_attribute("href") for link in crumbs.all()] == ["/models", "/models?role=fact"]
+        assert crumbs.all_inner_texts() == ["Developers", "Tables", "Facts"]  # the place the bar names, as in ml dev
+        assert [link.get_attribute("href") for link in crumbs.all()] == ["/relationships", "/models", "/models?role=fact"]
         assert page.locator("h1 .metric-title").inner_text() == "fct_marketing" and page.locator("h1").count() == 1
         assert {"GET /models/fct_marketing"} <= set(asked) and "GET /relationships" not in asked
         # a file is not opened from a host's page: its link copies the path
@@ -592,24 +609,28 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(sit
         assert page.evaluate("location.pathname + location.search") == "/models?role=fact"
         assert page.locator(".tlist-row[data-name]").count() == page.locator(".tlist-row[data-role=fact]").count() > 0
 
-        # ---- Lineage, where the bar said Relationships ----
-        sections.get_by_role("link", name="Lineage").click()
+        # ---- Overview, where the bar said Relationships ----
+        tabs.get_by_role("link", name="Overview").click()
         page.locator(".lin-page .shelf").first.wait_for()
-        assert page.evaluate("location.pathname") == "/relationships" and named() == ["Metrics", "Tables", "Lineage*"]
-        assert page.locator("h1").all_inner_texts() == ["Lineage"] and page.locator(".line-tabs, .rel-page").count() == 0
+        assert page.evaluate("location.pathname") == "/relationships" and named() == ["Overview*", "Tables", "Exports"]
+        assert page.locator("h1").all_inner_texts() == ["Developers"] and page.locator(".rel-page").count() == 0
         assert page.get_by_role("link", name="Edit links").count() == 0
         # a raw table has no page at /models: it is drawn here, under the same bar
         page.evaluate("window.handle.navigate('/relationships?focus=source.exchange_rates.rates'); window.handle.ready()")
         page.locator(".thing-page .about").wait_for()
-        assert page.locator(".thing-head nav.crumbs a").all_inner_texts() == ["Tables", "Raw tables"]
+        assert page.locator(".thing-head nav.crumbs a").all_inner_texts() == ["Developers", "Tables", "Raw tables"]
         assert page.locator(".about .thing-file").first.get_attribute("aria-label").endswith("Copy the path")
 
         # ---- a metric's page: where it comes from, as ml dev says it ----
         page.evaluate("window.handle.navigate('/metrics/cpa'); window.handle.ready()")
         page.locator(".more-card .fold").first.wait_for()
-        assert named() == ["Metrics*", "Tables", "Lineage"]
+        assert tabs.count() == 0 and sections.count() == 0
+        if not phone:
+            assert bar() == ["Metrics*", "Developers"]
         assert page.locator(".calc-card .wayback .wayback-label").inner_text() == "One way back to raw data"
-        assert page.get_by_role("region", name="Where it sits, from raw data to dashboards").count() == 1
+        flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
+        assert flow.count() == 1
+        assert [cap for cap in flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") if cap] == ["Upstream", "Downstream"]
         assert "Where it's defined" in page.locator(".more-card .fold-title").all_inner_texts()
         assert page.locator(".rel-joins").count() == 0  # the table's page says what it joins
 
@@ -627,14 +648,18 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(sit
         page.locator(".thing-page .about").wait_for()
         page.get_by_role("region", name="More about fct_marketing").get_by_role("button", name=re.compile("^Joins")).click()
         assert page.get_by_role("region", name="Joins", exact=True).get_by_role("link", name="Edit links").get_attribute("href") == "/relationships?edit=1&table=fct_marketing"
-        sections.get_by_role("link", name="Lineage").click()
+        page.evaluate("window.handle.navigate('/relationships'); window.handle.ready()")
         page.locator(".lin-page .shelf").first.wait_for()
         page.get_by_role("link", name="Edit links").click()
         page.locator(".rel-page .rel-box").first.wait_for()
-        assert page.evaluate("location.pathname + location.search") == "/relationships?edit=1" and named() == ["Metrics", "Tables", "Lineage*"]
-        assert page.locator("h1").all_inner_texts() == ["Edit links"] and page.locator(".line-tabs, .crumbs").count() == 0
+        assert page.evaluate("location.pathname + location.search") == "/relationships?edit=1"
+        # under the place's title and tabs, as in ml dev: the way back to Overview, then what the page is for
+        assert page.locator("h1").all_inner_texts() == ["Developers"] and named() == ["Overview*", "Tables", "Exports"] and page.locator(".crumbs").count() == 0
+        assert page.locator(".rel-edit-head").inner_text().split("\n")[-1].strip() == "Edit links: how your tables join, and the columns that link them."
+        if not phone:
+            assert bar() == ["Metrics", "Developers*"]
         assert page.locator(".rel-page").get_by_role("button", name="Link two tables").count() == 1
-        assert page.locator(".rel-back").inner_text().strip() == "Lineage" and page.locator(".rel-back").get_attribute("href") == "/relationships"
+        assert page.locator(".rel-back").inner_text().strip() == "Overview" and page.locator(".rel-back").get_attribute("href") == "/relationships"
         assert page.locator(".rel-readonly-note").count() == 0
         assert _local_only(asked) == [], asked
 
@@ -642,7 +667,9 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_data_under_its_own_bar(sit
         del asked[:]
         page.evaluate(DATA_HOST, {"data": False})
         page.locator(".models-table").wait_for()
-        assert named() == ["Metrics", "Models*", "Relationships"] and page.locator("h1").inner_text().split("\n")[0].strip() == "Models"
+        was = [link.inner_text() + ("*" if "on" in (link.get_attribute("class") or "").split() else "") for link in sections.get_by_role("link").all()]
+        assert was == ["Metrics", "Models*", "Relationships"] and page.locator("h1").inner_text().split("\n")[0].strip() == "Models"
+        assert page.locator(".line-tabs").count() == 0 and page.locator(".top nav").get_by_role("link", name="Developers").count() == 0
         assert page.locator(".tlist-page").count() == 0 and "GET /lineage" not in asked and "GET /models" in asked
         page.evaluate("window.handle.navigate('/relationships'); window.handle.ready()")
         page.locator(".rel-page").wait_for()

@@ -1,17 +1,17 @@
 # Relationships: how your tables join
 
-Data › **Lineage** in `ml dev` (`/relationships`) is where a project begins: how it connects, from the
-raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in an app
-that mounts the page without the pages of Data, see [In the cloud](#in-the-cloud)) is where you change the joins: link two tables, add a table, expose dimensions and remove a
+Developers › **Overview** in `ml dev` (`/relationships`) is where a project begins: its lineage, how it
+connects from the raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in an app
+that mounts the page without the pages of Developers, see [In the cloud](#in-the-cloud)) is where you change the joins: link two tables, add a table, expose dimensions and remove a
 link. ml checks the data first and shows the YAML it will write. Relationships stay in dbt's YAML: the page
 reads that YAML and writes it the way you would.
 
-## Lineage
+## Overview
 
-The page opens on a box that finds any table, metric or dashboard (`/` puts you in it, the arrows move, Enter
-opens), and under it **How the data flows**: one line of stops, Raw data, Steps, Tables, Models, Metrics and
+The page opens on the search bar, which here finds any table, metric or dashboard (`Find any of 1,121 tables,
+metrics and dashboards`; `/` puts you in it, the arrows move, Enter opens, Escape empties it), and under it **How the data flows**: one line of stops, Raw data, Steps, Tables, Models, Metrics and
 Dashboards, each with its count and a line of what is in it. A stop opens its list, headed by the stop's
-own name and number. The box's matches are links, so they open in a new tab like any link, and with more
+own name and number. The bar's matches are links, so they open in a new tab like any link, and with more
 matches than fit it says how many there are (`12 of 1,121: keep typing`).
 
 Below are shelves of places to start, each a row of cards:
@@ -30,11 +30,11 @@ Every kind of thing has one colour and one drawing (raw data, seeds, steps, fact
 metrics, dashboards, and orange for what is predicted), the same on every page.
 
 Everything opens its own page. A table's page and a metric's page both carry the same line of stops with
-the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
-its list where it is. The first stop is **Raw data** there too, counting raw tables and seeds together. A dimension that tables only join has, on its far side, what it groups the numbers of:
+the thing on it: **Upstream** on one side, what it is made from, and **Downstream** on the other, what is
+built on it, each a count that opens its list where it is. The first stop is **Raw data** there too, counting raw tables and seeds together. A dimension that tables only join has, on its far side, what it groups the numbers of:
 those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
 one way back to its raw data, and what it joins and by which column. See
-[the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
+[the catalog](catalog.md#the-tables-developers--tables). A raw table, a forecast and a Python model have no page
 elsewhere, so theirs is drawn here (`/relationships?focus=source.shop.orders`); a link like that to a table
 or a metric opens its own page, and one to nothing the project has says so above the page.
 
@@ -203,7 +203,7 @@ pull request with **Propose as pull request**.
 
 The app that mounts the page chooses what `/relationships` opens there, with the feature `data`
 ([catalog.md](catalog.md#in-another-apps-frame)). Off, it is this map, called **Relationships**, a tab
-of Metrics. On, it is **Lineage**, as in `ml dev`, and the map is under **Edit links**, which shows only
+of Metrics. On, it is **Overview**, the first tab of Developers as in `ml dev`, and the map is under **Edit links**, which shows only
 where the app can open a pull request.
 
 ## For scripts and other tracks

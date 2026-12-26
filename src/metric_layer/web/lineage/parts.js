@@ -1,4 +1,4 @@
-// The pieces Lineage, a table's page, the Tables list and a metric's page are made of, so a kind
+// The pieces Overview, a table's page, the Tables list and a metric's page are made of, so a kind
 // of thing looks and reads the same wherever it is named (lineage.css draws them):
 //
 //   tile        a kind's small drawing in the kind's colour; filled for what a page is about
@@ -6,10 +6,11 @@
 //   scard       a card for a shelf: what it is, its name, a line about it, a note
 //   shelf       a title, a count and a row of cards to flick through; "See all" opens it in place
 //   flowline    the line of stops from raw data to dashboards
-//   strip       that line with one thing in the middle: what is behind it, what is built on it
-//               (for a table nothing is built on that other tables join: what it groups)
+//   strip       that line with one thing in the middle: Upstream of it, what it is made from, and
+//               Downstream, what is built on it (for a table nothing is built on that other
+//               tables join: what it groups). One pair of words wherever the two are headed
 //   wayback     one line from a thing back to the raw data under it
-//   finder      the search box that finds anything
+//   finder      Overview's search bar, which finds anything (the lists' one bar, ../controls/findbar.js)
 //   thingRows   a list of things, each with what it is
 //   openSheet   a sheet over the page for something long to read; prose() lays its words out
 //   more        "+3", "2 more": a button that opens what it stands for, as a small list beside it
@@ -22,6 +23,7 @@
 // under the pointer. What the reader opened (a shelf, a stop's list, a search) is kept with the
 // history entry (kept(), ml.js's view.memory), so Back returns to it.
 
+import { findBar, findWords } from "../controls/findbar.js";
 import { el, keepFocus, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
@@ -158,8 +160,8 @@ export { filterBox, has };
 
 // ---- a card of a shelf ----
 
-// scard(view, graph, node, foot?): `foot` is the note under it, in place of what it is made from
-// and what leans on it ("92 metrics · 9 tables": the metrics defined on a table and the tables built
+// scard(view, graph, node, foot?): `foot` is the note under it, in place of how many things are
+// upstream of it, one step back, and what leans on it ("92 metrics · 9 tables": the metrics defined on a table and the tables built
 // straight from it, graph.js's leans). A metric's corner says its type in dbt's words (Simple,
 // Ratio, Derived…) where the graph knows it.
 export function scard(view, graph, node, foot = null) {
@@ -167,7 +169,7 @@ export function scard(view, graph, node, foot = null) {
   const from = node.kind === "metric" ? tableOf(graph, node.id) : null;
   const on = from ? null : leans(graph, node);
   const notes = foot || [
-    el("span", {}, from ? `from ${label(from)}` : made ? `made from ${num(made)}` : groupOf(node) === "source" ? "where it starts" : null),
+    el("span", {}, from ? `from ${label(from)}` : made ? `${num(made)} upstream` : groupOf(node) === "source" ? "where it starts" : null),
     on && on.says ? el("span", { title: on.title }, on.says) : null,
   ].filter((each) => each && each.textContent);
   return pageLink(view, hrefOf(view, node), [
@@ -265,8 +267,8 @@ export function flowline(stops, { head = null, caps = null, panel = null, cols =
   return box;
 }
 
-// Where a thing sits: what is behind it and what is built on it, as numbers. Each number opens a
-// list of those things under the line, nearest first.
+// Where a thing sits: what is upstream of it and what is downstream, as numbers under those two
+// captions. Each number opens a list of those things under the line, nearest first.
 //
 // A table nothing is built on, that other tables join (a dimension, most of the time), isn't the
 // end of the line: its side says what it groups, the tables that join it and the metrics and
@@ -288,8 +290,8 @@ export function strip(view, graph, node, page) {
       const head = group.key === "source" ? "Raw data: " : "";
       return { ...group,
         list: [...group.list].sort((a, b) => far.get(a.id) - far.get(b.id) || built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b))),
-        says: `${head}${many} ${word === "back" ? "behind it" : "built on it"}`,
-        title: `${head}${many} ${word === "back" ? "behind" : "built on"} ${name}`,
+        says: `${head}${many} ${word === "back" ? "upstream" : "downstream"}`,
+        title: `${head}${many} ${word === "back" ? "upstream" : "downstream"} of ${name}`,
         right: (each) => `${plural(far.get(each.id), "step")} ${word}` };
     });
   const left = side(behind, "back");
@@ -346,10 +348,11 @@ export function strip(view, graph, node, page) {
     made_.style.gridColumn = `${from} / span ${span}`;
     return made_;
   };
-  const after = built_.length ? "Built on it" : "Groups the numbers of";
+  const before = "Upstream";
+  const after = built_.length ? "Downstream" : "Groups the numbers of"; // a join, not a build: it keeps its own words
   const caps = el("div", { class: "flowline-caps", "aria-hidden": "true" },
-    left.length ? cap("Behind it", 1, left.length) : null, right.length ? cap(after, left.length + 2, right.length) : null);
-  box = flowline([...left.map((each, at) => stat(each, at ? null : "Behind it", "behind")), here, ...right.map((each, at) => stat(each, at ? null : after, "after"))],
+    left.length ? cap(before, 1, left.length) : null, right.length ? cap(after, left.length + 2, right.length) : null);
+  box = flowline([...left.map((each, at) => stat(each, at ? null : before, "behind")), here, ...right.map((each, at) => stat(each, at ? null : after, "after"))],
     { caps, panel, label: "Where it sits, from raw data to dashboards", cols: [...left.map(() => "minmax(0, 1fr)"), "minmax(0, 1.5fr)", ...right.map(() => "minmax(0, 1fr)")].join(" ") });
   // Escape, with the focus in an open list or on its stop, closes the list. (In the list's own
   // search box Escape first empties the box, as it does everywhere.)
@@ -427,7 +430,7 @@ export function wayback(view, graph, node, page, { label: says = null } = {}) {
     if (!rest.length) return null;
     const of = label(path[at.get(each) - 1]);
     return more(view, { text: `+${num(rest.length)}`, className: "col-more wayback-fork", items: rest, right: (other) => kindWord(other),
-      title: `${plural(rest.length, "more input")} of ${of}`, says: `${plural(rest.length, "more input")} of ${of}: show ${rest.length === 1 ? "it" : "them"}` });
+      title: `${num(rest.length)} more upstream of ${of}`, says: `${num(rest.length)} more upstream of ${of}: show ${rest.length === 1 ? "it" : "them"}` });
   };
   const line = el("ol", { class: "wayback-line" }, show.map((each, index) => {
     const arrow = index ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
@@ -442,14 +445,14 @@ export function wayback(view, graph, node, page, { label: says = null } = {}) {
 
 // ---- finding anything ----
 
-// finder(view, graph, {onPick}) -> the box. `/` focuses it, the arrows move, Enter picks.
+// finder(view, graph, {onPick}) -> the box: the lists' search bar (`/` focuses it, Escape empties
+// it), with the matches under it. The arrows move over them, Enter picks.
 export function finder(view, graph, { onPick = null } = {}) {
-  const main = view.main;
   const id = `lin-found-${++made}`;
-  // A phone has no room for the long line: its placeholder would be cut mid-word.
-  const text = main.clientWidth && main.clientWidth < 560 ? "Find a table or a metric" : `Find any of ${num(graph.nodes.size)} tables, metrics and dashboards`;
-  const input = el("input", { type: "search", class: "field search-field", placeholder: text, "aria-label": "Find a table, metric or dashboard", autocomplete: "off", spellcheck: "false",
-    role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list" });
+  const bar = findBar(view, { label: "Find a table, metric or dashboard",
+    long: `${findWords(graph.nodes.size, "tables", "table").long}, metrics and dashboards`, short: "Find a table or a metric",
+    attrs: { role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list" } });
+  const { input } = bar;
   const found = el("ul", { class: "lin-found", id, role: "listbox", "aria-label": "Matches" });
   found.hidden = true;
   // Where a match is: a metric's category as the Metrics list has it, else the table it is counted
@@ -520,32 +523,13 @@ export function finder(view, graph, { onPick = null } = {}) {
     } else if (event.key === "Enter" && !found.hidden && matches[active]) {
       event.preventDefault();
       take(matches[active]);
-    } else if (event.key === "Escape" && !found.hidden) {
-      event.stopPropagation();
-      input.value = "";
-      memo.set(null);
-      close();
     }
   });
   input.addEventListener("blur", close);
   input.addEventListener("focus", () => {
     if (input.value.trim()) input.dispatchEvent(new Event("input"));
   });
-  // `/` focuses the box, unless something is being typed into.
-  function onKey(event) {
-    if (view.stale() || !input.isConnected || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== "/") return;
-    const root = main.getRootNode();
-    const outer = document.activeElement;
-    if (outer && outer !== document.body && outer !== (root.host || null) && !main.contains(outer)) return;
-    const at = root.activeElement || null;
-    if (at && at.matches("input, textarea, select, [contenteditable]")) return;
-    event.preventDefault();
-    input.focus();
-    input.select(); // what was typed before is replaced by what is typed now
-  }
-  document.addEventListener("keydown", onKey, { signal: view.signal });
-  return el("div", { class: "lin-begin" },
-    el("div", { class: "search-box lin-find" }, icon("search", 18), input, el("kbd", { class: "kbd", "aria-hidden": "true" }, "/")), found);
+  return el("div", { class: "lin-begin" }, bar.node, found);
 }
 
 // ---- a sheet over the page ----
