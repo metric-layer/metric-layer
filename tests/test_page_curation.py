@@ -1074,7 +1074,7 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     # every kind the project has, with its count: a forecast is a model, and raw data is a kind of its own, outside All tables
     assert kinds(page) == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw data 1"]
     assert showing(page) == "All tables"
-    assert page.get_by_label("Search tables").get_attribute("placeholder") == "Search 15 tables"
+    assert page.get_by_label("Search tables").get_attribute("placeholder") == "Search 14 tables"  # the number All tables says; a search finds the raw table too
     # what the kinds are is said once, quietly, under the list
     assert page.locator(".tlist-said").inner_text() == ("Facts hold what you count. Dimensions hold what you group by. "
                                                         "Steps are tables only other tables are built from. Seeds are CSV files kept in the project.")
@@ -1249,4 +1249,23 @@ def test_each_kind_of_thing_has_its_own_colour_and_none_is_yellow(site, opened):
           [...tile.classList].find((name) => name.startsWith('k-')).slice(2), getComputedStyle(tile).getPropertyValue('--k').trim()])""")
         assert worn and all(colour == colours[kind] for kind, colour in worn), path
         assert yellows(page, inside) == [], path
+    assert o.errors == []
+
+
+def test_nothing_that_is_pressed_zooms_the_page_on_a_second_tap(site, opened):
+    """Safari on a phone zooms the whole page in when one place is tapped twice within a moment, and a
+    control that changes in place ("See all", then "Show fewer") is tapped twice all the time. Everything
+    that is pressed, on every page, takes taps and scrolls and never that zoom (ml.css)."""
+    o, page = opened, opened.page
+    for path, ready, press in [("/relationships", ".lin-page .shelf", None), ("/models", ".tlist-row", None),
+                               ("/models/fct_marketing", ".thing-page .cols-card", "button.stop"), ("/metrics", ".mrow", None), ("/metrics/spend", ".metric-flow", None),
+                               ("/dashboards/growth", ".dash-grid, .dashboard, main", None)]:
+        page.goto(f"{site}{path}")
+        page.locator(ready).first.wait_for()
+        if press:
+            page.locator(press).first.click()  # an opened list is made of things to press too
+        loose = page.evaluate(f"""() => [...{ROOT}.querySelectorAll('a[href], button, summary, input, select, textarea, [role=row], [role=option], [tabindex]')]
+          .filter((node) => node.getClientRects().length && getComputedStyle(node).touchAction === 'auto')
+          .map((node) => `${{node.tagName}}.${{node.className}}`)""")
+        assert loose == [], path
     assert o.errors == []

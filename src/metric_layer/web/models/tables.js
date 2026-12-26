@@ -1,7 +1,8 @@
 // Data > Tables, in ml dev's own frame (the address is still /models): every table of the project,
 // laid out like the Metrics list. A search box, a side list of the kinds of table and the project's
 // areas, and one row for each table: its tile and name, what it is, how much is built straight from
-// it (a small bar, so the tables that matter most are seen first), and its rows.
+// it (a small bar, so the tables that matter most are seen first), and its rows. A table nothing
+// is built from that other tables join says how many it groups, on the same bar.
 //
 //   /models                  All tables: facts, dimensions, models, other tables, steps and seeds,
 //                            each kind under its heading, the most built-on first. A long kind shows
@@ -19,7 +20,7 @@ import { openPopover } from "../controls/popover.js";
 import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
-import { GROUPS, areaOf, built, byBuilt, children, groupOf, hrefOf, isData, label, loadGraph, parents, soft, what } from "../lineage/graph.js";
+import { GROUPS, areaOf, built, children, groupOf, hrefOf, isData, joiners, label, loadGraph, parents, soft, what } from "../lineage/graph.js";
 import { has, lineageStyles, predictedMark, short, tile } from "../lineage/parts.js";
 import { num, pageLink } from "../metrics/tiles.js";
 import { dataHead, dataTitle } from "../pages/data.js";
@@ -50,7 +51,11 @@ export async function renderTables(main, view) {
 
   const all = [...graph.nodes.values()].filter(isData);
   const inProject = all.filter((node) => node.kind !== "source");
-  const most = Math.max(...all.map((node) => built(graph, node.id)), 1);
+  // What leans on a table: what is built straight from it; for a table nothing is built from, the
+  // tables that join it (their numbers are grouped by it). One scale for both, and the order of a kind.
+  const leansOn = (node) => built(graph, node.id) || joiners(graph, node.id).length;
+  const byLeans = (nodes) => [...nodes].sort((a, b) => leansOn(b) - leansOn(a) || label(a).localeCompare(label(b)));
+  const most = Math.max(...all.map(leansOn), 1);
   const anyRows = all.some((node) => typeof node.rows === "number");
   const inKind = new Map(ORDER.map((key) => [key, all.filter((node) => groupOf(node) === key)]));
   const inArea = new Map();
@@ -58,7 +63,8 @@ export async function renderTables(main, view) {
   const areas = inArea.size > 3 ? [...inArea].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) : [];
   if (query.get("area") && !inArea.has(query.get("area"))) query.delete("area");
 
-  const input = el("input", { type: "search", class: "field search-field", placeholder: `Search ${plural(all.length, "table")}`, "aria-label": "Search tables", autocomplete: "off", spellcheck: "false" });
+  // The box says the number "All tables" says; a search still finds the raw tables beside them.
+  const input = el("input", { type: "search", class: "field search-field", placeholder: `Search ${plural(inProject.length || all.length, "table")}`, "aria-label": "Search tables", autocomplete: "off", spellcheck: "false" });
   input.value = query.get("search") || "";
   const list = el("div", { class: "metrics-body" });
   const pick = el("div", { class: "showing-slot" });
@@ -88,14 +94,16 @@ export async function renderTables(main, view) {
     const kids = children(graph, node.id).map((id) => graph.nodes.get(id));
     const metrics = kids.filter((each) => each.kind === "metric").length;
     const tables = kids.length - metrics;
+    const groups = kids.length ? 0 : joiners(graph, node.id).length;
     const bar = el("i", {});
-    bar.style.width = `${Math.max(Math.sqrt(kids.length / most) * 100, kids.length ? 6 : 0)}%`;
-    const leans = [metrics ? plural(metrics, "metric") : null, tables ? plural(tables, "table") : null].filter(Boolean).join(" · ");
+    bar.style.width = `${Math.max(Math.sqrt((kids.length || groups) / most) * 100, kids.length || groups ? 6 : 0)}%`;
+    const leans = groups ? `groups ${plural(groups, "table")}` : [metrics ? plural(metrics, "metric") : null, tables ? plural(tables, "table") : null].filter(Boolean).join(" · ");
     const made = el("div", { class: "tlist-row", role: "row" },
       el("div", { class: "tlist-name", role: "cell" }, tile(node, 26), el("span", { class: "tlist-title" },
         pageLink(view, hrefOf(view, node), el("span", { class: "tlist-word" }, soft(label(node))), { class: "tlist-link", title: label(node) }), predictedMark(node))),
       el("div", { class: "tlist-desc", role: "cell" }, what(node, 150)),
-      el("div", { class: "tlist-leans tlist-num", role: "cell", title: `${plural(kids.length, "thing")} built straight from it` },
+      el("div", { class: "tlist-leans tlist-num", role: "cell", title: groups ? `Nothing is built from it. ${plural(groups, "table")} ${groups === 1 ? "joins" : "join"} it, so ${groups === 1 ? "its" : "their"} numbers can be grouped by it`
+        : `${plural(kids.length, "thing")} built straight from it` },
         el("span", { class: "tlist-track", "aria-hidden": "true" }, bar), leans || none()),
       el("div", { class: "tlist-num tlist-end", role: "cell" }, anyRows ? (typeof node.rows === "number" ? short(node.rows) : none()) : parents(graph, node.id).length ? plural(parents(graph, node.id).length, "input") : none()));
     made.dataset.name = node.name;
@@ -120,7 +128,7 @@ export async function renderTables(main, view) {
     const parts = [el("div", { class: "tlist-head", role: "row" },
       ["Table", "What it is", "Built on it"].map((text) => el("span", { role: "columnheader" }, text)), el("span", { role: "columnheader", class: "tlist-end" }, anyRows ? "Rows" : "Made from"))];
     for (const key of ORDER) {
-      const these = byBuilt(graph, shown.filter((node) => groupOf(node) === key));
+      const these = byLeans(shown.filter((node) => groupOf(node) === key));
       if (!these.length) continue;
       const whole = Boolean(want) || Boolean(role) || these.length <= 12;
       const limit = whole ? (opened.has(key) ? these.length : Math.min(these.length, MANY)) : FEW;

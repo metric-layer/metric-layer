@@ -349,6 +349,11 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .legend button[aria-pressed="false"] .key { opacity: 0.35; }
 .legend button.reset { color: var(--accent-ink); font-weight: 500; }
 .ml button:focus-visible, .ml a:focus-visible, .ml [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Safari on a phone zooms the whole page in when one place is tapped twice within a moment, and a
+   control that changes in place is tapped twice all the time ("See all", then "Show fewer").
+   Whatever is pressed takes taps and scrolls, never that zoom; two fingers still zoom. (:where
+   keeps this as weak as a bare tag, so a part with its own touch-action keeps it.) */
+.ml :where(a, button, summary, label, input, select, textarea, [role="button"], [role="option"], [role="tab"], [role="menuitem"], [role="row"], [tabindex]) { touch-action: manipulation; }
 .key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--key, var(--chart-accent)); }
 .key.line { width: 16px; height: 3px; }
 .key.dash { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--key, var(--predicted)); }

@@ -56,6 +56,8 @@ a.stop, button.stop { cursor: pointer; border-radius: 10px; }
 /* each stop draws the stretch to the next one, from its own colour to the next one's */
 .flowline-row > li:not(:last-child) > .stop::before { content: ""; position: absolute; left: 18px; top: 16.5px; width: 100%; height: 3px; background: linear-gradient(90deg, var(--k), var(--next, var(--k))); opacity: 0.55; pointer-events: none; }
 .flowline-row > li:not(:last-child) > .stop.is-here::before { top: 16.5px; }
+/* a table nothing is built on, tied to what it groups: dashed, because that is a join and not a build */
+.flowline-row > li:not(:last-child) > .stop.joins-on::before { opacity: 0.8; -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 7px, transparent 7px 13px); mask-image: repeating-linear-gradient(90deg, #000 0 7px, transparent 7px 13px); }
 @media (hover: hover) { a.stop:hover .kind-tile, button.stop:hover .kind-tile { transform: translateY(-2px); } }
 .stop-count { font-size: 34px; line-height: 1.08; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .stop-label { font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -142,7 +144,6 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 .thing-hero h1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; overflow-wrap: anywhere; }
 .thing-hero h1 > .metric-title { min-width: 0; }
 .thing-what { margin: 8px 0 0; font-size: 16px; line-height: 24px; color: var(--ink-2); max-width: 78ch; text-wrap: pretty; overflow-wrap: anywhere; }
-.thing-what.is-whole { white-space: pre-line; }
 .thing-what-more { position: relative; display: block; margin-top: 2px; padding: 4px 0; border: 0; background: none; color: var(--accent-ink); font-size: 13px; font-weight: 500; }
 .thing-what-more::after { content: ""; position: absolute; inset: -9px -6px; }
 .thing-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 14px 0 0; font-size: 13px; color: var(--muted); }
@@ -250,6 +251,39 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 .tlist-said { margin: 14px 0 0; font-size: 13px; color: var(--muted); max-width: 78ch; }
 .rail-lead .kind-tile { --s: 18px; }
 
+/* ---- a sheet over the page: all of a long description, with the page under it left where it is ---- */
+.sheet-overlay { position: fixed; inset: 0; z-index: 57; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: var(--scrim); touch-action: none; animation: sheet-fade 0.16s ease-out; }
+.sheet { display: flex; flex-direction: column; width: min(680px, 100%); max-height: min(720px, 100%); min-height: 0; border: 1px solid var(--control-line); border-radius: 18px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow-pop); animation: sheet-in 0.22s cubic-bezier(0.22, 0.8, 0.24, 1); }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 16px 16px 16px 22px; border-bottom: 1px solid var(--line); }
+.sheet-title { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.sheet-names { display: grid; min-width: 0; }
+.sheet-names h2 { margin: 0; font-size: 17px; line-height: 22px; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.sheet-names span { font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.sheet-close { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border: 0; border-radius: 999px; background: var(--chip); color: var(--ink-2); cursor: pointer; }
+@media (hover: hover) { .sheet-close:hover { color: var(--ink); background: color-mix(in oklab, var(--ink) 12%, transparent); } }
+.sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 18px 22px 22px; font-size: 15px; line-height: 23px; color: var(--ink-2); overflow-wrap: anywhere; text-wrap: pretty; }
+.ml .sheet-body:focus-visible { outline-offset: -2px; border-radius: 0 0 18px 18px; }
+.sheet-body > :first-child { margin-top: 0; } .sheet-body > :last-child { margin-bottom: 0; }
+.sheet-body p { margin: 0 0 12px; }
+.sheet-body h3 { margin: 18px 0 6px; font-size: 14px; line-height: 20px; font-weight: 650; color: var(--ink); }
+.sheet-body ul, .sheet-body ol { margin: 0 0 12px; padding-left: 22px; }
+.sheet-body li { margin: 3px 0; }
+.sheet-body li > ul, .sheet-body li > ol { margin: 4px 0 6px; }
+.sheet-body strong { font-weight: 650; color: var(--ink); }
+.sheet-body code { padding: 1px 5px; border-radius: 5px; background: var(--chip); font: 13px/1.4 var(--mono); }
+@keyframes sheet-fade { from { opacity: 0; } }
+@keyframes sheet-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+/* on a phone it comes up from the bottom, as wide as the screen (the sheet sits outside .lin, so
+   this goes by the window) */
+@media (max-width: 640px) {
+  .sheet-overlay { align-items: flex-end; padding: 0; }
+  .sheet { width: 100%; max-height: 86%; border-width: 1px 0 0; border-radius: 20px 20px 0 0; animation: sheet-up 0.28s cubic-bezier(0.22, 0.8, 0.24, 1); }
+  .sheet-head { padding: 14px 12px 14px 18px; }
+  .sheet-body { padding: 16px 18px calc(22px + env(safe-area-inset-bottom, 0px)); font-size: 16px; line-height: 24px; }
+  .ml .sheet-body:focus-visible { border-radius: 0; }
+}
+
 /* ---- narrow space: a phone, or a small frame ---- */
 @container lin (max-width: 860px) {
   .tlist { --cols: minmax(150px, 1fr) minmax(0, 1.5fr) 190px 72px; }
@@ -282,16 +316,21 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
   .flowline-caps { display: none; }
   .flowline-head { padding: 14px 16px 0; }
   .flowline-row { grid-template-columns: minmax(0, 1fr); padding: 14px 16px 16px; }
-  .stop { grid-template-columns: 36px auto minmax(0, 1fr); align-items: center; gap: 0 12px; padding: 0 0 18px; min-height: 44px; }
+  /* the count has room for four digits ("1,265"), so every stop's words start on one line down the card */
+  .stop { grid-template-columns: 36px 64px minmax(0, 1fr); align-items: center; gap: 0 12px; padding: 0 0 18px; min-height: 44px; }
+  /* the captions the wide line has above it: each over the first stop of its side, the line running on past it */
+  .flowline-row > li[data-cap]::before { content: attr(data-cap); display: block; height: 26px; padding-left: 48px; font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+  .flowline-row > li:has(+ li[data-cap]) > .stop::before, .flowline-row > li:has(+ li[data-cap]) > .stop.is-here::before { height: calc(100% + 26px); }
   .flowline-row > li:last-child > .stop { padding-bottom: 0; }
   .stop .kind-tile, .stop.is-here .kind-tile { --s: 36px !important; margin: 0; grid-row: 1 / span 2; }
-  .stop-count { font-size: 24px; grid-column: 2; grid-row: 1 / span 2; min-width: 44px; }
+  .stop-count { font-size: 24px; grid-column: 2; grid-row: 1 / span 2; }
   .stop-label { grid-column: 3; align-self: end; }
   .stop-note { grid-column: 3; margin: 0; align-self: start; }
   .stop:not(:has(.stop-note)) .stop-label { grid-row: 1 / span 2; align-self: center; }
   .stop-name { grid-column: 2 / span 2; grid-row: 1; align-self: end; -webkit-line-clamp: 2; }
   .stop-kind { grid-column: 2 / span 2; grid-row: 2; margin: 0; align-self: start; }
   .flowline-row > li:not(:last-child) > .stop::before, .flowline-row > li:not(:last-child) > .stop.is-here::before { left: 16.5px; top: 18px; width: 3px; height: 100%; background: linear-gradient(180deg, var(--k), var(--next, var(--k))); }
+  .flowline-row > li:not(:last-child) > .stop.joins-on::before { -webkit-mask-image: repeating-linear-gradient(180deg, #000 0 6px, transparent 6px 11px); mask-image: repeating-linear-gradient(180deg, #000 0 6px, transparent 6px 11px); }
   .strip-panel { padding: 12px 14px 14px; }
   .strip-panel-head .lin-filter { flex: 1 1 100%; }
   .ml .lin-filter > .field { min-height: 44px; }
@@ -319,4 +358,5 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 }
 @media (prefers-reduced-motion: reduce) {
   .scard, .stop .kind-tile, .thing.boxed { transition: none; }
+  .sheet-overlay, .sheet { animation: none; }
 }

@@ -19,14 +19,16 @@ its GitHub release has its section here as the notes.
   dashboard, one line of stops from raw data to dashboards, and shelves of places to start (dashboards, bookmarked
   metrics, the tables most is built on, raw data by where it comes in, and the project's areas). A table's page and
   a metric's page carry the same line with the thing on it: what is behind it and what is built on it, each a count
-  that opens its list. Nothing draws the whole project, so hundreds of tables stay readable. Linking tables is under
-  **Edit links**.
+  that opens its list. A dimension that tables only join says what it groups the numbers of, on the line and in the
+  Tables list (`groups 7 tables`). Nothing draws the whole project, so hundreds of tables stay readable. Linking
+  tables is under **Edit links**.
 - One colour and one drawing for each kind of thing (raw data, seeds, steps, facts, dimensions, other tables, metrics
   and dashboards, and orange for what is predicted), the same on every page.
 - A drawing for each type of column, and `$`, `#` or `%` beside a metric.
-- A table's page shows what the project's YAML says of each column. `GET /models/{name}` carries it, and
-  `GET /lineage` says how each metric is calculated and its category, how each table is kept, and where a raw
-  table is in the warehouse.
+- A table's page shows what the project's YAML says of each column, and all of a long description opens over the
+  page with its headings and lists. `GET /models/{name}` carries the columns' descriptions, and `GET /lineage` says
+  how each metric is calculated and its category, how each table is kept, where a raw table is in the warehouse,
+  and which tables a Python file writes: a Python model is named for its table, not its file.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
@@ -54,6 +56,8 @@ its GitHub release has its section here as the notes.
 - Changing a filter, the grain or what a chart is grouped by no longer moves the page. A browser that was scrolled
   down jumped up, on a dashboard all the way to the top, because each chart is emptied before it is drawn again.
 - Seeds, and tables that only other tables are built from, are no longer offered to be set up or suggested as links.
+- Safari on a phone no longer zooms the page in when one place is tapped twice quickly, as happens with a control
+  that opens and closes where it is.
 - An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
 - dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
   ml writes used forms dbt 2 refuses.

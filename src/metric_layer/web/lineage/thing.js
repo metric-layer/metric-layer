@@ -7,7 +7,8 @@
 // Top to bottom, the same for every kind:
 //
 //   what it is      its tile in its kind's colour, its name, its kind, Predicted when it is, what
-//                   the project says of it, and a line of facts: where it is in the warehouse, how
+//                   the project says of it (two lines; "Show all of it" opens the whole of it in a
+//                   sheet over the page), and a line of facts: where it is in the warehouse, how
 //                   it is kept, its rows, the file that makes it (a press opens it, or copies its path)
 //   where it sits   the line of stops with this thing in the middle: how much is behind it and how
 //                   much is built on it; each number opens the list, nearest first (parts.js's strip)
@@ -31,8 +32,8 @@ import { drawn, num, pageLink } from "../metrics/tiles.js";
 import { dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
-import { GROUPS, built, byBuilt, children, groupOf, inputs, isData, isTable, joinsIn, joinsOut, kindWord, label, reach, soft, systemOf, tablesPath, tidy, what } from "./graph.js";
-import { filterBox, has, scard, shelf, short, some, strip, thing, thingRows, tile, wayback } from "./parts.js";
+import { GROUPS, built, byBuilt, carried, children, groupOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindWord, label, reach, soft, systemOf, tablesPath, tidy, what } from "./graph.js";
+import { filterBox, has, openSheet, prose, scard, shelf, short, some, strip, thing, thingRows, tile, wayback } from "./parts.js";
 
 const MADE = { incremental: "A table, added to on each run", view: "A view", table: "A table, rebuilt on each run", ephemeral: "Worked out on the way, never stored",
   seed: "Loaded from a CSV file", snapshot: "A snapshot, kept on each run", materialized_view: "A view the warehouse keeps up to date" };
@@ -266,18 +267,18 @@ function folds(view, graph, node, model, page, why = "") {
   }
 
   // A dimension feeds nothing, yet a change to it reaches every table that joins to it: the tables
-  // that join to this thing, or to anything built from it, and what those carry.
-  const within = new Set([node.id, ...reach(graph, node.id, "down")]);
-  const joined = [...new Set([...within].flatMap((each) => joinsIn(graph, each).map((link) => link.from)))].filter((each) => !within.has(each));
+  // that join to this thing, or to anything built from it, and what those carry (graph.js counts
+  // them, for this row and for the line of stops alike).
+  const joined = joiners(graph, node.id);
   if (joined.length) {
-    const past = new Set(joined.flatMap((each) => reach(graph, each, "down")).filter((each) => !within.has(each)));
-    const of = (kind) => [...past].filter((each) => graph.nodes.get(each).kind === kind).length;
-    const carried = of("metric") ? `, with ${plural(of("metric"), "metric")}${of("dashboard") ? ` on ${plural(of("dashboard"), "dashboard")}` : ""}` : "";
-    const down = within.size - 1;
-    const says = `${down ? `${plural(down, "thing")} ${down === 1 ? "is" : "are"} built from it` : "Nothing is built from it"} · ${plural(joined.length, "table")} ${joined.length === 1 ? "joins" : "join"} to ${down ? "that" : "it"}${carried}`;
+    const { metrics, dashboards } = carried(graph, node.id);
+    const with_ = metrics.length ? `, with ${plural(metrics.length, "metric")}${dashboards.length ? ` on ${plural(dashboards.length, "dashboard")}` : ""}` : "";
+    const down = reach(graph, node.id, "down").length;
+    const says = `${down ? `${plural(down, "thing")} ${down === 1 ? "is" : "are"} built from it` : "Nothing is built from it"} · ${plural(joined.length, "table")} ${joined.length === 1 ? "joins" : "join"} to ${down ? "that" : "it"}${with_}`;
     parts.push(fold("What a change reaches", says, () => [
-      el("p", { class: "reach-says" }, `A change to ${label(node)} reaches what is built from it (the line above counts those), and the tables that join to it or to something built from it${carried}.`),
-      thingRows(view, graph, byBuilt(graph, joined.map((each) => graph.nodes.get(each))), { right: () => "joins to it", page }),
+      el("p", { class: "reach-says" }, down ? `A change to ${label(node)} reaches what is built from it (the line above counts those), and the tables that join to it or to something built from it${with_}.`
+        : `Nothing is built from ${label(node)}, yet a change to it reaches the ${joined.length === 1 ? "table that joins" : "tables that join"} to it${with_}.`),
+      thingRows(view, graph, byBuilt(graph, joined), { right: () => "joins to it", page }),
     ], page));
   }
 
@@ -318,31 +319,23 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
   dataTitle(view, path, label(node));
   const written = String((model && model.description) || node.description || "");
   const description = tidy(written);
-  // All of it keeps the paragraphs and lists the project wrote, without the Markdown marks around
-  // them; a line that only goes on with a sentence (it starts in small letters) joins the one before.
-  const whole = written.replace(/\*\*|__|`/g, "").replace(/^#+\s*/gm, "").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n")
-    .replace(/([^\n])\n(?=[a-z(])/g, "$1 ").trim();
   const rowsAbout = model && typeof model.rowsAbout === "number" ? model.rowsAbout : typeof node.rows === "number" ? node.rows : null;
   const materialized = model ? model.materialized : node.materialized;
   const relation = (model && model.relation) || node.relation || null;
   const file = model ? model.file || model.sqlFile : node.file;
   const predicted = Boolean(node.predicted || group === "predicted" || (model && model.madeBy));
 
-  // What the project says of it: two lines, and the rest on request.
+  // What the project says of it: two lines. All of it opens in a sheet over the page, with the
+  // paragraphs and lists the project wrote, so however long it is the page stays where it is.
   const lede = el("p", { class: `thing-what${description ? " clamp" : ""}` }, description || what(node) || GROUPS[group].says);
-  const all = el("button", { type: "button", class: "thing-what-more", "aria-expanded": "false" }, "Show all of it");
+  const all = el("button", { type: "button", class: "thing-what-more", "aria-haspopup": "dialog" }, "Show all of it");
   all.hidden = true;
   all.addEventListener("click", () => {
-    const open = lede.classList.contains("clamp");
-    // Opened, the words stay where they start and the button goes down with their end; closed,
-    // the button stays under the finger, so the reader isn't left further down the page.
-    steadily(lede.parentNode, main, () => {
-      lede.classList.toggle("clamp", !open);
-      lede.classList.toggle("is-whole", open);
-      lede.textContent = open ? whole : description;
-      all.textContent = open ? "Show less" : "Show all of it";
-      all.setAttribute("aria-expanded", String(open));
-    }, open ? lede : all);
+    openSheet(view, {
+      label: `What the project says of ${label(node)}`,
+      title: [tile(node, 36, true), el("div", { class: "sheet-names" }, el("h2", {}, soft(label(node))), el("span", {}, kindWord(node)))],
+      body: prose(written),
+    });
   });
 
   const head = el("header", { class: "thing-head" },

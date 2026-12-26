@@ -7,18 +7,20 @@
 //   shelf       a title, a count and a row of cards to flick through; "See all" opens it in place
 //   flowline    the line of stops from raw data to dashboards
 //   strip       that line with one thing in the middle: what is behind it, what is built on it
+//               (for a table nothing is built on that other tables join: what it groups)
 //   wayback     one line from a thing back to the raw data under it
 //   finder      the search box that finds anything
 //   thingRows   a list of things, each with what it is
+//   openSheet   a sheet over the page for something long to read; prose() lays its words out
 //
 // Anything here that redraws after a pick does it through steadily() (dom.js), so the page never
 // moves under the reader.
 
-import { el, steadily } from "../dom.js";
+import { el, keepFocus, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { catalogStyles, num, pageLink } from "../metrics/tiles.js";
-import { GROUPS, STOPS, areaOf, built, calcWords, find, groupOf, hops, hrefOf, kindWord, label, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
+import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, find, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
 
 const sheets = new WeakMap(); // the stylesheet's link -> a promise for it
 let made = 0; // for ids
@@ -186,28 +188,57 @@ export function shelf(page, title, count, items, draw, { big = false, shown = 12
 
 // ---- the line of stops ----
 
-// flowline(stops, {head, caps, panel, cols, label}): stops are {key, node}; each draws the stretch
-// to the next one, from its own colour to the next one's.
+// flowline(stops, {head, caps, panel, cols, label}): stops are {key, node, cap?}; each draws the
+// stretch to the next one, from its own colour to the next one's. `caps` are the captions above a
+// wide line; on a phone the line stands upright and each side's caption, `cap`, sits over its
+// first stop.
 export function flowline(stops, { head = null, caps = null, panel = null, cols = null, label: says = "" } = {}) {
   stops.forEach((stop, at) => {
     if (stops[at + 1]) stop.node.style.setProperty("--next", `var(--k-${stops[at + 1].key})`);
   });
   const box = el("section", { class: "flowline", "aria-label": says },
     head ? el("h2", { class: "flowline-head" }, head) : null, caps,
-    el("ol", { class: "flowline-row" }, stops.map((stop) => el("li", {}, stop.node))), panel);
+    el("ol", { class: "flowline-row" }, stops.map((stop) => el("li", stop.cap ? { "data-cap": stop.cap } : {}, stop.node))), panel);
   box.style.setProperty("--cols", cols || `repeat(${stops.length}, minmax(0, 1fr))`);
   return box;
 }
 
 // Where a thing sits: what is behind it and what is built on it, as numbers. Each number opens a
 // list of those things under the line, nearest first.
+//
+// A table nothing is built on, that other tables join (a dimension, most of the time), isn't the
+// end of the line: its side says what it groups, the tables that join it and the metrics and
+// dashboards those carry, tied to it by a dashed line, because that is a join and not a build.
 export function strip(view, graph, node, page) {
   const behind = hops(graph, node.id, "up");
   const ahead = hops(graph, node.id, "down");
-  const side = (far) => STOPS.map((stop, at) => ({ ...stop, list: [...far.keys()].filter((id) => id !== node.id).map((id) => graph.nodes.get(id)).filter((each) => stopOf(each) === at) }))
-    .filter((group) => group.list.length);
-  const left = side(behind);
-  const right = side(ahead);
+  const name = label(node);
+  const s = (list, one, many) => `${num(list.length)} ${list.length === 1 ? one : many}`;
+  const side = (far, word) => STOPS.map((stop, at) => ({ ...stop, list: [...far.keys()].filter((id) => id !== node.id).map((id) => graph.nodes.get(id)).filter((each) => stopOf(each) === at) }))
+    .filter((group) => group.list.length)
+    .map((group) => {
+      const many = (group.list.length === 1 ? group.one : group.many).toLowerCase();
+      return { ...group,
+        list: [...group.list].sort((a, b) => far.get(a.id) - far.get(b.id) || built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b))),
+        says: `${num(group.list.length)} ${many} ${word === "back" ? "behind it" : "built on it"}`,
+        title: `${num(group.list.length)} ${many} ${word === "back" ? "behind" : "built on"} ${name}`,
+        right: (each) => `${plural(far.get(each.id), "step")} ${word}` };
+    });
+  const left = side(behind, "back");
+  const built_ = side(ahead, "on");
+  // What it groups, when nothing is built on it.
+  const tables = built_.length ? [] : joiners(graph, node.id);
+  const { metrics, dashboards } = tables.length ? carried(graph, node.id) : { metrics: [], dashboards: [] };
+  const by = new Map(joinsIn(graph, node.id).map((link) => [link.from, link.column]));
+  const grouped = [
+    { ...STOPS[2], list: byBuilt(graph, tables), says: `${s(tables, "table joins it", "tables join it")}`, title: `${s(tables, "table that joins", "tables that join")} ${name}`,
+      right: (each) => (by.has(each.id) ? `by ${by.get(each.id)}` : "joins to it") },
+    { ...STOPS[4], list: byBuilt(graph, metrics), says: `${s(metrics, "metric", "metrics")} can be grouped by it`, title: `${s(metrics, "metric", "metrics")} that can be grouped by ${name}`,
+      right: (each) => (tableOf(graph, each.id) ? `from ${label(tableOf(graph, each.id))}` : "") },
+    { ...STOPS[5], list: byBuilt(graph, dashboards), says: `${s(dashboards, "dashboard shows", "dashboards show")} ${metrics.length === 1 ? "it" : "them"}`,
+      title: `${s(dashboards, "dashboard that shows", "dashboards that show")} ${metrics.length === 1 ? "it" : "them"}`, right: () => "" },
+  ].filter((group) => group.list.length);
+  const right = built_.length ? built_ : grouped;
   if (!left.length && !right.length) return null;
   const id = `strip-${++made}`;
   const panel = el("div", { class: "strip-panel", id, role: "region" });
@@ -215,41 +246,43 @@ export function strip(view, graph, node, page) {
   let open = null;
   const buttons = [];
   let box = null;
-  const stat = (group, far, word) => {
+  const stat = (group, cap) => {
     const many = group.list.length === 1 ? group.one : group.many;
     const button = el("button", { type: "button", class: `stop k-${group.key}`, "aria-expanded": "false", "aria-controls": id },
       tile(group.key, 36, true), el("span", { class: "stop-count" }, short(group.list.length)), el("span", { class: "stop-label" }, many));
-    button.setAttribute("aria-label", `${num(group.list.length)} ${many.toLowerCase()} ${word === "back" ? "behind it" : "built on it"}`);
+    button.setAttribute("aria-label", group.says);
     button.addEventListener("click", () => {
       open = open === button ? null : button;
       steadily(box, page, () => {
         for (const each of buttons) each.setAttribute("aria-expanded", String(each === open));
         panel.hidden = !open;
-        panel.replaceChildren(...(open ? [listing(view, graph, group, far, word, node, page)] : []));
-        if (open) panel.setAttribute("aria-label", panel.querySelector("h3").textContent);
+        panel.replaceChildren(...(open ? [listing(view, graph, group, page)] : []));
+        if (open) panel.setAttribute("aria-label", group.title);
       }, button);
     });
     buttons.push(button);
-    return { key: group.key, node: button };
+    return { key: group.key, node: button, cap };
   };
   const group = groupOf(node);
-  const here = { key: group, node: el("div", { class: `stop is-here k-${group}`, "aria-current": "true" }, tile(node, 44, true),
-    el("span", { class: "stop-name" }, soft(label(node))), el("span", { class: "stop-kind" }, kindWord(node))) };
+  const here = { key: group, node: el("div", { class: `stop is-here k-${group}${grouped.length && !built_.length ? " joins-on" : ""}`, "aria-current": "true" }, tile(node, 44, true),
+    el("span", { class: "stop-name" }, soft(name)), el("span", { class: "stop-kind" }, kindWord(node))) };
   const cap = (text, from, span) => {
     const made_ = el("span", {}, text);
     made_.style.gridColumn = `${from} / span ${span}`;
     return made_;
   };
+  const after = built_.length ? "Built on it" : "Groups the numbers of";
   const caps = el("div", { class: "flowline-caps", "aria-hidden": "true" },
-    left.length ? cap("Behind it", 1, left.length) : null, right.length ? cap("Built on it", left.length + 2, right.length) : null);
-  box = flowline([...left.map((each) => stat(each, behind, "back")), here, ...right.map((each) => stat(each, ahead, "on"))],
+    left.length ? cap("Behind it", 1, left.length) : null, right.length ? cap(after, left.length + 2, right.length) : null);
+  box = flowline([...left.map((each, at) => stat(each, at ? null : "Behind it")), here, ...right.map((each, at) => stat(each, at ? null : after))],
     { caps, panel, label: "Where it sits, from raw data to dashboards", cols: [...left.map(() => "minmax(0, 1fr)"), "minmax(0, 1.5fr)", ...right.map(() => "minmax(0, 1fr)")].join(" ") });
   return box;
 }
 
-// The things of one stop, nearest first; a long list starts with eight and can be searched.
-function listing(view, graph, group, far, word, node, page) {
-  const list = [...group.list].sort((a, b) => far.get(a.id) - far.get(b.id) || built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b)));
+// The things of one stop, in the stop's order; a long list starts with eight and can be searched.
+//   group   {list, title, right(each)}: the things, what heads them, and the word at the end of each row
+function listing(view, graph, group, page) {
+  const { list } = group;
   const rows = el("div", {});
   let all = false;
   let want = "";
@@ -258,7 +291,7 @@ function listing(view, graph, group, far, word, node, page) {
     const shown = all || want ? hits : hits.slice(0, 8);
     rows.replaceChildren(shown.length ? el("ul", { class: "thing-rows" }, shown.map((each) => el("li", { class: "thing-row" }, thing(view, each),
       el("span", { class: "thing-why" }, each.kind === "metric" ? calcWords(each) || what(each) : what(each)),
-      el("span", { class: "thing-right" }, `${plural(far.get(each.id), "step")} ${word}`)))) : el("p", { class: "thing-none" }, `Nothing here matches "${want}".`));
+      el("span", { class: "thing-right" }, group.right(each))))) : el("p", { class: "thing-none" }, `Nothing here matches "${want}".`));
     if (shown.length < hits.length) {
       const more = el("button", { type: "button", class: "lin-more" }, `Show all ${num(hits.length)}`);
       more.addEventListener("click", () => {
@@ -273,9 +306,7 @@ function listing(view, graph, group, far, word, node, page) {
     steadily(rows, page, draw);
   }) : null;
   draw();
-  const many = (list.length === 1 ? group.one : group.many).toLowerCase();
-  return el("div", {}, el("div", { class: "strip-panel-head" },
-    el("h3", {}, `${num(list.length)} ${many} ${word === "back" ? "behind" : "built on"} ${label(node)}`), filter), rows);
+  return el("div", {}, el("div", { class: "strip-panel-head" }, el("h3", {}, group.title), filter), rows);
 }
 
 // ---- the way back ----
@@ -385,4 +416,126 @@ export function finder(view, graph, { onPick = null } = {}) {
   document.addEventListener("keydown", onKey, { signal: view.signal });
   return el("div", { class: "lin-begin" },
     el("div", { class: "search-box lin-find" }, icon("search", 18), input, el("kbd", { class: "kbd", "aria-hidden": "true" }, "/")), found);
+}
+
+// ---- a sheet over the page ----
+
+// What a project wrote of a thing, laid out to be read. Descriptions are written as Markdown, and
+// the page shows what was meant: paragraphs with their line breaks, a line all in bold (or one that
+// starts with #) as a small heading, lists with the numbers their writer gave them and one more
+// level under an item, **bold** and `code`. A line that only goes on with a sentence (it starts in
+// small letters) joins the one before. A YAML block that folds its lines hands a list over on one
+// line ("- **Paid** - bought - **Organic** - came by itself"): its items are told apart again.
+export function prose(written) {
+  const inline = (text) => String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean)
+    .map((part) => (/^\*\*.+\*\*$/.test(part) ? el("strong", {}, part.slice(2, -2)) : /^`.+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part.replace(/\*\*|__/g, "")));
+  const listOf = (list) => el(list.ordered ? "ol" : "ul", list.ordered && list.start > 1 ? { start: String(list.start) } : {},
+    list.items.map((item) => el("li", {}, inline(item.lines.join(" ")), item.sub ? listOf(item.sub) : null)));
+  const term = "\\*\\*[^*]+(?::\\*\\*|\\*\\*\\s*[-–:])\\s"; // "**Paid** - ", "**Paid:** ": an item that begins with what it is about
+  const folded = (text) => (new RegExp(`^${term}`).test(text) ? text.split(new RegExp(`\\s+[-*•]\\s+(?=${term})`)) : [text]);
+  const out = [];
+  let para = null; // the lines of the paragraph being read
+  let list = null; // {ordered, start, indent, items: [{lines, sub: a list}]}
+  let gap = false; // a blank line inside a list: the next line says whether the list goes on
+  const end = () => {
+    if (para) out.push(el("p", {}, para.flatMap((line, at) => [at ? el("br", {}) : null, ...inline(line)]).filter(Boolean)));
+    if (list) out.push(listOf(list));
+    para = null;
+    list = null;
+    gap = false;
+  };
+  for (const raw of String(written || "").replace(/\r/g, "").replace(/\t/g, "  ").split("\n")) {
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.replace(/\s+/g, " ").trim();
+    const mark = /^([-*•]|(\d+)[.)])\s+(.*)$/.exec(line);
+    const title = /^#+\s+(.*)$/.exec(line) || /^(?:\*\*|__)([^*_]+?):?(?:\*\*|__):?$/.exec(line);
+    if (!line) {
+      if (list) gap = true;
+      else end();
+    } else if (title) {
+      end();
+      out.push(el("h3", {}, title[1].replace(/:$/, "")));
+    } else if (mark) {
+      const made = { ordered: Boolean(mark[2]), start: Number(mark[2] || 1), indent,
+        items: (mark[2] ? [mark[3]] : folded(mark[3])).map((text) => ({ lines: [text], sub: null })) };
+      const last = list && list.items[list.items.length - 1];
+      if (list && indent > list.indent) { // an item under the last one
+        if (last.sub) last.sub.items.push(...made.items);
+        else last.sub = made;
+      } else if (list && list.ordered === made.ordered) list.items.push(...made.items);
+      else {
+        end();
+        list = made;
+      }
+      gap = false;
+    } else if (list && indent > list.indent) { // an item that goes on over the next line
+      const last = list.items[list.items.length - 1];
+      (last.sub && !gap ? last.sub.items[last.sub.items.length - 1] : last).lines.push(line);
+      gap = false;
+    } else {
+      if (list) end();
+      if (para && /^[a-z(]/.test(line)) para[para.length - 1] += ` ${line}`;
+      else para = [...(para || []), line];
+    }
+  }
+  end();
+  return out;
+}
+
+// openSheet(view, {title, label, body}) -> {node, close()}. The page under it stays exactly where
+// it is: nothing of it is drawn again, and no wheel, finger or key scrolls it while the sheet is
+// up. A card in the middle of a wide window; up from the bottom, at full width, on a phone
+// (lineage.css). Focus moves in and is kept in; the button, Escape and a press outside close it
+// and put the focus back where it was.
+//   title   what heads it (nodes); label   its name for a screen reader; body   what is read
+export function openSheet(view, { title, label: says, body }) {
+  const opener = view.root.getRootNode().activeElement;
+  const shut = el("button", { type: "button", class: "sheet-close", "aria-label": "Close" }, icon("x", 16));
+  const text = el("div", { class: "sheet-body", tabindex: "0" }, body); // focusable, so a keyboard can scroll it
+  const card = el("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": says },
+    el("div", { class: "sheet-head" }, el("div", { class: "sheet-title" }, title), shut), text);
+  const node = el("div", { class: "sheet-overlay" }, card);
+  const sheet = {
+    node, open: true,
+    close() {
+      if (!sheet.open) return;
+      sheet.open = false;
+      node.remove();
+      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+    },
+  };
+  shut.addEventListener("click", () => sheet.close());
+  // A press outside closes it: one that both began and ended outside, so words picked with the
+  // mouse from inside it to beyond its edge don't.
+  let outside = false;
+  node.addEventListener("pointerdown", (event) => {
+    outside = event.target === node;
+  });
+  node.addEventListener("click", (event) => {
+    if (outside && event.target === node) sheet.close();
+  });
+  // The keys that would scroll the page scroll what is read.
+  const far = () => ({ ArrowDown: 48, ArrowUp: -48, PageDown: text.clientHeight * 0.9, PageUp: -text.clientHeight * 0.9, " ": text.clientHeight * 0.9, End: text.scrollHeight, Home: -text.scrollHeight });
+  node.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      event.stopPropagation();
+      sheet.close();
+      return;
+    }
+    if (event.key in far() && !event.metaKey && !event.ctrlKey && !event.altKey && !(event.key === " " && event.target === shut)) {
+      event.preventDefault();
+      text.scrollTop += far()[event.key];
+      return;
+    }
+    keepFocus(card, event);
+  });
+  // A wheel over the scrim, or over words that all fit, would turn the page behind.
+  node.addEventListener("wheel", (event) => {
+    if (!text.contains(event.target) || text.scrollHeight <= text.clientHeight) event.preventDefault();
+  }, { passive: false });
+  view.signal.addEventListener("abort", () => sheet.close(), { once: true });
+  view.root.append(node);
+  shut.focus({ preventScroll: true });
+  return sheet;
 }

@@ -27,7 +27,8 @@ metrics, dashboards, and orange for what is predicted), the same on every page.
 
 Everything opens its own page. A table's page and a metric's page both carry the same line of stops with
 the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
-its list where it is. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
+its list where it is. A dimension that tables only join has, on its far side, what it groups the numbers of:
+those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
 the way back to its raw data, what it joins and by which column, and what a change to it reaches: `3 things
 are built from it · 40 tables join to that, with 152 metrics on 8 dashboards`. See
 [the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
@@ -36,7 +37,7 @@ or a metric opens its own page.
 
 The pages never draw the whole project, so they read the same with twenty tables or with hundreds. It all
 comes from `lineage.json`, which `ml build` writes: sources, seeds, tables, your own Python files (`@model`,
-with the metrics they read), forecasts and metrics. `GET /lineage` answers it as a graph.
+with the metrics they read and the tables they write), forecasts and metrics. `GET /lineage` answers it as a graph.
 
 ## The map
 

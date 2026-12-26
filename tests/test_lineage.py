@@ -54,6 +54,7 @@ def test_your_own_python_and_the_forecasts_stand_where_the_data_goes_through_the
     assert around(graph, file) == ({"metric.revenue", "metric.renewals", "metric.cancelled_customers"}, {"model.fct_customer_ltv"})
     assert around(graph, "forecast.predicted_sales") == ({"metric.sales"}, {"model.fct_predicted_sales"})
     nodes = {n["id"]: n for n in graph["nodes"]}
+    assert nodes[file]["writes"] == ["customer_ltv"] and nodes[file]["file"] == "predictions/customer_ltv/model.py"  # a page names it for its table
     assert {i for i, n in nodes.items() if n.get("predicted")} == {
         "model.fct_customer_ltv", "model.fct_predicted_sales", "model.fct_predicted_revenue",
         "metric.predicted_ltv", "metric.predicted_sales", "metric.predicted_revenue"}

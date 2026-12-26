@@ -3,7 +3,7 @@
 // build, then indexed, so stepping from one thing to the next asks the server nothing.
 //
 //   nodes   {id, kind, name, label, description, file, role?, rows?, metrics?, format?, featured?,
-//            predicted?, expression?, category?}
+//            predicted?, expression?, category?, writes?}
 //           kind: source, seed, model, snapshot, python, forecast, metric, dashboard
 //           role (tables): fact, dimension, step (a table only other tables are built from), seed, other
 //   edges   [from, to], the way the data flows
@@ -61,10 +61,16 @@ function kept(graph, key, make) {
   return graph.kept.get(key);
 }
 
-// A thing's name as people read it; a Python file by its last folder and name.
+// A thing's name as people read it. A Python model is named for the table it writes, as every
+// other table is, not for its file (predictions/customer_ltv/model.py is customer_ltv): the file
+// is the link beside it. A file that writes several, or a build from before the graph said which,
+// goes by its folder, or by its own name when that says more than "model".
 export const label = (node) => {
-  const text = String((node && (node.label || node.name)) || "");
-  return node && node.kind === "python" ? text.split("/").slice(-2).join("/") : text;
+  if (!node || node.kind !== "python") return String((node && (node.label || node.name)) || "");
+  if (Array.isArray(node.writes) && node.writes.length === 1) return String(node.writes[0]);
+  const parts = String(node.name || "").split("/");
+  const file = parts.pop().replace(/\.py$/, "");
+  return (parts.length && /^(model|models|main|__init__)$/.test(file) ? parts[parts.length - 1] : file) || String(node.name || "");
 };
 
 // A long name with places to break after each _ . and /, so it never breaks inside a word.
@@ -137,7 +143,7 @@ export function what(node, most = 120) {
   if (group === "seed") return "A CSV file kept in the project";
   if (group === "step") return "A step on the way to a table";
   if (node.kind === "forecast") return "A forecast: a metric predicted ahead";
-  if (group === "predicted") return "Made by a prediction in Python";
+  if (group === "predicted") return "A prediction written in Python";
   return "";
 }
 
@@ -174,6 +180,19 @@ export const parents = (graph, id) => graph.up.get(id) || [];
 export const children = (graph, id) => graph.down.get(id) || [];
 export const joinsOut = (graph, id) => graph.joinsTo.get(id) || [];
 export const joinsIn = (graph, id) => graph.joinedBy.get(id) || [];
+
+// A table nothing is built from still matters when tables join it: their numbers can be grouped by
+// it. The tables that join a thing (or anything built from it), then the metrics and dashboards
+// those carry: what a change to it reaches without being built from it.
+export const joiners = (graph, id) => kept(graph, `joiners ${id}`, () => {
+  const within = new Set([id, ...reach(graph, id, "down")]);
+  return [...new Set([...within].flatMap((each) => joinsIn(graph, each).map((link) => link.from)))].filter((each) => !within.has(each)).map((each) => graph.nodes.get(each));
+});
+export const carried = (graph, id) => kept(graph, `carried ${id}`, () => {
+  const within = new Set([id, ...reach(graph, id, "down")]);
+  const past = [...new Set(joiners(graph, id).flatMap((each) => reach(graph, each.id, "down")))].filter((each) => !within.has(each)).map((each) => graph.nodes.get(each));
+  return { metrics: past.filter((each) => each.kind === "metric"), dashboards: past.filter((each) => each.kind === "dashboard") };
+});
 
 // How much is built straight from a thing: what every list of things is sorted by, so the first
 // ones are the ones that matter most.

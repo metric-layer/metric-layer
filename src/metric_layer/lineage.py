@@ -68,7 +68,8 @@ def graph(manifest: dict, *, files: dict[str, str] | None = None, reads: dict[st
     for unique, source in each("sources"):
         table = str(source["name"])
         if source.get("source_name") == SOURCE and table in files:  # what a Python file of the project's own made
-            node = add({"id": f"python.{files[table]}", "kind": "python", "name": files[table], "file": files[table]}, unique)
+            node = add({"id": f"python.{files[table]}", "kind": "python", "name": files[table], "file": files[table], "writes": []}, unique)
+            nodes[node]["writes"].append(table)  # the tables this file writes: a page names it for its table, not its file
             edges |= {(f"metric.{metric}", node) for metric in reads.get(table, [])}
         elif source.get("source_name") == SOURCE and table in forecasts:
             node = add({"id": f"forecast.{table}", "kind": "forecast", "name": table, "file": "predictions/predictions.yml"}, unique)
@@ -138,10 +139,10 @@ def project_lineage(ws: Workspace) -> dict:
 
     A node: id, kind (source, seed, model, snapshot, python, forecast, metric, dashboard), name, label,
     description, file. A table adds role, rows, metrics (how many are counted from it), materialized
-    and predicted; a raw table adds relation, where the build knows it; a metric adds format, featured,
-    predicted, category and expression (how it is calculated, in words). An edge goes the way the data
-    does. A link is a join: {"from", "to", "column", "key", "entity", "kind"}, from the table that points
-    to the one it points at."""
+    and predicted; a raw table adds relation, where the build knows it; a Python file adds writes, the
+    tables it writes; a metric adds format, featured, predicted, category and expression (how it is
+    calculated, in words). An edge goes the way the data does. A link is a join: {"from", "to",
+    "column", "key", "entity", "kind"}, from the table that points to the one it points at."""
     from . import calculation, catalog, curation, dashboard_api
     from . import relationships
 
@@ -164,6 +165,8 @@ def project_lineage(ws: Workspace) -> dict:
                  "description": node.get("description") or "", "file": node.get("file")}
         if kind == "source" and node.get("relation"):
             shown["relation"] = node["relation"]
+        if kind == "python" and node.get("writes"):
+            shown["writes"] = list(node["writes"])
         if kind in TABLES:
             model = tables.get(name) or {}
             shown.update(description=model.get("description") or "", role=model.get("role") or catalog.role_of(kind, model),

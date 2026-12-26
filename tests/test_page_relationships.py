@@ -22,7 +22,9 @@ What is here:
 - in ml dev's own frame, the pages laid out as shelves: Lineage (a line of stops from raw data to
   dashboards, shelves of places to start, a box that finds anything), a table's page (where it
   sits, how it is made, what is built on it, its columns, its joins folded away), and what a
-  metric's page gains (the way back to raw data, and the line of stops);
+  metric's page gains (the way back to raw data, and the line of stops); a table nothing is built
+  on saying what it groups; all of a long description in a sheet over the page; a Python model
+  named for the table it writes;
 - read only (no way to write), and proposing a pull request (a host that offers it).
 """
 
@@ -1085,6 +1087,217 @@ def test_lineage_finds_anything_by_keyboard_and_a_long_shelf_opens_in_place(site
 
 
 # ---- read only, and proposing -------------------------------------------------------------------
+
+
+def test_a_table_nothing_is_built_on_says_what_it_groups(site, opened):
+    """A dimension other tables only join isn't the end of the line: its side of the line says what it groups, tied to it by a dashed line."""
+    page = opened.page
+
+    def only_joined(route):  # nothing is built from dim_channels any more; fct_marketing and fct_spend_fx still join it
+        response = route.fetch()
+        body = response.json()
+        body["edges"] = [edge for edge in body["edges"] if edge[0] != "model.dim_channels"]
+        route.fulfill(response=response, json=body)
+    page.route("**/api/lineage", only_joined)
+    page.goto(f"{site}/models/dim_channels")
+    flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
+    flow.wait_for()
+    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw table", "dim_channels Dimension", "2 Tables", "7 Metrics", "3 Dashboards"]
+    # each side has its caption: above a wide line, over the side's first stop on a phone's upright one
+    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Behind it", "", "Groups the numbers of", "", ""]
+    on_stops = flow.locator(".flowline-row > li[data-cap]").evaluate_all("(nodes) => nodes.map((node) => getComputedStyle(node, '::before').content)")
+    above = flow.locator(".flowline-caps span")
+    if opened.phone:
+        assert on_stops == ['"Behind it"', '"Groups the numbers of"'] and not above.first.is_visible()
+    else:
+        assert on_stops == ["none", "none"] and above.all_inner_texts() == ["BEHIND IT", "GROUPS THE NUMBERS OF"] and above.first.is_visible()
+    # the stretch from the table to what it groups is dashed, because it is a join and not a build; the others are whole
+    masks = flow.locator(".stop").evaluate_all("""(nodes) => nodes.map((node) => {
+      const style = getComputedStyle(node, "::before");
+      return (style.maskImage || style.webkitMaskImage || "none").startsWith("repeating-linear-gradient");
+    })""")
+    assert masks == [False, True, False, False, False] and "joins-on" in flow.locator(".stop.is-here").get_attribute("class")
+    # each number opens its list where it is
+    tables = flow.get_by_role("button", name="2 tables join it")
+    assert held(tables) and tables.get_attribute("aria-expanded") == "true"
+    panel = page.get_by_role("region", name="2 tables that join dim_channels")
+    assert hrefs(panel) == ["/models/fct_marketing", "/models/fct_spend_fx"]
+    assert [squash(text).split(" ")[-2:] for text in panel.locator(".thing-row").all_inner_texts()] == [["by", "channel_name"], ["by", "channel_name"]]
+    metrics = flow.get_by_role("button", name="7 metrics can be grouped by it")
+    assert held(metrics) and tables.get_attribute("aria-expanded") == "false"
+    panel = page.get_by_role("region", name="7 metrics that can be grouped by dim_channels")
+    assert panel.locator(".thing-row").count() == 7 and "/metrics/cpa" in hrefs(panel) and "/metrics/spend_converted" in hrefs(panel)
+    boards = flow.get_by_role("button", name="3 dashboards show them")
+    assert held(boards)
+    assert sorted(hrefs(page.get_by_role("region", name="3 dashboards that show them"))) == ["/dashboards/channels", "/dashboards/currencies", "/dashboards/growth"]
+    assert held(boards) and flow.locator(".strip-panel").is_hidden()
+    # the folded row counts the same things
+    more = page.get_by_role("region", name="More about dim_channels")
+    assert more.locator(".fold-title").all_inner_texts() == ["Joins", "What a change reaches", "Where it lives"]
+    assert more.locator(".fold-sum").nth(1).inner_text() == "Nothing is built from it · 2 tables join to it, with 7 metrics on 3 dashboards"
+    if opened.phone:
+        # the counts have a column of their own, wide enough for four digits, so the words start on one line down the card
+        boxes = flow.locator("button.stop").evaluate_all("""(nodes) => nodes.map((node) => [node.querySelector(".stop-count").getBoundingClientRect(), node.querySelector(".stop-label").getBoundingClientRect()]
+          .map((box) => [Math.round(box.left), Math.round(box.right)]))""")
+        assert len({label[0] for _, label in boxes}) == 1 and all(count[1] + 8 <= label[0] and label[0] - count[0] >= 72 for count, label in boxes)
+        assert page.evaluate(SHORT) == []
+    assert opened.fits()
+
+    # in the Tables list it says how many it groups, on the bar the others have
+    page.goto(f"{site}/models")
+    row = page.locator(".tlist-row[data-name=dim_channels]")
+    row.wait_for()
+    leans = row.locator(".tlist-leans")
+    assert squash(leans.inner_text()) == "groups 2 tables" and leans.locator(".tlist-track > i").evaluate("(node) => node.getBoundingClientRect().width") > 0
+    assert leans.get_attribute("title") == "Nothing is built from it. 2 tables join it, so their numbers can be grouped by it"
+    assert squash(page.locator(".tlist-row[data-name=dim_brands] .tlist-leans").inner_text()) == "2 tables"  # what is built on a table comes first
+    names = page.locator(".tlist-rows[aria-label=Dimensions] .tlist-row").evaluate_all("(nodes) => nodes.map((node) => node.dataset.name)")
+    assert names == ["dim_brands", "dim_channels", "dim_currencies", "dim_channel_groups"]  # by what leans on each, then by name
+
+    # a table something is built on keeps its line as it was
+    page.unroute("**/api/lineage")
+    page.goto(f"{site}/models/dim_brands")
+    flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
+    flow.wait_for()
+    assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Behind it", "", "Built on it", "", "", ""]
+    assert flow.locator(".stop.joins-on").count() == 0 and flow.get_by_role("button", name="5 tables built on it").count() == 1
+    assert opened.errors == []
+
+
+LONG = """Every row is one day of one channel.
+**What It Does:**
+It adds up what was spent
+and what came of it.
+Grain: one row for each day and channel
+1. **Joined to brands** - each row says which brand it is for, which gives us:
+  - the brand's name
+  - the brand's `currency`
+
+2. **Cleaned** - rows from before the first sale
+  are left out.
+
+**Kinds of row:**
+- **Paid** - bought, by the click - **Organic** - came by itself - **Other** - not known
+""" + "\n".join(f"Line {n} of what there is to say about it, long enough to need more than one line to read on a phone." for n in range(1, 31))
+
+
+def test_all_of_a_long_description_opens_in_a_sheet_and_the_page_stays_where_it_is(site, opened):
+    page = opened.page
+
+    def long(route):
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "description": LONG})
+    page.route("**/api/models/fct_marketing", long)
+    page.goto(f"{site}/models/fct_marketing")
+    lede = page.locator(".thing-what")
+    more = page.get_by_role("button", name="Show all of it")
+    more.wait_for()
+    two_lines = lede.evaluate("(node) => node.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(node).lineHeight) + 1")
+    assert two_lines and lede.inner_text().startswith("Every row is one day of one channel. What It Does:") and more.get_attribute("aria-haspopup") == "dialog"
+    page.mouse.wheel(0, 60)
+    page.wait_for_function("() => document.scrollingElement.scrollTop > 0")
+    place = lambda: page.evaluate(f"() => [document.scrollingElement.scrollTop, Math.round({ROOT}.querySelector('.thing-what-more').getBoundingClientRect().top), {ROOT}.querySelector('.thing-page').offsetHeight]")  # noqa: E731
+    before = place()
+    more.click()
+    sheet = page.get_by_role("dialog", name="What the project says of fct_marketing")
+    sheet.wait_for()
+    # the table's tile and name head it; the words are laid out as they were written
+    assert squash(sheet.locator(".sheet-title").inner_text()) == "fct_marketing Fact" and sheet.locator(".sheet-title .kind-tile.k-fact.filled").count() == 1
+    body = sheet.locator(".sheet-body")
+    assert body.locator("h3").all_inner_texts() == ["What It Does", "Kinds of row"]
+    assert body.locator("p").nth(0).inner_text() == "Every row is one day of one channel."
+    assert body.locator("p").nth(1).inner_text() == "It adds up what was spent and what came of it.\nGrain: one row for each day and channel"  # a sentence that goes on is joined; a new line is kept
+    steps = body.locator("ol > li")
+    assert steps.count() == 2 and steps.nth(0).locator("strong").inner_text() == "Joined to brands"
+    assert steps.nth(0).locator("ul > li").all_inner_texts() == ["the brand's name", "the brand's currency"] and steps.nth(0).locator("code").inner_text() == "currency"
+    assert squash(steps.nth(1).inner_text()) == "Cleaned - rows from before the first sale are left out."
+    # A YAML block that folds its lines hands this list over on one line: its three items are told apart again.
+    assert body.locator(":scope > ul > li").all_inner_texts() == ["Paid - bought, by the click", "Organic - came by itself", "Other - not known"]
+    assert body.locator(":scope > ul > li > strong").all_inner_texts() == ["Paid", "Organic", "Other"] and "**" not in body.inner_text()
+    # the page under it has not moved, and its two lines and the link are as they were
+    assert place() == before and two_lines and more.inner_text() == "Show all of it"
+    view = page.viewport_size
+    sheet.evaluate("(node) => Promise.all(node.getAnimations().map((each) => each.finished))")  # it has come up
+    box = sheet.bounding_box()
+    if opened.phone:  # up from the bottom, as wide as the screen
+        assert round(box["x"]) == 0 and round(box["width"]) == view["width"] and round(box["y"] + box["height"]) == view["height"]
+    else:  # a card in the middle
+        assert abs(box["x"] + box["width"] / 2 - view["width"] / 2) <= 1 and box["width"] <= 680 and box["y"] > 0 and box["y"] + box["height"] < view["height"]
+    # focus is in it and stays in it; no wheel, and no key that scrolls, moves the page under it
+    focused = lambda: page.evaluate(f"() => {{ const at = {ROOT}.activeElement; return at ? at.getAttribute('aria-label') || at.className : null; }}")  # noqa: E731
+    assert focused() == "Close"
+    page.keyboard.press("Tab")
+    assert focused() == "sheet-body"
+    page.keyboard.press("Tab")
+    assert focused() == "Close"
+    page.mouse.move(8, 8)
+    page.mouse.wheel(0, 400)  # over the scrim
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.wheel(0, 99999)  # over the words, to their end and past it
+    page.keyboard.press("End")
+    page.keyboard.press("PageDown")
+    page.wait_for_function(f"() => {{ const node = {ROOT}.querySelector('.sheet-body'); return node.scrollTop > 0 && node.scrollTop + node.clientHeight >= node.scrollHeight - 1; }}")
+    page.keyboard.press("Home")
+    page.wait_for_function(f"() => {ROOT}.querySelector('.sheet-body').scrollTop === 0")
+    assert place() == before
+    # Escape closes it and gives the focus back to the link
+    page.keyboard.press("Escape")
+    assert sheet.count() == 0 and focused() == "thing-what-more" and place() == before
+    # so does a press outside it, and its button
+    more.click()
+    sheet.wait_for()
+    body.locator("p").first.click()  # a press inside leaves it open
+    assert sheet.count() == 1
+    page.mouse.click(view["width"] / 2, 6) if opened.phone else page.mouse.click(8, view["height"] / 2)
+    assert sheet.count() == 0 and focused() == "thing-what-more"
+    more.click()
+    sheet.get_by_role("button", name="Close").click()
+    assert sheet.count() == 0 and place() == before
+    if opened.phone:
+        more.click()
+        assert page.evaluate(SHORT) == []
+        page.keyboard.press("Escape")
+    # a description that fits its two lines has no link, and no sheet
+    page.goto(f"{site}/models/dim_brands")
+    page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
+    assert page.get_by_role("button", name="Show all of it").count() == 0
+    assert opened.fits() and opened.errors == []
+
+
+def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
+    page = opened.page
+
+    def with_python(route):
+        response = route.fetch()
+        body = response.json()
+        for file, writes in (("predictions/customer_ltv/model.py", ["ltv_scores"]), ("predictions/churn.py", None), ("predictions/risk/model.py", ["risk_a", "risk_b"])):
+            body["nodes"].append({"id": f"python.{file}", "kind": "python", "name": file, "label": file, "description": "", "file": file, **({"writes": writes} if writes else {})})
+            body["edges"].append(["metric.spend", f"python.{file}"])
+        route.fulfill(response=response, json=body)
+    page.route("**/api/lineage", with_python)
+    page.goto(f"{site}/models?role=predicted")
+    page.locator(".tlist-row").first.wait_for()
+    # the table it writes; a file that writes several, or a build that didn't say, goes by its folder or its own name
+    rows = {squash(row.locator(".tlist-title").inner_text()): row for row in page.locator(".tlist-row").all()}
+    assert sorted(rows) == ["churn", "ltv_scores", "predicted_gross_adds", "risk"]
+    if not opened.phone:
+        assert rows["ltv_scores"].locator(".tlist-desc").inner_text() == "A prediction written in Python"
+    rows["ltv_scores"].get_by_role("link").click()
+    page.wait_for_function("() => location.search === '?focus=python.predictions%2Fcustomer_ltv%2Fmodel.py'")
+    page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
+    assert squash(page.locator("h1").inner_text()) == "ltv_scores Model Predicted" and page.locator(".thing-what").inner_text() == "A prediction written in Python"
+    assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
+    assert page.locator(".thing-facts .thing-file").inner_text() == "model.py"  # the file is the link beside it
+    assert page.title() == "ltv_scores · Lineage · Data"
+    # it is found by its table's name and by its file's
+    box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
+    assert box.count() == 0  # a thing's page has no box: the search is on Lineage
+    page.goto(f"{site}/relationships")
+    box.wait_for()
+    for typed in ("ltv scores", "customer_ltv/model.py"):
+        box.fill(typed)
+        assert squash(page.get_by_role("listbox", name="Matches").get_by_role("option").first.inner_text()).startswith("ltv_scores Model · ")
+    assert opened.fits() and opened.errors == []
 
 
 def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
