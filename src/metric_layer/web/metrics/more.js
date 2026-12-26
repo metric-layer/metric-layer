@@ -24,7 +24,7 @@
 // sat in a row called For developers.
 
 import { openFileButton } from "../dashboard.js";
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { share } from "../format.js";
 import { icon } from "../icons.js";
 import { readStored, storageKey, writeStored } from "../theme.js";
@@ -91,13 +91,13 @@ const rows = (items) => el("ul", { class: "fold-rows" }, items.map(([what, why])
 
 // ---- Group by ----
 
-function splits(metric, onSplit, onShow) {
+function splits(metric, view, onSplit, onShow) {
   const found = list(metric.dimensions).filter((each) => each && each.name && each.kind !== "time" && each.kind !== "entity");
   if (!found.length) return null;
   const buttons = new Map();
   let current = "";
-  // What a pick did, said under the options: the chart is above, maybe out of sight. It always says
-  // something, so a pick changes nothing's height down here.
+  // What a pick did, said under the options: the chart is above, maybe out of sight. On a phone it is
+  // two lines or three, so it is said steadily: a line less at the end of the page would move it.
   const said = el("span", {});
   const show = el("button", { type: "button", class: "link" }, "Show the chart");
   show.addEventListener("click", () => onShow());
@@ -105,7 +105,9 @@ function splits(metric, onSplit, onShow) {
   const press = () => {
     for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === current));
     const picked = found.find((each) => each.name === current);
-    said.textContent = picked ? `The chart is grouped by ${picked.label || picked.name}.` : "Pick one to group the chart by it.";
+    steadily(note, view.main, () => {
+      said.textContent = picked ? `The chart is grouped by ${picked.label || picked.name}.` : "Pick one to group the chart by it.";
+    });
   };
   const body = () => {
     const grid = el("div", { class: "split-grid", role: "group", "aria-label": "Group the chart by" });
@@ -258,7 +260,7 @@ function recent(recents) {
 
 export function moreCard(metric, view, { onSplit = () => {}, onShow = () => {}, extras = [], recents = null } = {}) {
   const kept = remembered(view);
-  const split = splits(metric, onSplit, onShow);
+  const split = splits(metric, view, onSplit, onShow);
   const parts = [split, usedIn(metric, view), related(metric, view), askFor(metric), source(metric, view, extras), recent(recents)].filter(Boolean);
   const folds = new Map(parts.map((part) => [part.key, fold(part.key, part.title, part.summary, part.body, kept)]));
   const node = el("section", { class: "card more-card", "aria-label": "More about this metric" }, [...folds.values()].map((each) => each.node));

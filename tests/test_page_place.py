@@ -105,6 +105,8 @@ def test_a_metrics_group_by_grain_and_zero(site, page):
 
 def test_the_group_by_row_under_the_chart(site, page):
     """It groups the chart above it without moving: the chart gets taller by its legend, the row stays."""
+    if page.viewport_size["width"] < 500:  # as wide as many phones, where the sentence under the options loses a line
+        page.set_viewport_size({"width": 360, "height": 740})
     page.goto(f"{site}/metrics/gross_adds")
     quiet(page)
     head = page.locator(".more-card .fold-head", has_text="Group by")

@@ -226,7 +226,7 @@ a.about-crumb::after { content: ""; position: absolute; inset: -10px -2px; }
 .col-name > svg { flex: none; align-self: center; color: var(--faint); }
 .col-row.is-open > .col-says, .col-row.is-open > .col-use { display: none; }
 /* A table named in what the project wrote: the code is the link (its own height, like a link in a sentence, with room to tap). */
-.ml a.code-link { position: relative; text-decoration: none; } .code-link::after { content: ""; position: absolute; inset: -14px -2px; }
+.ml a.code-link { position: relative; text-decoration: none; } .code-link::after { content: ""; position: absolute; inset: -15px -2px; }
 .ml a.code-link code { color: var(--accent-ink); }
 @media (hover: hover) { .ml a.code-link:hover code { text-decoration: underline; } }
 .col-says code, .col-open code { padding: 1px 5px; border-radius: 5px; background: var(--chip); font: 12px/1.4 var(--mono); color: var(--ink-2); }
