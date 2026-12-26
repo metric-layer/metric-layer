@@ -800,10 +800,26 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
 # ---- a metric's page, a table's page and Overview, as shelves --------------------------------------
 
 
+AT_REST = f"""(node) => {ROOT}.querySelector(".skeleton, [aria-busy], .refreshing") ? null : node.getBoundingClientRect().top"""
+
+
 def held(control) -> bool:
-    """Presses a control that opens or closes something in the page: whether it stayed where it was on screen."""
-    control.scroll_into_view_if_needed()
-    before = control.evaluate("(node) => node.getBoundingClientRect().top")
+    """Presses a control that opens or closes something in the page: whether it stayed where it was on screen.
+
+    It is pressed once the page is at rest: nothing is loading, and the control is where it was a moment ago,
+    twice over. A page that is still drawing moves it too (a metric's chart arrives above its line of stops),
+    and on a slow machine that came between the two readings and looked as if the press had moved it."""
+    before, same = None, 0
+    for _ in range(60):  # nine seconds at most, then it is pressed as it is
+        control.scroll_into_view_if_needed()
+        now = control.evaluate(AT_REST)
+        same = same + 1 if now is not None and now == before else 0
+        before = now
+        if same == 2:
+            break
+        control.page.wait_for_timeout(150)
+    if before is None:
+        before = control.evaluate("(node) => node.getBoundingClientRect().top")
     control.click()
     return abs(control.evaluate("(node) => node.getBoundingClientRect().top") - before) <= 1
 
