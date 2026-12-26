@@ -29,6 +29,7 @@ import { share } from "../format.js";
 import { icon } from "../icons.js";
 import { readStored, storageKey, writeStored } from "../theme.js";
 import { copyText } from "../logs.js";
+import { fileChip } from "../lineage/parts.js";
 import { inData } from "../pages/data.js";
 import { exampleQuery } from "./describe.js";
 import { metricPath, modelPath, pageLink } from "./tiles.js";
@@ -220,7 +221,9 @@ function source(metric, view, extras) {
     return [facts([
       metric.modelName ? ["Counted from", [pageLink(view, modelPath(view, metric.modelName), metric.modelName, { class: "catalog-link" }),
         el("span", { class: "dev-note" }, "its columns, links and SQL are on the table's page")], true] : null,
-      model.file ? ["Defined in", [el("span", { class: "dev-file" }, model.file), open]] : null,
+      // In ml dev's own frame the file is the link it is on a table's page: a press opens it, or copies its path.
+      model.file ? ["Defined in", inData(view) ? el("span", { class: "dev-file" }, fileChip(view, model.file, "The file that defines it", () => view.client(view.signal).post("/open", { metric: metric.name }), { whole: true }))
+        : [el("span", { class: "dev-file" }, model.file), open]] : null,
       metric.predicted ? ["Predicts", metric.predicts || "a metric"] : null,
       metric.predicted && typeof metric.heldOutError === "number" ? ["Held-out error", `${share(metric.heldOutError)} a day`, true] : null,
       // The definition as it was written, where the page above can't say it: an answer with no

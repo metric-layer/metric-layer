@@ -8,7 +8,8 @@
 //
 //   what it is      its tile in its kind's colour, its name, its kind, Predicted when it is, and
 //                   the first paragraph of what the project says of it (two lines; "Show all of it"
-//                   opens the whole of it in a sheet over the page). Then three quiet rows:
+//                   opens the whole of it in a sheet over the page). Where the project says
+//                   nothing, "No description yet", and what its kind means. Then three quiet rows:
 //                     Type               what the object is in the warehouse (Table, View,
 //                                        Incremental table…) and the settings the project set for it
 //                     In the warehouse   its full name, with a button that copies it, and its rows
@@ -16,33 +17,37 @@
 //                                        folder, and its file (a press opens it, or copies its
 //                                        path); then the file that describes it
 //   where it sits   the line of stops with this thing in the middle: how much is behind it and how
-//                   much is built on it; each number opens the list, nearest first (parts.js's strip)
-//   How it's made   a sentence, `name = input + input + 3 more`, the shortest way back to the raw
-//                   data in one line, and the SQL, folded
+//                   much is built on it; each number opens the list, nearest first (parts.js's
+//                   strip). A thing with nothing around it says so in a sentence
+//   How it's made   a sentence, `name = input + input + 3 more`, one way back to the raw data in
+//                   one line, and the SQL, folded: the names in its ref() and source() are links
 //   shelves         Metrics (the ones defined on it, simple ones first), Group by (the tables it
 //                   joins), Groups the numbers of (the tables that join it), Built from it (tables),
 //                   Shown on (dashboards)
 //   What's in it    its columns, each with its type, grouped by what each is for: the key, links
-//                   to other tables, dates, what simple metrics count, what you group by, the rest
+//                   to other tables, dates, what simple metrics count, what you group by, the rest.
+//                   A column's row opens in place: all of its description, every table it links
+//                   to and every metric that counts it
 //   folded          Joins (column to column, and the way to edit them), What a change reaches,
 //                   Semantic model (its name, key and entities, and why the table is a fact or a
 //                   dimension), then what other modules add (registerModelSection)
 //
 // A count that stands for things not shown ("+2", "+ 10 more") opens them as a small list
-// (parts.js's more). A name of a table, a metric or a file is a link to it wherever it is written.
+// (parts.js's more). A name of a table, a metric, a folder or a file is a link to it wherever it is
+// written (a column has no page: its name opens its row). What the reader opened is kept with the
+// history entry, so Back returns to the page as it was left.
 
 import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
-import { toast } from "../toast.js";
 import { sqlPart } from "../metrics/calculation.js";
 import { drawn, num, pageLink } from "../metrics/tiles.js";
 import { dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
-import { GROUPS, built, byBuilt, carried, children, folderTree, groupOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy, what } from "./graph.js";
-import { filterBox, has, more, openSheet, prose, scard, shelf, short, some, strip, thing, thingRows, tile, wayback } from "./parts.js";
+import { GROUPS, built, byBuilt, carried, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
+import { allButton, codeLinks, fileChip, filterBox, has, inline, kept, more, openSheet, prose, scard, shelf, short, some, sqlLinks, strip, thing, thingRows, tile, wayback } from "./parts.js";
 
 // What the object is in the warehouse, and what that means in a sentence (the pill's hover).
 const TYPES = {
@@ -69,30 +74,9 @@ const sameName = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toL
 const bare = (text) => String(text ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 // "warehouse"."main"."dim_channels" as people say it: warehouse.main.dim_channels.
 const said = (relation) => String(relation || "").replace(/"([^"]+)"/g, "$1");
+// What a project wrote, on one line: its line breaks are spaces; its `code` and **bold** stay, for inline() to draw.
+const tidyMarks = (text) => String(text || "").replace(/\s+/g, " ").trim();
 let made = 0;
-
-// ---- a file: its name; a press opens it where ml dev can, else copies its path ----
-function fileChip(view, path, says, open = null) {
-  const name = String(path).split("/").pop();
-  const can = Boolean(open && view.features.openFile);
-  const button = el("button", { type: "button", class: "thing-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, name));
-  button.setAttribute("aria-label", `${says}: ${path}. ${can ? "Open the file" : "Copy the path"}`);
-  button.addEventListener("click", async () => {
-    const root = button.closest(".ml");
-    if (!can) {
-      copyText(root, String(path), "Path copied.");
-      return;
-    }
-    try {
-      await open();
-    } catch (error) {
-      if (error.code === "aborted") return;
-      if (error.path) copyText(root, error.path, "No editor opened it. Path copied.");
-      else toast(root, error.message);
-    }
-  });
-  return button;
-}
 
 // ---- what it is in the warehouse and in the project: three quiet rows under the description ----
 
@@ -126,11 +110,17 @@ function about(view, graph, node, model) {
   const file = model ? model.file || model.sqlFile : node.file;
   const api = () => view.client(view.signal);
   const tree = folderTree(graph);
-  // A file where it is in the project: its folders, each a link to the tables in it, then the file.
+  // A file where it is in the project: its folders, each a link to what is kept in it (the tables
+  // of the project in it; for a raw table, the raw tables named in it), then the file. Only a
+  // folder that holds no table of any kind has nothing to open.
   const place = (path, chip, word = null, folders = true) => el("span", { class: "about-path" }, word ? el("span", { class: "about-word" }, word) : null,
     (folders ? String(path).split("/").slice(0, -1) : []).flatMap((name, at, all) => {
       const to = all.slice(0, at + 1).join("/");
-      return [tree.byPath.has(to) ? pageLink(view, tablesPath(view, { folder: to }), name, { class: "about-crumb", title: `The tables in ${to}` }) : el("span", { class: "about-crumb" }, name), icon("right", 11)];
+      const held = tree.byPath.get(to);
+      const raw = held && (group === "source" || !held.count);
+      const link = !held ? el("span", { class: "about-crumb" }, name)
+        : pageLink(view, tablesPath(view, raw ? { role: "source", folder: to } : { folder: to }), name, { class: "about-crumb", title: `The ${raw ? "raw tables named" : "tables"} in ${to}` });
+      return [link, icon("right", 11)];
     }), chip);
   const folder = (path) => String(path).split("/").slice(0, -1).join("/");
   const copy = relation ? el("button", { type: "button", class: "about-copy", title: "Copy the name" }, icon("copy", 13)) : null;
@@ -176,7 +166,8 @@ function firstPart(written) {
 }
 
 // ---- a row that opens, as a metric's page folds its rows ----
-function fold(title, summary, body, page) {
+// `memo` (parts.js's kept) remembers that it is open, so Back returns to it open.
+function fold(title, summary, body, page, memo = null) {
   const id = `thing-fold-${++made}`;
   const content = el("div", { class: "fold-body", id, role: "region", "aria-label": title });
   content.hidden = true;
@@ -184,22 +175,25 @@ function fold(title, summary, body, page) {
     el("span", { class: "fold-title" }, title), el("span", { class: "fold-sum" }, summary), icon("chevron", 16));
   let filled = false;
   const node = el("div", { class: "fold" }, el("h2", { class: "fold-heading" }, head), content);
+  const set = (open) => {
+    if (open && !filled) {
+      filled = true;
+      content.append(...[body()].flat(3).filter(Boolean));
+    }
+    content.hidden = !open;
+    head.setAttribute("aria-expanded", String(open));
+  };
   head.addEventListener("click", () => {
     const open = content.hidden;
-    steadily(node, page, () => {
-      if (open && !filled) {
-        filled = true;
-        content.append(...[body()].flat(3).filter(Boolean));
-      }
-      content.hidden = !open;
-      head.setAttribute("aria-expanded", String(open));
-    }, head);
+    if (memo) memo.set(open || null);
+    steadily(node, page, () => set(open), head);
   });
+  if (memo && memo.get()) set(true);
   return node;
 }
 
 // ---- How it's made: the sentence ----
-function madeLine(view, graph, node) {
+function madeLine(view, graph, node, sql = false) {
   const group = groupOf(node);
   const from = inputs(graph, node.id);
   const line = el("p", { class: "made-line" });
@@ -211,7 +205,8 @@ function madeLine(view, graph, node) {
     return line;
   }
   if (!from.length) {
-    line.append(subject(), word(group === "seed" ? "is a CSV file kept in the project" : "is where this part of the project starts"));
+    line.append(subject(), word(group === "seed" ? "is a CSV file kept in the project" : group === "predicted" ? "reads no table of the project"
+      : sql ? "is made by its SQL alone: it reads no other table of the project" : "reads no other table of the project"));
     return line;
   }
   const shown = from.slice(0, 4);
@@ -224,6 +219,7 @@ function madeLine(view, graph, node) {
 
 // ---- What's in it: the columns, grouped by what each is for ----
 function columnsCard(view, graph, node, model, page) {
+  const named = codeLinks(view, graph, node.id); // a table named in a column's description is a link to it
   const columns = list(model && model.columns);
   const card = el("section", { class: "card cols-card", "aria-label": "What's in it" });
   const title = el("div", { class: "card-titles" }, el("h2", {}, "What's in it"));
@@ -269,7 +265,14 @@ function columnsCard(view, graph, node, model, page) {
   // A column's type, in one place for every column: after its name. One whose type nobody knows
   // (the table isn't built yet) has none, and a plain mark where the drawing would be.
   const typeWord = (column) => (column.type ? el("span", { class: "col-word", title: kindOf(column.type).says || "" }, String(column.type).toLowerCase().replace(/^timestamp with time zone$/, "timestamptz")) : null);
-  const row = (column, group) => {
+  // What is open is kept with the history entry: the groups shown whole, the rows, the search.
+  const memo = kept(view, "columns");
+  const was = memo.get() || {};
+  const opened = new Set(list(was.groups)); // the groups shown whole
+  const rowsOpen = new Set(list(was.rows)); // the rows opened
+  let want = String(was.want || "");
+  const remember = () => memo.set(opened.size || rowsOpen.size || want ? { groups: [...opened], rows: [...rowsOpen], want } : null);
+  const row = (column) => {
     const entity = entityOf(column);
     const to = targets(column);
     const users = counted.get(column.name) || [];
@@ -278,7 +281,8 @@ function columnsCard(view, graph, node, model, page) {
     const others = (items, title) => more(view, { text: `+${num(items.length)}`, className: "col-more", items, title, says: `${title}: show ${items.length === 1 ? "it" : "them"}` });
     const dimension = dimensionOf(column);
     const glyph = entity && entity.type !== "foreign" ? "key" : kindOf(column.type).glyph || (dated(column) ? "calendar" : null);
-    const says = column.description || (dimension && dimension.label && bare(dimension.label) !== bare(column.name) ? `Group by ${dimension.label}` : "");
+    const grouped = dimension && dimension.label && bare(dimension.label) !== bare(column.name) ? `Group by ${dimension.label}` : "";
+    const says = column.description || grouped;
     const metric = (each) => {
       const found = graph.nodes.get(`metric.${each.name}`);
       return found ? thing(view, found, { size: 18 }) : el("span", {}, each.label || each.name);
@@ -289,38 +293,74 @@ function columnsCard(view, graph, node, model, page) {
     const most = to.length ? 1 : 2;
     const counts = users.length ? [el("span", { class: "sr" }, to.length ? ", counted by " : "Counted by "), ...users.slice(0, most).map(metric),
       users.length > most ? others(users.slice(most).map(used), `${plural(users.length - most, "more metric")} counted from ${column.name}`) : null] : [];
-    return el("li", { class: "col-row" },
+    // The row opens in place, on its name or anywhere on it that is not a link: all of what the
+    // project says of the column, every table it links to and every metric that counts it. A
+    // column has no page of its own, so its name is the button that opens its row.
+    const id = `col-${++made}`;
+    const name = el("button", { type: "button", class: "col-name", "aria-expanded": "false", "aria-controls": id, title: column.name }, el("span", {}, soft(column.name)), icon("right", 11));
+    const all = (title, things) => (things.length ? el("div", { class: "col-open-row" }, el("span", { class: "col-open-key" }, title), el("div", { class: "col-open-things" }, things)) : null);
+    const detail = () => el("div", { class: "col-open", id, role: "group", "aria-label": `About the column ${column.name}` }, ...[
+      el("p", { class: "col-open-says" }, column.description ? inline(tidyMarks(column.description), named) : el("span", { class: "no-desc" }, "No description yet")),
+      all("Group by", dimension ? [el("span", {}, dimension.label || pretty(dimension.name)), dimension.label && bare(dimension.label) !== bare(dimension.name) ? el("span", { class: "mono muted" }, dimension.name) : null] : []),
+      all(to.length === 1 ? "Links to" : `Links to ${num(to.length)} tables`, to.map((each) => (each.id ? thing(view, each, { size: 18 }) : el("span", {}, each.name)))),
+      all(users.length === 1 ? "Counted by" : `Counted by ${num(users.length)} metrics`, users.map(metric)),
+    ].filter(Boolean));
+    const made_ = el("li", { class: "col-row" },
       el("span", { class: "col-type", ...(glyph === "key" ? { title: "The column that names one row" } : kindOf(column.type).says ? { title: kindOf(column.type).says } : {}) },
         glyph ? icon(glyph, 14) : el("i", { class: "col-blank", "aria-hidden": "true" })),
-      el("span", { class: "col-id" }, el("span", { class: "col-name", title: column.name }, column.name), typeWord(column)),
-      el("span", { class: "col-says", ...(says ? { title: says } : {}) }, says),
+      el("span", { class: "col-id" }, name, typeWord(column)),
+      el("span", { class: "col-says" }, says ? inline(tidyMarks(says), named) : null),
       el("span", { class: `col-use${to.length || users.length ? " is-link" : ""}` }, [...linked, ...counts]));
+    const set = (open) => {
+      made_.classList.toggle("is-open", open);
+      name.setAttribute("aria-expanded", String(open));
+      name.lastChild.replaceWith(icon(open ? "chevron" : "right", 11));
+      made_.querySelector(".col-open")?.remove();
+      if (open) made_.append(detail());
+    };
+    made_.addEventListener("click", (event) => {
+      const hit = event.target.closest("a, button");
+      if ((hit && hit !== name) || event.target.closest(".col-open") || (!hit && String(window.getSelection() || ""))) return;
+      const open = !rowsOpen.has(column.name);
+      if (open) rowsOpen.add(column.name);
+      else rowsOpen.delete(column.name);
+      remember();
+      steadily(made_, page, () => set(open), name);
+    });
+    if (rowsOpen.has(column.name)) set(true);
+    return made_;
   };
   const body = el("div", {});
-  let want = "";
-  const opened = new Set();
+  const buttons = new Map(); // a group's name -> its "Show all" and "Show fewer", the same button all along
   const draw = () => {
     const parts = sorted.map(([name, found]) => {
       const hits = want ? found.filter((column) => has(column.name, want) || has(column.description, want)) : found;
       if (!hits.length) return null;
-      const limit = want || opened.has(name) || hits.length <= 8 ? hits.length : 6;
-      const more = limit < hits.length ? el("button", { type: "button", class: "lin-more" }, `Show all ${num(hits.length)}`) : null;
-      if (more) {
-        more.setAttribute("aria-label", `Show all ${num(hits.length)}: ${name}`);
-        more.addEventListener("click", () => {
-          opened.add(name);
-          steadily(body, page, draw);
+      const folds = !want && hits.length > 8;
+      const limit = !folds || opened.has(name) ? hits.length : 6;
+      if (folds && !buttons.has(name)) {
+        const button = allButton(hits.length, name);
+        button.node.addEventListener("click", () => {
+          const all = !opened.has(name);
+          if (all) opened.add(name);
+          else opened.delete(name);
+          remember();
+          steadily(body, page, draw, all ? null : button.node);
         });
+        buttons.set(name, button);
       }
-      return el("div", { class: "cols-group" }, el("h3", { class: "cols-title" }, name, el("small", {}, num(hits.length))),
-        el("ul", { class: "cols-list" }, hits.slice(0, limit).map((column) => row(column, name))), more);
+      if (folds) buttons.get(name).set(opened.has(name));
+      return el("div", { class: "cols-group" }, el("h3", { class: "cols-title" }, name, el("small", {}, plural(hits.length, "column"))),
+        el("ul", { class: "cols-list" }, hits.slice(0, limit).map(row)), folds ? buttons.get(name).node : null);
     }).filter(Boolean);
     body.replaceChildren(...(parts.length ? parts : [el("p", { class: "cols-none" }, `No column matches "${want}".`)]));
   };
   const filter = columns.length > 12 ? filterBox(`Find in ${num(columns.length)} columns`, (text) => {
     want = text;
+    remember();
     steadily(body, page, draw);
   }) : el("span", { class: "cols-count" }, plural(columns.length, "column"));
+  if (filter.input) filter.input.value = want;
   card.append(el("div", { class: "card-head" }, title, filter), body);
   draw();
   return card;
@@ -338,13 +378,16 @@ function shelves(view, graph, node, model, page) {
   const into = joinsIn(graph, node.id);
   const boards = reach(graph, node.id, "down").map((id) => graph.nodes.get(id)).filter((each) => each.kind === "dashboard");
   const by = (link) => [el("span", { class: "mono" }, `by ${link.column}`)];
+  const from = [...new Set(into.map((link) => link.from))].map((id) => graph.nodes.get(id));
+  // The tables it joins are what its numbers are grouped by; with no metric of its own it has no
+  // numbers, and the shelf says only what it is: the tables it joins to.
   const found = [
-    shelf(page, "Metrics", `${num(metrics.length)} defined on this ${isTable(node) ? "table" : "one"}`, metrics, (each) => scard(view, graph, each, [built(graph, each.id) ? el("span", {}, `${num(built(graph, each.id))} made from it`) : null].filter(Boolean))),
-    shelf(page, "Group by", `${plural(out.length, "table")} it joins, so its numbers can be grouped by them`, out, (link) => scard(view, graph, graph.nodes.get(link.to), by(link)),
-      { named: (link) => `${label(graph.nodes.get(link.to))} ${link.column}` }),
-    shelf(page, "Groups the numbers of", `${plural(into.length, "table")} that ${into.length === 1 ? "joins" : "join"} it`, byBuilt(graph, [...new Set(into.map((link) => link.from))].map((id) => graph.nodes.get(id))), (each) => scard(view, graph, each)),
-    shelf(page, "Built from it", `${num(tables.length)} built straight from it`, tables, (each) => scard(view, graph, each)),
-    shelf(page, "Shown on", plural(boards.length, "dashboard"), boards, (each) => scard(view, graph, each)),
+    shelf(page, "Metrics", `${num(metrics.length)} defined on this ${isTable(node) ? "table" : "one"}`, metrics, (each) => scard(view, graph, each, [built(graph, each.id) ? el("span", {}, `${num(built(graph, each.id))} made from it`) : null].filter(Boolean)), { view }),
+    shelf(page, metrics.length ? "Group by" : "Joins to", metrics.length ? `${plural(out.length, "table")} it joins, so its numbers can be grouped by ${out.length === 1 ? "it" : "them"}` : plural(out.length, "table"),
+      out, (link) => scard(view, graph, graph.nodes.get(link.to), by(link)), { view, named: (link) => `${label(graph.nodes.get(link.to))} ${link.column}` }),
+    shelf(page, "Groups the numbers of", `${plural(from.length, "table")} that ${from.length === 1 ? "joins" : "join"} it`, byBuilt(graph, from), (each) => scard(view, graph, each), { view }),
+    shelf(page, "Built from it", `${plural(tables.length, "table")} built straight from it`, tables, (each) => scard(view, graph, each), { view }),
+    shelf(page, "Shown on", plural(boards.length, "dashboard"), boards, (each) => scard(view, graph, each), { view }),
   ].filter(Boolean);
   return found.length ? el("div", { class: "shelves" }, found) : null;
 }
@@ -370,23 +413,31 @@ function folds(view, graph, node, model, page, why = "") {
           into.map((link) => row(link, graph.nodes.get(link.from), `${link.column} → ${link.key} here`))) : el("p", { class: "thing-none" }, "It joins no other table, and none joins it."),
         edit ? el("div", { class: "fold-tools" }, edit) : null,
       ];
-    }, page));
+    }, page, kept(view, "fold Joins")));
   }
 
-  // A dimension feeds nothing, yet a change to it reaches every table that joins to it: the tables
-  // that join to this thing, or to anything built from it, and what those carry (graph.js counts
-  // them, for this row and for the line of stops alike).
+  // A change to a thing reaches what is built from it (the line of stops counts those) and, past
+  // that, the tables that join to it or to something built from it, with what those carry. Each
+  // number is named, and none is counted twice: the tables that join are not built from it, and
+  // the metrics they put in reach are not among the ones built from it (graph.js's joiners, carried).
   const joined = joiners(graph, node.id);
   if (joined.length) {
     const { metrics, dashboards } = carried(graph, node.id);
-    const with_ = metrics.length ? `, with ${plural(metrics.length, "metric")}${dashboards.length ? ` on ${plural(dashboards.length, "dashboard")}` : ""}` : "";
-    const down = reach(graph, node.id, "down").length;
-    const says = `${down ? `${plural(down, "thing")} ${down === 1 ? "is" : "are"} built from it` : "Nothing is built from it"} · ${plural(joined.length, "table")} ${joined.length === 1 ? "joins" : "join"} to ${down ? "that" : "it"}${with_}`;
-    parts.push(fold("What a change reaches", says, () => [
-      el("p", { class: "reach-says" }, down ? `A change to ${label(node)} reaches what is built from it (the line above counts those), and the tables that join to it or to something built from it${with_}.`
-        : `Nothing is built from ${label(node)}, yet a change to it reaches the ${joined.length === 1 ? "table that joins" : "tables that join"} to it${with_}.`),
-      thingRows(view, graph, byBuilt(graph, joined), { right: () => "joins to it", page }),
-    ], page));
+    const down = reach(graph, node.id, "down").map((id) => graph.nodes.get(id));
+    const and = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+    const count = (nodes, test, word) => { const total = nodes.filter(test).length; return total ? plural(total, word) : null; };
+    const isModel = (each) => isData(each) && groupOf(each) === "predicted"; // the line of stops counts Models beside Tables: so does this
+    const builtSays = and([count(down, (each) => isData(each) && !isModel(each), "table"), count(down, isModel, "model"),
+      count(down, (each) => each.kind === "metric", "metric"), count(down, (each) => each.kind === "dashboard", "dashboard")].filter(Boolean));
+    const some_ = down.length ? " more" : "";
+    const those = down.length ? "those" : "it";
+    const reachSays = metrics.length ? `, which puts ${num(metrics.length)}${some_} ${metrics.length === 1 ? "metric" : "metrics"}${dashboards.length ? ` and ${num(dashboards.length)}${down.some((each) => each.kind === "dashboard") ? " more" : ""} ${dashboards.length === 1 ? "dashboard" : "dashboards"}` : ""} in reach` : "";
+    const joinSays = `${num(joined.length)}${some_} ${joined.length === 1 ? "table joins" : "tables join"} ${those}${reachSays}`;
+    const direct = new Set(joinsIn(graph, node.id).map((link) => link.from));
+    parts.push(fold("What a change reaches", `${down.length ? `Built from it: ${builtSays}` : "Nothing is built from it"} · ${joinSays}`, () => [
+      el("p", { class: "reach-says" }, `${down.length ? `Built from it: ${builtSays}.` : "Nothing is built from it."} ${joinSays}.`),
+      thingRows(view, graph, byBuilt(graph, joined), { right: (each) => (direct.has(each.id) ? "joins it" : "joins what is built from it"), page, memo: kept(view, "reach all") }),
+    ], page, kept(view, "fold What a change reaches")));
   }
 
   // The semantic model: its name, its key and entities, and why the table is a fact, a dimension
@@ -407,33 +458,43 @@ function folds(view, graph, node, model, page, why = "") {
   ].filter(Boolean);
   if (rows.length) {
     parts.push(fold("Semantic model", model && model.semanticModel ? [model.semanticModel, key ? `key ${key.name}` : null].filter(Boolean).join(" · ") : unset ? "Not set up for metrics" : because,
-      () => el("dl", { class: "lives" }, rows.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value)))), page));
+      () => el("dl", { class: "lives" }, rows.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value)))), page, kept(view, "fold Semantic model")));
   }
   return parts.length ? el("section", { class: "card more-card", "aria-label": `More about ${label(node)}` }, parts) : null;
 }
 
-// drawThing(main, view, graph, node, {model, sections, path})
+// A thing with nothing around it: where the line of stops would be, what that means in a sentence.
+function alone(node) {
+  return el("p", { class: "strip-none", role: "note" }, node.kind === "source" ? "Nothing is built from it yet: no table of the project reads it."
+    : "Nothing is built from it and nothing joins it.");
+}
+
+// drawThing(main, view, graph, node, {model, sections, why})
 //   model      the answer of GET /models/{name}, for a table of the project; null for the rest
 //   sections   what other modules add to a table's page (registerModelSection)
-//   path       the tab of Data this page belongs to, for the window's title
 //   why        why a table is a fact, a dimension or neither ("because its semantic model holds metrics")
-export function drawThing(main, view, graph, node, { model = null, sections = [], path = "/models", why = "" } = {}) {
+// Every thing drawn here is under Data > Tables, where its crumbs lead: the window's title says so
+// too, for a raw table and a model as for a table of the project.
+export function drawThing(main, view, graph, node, { model = null, sections = [], why = "" } = {}) {
   const group = groupOf(node);
-  dataTitle(view, path, label(node));
+  dataTitle(view, "/models", label(node));
   const written = String((model && model.description) || node.description || "");
   // What the project says of it: its first paragraph, on two lines at most. All of it opens in a
   // sheet over the page, with the headings and lists the project wrote, so however long it is
   // the page stays where it is.
   const description = firstPart(written);
   const predicted = Boolean(node.predicted || group === "predicted" || (model && model.madeBy));
-  const lede = el("p", { class: `thing-what${description ? " clamp" : ""}` }, description || what(node) || GROUPS[group].says);
+  // Where the project says nothing, the page says that, and then what its kind means: never a
+  // line made up in the place of a description.
+  const lede = el("p", { class: `thing-what${description ? " clamp" : " is-none"}` }, description
+    || [el("span", { class: "no-desc" }, "No description yet"), " · ", el("span", { class: "kind-hint" }, GROUPS[group].says)]);
   const all = el("button", { type: "button", class: "thing-what-more", "aria-haspopup": "dialog" }, "Show all of it");
   all.hidden = true;
   all.addEventListener("click", () => {
     openSheet(view, {
       label: `What the project says of ${label(node)}`,
       title: [tile(node, 36, true), el("div", { class: "sheet-names" }, el("h2", {}, soft(label(node))), el("span", {}, kindWord(node)))],
-      body: prose(written),
+      body: prose(written, codeLinks(view, graph, node.id)),
     });
   });
 
@@ -447,16 +508,21 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
       lede, all)),
     about(view, graph, node, model));
 
-  const sql = model && model.resourceType !== "seed" && (model.file || model.sqlFile) ? sqlPart({ model: model.name, sqlFile: model.sqlFile || model.file }, view) : null;
+  // In the SQL, a name inside ref() or source() is a link to that table's page, and the file under
+  // it is the file link of the top.
+  const sql = model && model.resourceType !== "seed" && (model.file || model.sqlFile) ? sqlPart({ model: model.name, sqlFile: model.sqlFile || model.file }, view, {
+    link: sqlLinks(view, graph), page: main, memo: kept(view, "sql"),
+    file: (path) => fileChip(view, path, "The file that makes it", () => view.client(view.signal).post(`/models/${encodeURIComponent(model.name)}/open`, {}), { whole: true }),
+  }) : null;
   const madeCard = el("section", { class: "card made-card", "aria-label": "How it's made" },
     el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", {}, "How it's made"))),
-    madeLine(view, graph, node), wayback(view, graph, node, main),
+    madeLine(view, graph, node, Boolean(sql)), wayback(view, graph, node, main),
     sql ? el("div", { class: "calc-node" }, el("div", { class: "calc-folds" }, sql[0]), sql[1]) : null);
 
   const rest = model ? sections.filter((section) => section.name !== "joins").map((section) => drawn(section.render, model, view)).filter(Boolean) : [];
   main.replaceChildren(el("div", { class: "lin thing-page" }, ...[
     head,
-    strip(view, graph, node, main),
+    strip(view, graph, node, main) || alone(node),
     madeCard,
     shelves(view, graph, node, model, main) || el("div", { class: "shelves" }),
     columnsCard(view, graph, node, model, main),

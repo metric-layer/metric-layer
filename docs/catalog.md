@@ -187,8 +187,10 @@ metric's own definition, so there is nothing to write twice.
   predictions/predictions.yml` and `Predicted by predictions/customer_ltv/model.py`; a click on the
   file's name opens it.
 - **How it's calculated.** The formula above. In `ml dev` it ends with **Back to raw data**: one line from the
-  metric, through the tables it is counted from, to the raw data under them. A long way folds its middle to
-  `3 more`.
+  metric, through the tables it is counted from, to the raw data under them. Where a table on the way is made
+  from several, the line follows the one with the shortest way to raw data, a `+3` beside it opens the inputs it
+  did not follow, and the line is called **One way back to raw data**. A long way folds its middle to `3 more`.
+  In the SQL of a table, the names inside `ref()` and `source()` are links to those tables' pages.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
   the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
   and filters change it, and the view lives in the link. **Start at zero** says where the chart's
@@ -212,53 +214,78 @@ search box, the kinds of table down the side, and the tables under a heading for
 **Facts** (what you count, one row for each thing that happened), **Dimensions** (what you group by, one row
 for each customer, channel or day), **Models** (a forecast, or a Python file of your own), **Other tables**,
 **Steps** (tables only other tables are built from), **Seeds** (CSV files kept in the project) and **Raw
-data** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page. A
-row says what the table is, what is built straight from it (`4 metrics · 2 tables`) and about how many rows
-it holds (the warehouse's own estimate, no scan; views have none), with the **Predicted** pill on what is
-predicted. A table nothing is built from that other tables join says so instead (`groups 7 tables`): their
-numbers can be grouped by it. Search by name or description, or pick a kind. The search box and **All
-tables** count the project's own tables; raw data is a kind beside them, and a search finds it too.
+tables** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page. A
+row says what the project says of the table (**No description yet** where it says nothing), what leans on it
+(`4 metrics · 2 tables`: the metrics defined on it and the tables built straight from it, the same two numbers
+wherever a table is summed up) and about how many rows it holds (the warehouse's own estimate, no scan; views
+have none), with the **Predicted** pill on what is predicted. A table nothing is built from that other tables
+join says so instead (`groups 7 tables`): their numbers can be grouped by it. Search by name or description,
+or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
+them, and a search finds them too. A long kind shows its first hundred and **Show all**, which folds back with
+**Show fewer**.
+
+Two stops of the Lineage line are several kinds together, and open the list under the stop's own name and
+number: **Tables** (`/models?role=tables`: facts, dimensions and other tables) and **Raw data**
+(`/models?role=raw`: raw tables and seeds).
 
 Under the kinds are the project's **Folders**, as a tree with their own names and how many tables each
 holds (`pipeline › models › marts`). The first two levels are open, and further down where one folder holds
 most of the project; the mark before a folder opens what is in it. A pick lists that folder and everything
 under it, with its path over the list, and is kept in the address (`/models?folder=pipeline/models/marts`).
-In narrow space the folders are entries of the **Showing** menu, each indented under the one it is in.
+A kind and a folder are picked together (`/models?folder=pipeline/models/marts&role=fact` is the facts in that
+folder): each kind then says how many it has in the folder, each folder how many of the kind, and a press on
+what is picked unpicks it. A long folder name wraps to a second line. With **Raw tables** picked, the folders
+are the ones whose files name the raw tables. In narrow space the folders are entries of the **Showing** menu,
+each indented under the one it is in.
+
+**Back** returns to a page as you left it: as far down, with the same lists, shelves and rows open. That is
+kept with the browser's history entry, not in the address. An address that names nothing says so: `No table
+named …` or `No metric named …`, with the closest names and the way to the list.
 
 A table's own page (Data › Tables › its kind) reads top to bottom:
 
 - its name, its kind and the first paragraph of what the project says of it, on two lines at most;
   **Show all of it** opens the whole of it over the page, with its headings and lists as they were
-  written. Under it, three rows:
+  written. Where the project says nothing the page says **No description yet**, and what its kind means.
+  Under it, three rows:
   - **Type**: what the object is in the warehouse (Table, View, Incremental table, Dynamic table,
     Materialized view, Snapshot, Seed, Ephemeral, Python model), and the settings the project set for it,
     as `strategy merge`, `unique key id`, `on schema change append_new_columns`, `target lag 1 hour`,
     `cluster by a, b, c`, with its group and tags. A setting nobody set is left out;
   - **In the warehouse**: its full name, with a button that copies it, and about how many rows;
-  - **In the project**: its folders, each a link to the Tables list on that folder, then its file (a press
-    opens it in your editor, or copies its path), and the file that describes it, with its own folders when
-    it is kept somewhere else;
+  - **In the project**: its folders, each a link to the Tables list on that folder (for a raw table, to the
+    raw tables named in it), then its file (a press opens it in your editor, or copies its path), and the
+    file that describes it, with its own folders when it is kept somewhere else;
 - **where it sits**: the same line of stops a metric's page has, from raw data to dashboards. A table
   nothing is built on, that other tables join, isn't the end of the line: its far side says what it
   **groups the numbers of** (the tables that join it, the metrics that can be grouped by it, and the
-  dashboards that show them), tied to it by a dashed line, because that is a join and not a build;
-- **How it's made**: `fct_orders = stg_orders + stg_payments`, the way back to raw data, and the SQL, folded;
+  dashboards that show them), tied to it by a dashed line, because that is a join and not a build. A
+  stop's list shows eight, **Show all** and then **Show fewer**; its box finds a row by its name, its
+  description or its formula, and Escape closes it. A table with nothing around it says so in a sentence;
+- **How it's made**: `fct_orders = stg_orders + stg_payments`, one way back to raw data, and the SQL, folded,
+  where the names inside `ref()` and `source()` are links, each as tall as its line. A table that reads no other says that;
 - shelves of what is around it: **Metrics** (the ones defined on this table, simple ones first, each card
   with its type in dbt's words: Simple, Ratio, Derived, Cumulative or Conversion), **Group by** (the tables
-  it joins, so its numbers can be grouped by them, each with the column that does it), **Groups the numbers
-  of** (for a dimension, the tables that join it), **Built from it** (what is built straight from it) and
-  **Shown on** (dashboards). A long shelf shows twelve and **See all**, which opens where it is;
+  it joins, so its numbers can be grouped by them, each with the column that does it; **Joins to** on a
+  table with no metrics), **Groups the numbers of** (for a dimension, the tables that join it), **Built from
+  it** (the tables built straight from it) and **Shown on** (dashboards). A long shelf shows twelve and **See
+  all**, which opens where it is; its box finds a card by anything it prints, its type and formula included;
 - **What's in it**: its columns, each with its type after its name, under what they are for (the key, links
   to other tables, dates, **Simple metrics** for the columns a metric counts straight from, group by,
-  everything else), each with what the project's YAML says of it. A column whose type isn't known yet has
-  a plain mark and no type;
-- folded rows: **Joins** (column to column, with **Edit links**), **What a change reaches**, and **Semantic
-  model** (its name, its key and entities, and why the table is a fact or a dimension).
+  everything else), each group with how many columns it has, each column with what the project's YAML says
+  of it (code written in backticks is drawn as code, and a table named that way is a link to it). A column's row opens where it is: all of its
+  description, every table it links to and every metric that counts it. A column whose type isn't known yet
+  has a plain mark and no type;
+- folded rows: **Joins** (column to column, with **Edit links**), **What a change reaches** (`Built from it:
+  12 tables and 124 metrics · 6 more tables join those, which puts 86 more metrics in reach`: no number is
+  counted twice), and **Semantic model** (its name, its key and entities, and why the table is a fact or a
+  dimension).
 
 A count that stands for more than is shown (`+2` beside a column's metrics, `+ 10 more` in **How it's
 made**, `2 more` on the way back to raw data) opens what it stands for: a small list beside it, or a sheet
 from the bottom of a phone's screen. The page under it doesn't move, and Escape or a press outside closes it.
-A name of a table, a metric or a file is a link to it wherever it is written.
+A name of a table, a metric, a folder or a file is a link to it wherever it is written, in the SQL too. A
+column has no page: its name opens its row.
 
 A raw table, a forecast and a Python model have the same page. A Python model is named for the table
 it writes (`customer_ltv`), with its file (`model.py`) as the link beside it. In Metric Layer Cloud the same

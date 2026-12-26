@@ -14,15 +14,21 @@
 //   openSheet   a sheet over the page for something long to read; prose() lays its words out
 //   more        "+3", "2 more": a button that opens what it stands for, as a small list beside it
 //               (a sheet from the bottom on a phone)
+//   fileChip    a file's name: a press opens it where ml dev can, else copies its path
+//   said        what the project says of a thing, in a line; "No description yet" where it says nothing
 //
 // Anything here that redraws after a pick does it through steadily() (dom.js), so the page never
-// moves under the reader.
+// moves under the reader. A list shown whole folds back with "Show fewer", and the button stays
+// under the pointer. What the reader opened (a shelf, a stop's list, a search) is kept with the
+// history entry (kept(), ml.js's view.memory), so Back returns to it.
 
 import { el, keepFocus, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
+import { copyText } from "../logs.js";
 import { catalogStyles, num, pageLink } from "../metrics/tiles.js";
-import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, find, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, metricWord, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
+import { toast } from "../toast.js";
+import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, forks, found as search, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, leans, metricWord, parents, soft, spine, stopOf, tableOf, tablesPath, what } from "./graph.js";
 
 const sheets = new WeakMap(); // the stylesheet's link -> a promise for it
 let made = 0; // for ids
@@ -60,6 +66,33 @@ export const some = (names, most = 3) => (names.length > most ? `${names.slice(0
 const flat = (text) => String(text || "").toLowerCase().replace(/[\s_]+/g, " ").trim();
 const has = (text, want) => flat(text).includes(flat(want));
 
+// What the reader has open under `key`, kept with the history entry so Back returns to it: get()
+// is what was kept, set(value) keeps it (null drops it). Nothing is kept where the page has no
+// memory (a host's frame).
+export const kept = (view, key) => ({
+  get: () => (view && view.memory && key ? view.memory.get(key) : undefined),
+  set: (value) => {
+    if (view && view.memory && key) view.memory.set(key, value);
+  },
+});
+
+// What the project says of a thing, in a line. Where it says nothing, that is what is written,
+// quietly: never a line made up to look like a description.
+export const said = (node, most = 120) => what(node, most) || el("span", { class: "no-desc" }, "No description yet");
+
+// "Show all 124" and back, "Show fewer": one button for both, the same node all along, so a list
+// that folds back keeps the button under the pointer (it is steadily()'s anchor).
+export function allButton(count, about = "", className = "lin-more") {
+  const node = el("button", { type: "button", class: className, "aria-expanded": "false" });
+  const set = (all, total = count) => {
+    node.textContent = all ? "Show fewer" : `Show all ${num(total)}`;
+    node.setAttribute("aria-expanded", String(all));
+    if (about) node.setAttribute("aria-label", `${node.textContent}: ${about}`);
+  };
+  set(false);
+  return { node, set };
+}
+
 // ---- a kind's tile ----
 
 const symbol = (node) => (node.format === "currency" ? "$" : node.format === "percent" ? "%" : "#");
@@ -86,21 +119,30 @@ export function thing(view, node, { boxed = false, link = true, size = null, fil
 
 // ---- a list of things ----
 
-// thingRows(view, graph, nodes, {why, right, most, page}): each a thing, what it is, and a word on the right.
-export function thingRows(view, graph, nodes, { why = null, right = null, most = 12, page = null } = {}) {
+// thingRows(view, graph, nodes, {why, right, most, page, memo}): each a thing, what it is, and a
+// word on the right. `memo` (kept()) remembers that the list was shown whole.
+export function thingRows(view, graph, nodes, { why = null, right = null, most = 12, page = null, memo = null } = {}) {
   const box = el("div", {});
-  const draw = (all) => {
+  const button = nodes.length > most ? allButton(nodes.length) : null;
+  let all = Boolean(memo && memo.get());
+  const draw = () => {
     const shown = all ? nodes : nodes.slice(0, most);
     box.replaceChildren(el("ul", { class: "thing-rows" }, shown.map((node) => el("li", { class: "thing-row" }, thing(view, node),
-      el("span", { class: "thing-why" }, why ? why(node) : node.kind === "metric" ? calcWords(node) : what(node)),
+      el("span", { class: "thing-why" }, why ? why(node) : node.kind === "metric" ? calcWords(node) || said(node) : said(node)),
       el("span", { class: "thing-right" }, right ? right(node) : kindWord(node))))));
-    if (!all && nodes.length > most) {
-      const more = el("button", { type: "button", class: "lin-more" }, `Show all ${num(nodes.length)}`);
-      more.addEventListener("click", () => steadily(box, page || box, () => draw(true)));
-      box.append(more);
+    if (button) {
+      button.set(all);
+      box.append(button.node);
     }
   };
-  draw(false);
+  if (button) {
+    button.node.addEventListener("click", () => {
+      all = !all;
+      if (memo) memo.set(all || null);
+      steadily(box, page || box, draw, all ? null : button.node);
+    });
+  }
+  draw();
   return box;
 }
 
@@ -116,43 +158,58 @@ export { filterBox, has };
 
 // ---- a card of a shelf ----
 
-// scard(view, graph, node, foot?): `foot` is the note under it, in place of what it is made from.
-// A metric's corner says its type in dbt's words (Simple, Ratio, Derived…) where the graph knows it.
+// scard(view, graph, node, foot?): `foot` is the note under it, in place of what it is made from
+// and what leans on it ("92 metrics · 9 tables": the metrics defined on a table and the tables built
+// straight from it, graph.js's leans). A metric's corner says its type in dbt's words (Simple,
+// Ratio, Derived…) where the graph knows it.
 export function scard(view, graph, node, foot = null) {
   const made = parents(graph, node.id).length;
   const from = node.kind === "metric" ? tableOf(graph, node.id) : null;
+  const on = from ? null : leans(graph, node);
   const notes = foot || [
-    from ? `from ${label(from)}` : made ? `made from ${num(made)}` : groupOf(node) === "source" ? "where it starts" : null,
-    !from && built(graph, node.id) ? `${num(built(graph, node.id))} built on it` : null,
-  ].filter(Boolean).map((text) => el("span", {}, text));
+    el("span", {}, from ? `from ${label(from)}` : made ? `made from ${num(made)}` : groupOf(node) === "source" ? "where it starts" : null),
+    on && on.says ? el("span", { title: on.title }, on.says) : null,
+  ].filter((each) => each && each.textContent);
   return pageLink(view, hrefOf(view, node), [
     el("div", { class: "scard-top" }, tile(node, 30), el("span", { class: "scard-kind" }, predictedMark(node), metricWord(node))),
     el("div", { class: "scard-name" }, soft(label(node))),
-    el("div", { class: "scard-what" }, node.kind === "metric" ? calcWords(node) || what(node) : what(node)),
+    el("div", { class: "scard-what" }, node.kind === "metric" ? calcWords(node) || said(node) : said(node)),
     el("div", { class: "scard-foot" }, notes),
   ], { class: `scard k-${groupOf(node)}`, title: label(node) });
 }
 
 // ---- a shelf ----
 
-// shelf(page, title, count, items, draw, {big, shown, named}) -> the section, or null with nothing to show.
+// shelf(page, title, count, items, draw, {big, shown, named, view, after}) -> the section, or null with nothing to show.
 //   draw(item, under)   a card; `under` is a box below the row a card may fill (a place's tables)
-//   named(item)         the words a filter matches, when the items aren't nodes
-export function shelf(page, title, count, items, draw, { big = false, shown = 12, named = null } = {}) {
+//   named(item)         more words a filter matches, beside everything the card prints
+//   view                the page's view: that the shelf is shown whole, and what is typed in its
+//                       box, is kept with the history entry
+//   after({row, under, all})   called each time the cards are drawn
+export function shelf(page, title, count, items, draw, { big = false, shown = 12, named = null, view = null, after = null } = {}) {
   if (!items.length) return null;
   const id = `shelf-${++made}`;
   const row = el("div", { class: "shelf-row", id });
   const under = el("div", { class: "shelf-below" });
   const box = el("section", { class: `shelf${big ? " is-big" : ""}${items.length <= 4 ? " fits" : ""}`, "aria-label": title });
-  let all = false;
-  let want = "";
+  const memo = kept(view, `shelf ${title}`);
+  const was = memo.get() || {};
+  let all = Boolean(was.all) && items.length > 4;
+  let want = all ? String(was.want || "") : "";
   const see = items.length > 4 ? el("button", { type: "button", class: "shelf-see", "aria-expanded": "false", "aria-controls": id }) : null;
-  const words = named || ((item) => `${label(item)} ${item.name || ""}`);
+  // A filter finds a card by anything it prints (its name, its type, its formula's words, its note).
+  const printed = new Map();
+  const words = (item) => {
+    if (!printed.has(item)) printed.set(item, `${draw(item, under).textContent} ${named ? named(item) : `${label(item)} ${item.name || ""}`}`);
+    return printed.get(item);
+  };
   const filter = filterBox(`Find in these ${num(items.length)}`, (text) => {
     want = text;
+    memo.set({ all, want });
     steadily(box, page, fill);
   });
   filter.classList.add("shelf-filter");
+  filter.input.value = want;
   function fill() {
     const list = all ? (want ? items.filter((item) => has(words(item), want)) : items) : items.slice(0, shown);
     row.replaceChildren(...list.map((item) => draw(item, under)));
@@ -169,6 +226,7 @@ export function shelf(page, title, count, items, draw, { big = false, shown = 12
     }
     box.classList.toggle("is-all", all);
     filter.hidden = !(all && items.length > 16);
+    if (after) after({ row, under, all });
   }
   // Opens in place: the shelf's title stays where it is on screen, whatever its length now.
   function toggle() {
@@ -178,6 +236,7 @@ export function shelf(page, title, count, items, draw, { big = false, shown = 12
       want = "";
       filter.input.value = "";
     }
+    memo.set(all ? { all, want } : null);
     steadily(box, page, fill, head);
     if (!all) row.scrollLeft = 0;
     if (inRow && see) see.focus({ preventScroll: true });
@@ -249,19 +308,26 @@ export function strip(view, graph, node, page) {
   let open = null;
   const buttons = [];
   let box = null;
-  const stat = (group, cap) => {
+  // The stop that is open, and how much of its list is shown, are kept with the history entry.
+  const memo = kept(view, "stop");
+  const was = memo.get() || {};
+  const fill = (button, group, state) => {
+    for (const each of buttons) each.setAttribute("aria-expanded", String(each === open));
+    panel.hidden = !open;
+    panel.replaceChildren(...(open ? [listing(view, graph, group, page, state, (now) => memo.set({ ...now, stop: button.dataset.stop }))] : []));
+    if (open) panel.setAttribute("aria-label", group.title);
+  };
+  const stat = (group, cap, side) => {
     const many = group.list.length === 1 ? group.one : group.many;
     const button = el("button", { type: "button", class: `stop k-${group.key}`, "aria-expanded": "false", "aria-controls": id },
       tile(group.key, 36, true), el("span", { class: "stop-count" }, short(group.list.length)), el("span", { class: "stop-label" }, many));
     button.setAttribute("aria-label", group.says);
+    button.dataset.stop = `${side} ${group.key}`;
+    button.show = (state = {}) => fill(button, group, state);
     button.addEventListener("click", () => {
       open = open === button ? null : button;
-      steadily(box, page, () => {
-        for (const each of buttons) each.setAttribute("aria-expanded", String(each === open));
-        panel.hidden = !open;
-        panel.replaceChildren(...(open ? [listing(view, graph, group, page)] : []));
-        if (open) panel.setAttribute("aria-label", group.title);
-      }, button);
+      memo.set(open ? { stop: button.dataset.stop } : null);
+      steadily(box, page, () => button.show(), button);
     });
     buttons.push(button);
     return { key: group.key, node: button, cap };
@@ -277,58 +343,95 @@ export function strip(view, graph, node, page) {
   const after = built_.length ? "Built on it" : "Groups the numbers of";
   const caps = el("div", { class: "flowline-caps", "aria-hidden": "true" },
     left.length ? cap("Behind it", 1, left.length) : null, right.length ? cap(after, left.length + 2, right.length) : null);
-  box = flowline([...left.map((each, at) => stat(each, at ? null : "Behind it")), here, ...right.map((each, at) => stat(each, at ? null : after))],
+  box = flowline([...left.map((each, at) => stat(each, at ? null : "Behind it", "behind")), here, ...right.map((each, at) => stat(each, at ? null : after, "after"))],
     { caps, panel, label: "Where it sits, from raw data to dashboards", cols: [...left.map(() => "minmax(0, 1fr)"), "minmax(0, 1.5fr)", ...right.map(() => "minmax(0, 1fr)")].join(" ") });
+  // Escape, with the focus in an open list or on its stop, closes the list. (In the list's own
+  // search box Escape first empties the box, as it does everywhere.)
+  box.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !open || event.defaultPrevented) return;
+    if (!panel.contains(event.target) && event.target !== open) return;
+    if (event.target.matches && event.target.matches("input") && event.target.value) return;
+    event.preventDefault();
+    const button = open;
+    open = null;
+    memo.set(null);
+    steadily(box, page, () => button.show(), button);
+    button.focus({ preventScroll: true });
+  });
+  const again = buttons.find((each) => each.dataset.stop === was.stop);
+  if (again) {
+    open = again;
+    again.show(was);
+  }
   return box;
 }
 
-// The things of one stop, in the stop's order; a long list starts with eight and can be searched.
+// The things of one stop, in the stop's order; a long list starts with eight, can be shown whole
+// and folded back, and can be searched by anything a row says (a name, a description, a formula).
 //   group   {list, title, right(each)}: the things, what heads them, and the word at the end of each row
-function listing(view, graph, group, page) {
+//   state   {all, want}: how it was left, when the reader comes back to it;   onChange(state)
+function listing(view, graph, group, page, state = {}, onChange = () => {}) {
   const { list } = group;
   const rows = el("div", {});
-  let all = false;
-  let want = "";
+  let all = Boolean(state.all);
+  let want = String(state.want || "");
+  const button = allButton(list.length, group.title);
   const draw = () => {
-    const hits = want ? list.filter((each) => has(label(each), want) || has(each.name, want)) : list;
+    const hits = want ? list.filter((each) => has(`${label(each)} ${each.name} ${each.description || ""} ${calcWords(each)}`, want)) : list;
     const shown = all || want ? hits : hits.slice(0, 8);
     rows.replaceChildren(shown.length ? el("ul", { class: "thing-rows" }, shown.map((each) => el("li", { class: "thing-row" }, thing(view, each),
-      el("span", { class: "thing-why" }, each.kind === "metric" ? calcWords(each) || what(each) : what(each)),
+      el("span", { class: "thing-why" }, each.kind === "metric" ? calcWords(each) || said(each) : said(each)),
       el("span", { class: "thing-right" }, group.right(each))))) : el("p", { class: "thing-none" }, `Nothing here matches "${want}".`));
-    if (shown.length < hits.length) {
-      const more = el("button", { type: "button", class: "lin-more" }, `Show all ${num(hits.length)}`);
-      more.addEventListener("click", () => {
-        all = true;
-        steadily(rows, page, draw);
-      });
-      rows.append(more);
+    if (!want && list.length > 8) {
+      button.set(all);
+      rows.append(button.node);
     }
   };
+  button.node.addEventListener("click", () => {
+    all = !all;
+    onChange({ all, want });
+    steadily(rows, page, draw, all ? null : button.node);
+  });
   const filter = list.length > 8 ? filterBox(`Find in these ${num(list.length)}`, (text) => {
     want = text;
+    onChange({ all, want });
     steadily(rows, page, draw);
   }) : null;
+  if (filter) filter.input.value = want;
   draw();
   return el("div", {}, el("div", { class: "strip-panel-head" }, el("h3", {}, group.title), filter), rows);
 }
 
 // ---- the way back ----
 
-// One line from a thing back to the raw data under it. A long middle is folded to a count, which
-// opens the steps it stands for, in their order.
-export function wayback(view, graph, node, page, { label: says = "Back to raw data" } = {}) {
+// One line from a thing back to the raw data under it. Where a thing on it is made from several,
+// the line follows the one with the shortest way to raw data, and a "+2" beside that one opens the
+// inputs it did not follow: then the line is one way back of several, and says so. A long middle
+// is folded to a count, which opens the steps it stands for, in their order.
+export function wayback(view, graph, node, page, { label: says = null } = {}) {
   const path = spine(graph, node.id);
   if (path.length < 2) return null;
+  const others = forks(graph, path);
+  const at = new Map(path.map((each, index) => [each, index]));
   const hidden = path.length <= 6 ? [] : path.slice(3, -2);
   const show = hidden.length ? [path[0], path[1], path[2], "gap", path[path.length - 2], path[path.length - 1]] : path;
-  const line = el("ol", { class: "wayback-line" }, show.map((each, at) => {
-    const arrow = at ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
-    if (each !== "gap") return el("li", {}, arrow, thing(view, each, { size: 20 }));
+  // The inputs not followed, beside the one that was.
+  const fork = (each) => {
+    const rest = others[at.get(each)];
+    if (!rest.length) return null;
+    const of = label(path[at.get(each) - 1]);
+    return more(view, { text: `+${num(rest.length)}`, className: "col-more wayback-fork", items: rest, right: (other) => kindWord(other),
+      title: `${plural(rest.length, "more input")} of ${of}`, says: `${plural(rest.length, "more input")} of ${of}: show ${rest.length === 1 ? "it" : "them"}` });
+  };
+  const line = el("ol", { class: "wayback-line" }, show.map((each, index) => {
+    const arrow = index ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
+    if (each !== "gap") return el("li", {}, arrow, thing(view, each, { size: 20 }), fork(each));
     return el("li", {}, arrow, more(view, { text: `${num(hidden.length)} more`, className: "wayback-gap", items: hidden,
+      right: (step) => (others[at.get(step)].length ? `one of ${num(others[at.get(step)].length + 1)} inputs` : ""),
       says: `${plural(hidden.length, "more step")} on the way: show ${hidden.length === 1 ? "it" : "them"}`,
       title: `${plural(hidden.length, "more step")} between ${label(path[2])} and ${label(path[path.length - 2])}` }));
   }));
-  return el("div", { class: "wayback" }, el("span", { class: "wayback-label" }, says), line);
+  return el("div", { class: "wayback" }, el("span", { class: "wayback-label" }, says || (others.some((each) => each.length) ? "One way back to raw data" : "Back to raw data")), line);
 }
 
 // ---- finding anything ----
@@ -343,17 +446,30 @@ export function finder(view, graph, { onPick = null } = {}) {
     role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list" });
   const found = el("ul", { class: "lin-found", id, role: "listbox", "aria-label": "Matches" });
   found.hidden = true;
+  // Where a match is: a metric's category as the Metrics list has it, else the table it is counted
+  // from; anything else, its part of the project.
+  const where = (node) => {
+    if (node.kind !== "metric") {
+      const area = areaOf(graph, node.id);
+      return area === "Other" ? "" : area; // in no area of the project: its kind alone
+    }
+    const table = tableOf(graph, node.id);
+    return node.category || (table ? `from ${label(table)}` : "");
+  };
+  const memo = kept(view, "find"); // what was typed when a match was opened: there again after Back
+  input.value = String(memo.get() || "");
   let matches = [];
   let active = -1;
   const mark = (to) => {
     active = matches.length ? (to + matches.length) % matches.length : -1;
-    [...found.children].forEach((row, at) => {
+    const rows = [...found.querySelectorAll("[role=option]")];
+    rows.forEach((row, at) => {
       row.classList.toggle("active", at === active);
       row.setAttribute("aria-selected", String(at === active));
     });
-    if (active >= 0) input.setAttribute("aria-activedescendant", found.children[active].id);
+    if (active >= 0 && rows[active]) input.setAttribute("aria-activedescendant", rows[active].id);
     else input.removeAttribute("aria-activedescendant");
-    found.children[active]?.scrollIntoView({ block: "nearest" });
+    rows[active]?.scrollIntoView({ block: "nearest" });
   };
   const close = () => {
     found.hidden = true;
@@ -368,15 +484,24 @@ export function finder(view, graph, { onPick = null } = {}) {
   };
   input.addEventListener("input", () => {
     const asked = input.value.trim();
-    matches = find(graph, asked).map((each) => graph.nodes.get(each));
-    found.replaceChildren(...(matches.length ? matches.map((node, at) => {
-      const row = el("li", { class: "lin-found-row", role: "option", id: `${id}-${at}`, "aria-selected": "false" },
+    memo.set(asked || null);
+    const { ids, total } = search(graph, asked);
+    matches = ids.map((each) => graph.nodes.get(each));
+    // A match is a link to its page, so it opens in a new tab as any link does.
+    found.replaceChildren(...(matches.length ? [...matches.map((node, at) => {
+      const link = el("a", { class: "lin-found-link", href: hrefOf(view, node), tabindex: "-1" },
         tile(node, 26), el("span", { class: "lin-found-name" }, label(node)),
-        el("span", { class: "lin-found-kind" }, `${kindWord(node)} · ${areaOf(graph, node.id)}`));
+        el("span", { class: "lin-found-kind" }, [kindWord(node), where(node)].filter(Boolean).join(" · ")));
+      link.addEventListener("click", (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        take(node);
+      });
+      const row = el("li", { class: "lin-found-row", role: "option", id: `${id}-${at}`, "aria-selected": "false" }, link);
       row.addEventListener("pointerdown", (event) => event.preventDefault()); // the box keeps the focus
-      row.addEventListener("click", () => take(node));
       return row;
-    }) : asked ? [el("li", { class: "lin-found-none", role: "option", "aria-disabled": "true" }, `Nothing is called "${asked}".`)] : []));
+    }), total > matches.length ? el("li", { class: "lin-found-more", role: "presentation" }, `${num(matches.length)} of ${num(total)}: keep typing`) : null].filter(Boolean)
+      : asked ? [el("li", { class: "lin-found-none", role: "option", "aria-disabled": "true" }, `Nothing is called "${asked}".`)] : []));
     found.hidden = !asked;
     input.setAttribute("aria-expanded", String(Boolean(asked)));
     mark(0);
@@ -392,6 +517,7 @@ export function finder(view, graph, { onPick = null } = {}) {
     } else if (event.key === "Escape" && !found.hidden) {
       event.stopPropagation();
       input.value = "";
+      memo.set(null);
       close();
     }
   });
@@ -409,6 +535,7 @@ export function finder(view, graph, { onPick = null } = {}) {
     if (at && at.matches("input, textarea, select, [contenteditable]")) return;
     event.preventDefault();
     input.focus();
+    input.select(); // what was typed before is replaced by what is typed now
   }
   document.addEventListener("keydown", onKey, { signal: view.signal });
   return el("div", { class: "lin-begin" },
@@ -423,11 +550,26 @@ export function finder(view, graph, { onPick = null } = {}) {
 // level under an item, **bold** and `code`. A line that only goes on with a sentence (it starts in
 // small letters) joins the one before. A YAML block that folds its lines hands a list over on one
 // line ("- **Paid** - bought - **Organic** - came by itself"): its items are told apart again.
-export function prose(written) {
-  const inline = (text) => String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean)
-    .map((part) => (/^\*\*.+\*\*$/.test(part) ? el("strong", {}, part.slice(2, -2)) : /^`.+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part.replace(/\*\*|__/g, "")));
+// A line of it: **bold** and `code` drawn, the marks themselves never shown. `named(code)` may
+// answer a link for code that is a table's name (codeLinks): a name that is no link is a bug.
+export const inline = (text, named = null) => String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/).filter(Boolean)
+  .map((part) => (/^\*\*.+\*\*$/.test(part) ? el("strong", {}, part.slice(2, -2))
+    : /^`.+`$/.test(part) ? (named && named(part.slice(1, -1))) || el("code", {}, part.slice(1, -1)) : part.replace(/\*\*|__|`/g, "")));
+
+// codeLinks(view, graph, self?) -> named(code): the link to a table's page when the code is exactly
+// the name of a table of the project (a raw table as `system.table`), else nothing. Not the page's
+// own table (`self`, its id), and not a metric: a column often has a metric's name.
+export function codeLinks(view, graph, self = null) {
+  return (name) => {
+    const table = ["model", "seed", "snapshot", "source"].map((each) => graph.nodes.get(`${each}.${name}`)).find(Boolean);
+    if (!table || table.id === self) return null;
+    return pageLink(view, hrefOf(view, table), el("code", {}, name), { class: "code-link", title: `${kindWord(table)}: ${label(table)}` });
+  };
+}
+
+export function prose(written, named = null) {
   const listOf = (list) => el(list.ordered ? "ol" : "ul", list.ordered && list.start > 1 ? { start: String(list.start) } : {},
-    list.items.map((item) => el("li", {}, inline(item.lines.join(" ")), item.sub ? listOf(item.sub) : null)));
+    list.items.map((item) => el("li", {}, inline(item.lines.join(" "), named), item.sub ? listOf(item.sub) : null)));
   const term = "\\*\\*[^*]+(?::\\*\\*|\\*\\*\\s*[-–:])\\s"; // "**Paid** - ", "**Paid:** ": an item that begins with what it is about
   const folded = (text) => (new RegExp(`^${term}`).test(text) ? text.split(new RegExp(`\\s+[-*•]\\s+(?=${term})`)) : [text]);
   const out = [];
@@ -435,7 +577,7 @@ export function prose(written) {
   let list = null; // {ordered, start, indent, items: [{lines, sub: a list}]}
   let gap = false; // a blank line inside a list: the next line says whether the list goes on
   const end = () => {
-    if (para) out.push(el("p", {}, para.flatMap((line, at) => [at ? el("br", {}) : null, ...inline(line)]).filter(Boolean)));
+    if (para) out.push(el("p", {}, para.flatMap((line, at) => [at ? el("br", {}) : null, ...inline(line, named)]).filter(Boolean)));
     if (list) out.push(listOf(list));
     para = null;
     list = null;
@@ -628,4 +770,63 @@ export function more(view, { text, says, title, items, right = null, className =
     button.setAttribute("aria-expanded", "true");
   });
   return button;
+}
+
+// ---- a file ----
+
+// fileChip(view, path, says, open?) -> a button: the file's name. A press opens the file where ml
+// dev can (`open()` asks it to), else copies its path.
+export function fileChip(view, path, says, open = null, { whole = false } = {}) {
+  const name = whole ? String(path) : String(path).split("/").pop(); // whole: where no folders are written beside it
+  const can = Boolean(open && view.features.openFile);
+  const button = el("button", { type: "button", class: "thing-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, name));
+  button.setAttribute("aria-label", `${says}: ${path}. ${can ? "Open the file" : "Copy the path"}`);
+  button.addEventListener("click", async () => {
+    const root = button.closest(".ml");
+    if (!can) {
+      copyText(root, String(path), "Path copied.");
+      return;
+    }
+    try {
+      await open();
+    } catch (error) {
+      if (error.code === "aborted") return;
+      if (error.path) copyText(root, error.path, "No editor opened it. Path copied.");
+      else toast(root, error.message);
+    }
+  });
+  return button;
+}
+
+// sqlLinks(view, graph) -> where a name inside a ref() or a source() of some SQL leads (what
+// metrics/calculation.js's sqlPart asks): the table's page; a source's first name, the raw tables
+// that come in from it. Nothing for a name the project doesn't have, which then stays text.
+export function sqlLinks(view, graph) {
+  const systems = new Set([...graph.nodes.values()].filter((each) => each.kind === "source").map((each) => String(each.name).split(".")[0]));
+  return (kind, names, at) => {
+    if (kind === "source") {
+      if (names.length === 2 && at === 0) return systems.has(names[0]) ? { href: tablesPath(view, { role: "source", search: `${names[0]}.` }), title: `The raw data from ${names[0]}` } : null;
+      const raw = graph.nodes.get(`source.${names.join(".")}`);
+      return raw ? { href: hrefOf(view, raw), title: label(raw) } : null;
+    }
+    if (at !== names.length - 1) return null; // ref('package', 'table'): the package has no page
+    const table = ["model", "seed", "snapshot"].map((each) => graph.nodes.get(`${each}.${names[at]}`)).find(Boolean);
+    return table ? { href: hrefOf(view, table), title: label(table) } : null;
+  };
+}
+
+// ---- a name the project doesn't have ----
+
+// lost(view, {kind, name, crumbs, list, near}) -> what a page says at an address that names
+// nothing: "No table named X", the names the server thinks were meant, and the way to the list.
+//   crumbs   [[text, href]…]: where the page would have been;   list   [text, href]: the list to go to
+//   near     [[text, href]…]: the closest names
+export function lost(view, { kind, name, crumbs = [], list, near = [] }) {
+  return el("div", { class: "lin lost-page" },
+    el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, crumbs.flatMap(([text, to], at) => [at ? icon("right", 12) : null, pageLink(view, to, text)]).filter(Boolean)),
+    el("section", { class: "card lost-card", role: "alert" },
+      el("h1", {}, `No ${kind} named `, el("span", { class: "mono" }, soft(String(name)))),
+      el("p", { class: "lost-says" }, near.length ? ["Did you mean ", ...near.flatMap(([text, to], at) => [at ? (at === near.length - 1 ? " or " : ", ") : null, pageLink(view, to, text, { class: "catalog-link" })]).filter(Boolean), "?"]
+        : `The project has no ${kind} of that name. It may have been renamed or removed.`),
+      pageLink(view, list[1], list[0], { class: "plain lost-back" })));
 }

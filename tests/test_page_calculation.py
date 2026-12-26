@@ -296,7 +296,10 @@ def test_a_simple_metric_shows_its_table_and_the_sql_that_makes_it(site, opened)
     code.wait_for()
     found = api(site, "/models/fct_marketing/sql")
     lines = found["sql"].rstrip().split("\n")
-    assert box.locator(".calc-sql-file").inner_text() == found["file"] == "pipeline/models/fct_marketing.sql"
+    # the file it is kept in is the same link as on the table's page: a press opens it in an editor, or copies its path
+    file = box.locator(".calc-sql-foot .thing-file")
+    assert file.inner_text() == found["file"] == "pipeline/models/fct_marketing.sql"
+    assert file.get_attribute("aria-label").startswith("The file that makes it: pipeline/models/fct_marketing.sql.")
     shown = code.evaluate("(node) => node.textContent").split("\n")
     assert shown == lines[len(lines) - len(shown):] and shown[0].strip()  # the file's own lines, to its end
     more = box.get_by_role("button", name=f"Show all {len(lines)} lines")
@@ -382,7 +385,8 @@ def test_the_keyboard_opens_and_closes_and_targets_are_big_enough(site, opened):
     spend.click()  # its SQL is still open inside
     card.locator(".calc-sql pre").wait_for()
     # what a finger or a pointer hits: the element, and the room its ::after adds around it
-    heights = page.evaluate(f"""() => [...{ROOT}.querySelectorAll('.calc-card button, .calc-card a')]
+    # (a name inside the SQL is as tall as its line, like a link in a sentence: the table is a 44 px link above it)
+    heights = page.evaluate(f"""() => [...{ROOT}.querySelectorAll('.calc-card button, .calc-card a:not(.sql-link)')]
         .filter((each) => each.getClientRects().length).map((each) => {{
           const box = each.getBoundingClientRect();
           const after = getComputedStyle(each, '::after');

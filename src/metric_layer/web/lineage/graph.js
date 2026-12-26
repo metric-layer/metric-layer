@@ -15,6 +15,7 @@
 // Every page that names a thing says what kind it is the same way: one word, one drawing and one
 // colour for each group (GROUPS; the colours are ml.css's --k-* and the tile is parts.js's).
 
+import { plural } from "../format.js";
 import { icon } from "../icons.js";
 
 const cache = new Map(); // apiBase + build -> Promise<graph>
@@ -80,7 +81,7 @@ export const soft = (text) => String(text).split(/(?<=[_/.])/).flatMap((part, at
 
 // The groups, each with its word for one and for many, and its drawing.
 export const GROUPS = {
-  source: { one: "Raw data", many: "Raw data", glyph: "database", says: "Data loaded into the warehouse from outside" },
+  source: { one: "Raw data", many: "Raw tables", glyph: "database", says: "Data loaded into the warehouse from outside" },
   seed: { one: "Seed", many: "Seeds", glyph: "seed", says: "A CSV file kept in the project and loaded as a table" },
   step: { one: "Step", many: "Steps", glyph: "step", says: "A table only other tables are built from" },
   fact: { one: "Fact", many: "Facts", glyph: "fact", says: "What you count: one row for each thing that happened" },
@@ -142,18 +143,10 @@ export function firstSentence(text, most = 120) {
   return one.length > most ? `${one.slice(0, most - 1).replace(/\s+\S*$/, "")}…` : one;
 }
 
-// What a thing is, in a line: what the project says of it, else what its kind says.
-export function what(node, most = 120) {
-  const said = firstSentence(node.description, most);
-  if (said) return said;
-  const group = groupOf(node);
-  if (group === "source") return `Raw data from ${pretty(systemOf(node))}`;
-  if (group === "seed") return "A CSV file kept in the project";
-  if (group === "step") return "A step on the way to a table";
-  if (node.kind === "forecast") return "A forecast: a metric predicted ahead";
-  if (group === "predicted") return "A prediction written in Python";
-  return "";
-}
+// What a thing is, in a line: what the project says of it, and nothing where it says nothing.
+// (A page never makes a line up in the place of a description: parts.js's said() writes "No
+// description yet" there, and a thing's own page adds what its kind means.)
+export const what = (node, most = 120) => firstSentence(node.description, most);
 
 // How a metric is calculated, in words (the server's, as the Metrics list writes it).
 export const calcWords = (node) => String((node && node.expression) || "");
@@ -207,6 +200,22 @@ export const carried = (graph, id) => kept(graph, `carried ${id}`, () => {
 export const built = (graph, id) => children(graph, id).length;
 export const byBuilt = (graph, nodes) => [...nodes].sort((a, b) => built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b)));
 
+// What leans on a table, as a row or a card sums it up: the metrics defined on it (the ones its
+// data makes, a ratio of two of its own among them: the server counts them) and the tables built
+// straight from it. One meaning wherever a table is summed up.
+export function leans(graph, node) {
+  const kids = children(graph, node.id).map((id) => graph.nodes.get(id));
+  const counted = kids.filter((each) => each.kind === "metric").length;
+  const metrics = isData(node) && typeof node.metrics === "number" ? Math.max(node.metrics, counted) : counted;
+  const tables = kids.filter(isData).length;
+  const others = kids.length - counted - tables; // dashboards a metric is shown on
+  return { metrics, tables, others, sum: metrics + tables + others,
+    says: [metrics ? plural(metrics, "metric") : null, tables ? plural(tables, "table") : null, others ? plural(others, "dashboard") : null].filter(Boolean).join(" · "),
+    title: [metrics ? `${plural(metrics, "metric")} ${metrics === 1 ? "is" : "are"} defined on it` : null,
+      tables ? `${plural(tables, "table")} ${tables === 1 ? "is" : "are"} built straight from it` : null,
+      others ? `${plural(others, "dashboard")} ${others === 1 ? "shows" : "show"} it` : null].filter(Boolean).join(", ") };
+}
+
 // What a thing is made from, the input closest to it by name first and look-ups last.
 const stem = (name) => String(name).toLowerCase().split(".").pop().replace(/^(fct|fact|dim|stg|int|raw|seed|mt)_/, "");
 const RANK = { metric: 3, step: 2, fact: 2, other: 2, predicted: 2, source: 1, seed: 0, dimension: 0, dashboard: 0 };
@@ -221,37 +230,50 @@ function ordered(graph, id) {
 }
 export const inputs = (graph, id) => kept(graph, `inputs ${id}`, () => ordered(graph, id).map((each) => graph.nodes.get(each)));
 
-// The shortest way back from a thing to where its data starts: [the thing, …, the raw table].
-// It ends at raw data (a raw table or a seed) where there is any behind the thing; only a thing
-// built on none ends at the nearest table nothing is behind (a calendar the project makes).
-export function spine(graph, id) {
-  return kept(graph, `spine ${id}`, () => {
-    const from = new Map([[id, null]]);
-    const way = (at) => {
-      const path = [];
-      for (let each = at; each; each = from.get(each)) path.unshift(each);
-      return path.map((each) => graph.nodes.get(each));
-    };
-    let edge = [id];
-    let start = null; // the nearest thing with nothing behind it, raw or not
+// How many steps everything is from where data starts: Map(id -> steps). `raw` counts from the
+// raw tables and seeds; else from every thing with nothing behind it (a calendar the project makes).
+function fromStart(graph, raw) {
+  return kept(graph, `from start ${raw}`, () => {
+    const far = new Map();
+    let edge = [...graph.nodes.values()].filter((node) => !parents(graph, node.id).length && (!raw || ["source", "seed"].includes(node.kind))).map((node) => node.id);
+    for (const id of edge) far.set(id, 0);
     while (edge.length) {
       const after = [];
       for (const at of edge) {
-        if (!parents(graph, at).length && at !== id) {
-          if (["source", "seed"].includes(graph.nodes.get(at).kind)) return way(at);
-          start = start || at;
-        }
-        for (const parent of ordered(graph, at)) {
-          if (from.has(parent)) continue;
-          from.set(parent, at);
-          after.push(parent);
+        for (const to of children(graph, at)) {
+          if (far.has(to)) continue;
+          far.set(to, far.get(at) + 1);
+          after.push(to);
         }
       }
       edge = after;
     }
-    return start ? way(start) : [graph.nodes.get(id)];
+    return far;
   });
 }
+
+// One way back from a thing to where its data starts: [the thing, …, the raw table]. At a thing
+// made from several, it follows the input with the shortest way to raw data (among equals, the
+// input nearest to the thing by name: inputs()'s order). It ends at raw data (a raw table or a
+// seed) where there is any behind the thing; only a thing built on none ends at the nearest table
+// nothing is behind.
+export function spine(graph, id) {
+  return kept(graph, `spine ${id}`, () => {
+    const far = fromStart(graph, true).has(id) ? fromStart(graph, true) : fromStart(graph, false);
+    const path = [graph.nodes.get(id)];
+    for (let at = id; far.get(at) > 0;) {
+      const next = ordered(graph, at).filter((each) => far.has(each)).sort((a, b) => far.get(a) - far.get(b))[0]; // a stable sort: equals keep inputs()'s order
+      if (!next || path.length > graph.nodes.size) break;
+      path.push(graph.nodes.get(next));
+      at = next;
+    }
+    return path;
+  });
+}
+
+// The inputs a way back did not follow: for each thing on it after the first, the other inputs of
+// the thing before it. A way back with any is one of several.
+export const forks = (graph, path) => path.map((node, at) => (at ? inputs(graph, path[at - 1].id).filter((each) => each.id !== node.id) : []));
 
 // The table a metric is counted from, through the metrics it is made of.
 export function tableOf(graph, id) {
@@ -348,24 +370,29 @@ export const inFolder = (node, path) => {
 };
 
 // The project's folders as a tree, with their real names: {root, byPath}. A folder is
-// {name, path, depth, count, list}: `count` tables of the project in it or under it, `list` the
-// folders in it by name; the root holds every table and has depth 0.
+// {name, path, depth, count, nodes, list}: `nodes` is everything that holds rows and is kept or
+// named in it or under it (a raw table is in the folder of the file that names it), `count` how
+// many of those are tables of the project, `list` the folders in it by name; the root holds
+// everything and has depth 0.
 export function folderTree(graph) {
   return kept(graph, "folders", () => {
-    const root = { name: "", path: "", depth: 0, count: 0, held: new Map(), list: [] };
+    const root = { name: "", path: "", depth: 0, count: 0, nodes: [], held: new Map(), list: [] };
     const byPath = new Map();
     for (const node of graph.nodes.values()) {
-      if (!inProject(node) || !node.file) continue;
+      if (!isData(node) || !node.file) continue;
+      const own = inProject(node) ? 1 : 0;
       let at = root;
-      at.count += 1;
+      at.count += own;
+      at.nodes.push(node);
       for (const name of foldersOf(node)) {
         if (!at.held.has(name)) {
-          const made = { name, path: at.path ? `${at.path}/${name}` : name, depth: at.depth + 1, count: 0, held: new Map(), list: [] };
+          const made = { name, path: at.path ? `${at.path}/${name}` : name, depth: at.depth + 1, count: 0, nodes: [], held: new Map(), list: [] };
           at.held.set(name, made);
           byPath.set(made.path, made);
         }
         at = at.held.get(name);
-        at.count += 1;
+        at.count += own;
+        at.nodes.push(node);
       }
     }
     for (const folder of [root, ...byPath.values()]) folder.list = [...folder.held.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -377,9 +404,12 @@ export function folderTree(graph) {
 
 // The things whose name or label holds the words typed, best first: a name that starts with
 // them, then a word in it that does, then anywhere; among equals, what more is built from.
-export function find(graph, text, most = 12) {
+export const find = (graph, text, most = 12) => found(graph, text, most).ids;
+
+// The same, with how many matched in all: {ids, total}.
+export function found(graph, text, most = 12) {
   const words = String(text || "").toLowerCase().split(/[\s_]+/).filter(Boolean);
-  if (!words.length) return [];
+  if (!words.length) return { ids: [], total: 0 };
   const scored = [];
   for (const node of graph.nodes.values()) {
     const name = String(node.name || "").toLowerCase();
@@ -393,7 +423,7 @@ export function find(graph, text, most = 12) {
     scored.push([score, -built(graph, node.id), both.length, node.id]);
   }
   scored.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (a[3] < b[3] ? -1 : 1));
-  return scored.slice(0, most).map((each) => each[3]);
+  return { ids: scored.slice(0, most).map((each) => each[3]), total: scored.length };
 }
 
 // ---- addresses ----
@@ -413,7 +443,14 @@ export function pagePath(view, node) {
 // Where a thing opens: every thing has one page.
 export const hrefOf = (view, node) => pagePath(view, node) || explorePath(view, node.id);
 
-// The Tables list, with a kind or a folder picked, or a search made.
+// A stop of the line of stops is several kinds of thing together: what the Tables list shows for
+// it, under the stop's own name and number.
+export const KIND_SETS = {
+  tables: { kinds: ["fact", "dimension", "other"], label: "Tables", says: "Facts, dimensions and other tables" },
+  raw: { kinds: ["source", "seed"], label: "Raw data", says: "Raw tables and seeds" },
+};
+
+// The Tables list, with a kind (or a stop's kinds: "tables", "raw") or a folder picked, or a search made.
 export function tablesPath(view, { role = null, folder = null, search = null } = {}) {
   const query = new URLSearchParams();
   if (role) query.set("role", role);

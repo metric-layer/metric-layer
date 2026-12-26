@@ -582,9 +582,12 @@ def test_the_last_rows_say_how_to_ask_for_it_and_where_it_is_defined_once(site, 
     facts = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in source.locator(".dev-fact").all()}
     assert facts == {
         "Counted from": "fct_marketing its columns, links and SQL are on the table's page",
-        "Defined in": "pipeline/models/metrics.yml Open the file",
+        "Defined in": "pipeline/models/metrics.yml",
         "Change": "Down is good (guessed from the name)",
     }
+    # the file is the same link as on a table's page: a press opens it in an editor, or copies its path
+    file = source.locator(".dev-file .thing-file")
+    assert file.get_attribute("aria-label") == "The file that defines it: pipeline/models/metrics.yml. Open the file"
     assert source.get_by_role("link", name="See what it is built from, and where it is used").count() == 0
     assert source.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
     assert source.locator(".rel-joins").count() == 0  # the table's page draws its links

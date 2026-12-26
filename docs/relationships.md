@@ -10,15 +10,18 @@ reads that YAML and writes it the way you would.
 
 The page opens on a box that finds any table, metric or dashboard (`/` puts you in it, the arrows move, Enter
 opens), and under it **How the data flows**: one line of stops, Raw data, Steps, Tables, Models, Metrics and
-Dashboards, each with its count and a line of what is in it. A stop opens its list.
+Dashboards, each with its count and a line of what is in it. A stop opens its list, headed by the stop's
+own name and number. The box's matches are links, so they open in a new tab like any link, and with more
+matches than fit it says how many there are (`12 of 1,121: keep typing`).
 
 Below are shelves of places to start, each a row of cards:
 
 - **Dashboards**, where the numbers are shown. A card opens the dashboard.
 - **Bookmarked metrics**, or the metrics most others are made from when nothing is bookmarked.
-- **Core tables**, the ones most of the project is built on, each with how much is built straight from it.
+- **Core tables**, the ones most of the project is built on, each with the metrics defined on it and the
+  tables built straight from it.
 - **Raw data**, by where it comes in: a card for each source, and one for the CSV files kept in the project.
-  A card lists its tables under the shelf.
+  A card lists its tables right under the row the card is in.
 - **Areas**, the parts of the project: its models' folders and its metrics' categories. A folder's card
   opens the Tables list on that folder.
 
@@ -30,11 +33,11 @@ Everything opens its own page. A table's page and a metric's page both carry the
 the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
 its list where it is. A dimension that tables only join has, on its far side, what it groups the numbers of:
 those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
-the way back to its raw data, what it joins and by which column, and what a change to it reaches: `3 things
-are built from it · 40 tables join to that, with 152 metrics on 8 dashboards`. See
+one way back to its raw data, what it joins and by which column, and what a change to it reaches: `Built from
+it: 2 tables and 1 metric · 40 more tables join those, which puts 152 more metrics and 8 dashboards in reach`. See
 [the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
 elsewhere, so theirs is drawn here (`/relationships?focus=source.shop.orders`); a link like that to a table
-or a metric opens its own page.
+or a metric opens its own page, and one to nothing the project has says so above the page.
 
 The pages never draw the whole project, so they read the same with twenty tables or with hundreds. It all
 comes from `lineage.json`, which `ml build` writes: sources, seeds, tables, your own Python files (`@model`,

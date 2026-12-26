@@ -45,9 +45,9 @@ export function errorDetails(error) {
 export async function copyText(root, text, done = "Copied.") {
   try {
     await navigator.clipboard.writeText(text);
-    toast(root, done, { ms: 3000 });
+    toast(root, done, { ms: 3000, kind: "copy" });
   } catch (_) {
-    toast(root, "Copying isn't allowed here. Select the text and copy it yourself.");
+    toast(root, "Copying isn't allowed here. Select the text and copy it yourself.", { kind: "copy" });
   }
 }
 

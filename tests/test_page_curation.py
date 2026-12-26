@@ -200,8 +200,8 @@ def show(page, value: str) -> None:
 
 def showing(page) -> str:
     """What the side list (or the Showing menu) says is listed."""
-    if page.locator(".rail").is_visible():
-        return page.locator(".rail .rail-item[aria-current=true] .rail-text").inner_text()
+    if page.locator(".rail").is_visible():  # a kind and a folder can both be picked: "Facts in core"
+        return " in ".join(page.locator(".rail .rail-item[aria-current=true] .rail-text").all_inner_texts())
     return page.locator(".showing-pick").get_attribute("aria-label").removeprefix("Showing: ")
 
 
@@ -1072,7 +1072,7 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     found = api(site, "/models")
     assert found["total"] == 13 and dict(found["facets"]["roles"]) == {"fact": 5, "dimension": 3, "seed": 3, "other": 2}  # no steps in this project, so no Steps
     # every kind the project has, with its count: a forecast is a model, and raw data is a kind of its own, outside All tables
-    assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw data 1"]
+    assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw tables 1"]
     assert showing(page) == "All tables"
     assert page.get_by_label("Search tables").get_attribute("placeholder") == "Search 14 tables"  # the number All tables says; a search finds the raw table too
     # what the kinds are is said once, quietly, under the list
@@ -1091,7 +1091,7 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     # a row: the table, what it is, what is built straight from it, and about how many rows it holds
     row = page.locator(".tlist-row[data-name=fct_marketing]")
     assert [squash(text) for text in row.locator("[role=cell]").all_text_contents()] == [
-        "fct_marketing", api(site, "/models/fct_marketing")["description"] or "", "4 metrics · 1 table", "32K"]
+        "fct_marketing", api(site, "/models/fct_marketing")["description"] or "No description yet", "5 metrics · 1 table", "32K"]
     assert row.get_by_role("link").get_attribute("href") == "/models/fct_marketing"
     # a table a forecast makes wears the pill of everything predicted
     assert page.locator(".tlist-row[data-name=fct_predicted_gross_adds] .forecast-tag").inner_text() == "Predicted"
@@ -1109,8 +1109,8 @@ def test_the_tables_list_is_laid_out_like_the_metrics_list_and_its_side_list_fil
     assert page.locator(".tlist-page [role=status]").text_content() == "5 tables listed"
     if page.locator(".rail").is_visible():
         assert abs(page.locator(".rail .rail-item[data-value=fact]").bounding_box()["y"] - before) <= 1
-    assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw data 1"]
-    show_tables(page, "source", "Raw data")
+    assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 1", "Other tables 2", "Seeds 3", "Raw tables 1"]
+    show_tables(page, "source", "Raw tables")
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.tlist-row[data-name]').length === 1")
     assert location(page) == "/models?role=source"
     assert page.locator(".tlist-row").get_by_role("link").get_attribute("href") == "/relationships?focus=source.exchange_rates.rates"
@@ -1180,6 +1180,8 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     assert columns["Dates"] == ["date date"]
     assert "gross_adds integer Counted by # Metric: Gross adds" in columns["Simple metrics"] and "ad_spend integer Counted by $ Metric: Spend" in columns["Simple metrics"]
     assert "Counted by metrics" not in columns and columns["Everything else"] == ["group_name varchar"]
+    # each group says how many columns it has: "Simple metrics 3 columns", never a bare number that reads as metrics
+    assert page.locator(".cols-card .cols-title small").all_inner_texts() == ["1 column", "2 columns", "1 column", "3 columns", "1 column"]
     assert page.locator(".cols-card").get_by_role("link", name=re.compile("dim_brands")).get_attribute("href") == "/models/dim_brands"
     # the SQL that makes it, folded
     page.get_by_role("button", name="The SQL that makes fct_marketing").click()
@@ -1217,16 +1219,28 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     # a seed, and a model that isn't there
     page.goto(f"{site}/models/sample_brands")
     page.locator("h1", has_text="sample_brands").wait_for()
-    assert page.locator(".thing-what").inner_text() == "A CSV file kept in the project"
+    # the project says nothing of it: the page says so, quietly, and then what a seed is. No line is made up
+    assert page.locator(".thing-what").inner_text() == "No description yet · A CSV file kept in the project and loaded as a table"
+    assert page.locator(".thing-what .no-desc").inner_text() == "No description yet" and page.locator(".thing-what-more").is_hidden()
     assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == [
         "Type Seed", "In the warehouse warehouse.main.sample_brands About 5 rows", "In the project pipeline seeds sample_brands.csv"]
     assert page.locator(".about .type-pill").get_attribute("title") == "A CSV file kept in the project and loaded as a table"
     assert [error for error in o.errors if "a section that fails" not in error] == []
     o.errors.clear()
+    # a table that isn't there: the page says so in the app's words, with its title and the way back to the list
     missing = urllib.parse.quote("no such model")
     page.goto(f"{site}/models/{missing}")
-    page.locator(".error").wait_for()
-    assert fits(o)
+    lost = page.locator(".lost-card")
+    lost.wait_for()
+    assert lost.get_by_role("heading").inner_text() == "No table named no such model" and page.title() == "No table named no such model · Tables · Data"
+    assert lost.get_by_role("link", name="All tables").get_attribute("href") == "/models"
+    assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables"
+    page.goto(f"{site}/models/fct_marketin")  # a slip of the hand: the closest names are offered, as links
+    lost.wait_for()
+    assert "/models/fct_marketing" in lost.get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))")
+    lost.get_by_role("link", name="All tables").click()
+    page.locator(".tlist-row").first.wait_for()
+    assert location(page) == "/models" and fits(o)
 
 
 def test_the_tables_list_has_the_projects_folders_as_a_tree(site, opened):
@@ -1282,10 +1296,37 @@ def test_the_tables_list_has_the_projects_folders_as_a_tree(site, opened):
     crumbs.get_by_role("link", name="models", exact=True).click()
     rows(10)
     assert location(page) == "/models?folder=pipeline%2Fmodels" and showing(page) == "models"
-    # a kind and a folder are one pick: a kind lets the folder go
+    # a kind and a folder filter together: the facts kept in that folder. Each list counts within the other's pick
     show_tables(page, "fact", "Facts")
     rows(5)
-    assert location(page) == "/models?role=fact" and crumbs.count() == 0
+    assert location(page) == "/models?folder=pipeline%2Fmodels&role=fact" and showing(page) == "Facts in models"
+    assert squash(page.locator(".tlist-now-title").inner_text()) == "Facts 5" and squash(crumbs.inner_text()) == "pipeline models"
+    assert page.locator(".tlist-page [role=status]").text_content() == "5 tables listed"
+    # (the raw table counts in the folder too: the file that names it is kept there)
+    assert kinds(page)[:7] == ["All tables 14", "Facts 5", "Dimensions 3", "Models 0", "Other tables 2", "Seeds 0", "Raw tables 1"]
+    assert "core 1" in kinds(page) and "seeds 0" not in kinds(page)  # the folders that hold facts, with how many
+    # a kind the folder has none of can't be picked, so no pick ends on an empty list
+    if page.locator(".rail").is_visible():
+        assert page.locator(".rail .rail-item[data-value=seed]").is_disabled() and page.locator(".rail .rail-item[data-value=dimension]").is_enabled()
+    else:
+        page.locator(".showing-pick").click()
+        options = page.get_by_role("listbox", name="Which tables to list").get_by_role("option")
+        assert options.filter(has_text="Seeds").is_disabled() and options.filter(has_text="Dimensions").is_enabled()
+        page.keyboard.press("Escape")
+    # a folder's way up keeps the kind, and the address alone lists the same: both ways
+    assert crumbs.get_by_role("link").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))") == [
+        "/models?role=fact&folder=pipeline", "/models?role=fact&folder=pipeline%2Fmodels"]
+    page.goto(f"{site}/models?folder=pipeline%2Fmodels%2Fcore&role=dimension")
+    rows(3)
+    assert sorted(tables(page)) == ["dim_brands", "dim_channels", "dim_currencies"] and showing(page) == "Dimensions in core"
+    assert squash(page.locator(".tlist-now-title").inner_text()) == "Dimensions 3" and page.locator(".tlist-group").count() == 0
+    # pressing what is picked lets it go: the folder stays. "Show all tables" lets everything go
+    show_tables(page, "dimension", "Dimensions")
+    rows(4)
+    assert location(page) == "/models?folder=pipeline%2Fmodels%2Fcore" and showing(page) == "core"
+    page.get_by_role("button", name="Show all tables").click()
+    rows(14)
+    assert location(page) == "/models" and showing(page) == "All tables" and page.locator(".tlist-now").count() == 0
     # a link from before, by an area's name, opens that area's folder; a folder the project doesn't have lists everything
     page.goto(f"{site}/models?area=Core")
     rows(4)
@@ -1293,6 +1334,7 @@ def test_the_tables_list_has_the_projects_folders_as_a_tree(site, opened):
     page.goto(f"{site}/models?folder=no/such")
     rows(14)
     assert showing(page) == "All tables" and fits(o)
+    assert squash(page.locator(".lin-missing").inner_text()) == "The project has no folder named no/such. Every table is listed."
     # on Lineage, an area that is a folder opens the Tables list on that folder, and counts the tables listed there
     page.goto(f"{site}/relationships")
     card = page.locator(".shelf[aria-label='Areas'] a.scard", has_text="Core")
@@ -1302,6 +1344,52 @@ def test_the_tables_list_has_the_projects_folders_as_a_tree(site, opened):
     card.click()
     rows(4)
     assert showing(page) == "core" and o.errors == []
+
+
+def test_a_long_kind_shows_a_hundred_then_all_and_folds_back(site, opened):
+    """A kind with more than a hundred tables shows a hundred, then all of them, then a hundred again, with the button where it
+    was pressed; the link to all of a kind keeps the folder that is picked; and a folder's long name wraps instead of being cut."""
+    o, page = opened, opened.page
+    rows = lambda count: page.wait_for_function(f"() => {ROOT}.querySelectorAll('.tlist-row[data-name]').length === {count}")  # noqa: E731
+
+    def many(route):  # 130 more facts, kept in a folder of their own with a long name
+        response = route.fetch()
+        body = response.json()
+        like = next(node for node in body["nodes"] if node["id"] == "model.fct_marketing")
+        for n in range(130):
+            name = f"fct_extra_{n:03d}"
+            body["nodes"].append({**like, "id": f"model.{name}", "name": name, "label": name, "metrics": 0, "file": f"pipeline/models/marketing_platforms_and_partners/{name}.sql"})
+        route.fulfill(response=response, json=body)
+    page.route("**/api/lineage", many)
+    page.goto(f"{site}/models?folder=pipeline%2Fmodels")
+    page.locator(".tlist-row").first.wait_for()
+    # in a folder, a long kind shows its first eight and the way to all of it: the folder stays picked
+    facts = page.locator(".tlist-rows[aria-label=Facts]")
+    assert facts.locator(".tlist-row").count() == 8
+    every = facts.get_by_role("link", name="All 135 facts")
+    assert urllib.parse.parse_qs(urllib.parse.urlparse(every.get_attribute("href")).query) == {"folder": ["pipeline/models"], "role": ["fact"]}
+    every.click()
+    rows(100)
+    assert urllib.parse.parse_qs(urllib.parse.urlparse(location(page)).query) == {"folder": ["pipeline/models"], "role": ["fact"]}
+    assert squash(page.locator(".tlist-now-title").inner_text()) == "Facts 135" and showing(page) == "Facts in models"
+    # a hundred, then all, then a hundred again
+    button = page.locator("button.tlist-all")
+    assert button.inner_text() == "Show all 135" and button.get_attribute("aria-label") == "Show all 135: Facts"
+    button.click()
+    rows(135)
+    assert button.inner_text() == "Show fewer" and button.get_attribute("aria-expanded") == "true"
+    button.scroll_into_view_if_needed()
+    before = button.evaluate("(node) => node.getBoundingClientRect().top")
+    button.click()
+    rows(100)
+    assert abs(button.evaluate("(node) => node.getBoundingClientRect().top") - before) <= 1 and button.inner_text() == "Show all 135"
+    # the folder's long name is whole, on two lines, and its full path is its title
+    if page.locator(".rail").is_visible():
+        item = page.locator(".rail .rail-item[data-value='folder pipeline/models/marketing_platforms_and_partners']")
+        text = item.locator(".rail-text")
+        assert text.inner_text() == "marketing_platforms_and_partners" and item.get_attribute("title") == "pipeline/models/marketing_platforms_and_partners"
+        assert text.evaluate("(node) => node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().height > 20")  # wrapped, not cut
+    assert fits(o) and o.errors == []
 
 
 def test_each_kind_of_thing_has_its_own_colour_and_none_is_yellow(site, opened):

@@ -17,9 +17,9 @@ import { copyText } from "../logs.js";
 import { pages } from "../registry.js";
 import { toast } from "../toast.js";
 import { catalogStyles, drawn, formatGlyph, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
-import { inData } from "../pages/data.js";
-import { index, loadGraph } from "../lineage/graph.js";
-import { lineageStyles } from "../lineage/parts.js";
+import { dataTitle, inData } from "../pages/data.js";
+import { index, loadGraph, tablesPath } from "../lineage/graph.js";
+import { lineageStyles, lost } from "../lineage/parts.js";
 import { drawThing } from "../lineage/thing.js";
 import { TYPE_LABELS, roleOf, rowsText, typeChip } from "./list.js";
 
@@ -157,9 +157,20 @@ function columns(model) {
 export async function renderModel(main, view, name, sections = []) {
   const plain = inData(view); // ml dev's own frame: a table of Data
   // In that frame the page says where the table sits in the lineage; without the graph it draws the table alone.
-  const [model, map] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`),
-    plain ? loadGraph(view).catch(() => null) : null, plain ? lineageStyles(main) : catalogStyles(main)]);
+  // A name the project doesn't have is said as that, with the way back to the list (a host's
+  // frame says it in its own way).
+  const asked = view.api.get(`/models/${encodeURIComponent(name)}`).catch((error) => {
+    if (!plain || error.status !== 404) throw error;
+    return { missing: error };
+  });
+  const [model, map] = await Promise.all([asked, plain ? loadGraph(view).catch(() => null) : null, plain ? lineageStyles(main) : catalogStyles(main)]);
   if (view.stale()) return;
+  if (model.missing) {
+    dataTitle(view, "/models", `No table named ${name}`);
+    main.replaceChildren(lost(view, { kind: "table", name, crumbs: [["Data", tablesPath(view)], ["Tables", tablesPath(view)]], list: ["See all tables", tablesPath(view)],
+      near: model.missing.suggestions.map((each) => [each, modelPath(view, each)]) }));
+    return;
+  }
   const { basePath } = view.settings;
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
 

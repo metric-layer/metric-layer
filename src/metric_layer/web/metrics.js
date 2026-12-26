@@ -45,11 +45,11 @@ import { filterControl } from "./controls/filters.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { loadGraph } from "./lineage/graph.js";
-import { lineageStyles, strip, wayback } from "./lineage/parts.js";
+import { fileChip, lineageStyles, lost, sqlLinks, strip, wayback } from "./lineage/parts.js";
 import { calculationCard } from "./metrics/calculation.js";
 import { moreCard } from "./metrics/more.js";
 import { bookmarkOrigin, forecastOrigin, originFact, predictedTag } from "./metrics/origin.js";
-import { catalogStyles } from "./metrics/tiles.js";
+import { catalogStyles, metricPath } from "./metrics/tiles.js";
 import { inData } from "./pages/data.js";
 
 export const SECTIONS = metricSections();
@@ -266,8 +266,20 @@ async function detailPage(main, view, name) {
   // the way back to raw data inside How it's calculated, and the line of stops below the chart.
   // A graph that can't be read leaves the page as it was.
   const flow = inData(view) ? Promise.all([loadGraph(view), lineageStyles(main)]).then(([found]) => found, () => null) : null;
-  const [metric, , graph] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main), flow]);
+  // In that frame a name the project doesn't have is said as that, with the way back to the list.
+  const asked = view.api.get(`/metrics/${encodeURIComponent(name)}`).catch((error) => {
+    if (!inData(view) || error.status !== 404) throw error;
+    return { missing: error };
+  });
+  const [metric, , graph] = await Promise.all([asked, catalogStyles(main), flow]);
   if (view.stale()) return;
+  if (metric.missing) {
+    const all = href(basePath, { page: "metrics" });
+    document.title = `No metric named ${name} · Metrics`;
+    main.replaceChildren(lost(view, { kind: "metric", name, crumbs: [["Metrics", all]], list: ["See all metrics", all],
+      near: metric.missing.suggestions.map((each) => [each, metricPath(view, each)]) }));
+    return;
+  }
   const here = graph ? graph.nodes.get(`metric.${metric.name}`) : null;
   if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics`;
   const explorer = el("div", { class: "explore-area" });
@@ -292,7 +304,11 @@ async function detailPage(main, view, name) {
     recents: page.recents,
   });
   const back = here ? drawn(wayback, view, graph, here, main) : null;
-  const calculated = drawn(calculationCard, metric, view, { below: back ? el("div", { class: "lin" }, back) : null });
+  // In the SQL of a table it is counted from, the names in ref() and source() are links to those
+  // tables' pages, and the file under it opens (or copies its path), as on the table's own page.
+  const sql = graph ? { link: sqlLinks(view, graph), page: main,
+    file: (path, model) => fileChip(view, path, "The file that makes it", () => view.client(view.signal).post(`/models/${encodeURIComponent(model)}/open`, {}), { whole: true }) } : {};
+  const calculated = drawn(calculationCard, metric, view, { below: back ? el("div", { class: "lin" }, back) : null, sql });
   const stops = here ? drawn(strip, view, graph, here, main) : null;
 
   main.replaceChildren(...[

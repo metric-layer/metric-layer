@@ -39,6 +39,16 @@ its GitHub release has its section here as the notes.
   or a sheet from the bottom on a phone.
 - A metric's card says its type in dbt's words (Simple, Ratio, Derived, Cumulative, Conversion), and `GET /lineage`
   says it as `metricKind`.
+- **Back** returns to a page as you left it: as far down, and on the Tables list, a table's page and Lineage
+  with the same lists, shelves, rows and folds open.
+- In the Tables list a kind and a folder filter together (`/models?folder=…&role=fact`), and the two stops of the
+  Lineage line that are several kinds open under their own name and number (`?role=tables`, `?role=raw`).
+- A column's row opens where it is: all of its description, every table it links to and every metric that counts
+  it. Code written in backticks is drawn as code, and a table named that way is a link to its page.
+- In a table's SQL the names inside `ref()` and `source()` are links to those tables' pages, and every folder of a
+  raw table's file is a link.
+- A list shown whole folds back with **Show fewer**, and Escape closes a stop's list.
+- An address that names nothing says `No table named …` or `No metric named …`, with the way back to the list.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
@@ -52,6 +62,11 @@ its GitHub release has its section here as the notes.
   without saying again what the page already says. On a table's page the metrics shelf is **Metrics** (the ones
   defined on that table, simple ones first), the columns a metric counts straight from are under **Simple
   metrics**, every column has its type after its name, and the summary is the first paragraph of the description.
+- The pages say only what is true of the project. A thing with no description says **No description yet**. A
+  table is summed up everywhere by the same two numbers, `92 metrics · 9 tables`: the metrics defined on it and the
+  tables built straight from it. The way back to raw data follows the input with the shortest way and says **One
+  way back to raw data** where there were others, with a `+3` that opens them. **What a change reaches** names
+  each number, and none is counted twice.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.
@@ -73,6 +88,12 @@ its GitHub release has its section here as the notes.
 - An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
 - dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
   ml writes used forms dbt 2 refuses.
+- A box that narrows a shelf or a list finds a thing by anything written on it (its type, its formula, its
+  description), not only by its name.
+- A table with no metrics says **Joins to** where it said **Group by**, and counts read right for one (`1 table`,
+  `grouped by it`).
+- Pressing Copy again and again leaves one message, not a pile of them. A long folder name wraps in the Tables
+  list's side instead of being cut.
 
 ## 0.4.2
 

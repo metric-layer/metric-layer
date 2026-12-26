@@ -38,7 +38,7 @@ export function keepFocus(node, event, when = () => true) {
 }
 
 // What scrolls `node`: a box a host put the page in, or the window.
-function scrollerOf(node) {
+export function scrollerOf(node) {
   for (let at = node; at; at = at.parentNode || at.host) {
     if (at instanceof Element && at !== document.documentElement && at !== document.body
       && at.scrollHeight > at.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
@@ -78,6 +78,22 @@ export function steadily(node, page, draw, anchor = null) {
       if (lack > 0) lend(page, scroller, own, lack, top);
     }
   }
+}
+
+// Puts the reader back where they were (Back, Forward, a reload): `top` down what scrolls `page`.
+// A page that is not that long yet (a part of it is still being read) is lent the room, as
+// steadily() lends it, and gives it back as the reader scrolls up.
+export function scrollBack(page, top) {
+  if (!page.isConnected) return;
+  const scroller = scrollerOf(page);
+  spare.get(page)?.();
+  const own = page.offsetHeight;
+  const above = scroller === (document.scrollingElement || document.documentElement) ? 0 : scroller.getBoundingClientRect().top;
+  const end = page.getBoundingClientRect().bottom - above + scroller.scrollTop;
+  const lack = Math.ceil(top + scroller.clientHeight - end);
+  if (lack > 0) page.style.minHeight = `${own + lack}px`;
+  scroller.scrollTop = top;
+  if (lack > 0) lend(page, scroller, own, lack, top);
 }
 
 function lend(page, scroller, own, lack, top) {

@@ -110,11 +110,14 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 .scard-foot { margin-top: auto; padding-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
 .scard-foot .mono { font-size: 11.5px; overflow-wrap: anywhere; }
 .scard.is-more { align-items: center; justify-content: center; border-style: dashed; box-shadow: none; color: var(--accent-ink); font-weight: 500; cursor: pointer; }
-.scard-number { margin-top: auto; font-size: 34px; line-height: 1; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
-.scard-number small { margin-left: 6px; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+.scard-numbers { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; margin-top: auto; padding-top: 6px; } /* the metrics defined on it, and the tables built straight from it */
+.scard-number { font-size: 30px; line-height: 1; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scard-number small { margin-left: 1px; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--muted); }
 .scard[aria-expanded="true"] { border-color: color-mix(in oklab, var(--k) 60%, var(--line)); background: var(--raised); }
 .shelf-under { margin-top: 10px; padding: 8px 18px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
 .shelf-under h3 { margin: 6px 0 4px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.shelf-under.in-row { grid-column: 1 / -1; margin-top: 0; } /* in among the cards, under the row of the card that opened it */
+.shelf-below:empty { display: none; }
 .area-dots { display: flex; gap: 3px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; }
 .area-dots i { width: 7px; height: 7px; border-radius: 2.5px; background: var(--k); opacity: 0.85; }
 
@@ -126,8 +129,10 @@ button.stop[aria-expanded="true"] .stop-count, button.stop[aria-expanded="true"]
 .lin-find .kbd { position: absolute; right: 16px; pointer-events: none; }
 .lin-find .search-field:focus ~ .kbd, .lin-find .search-field:not(:placeholder-shown) ~ .kbd { display: none; }
 .lin-found { position: absolute; z-index: 40; top: calc(100% + 6px); left: 0; right: 0; max-height: 380px; margin: 0; padding: 6px; overflow: auto; list-style: none; border: 1px solid var(--control-line); border-radius: 14px; background: color-mix(in oklab, var(--raised) 82%, transparent); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); box-shadow: var(--shadow-pop); }
-.lin-found-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; border-radius: 9px; cursor: pointer; }
+.lin-found-row { border-radius: 9px; }
+.ml .lin-found-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 44px; padding: 4px 10px; border-radius: 9px; color: inherit; font-weight: 400; text-decoration: none; } /* a match is a link: it opens in a new tab as any link does */
 .lin-found-row .kind-tile { --s: 26px; }
+.lin-found-more { padding: 10px 10px 6px; color: var(--muted); font-size: 13px; }
 .lin-found-row.active { background: color-mix(in oklab, var(--accent) 22%, transparent); }
 @media (hover: hover) { .lin-found-row:hover { background: color-mix(in oklab, var(--accent) 22%, transparent); } }
 .lin-found-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -188,7 +193,7 @@ a.about-crumb::after { content: ""; position: absolute; inset: -10px -2px; }
 
 /* the way back: one line from a thing to the raw data under it */
 .wayback { display: flex; align-items: center; gap: 0; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--hair); min-width: 0; }
-.wayback-label { flex: none; width: 132px; color: var(--muted); font-size: 13px; }
+.wayback-label { flex: none; width: 168px; color: var(--muted); font-size: 13px; }
 .wayback-line { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; row-gap: 8px; margin: 0; padding: 0; list-style: none; }
 .wayback-line > li { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
 .wayback-line .thing { font-weight: 500; font-size: 13px; }
@@ -196,6 +201,7 @@ a.about-crumb::after { content: ""; position: absolute; inset: -10px -2px; }
 .wayback-sep { color: var(--faint); display: inline-grid; margin: 0 2px; }
 .wayback-gap { position: relative; color: var(--accent-ink); font-size: 12px; padding: 3px 8px; border-radius: 999px; background: var(--chip); border: 0; }
 .wayback-gap::after { content: ""; position: absolute; inset: -11px -2px; }
+.wayback-fork { margin-left: 2px; }
 .calc-card .wayback { margin-top: 6px; }
 
 /* what's in it: the columns, grouped by what each is for */
@@ -205,13 +211,34 @@ a.about-crumb::after { content: ""; position: absolute; inset: -10px -2px; }
 .cols-count { color: var(--muted); font-size: 13px; }
 .cols-group + .cols-group { margin-top: 18px; }
 .cols-title { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
-.cols-title small { font-size: 12px; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.cols-title small { font-size: 12px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--muted); }
 .cols-list { margin: 0; padding: 0; list-style: none; }
 .col-row { display: grid; grid-template-columns: 18px minmax(120px, 280px) minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--hair); }
 .cols-list > .col-row:first-child { border-top-color: var(--line); }
 .col-type { color: var(--muted); display: grid; }
 .col-id { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; } /* its name, then its type */
-.col-name { font: 600 13px/18px var(--mono); min-width: 0; overflow-wrap: anywhere; }
+/* The row opens: all of its description, every table it links to, every metric that counts it.
+   (Two quick taps on it open and close it: Safari must not take them for a zoom.) */
+.col-row { cursor: pointer; touch-action: manipulation; }
+/* Open, its first line is laid out as it was closed, so the name does not move by a pixel; what it opens is the line under. */
+.col-row.is-open { grid-template-rows: minmax(31px, auto) auto; }
+@media (hover: hover) { .col-row:hover .col-name { color: var(--accent-ink); } }
+.col-name { display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: 600 13px/18px var(--mono); text-align: left; cursor: pointer; } /* a long name breaks at its underscores */
+.col-name { position: relative; } .col-name::after { content: ""; position: absolute; inset: -13px 0; }
+.col-name > span { min-width: 0; overflow-wrap: break-word; }
+.col-name > svg { flex: none; align-self: center; color: var(--faint); }
+.col-row.is-open > .col-says, .col-row.is-open > .col-use { display: none; }
+/* A table named in what the project wrote: the code is the link (its own height, like a link in a sentence, with room to tap). */
+.ml a.code-link { position: relative; text-decoration: none; } .code-link::after { content: ""; position: absolute; inset: -14px -2px; }
+.ml a.code-link code { color: var(--accent-ink); }
+@media (hover: hover) { .ml a.code-link:hover code { text-decoration: underline; } }
+.col-says code, .col-open code { padding: 1px 5px; border-radius: 5px; background: var(--chip); font: 12px/1.4 var(--mono); color: var(--ink-2); }
+.col-open { grid-column: 2 / -1; grid-row: 2; display: grid; gap: 10px; padding: 2px 0 8px; cursor: auto; min-width: 0; }
+.col-open-says { margin: 0; max-width: 78ch; color: var(--ink-2); font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.col-open-row { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 4px 12px; align-items: start; font-size: 13px; }
+.col-open-key { color: var(--muted); line-height: 22px; }
+.col-open-things { display: flex; flex-wrap: wrap; gap: 8px 18px; min-width: 0; }
+.col-open-things .thing { font-weight: 500; font-size: 13px; } .col-open-things .thing .kind-tile { --s: 18px; }
 .col-blank { width: 5px; height: 5px; margin: auto; border-radius: 50%; background: color-mix(in oklab, var(--muted) 50%, transparent); } /* a type nobody knows: a plain mark, never a drawing of text */
 .col-says { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .col-use { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; font-size: 13px; color: var(--muted); white-space: nowrap; }
@@ -259,6 +286,17 @@ a.made-code::after { content: ""; position: absolute; inset: -8px 0; }
 .lives dd { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .lives dd .mono { font-size: 12px; }
 .reach-says { margin: 0; font-size: 14px; color: var(--ink-2); max-width: 78ch; }
+.no-desc { color: var(--muted); } /* where the project says nothing: said quietly, never a line made up */
+.thing-what.is-none { color: var(--muted); }
+.strip-none { margin: 0 0 16px; padding: 14px 18px; border: 1px dashed var(--control-line); border-radius: 14px; color: var(--muted); font-size: 14px; } /* a thing with nothing around it, where its line of stops would be */
+.lin-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.lin-missing > svg { flex: none; color: var(--muted); }
+.ml .lin-missing a { position: relative; } .lin-missing a::after { content: ""; position: absolute; inset: -12px -4px; }
+.ml .lost-card { align-items: flex-start; gap: 10px; margin-top: 12px; padding: 28px; }
+.lost-card h1 { margin: 0; font-size: 24px; line-height: 1.25; overflow-wrap: anywhere; }
+.lost-says { margin: 0; color: var(--ink-2); font-size: 15px; }
+.ml .lost-says a { position: relative; } .lost-says a::after { content: ""; position: absolute; inset: -12px -2px; }
+.ml a.lost-back { margin-top: 6px; text-decoration: none; }
 .fold-tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .thing-sections { display: grid; gap: 16px; margin-top: 16px; }
 .thing-page > .flowline { margin-bottom: 16px; }
@@ -267,8 +305,15 @@ a.made-code::after { content: ""; position: absolute; inset: -8px 0; }
 .tlist-find { margin-bottom: 16px; }
 /* the project's folders in the side list: a tree, each folder under the one it is in */
 .rail-row { display: flex; align-items: center; flex: none; padding-left: calc(var(--depth, 0) * 14px); }
-.rail-row > .rail-item { flex: 1; min-width: 0; padding-left: 4px; }
-.rail-row .rail-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long folder name is cut, and whole in its hover */
+.rail-row > .rail-item { flex: 1; min-width: 0; padding: 4px 10px 4px 4px; text-align: left; }
+.rail-row .rail-text { overflow-wrap: anywhere; line-height: 17px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } /* a long folder name wraps to two lines, at its underscores first */
+.tlist-page .rail-item:disabled { opacity: 0.45; cursor: default; background: none; } /* none of that kind in the folder that is picked */
+.tlist-now { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 0 0 10px; min-height: 32px; }
+.tlist-now-title { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; }
+.tlist-now-title small { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tlist-now-says { color: var(--muted); font-size: 13px; }
+.ml .tlist-now .tlist-crumbs { margin: 0; }
+.tlist-now .tlist-unpick { margin: 0 0 0 auto; align-self: center; }
 .rail-twist { display: grid; place-items: center; flex: none; width: 22px; height: 34px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
 button.rail-twist { cursor: pointer; }
 @media (hover: hover) { button.rail-twist:hover { color: var(--ink); background: var(--card); } }
@@ -371,6 +416,11 @@ button.rail-twist { cursor: pointer; }
   .col-use { grid-column: 3; grid-row: 1; min-height: 18px; }
   .col-use.is-link { grid-column: 2 / -1; grid-row: 3; justify-content: flex-start; flex-wrap: wrap; white-space: normal; margin-top: 4px; }
   .col-use .thing { max-width: 100%; }
+  .col-row.is-open { grid-template-rows: none; }
+  .col-open { grid-row: 2; padding-top: 6px; }
+  .col-open-row { grid-template-columns: minmax(0, 1fr); }
+  .ml .lost-card { padding: 20px 16px; }
+  .tlist-now .tlist-unpick { margin-left: 0; }
   .stop { padding-right: 8px; }
 }
 @container lin (max-width: 640px) {
@@ -424,3 +474,9 @@ button.rail-twist { cursor: pointer; }
   .scard, .stop .kind-tile, .thing.boxed { transition: none; }
   .sheet-overlay, .sheet { animation: none; }
 }
+
+/* ---- the SQL of a table: a name inside ref() or source() is a link to that table's page ---- */
+.ml .sql-link { position: relative; color: var(--accent-ink); font-weight: inherit; text-decoration: underline; text-decoration-color: color-mix(in oklab, var(--accent-ink) 40%, transparent); text-underline-offset: 2px; }
+/* As tall as its line and no taller: two names on lines one under the other must each take their own press. */
+.sql-link::after { content: ""; position: absolute; inset: -3px -2px; }
+@media (hover: hover) { .ml .sql-link:hover { text-decoration-color: currentColor; } }
