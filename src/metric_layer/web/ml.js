@@ -269,7 +269,10 @@ export function mount(root, options = {}) {
     settling = back ? call : 0;
     const holds = []; // parts the page is still reading that were open when the reader left (memory.hold)
     // Once the page has drawn: down to where the reader was, and scrolls are noted again. Where a
-    // part that was open is still being read, once more when it is in: it may be above that place.
+    // part that was open is still being read, once more when it is in: it may be above that place,
+    // and the page may have moved meanwhile without the reader (room it was lent and gave back, a
+    // browser that keeps a row in view while the page grows). Only the reader's own hand makes the
+    // place theirs: a wheel, a finger, a key, a press. From then on the page is left where they put it.
     const settle = () => {
       if (settling !== call) return;
       const top = Number(back.top) || 0;
@@ -284,9 +287,23 @@ export function mount(root, options = {}) {
         end();
         return;
       }
-      Promise.race([Promise.allSettled(holds), new Promise((resolve) => setTimeout(resolve, 2000))]).then(() => {
-        if (settling !== call || unmounted) return;
-        if (Math.abs(place() - top) <= 2) put(); // unless the reader has scrolled meanwhile
+      const signs = ["wheel", "touchstart", "touchmove", "keydown", "mousedown", "pointerdown"];
+      const keys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]); // the keys that move a page
+      let theirs = false;
+      const taken = (event) => {
+        if (event.type === "keydown" ? !keys.has(event.key) : event.button > 2) return; // not the key or the mouse button that went Back
+        theirs = true;
+        release();
+        if (settling === call) settling = 0; // their scrolling is noted from here on
+      };
+      const release = () => {
+        for (const sign of signs) window.removeEventListener(sign, taken, true);
+      };
+      for (const sign of signs) window.addEventListener(sign, taken, { capture: true, passive: true });
+      Promise.race([Promise.allSettled(holds), new Promise((resolve) => setTimeout(resolve, 10000))]).then(() => {
+        release();
+        if (theirs || settling !== call || unmounted) return;
+        put();
         end();
       });
     };

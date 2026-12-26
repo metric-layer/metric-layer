@@ -87,7 +87,7 @@ export const GROUPS = {
   fact: { one: "Fact", many: "Facts", glyph: "fact", says: "What you count: one row for each thing that happened" },
   dimension: { one: "Dimension", many: "Dimensions", glyph: "dimension", says: "What you group by: one row for each customer, product or day" },
   other: { one: "Table", many: "Other tables", glyph: "table", says: "A table nothing is counted from" },
-  predicted: { one: "Model", many: "Models", glyph: "trend", says: "A prediction made in Python, or a forecast" },
+  predicted: { one: "Model", many: "Models", glyph: "trend", says: "A prediction written in Python, or a forecast" },
   metric: { one: "Metric", many: "Metrics", glyph: "metric", says: "A number people ask for" },
   dashboard: { one: "Dashboard", many: "Dashboards", glyph: "dashboard", says: "Where the numbers are shown" },
 };
@@ -99,6 +99,8 @@ export function groupOf(node) {
   return GROUPS[node.kind] ? node.kind : "other";
 }
 export const kindWord = (node) => GROUPS[groupOf(node)].one;
+// What a thing's kind is, in a line. A model's page knows which of the two it is.
+export const kindSays = (node) => (node && node.kind === "python" ? "A prediction written in Python" : node && node.kind === "forecast" ? "A forecast" : GROUPS[groupOf(node)].says);
 // A metric's type in dbt's words (metricKind): what a card says it is in place of "Metric".
 const METRIC_KINDS = { simple: "Simple", ratio: "Ratio", derived: "Derived", cumulative: "Cumulative", conversion: "Conversion" };
 export const metricWord = (node) => (node && node.kind === "metric" && METRIC_KINDS[String(node.metricKind || "").toLowerCase()]) || kindWord(node);
@@ -108,9 +110,10 @@ export const kindGlyph = (node) => GROUPS[groupOf(node)].glyph;
 export const kindIcon = (node, size = 14) => icon(kindGlyph(node), size);
 
 // The stops of the line from raw data to dashboards, in the order the data flows. A model (a
-// prediction made in Python, a forecast) has a stop of its own, after the tables it reads.
+// prediction made in Python, a forecast) has a stop of its own, after the tables it reads. The
+// first stop holds raw tables and seeds alike, so it is "Raw data" for one as for many.
 export const STOPS = [
-  { key: "source", one: "Raw table", many: "Raw tables" },
+  { key: "source", one: "Raw data", many: "Raw data" },
   { key: "step", one: "Step", many: "Steps" },
   { key: "fact", one: "Table", many: "Tables" },
   { key: "predicted", one: "Model", many: "Models" },

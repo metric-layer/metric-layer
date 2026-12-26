@@ -31,7 +31,7 @@ metrics, dashboards, and orange for what is predicted), the same on every page.
 
 Everything opens its own page. A table's page and a metric's page both carry the same line of stops with
 the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
-its list where it is. A dimension that tables only join has, on its far side, what it groups the numbers of:
+its list where it is. The first stop is **Raw data** there too, counting raw tables and seeds together. A dimension that tables only join has, on its far side, what it groups the numbers of:
 those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
 one way back to its raw data, what it joins and by which column, and what a change to it reaches: `Built from
 it: 2 tables and 1 metric · 40 more tables join those, which puts 152 more metrics and 8 dashboards in reach`. See

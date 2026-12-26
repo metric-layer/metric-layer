@@ -279,11 +279,17 @@ export function strip(view, graph, node, page) {
   const side = (far, word) => STOPS.map((stop, at) => ({ ...stop, list: [...far.keys()].filter((id) => id !== node.id).map((id) => graph.nodes.get(id)).filter((each) => stopOf(each) === at) }))
     .filter((group) => group.list.length)
     .map((group) => {
-      const many = (group.list.length === 1 ? group.one : group.many).toLowerCase();
+      // The first stop is raw tables and seeds alike: it says how many of each.
+      const seeds = group.list.filter((each) => each.kind === "seed").length;
+      const raw = group.list.length - seeds;
+      const many = group.key === "source"
+        ? [raw ? plural(raw, "raw table") : null, seeds ? plural(seeds, "seed") : null].filter(Boolean).join(" and ")
+        : `${num(group.list.length)} ${(group.list.length === 1 ? group.one : group.many).toLowerCase()}`;
+      const head = group.key === "source" ? "Raw data: " : "";
       return { ...group,
         list: [...group.list].sort((a, b) => far.get(a.id) - far.get(b.id) || built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b))),
-        says: `${num(group.list.length)} ${many} ${word === "back" ? "behind it" : "built on it"}`,
-        title: `${num(group.list.length)} ${many} ${word === "back" ? "behind" : "built on"} ${name}`,
+        says: `${head}${many} ${word === "back" ? "behind it" : "built on it"}`,
+        title: `${head}${many} ${word === "back" ? "behind" : "built on"} ${name}`,
         right: (each) => `${plural(far.get(each.id), "step")} ${word}` };
     });
   const left = side(behind, "back");

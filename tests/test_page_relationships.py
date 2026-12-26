@@ -839,7 +839,7 @@ def test_a_metrics_page_says_the_way_back_to_raw_data_and_where_it_sits(site, op
     assert others.count() == 0 and fork.get_attribute("aria-expanded") == "false"
     # the line of stops: what is behind it and what is built on it, each a count that opens its list in place
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
-    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["2 Raw tables", "3 Tables", "$ Spend Metric", "1 Metric", "3 Dashboards"]
+    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["2 Raw data", "3 Tables", "$ Spend Metric", "1 Metric", "3 Dashboards"]
     assert flow.locator(".stop.is-here").get_attribute("aria-current") == "true"
     assert page.evaluate(f"""() => {{
       const at = (selector) => {ROOT}.querySelector(selector);
@@ -904,7 +904,12 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == [
         "Type Table", "In the warehouse warehouse.main.dim_brands About 5 rows", "In the project pipeline models dim_brands.sql described in metrics.yml"]
     # the line of stops, with this table on it; a stop opens its list where it is, nearest first
-    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw table", "dim_brands Dimension", "5 Tables", "1 Model", "8 Metrics", "4 Dashboards"]
+    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw data", "dim_brands Dimension", "5 Tables", "1 Model", "8 Metrics", "4 Dashboards"]
+    # the first stop is raw tables and seeds alike, so it is "Raw data" and says which it holds: here a seed
+    raw = flow.get_by_role("button", name="Raw data: 1 seed behind it")
+    assert held(raw) and hrefs(page.get_by_role("region", name="Raw data: 1 seed behind dim_brands")) == ["/models/sample_brands"]
+    assert page.get_by_role("region", name="Raw data: 1 seed behind dim_brands").get_by_role("heading").inner_text() == "Raw data: 1 seed behind dim_brands"
+    assert held(raw) and raw.get_attribute("aria-expanded") == "false"
     stop = flow.get_by_role("button", name="8 metrics built on it")
     assert held(stop)
     panel = page.get_by_role("region", name="8 metrics built on dim_brands")
@@ -1054,6 +1059,8 @@ def test_a_thing_in_focus_on_lineage_is_that_things_own_page(site, opened):
     assert location(page) == "/relationships?focus=forecast.predicted_gross_adds" and page.title() == "predicted_gross_adds · Tables · Data"
     assert squash(page.get_by_role("navigation", name="Breadcrumb").inner_text()) == "Data Tables Models"
     assert squash(page.locator("h1").inner_text()) == "predicted_gross_adds Model Predicted"
+    # its page knows which kind of model it is: a forecast here, a prediction written in Python on that one's page
+    assert page.locator(".thing-what").inner_text() == "No description yet · A forecast" and page.locator("h1 .kind-pill").get_attribute("title") == "A forecast"
     assert squash(page.get_by_role("region", name="How it's made").locator(".made-line").inner_text()) == "predicted_gross_adds = # Metric: Gross adds"
     assert hrefs(shelf_of(page, "Built from it")) == ["/models/fct_predicted_gross_adds"]
     # a raw table: where it comes from, and what is built on it
@@ -1269,6 +1276,71 @@ def test_back_returns_to_the_place_that_was_left_with_the_same_things_open(site,
     assert opened.errors == []
 
 
+def test_back_ends_where_it_was_left_however_late_an_answer_comes(site, opened):
+    """Back to a table's page whose SQL was open reads the SQL again, and that answer may come late. Until it is in the
+    page is not as tall as it was, so it is lent the room. Whatever moves the page meanwhile (the room given back, a
+    browser keeping a row in view), it ends where the reader left it once the SQL is in; a reader who has moved it
+    with their own hand keeps the place they went to."""
+    page = opened.page
+    top = lambda: page.evaluate("Math.round(document.scrollingElement.scrollTop)")  # noqa: E731
+    tall = lambda: page.evaluate("document.documentElement.scrollHeight")  # noqa: E731
+    waiting: list = []
+    late = {"on": False}
+    page.route("**/api/models/fct_marketing/sql", lambda route: waiting.append(route) if late["on"] else route.continue_())
+
+    def leave_from_the_end() -> tuple[int, int]:
+        """Opens the SQL, goes to the page's end, follows a link and presses Back with the SQL's answer held back:
+        (how far down the page was, how tall)."""
+        late["on"] = False
+        page.goto("about:blank")  # a new visit: loading the address it is on would be a reload, which returns to its place too
+        page.goto(f"{site}/models/fct_marketing")
+        page.get_by_role("button", name="The SQL that makes fct_marketing").click()
+        page.locator(".made-card .calc-sql-code").wait_for()
+        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+        page.wait_for_timeout(300)  # a place is noted a moment after the scrolling stops
+        was, height = top(), tall()
+        assert was > 700
+        page.locator(".cols-card a[href='/models/dim_channels']").first.evaluate("(link) => link.click()")  # pressed where it is: the page does not move first
+        page.wait_for_function("() => location.pathname === '/models/dim_channels'")
+        page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
+        late["on"] = True
+        page.go_back()
+        page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
+        page.locator(".made-card .calc-sql-note").wait_for()  # "Reading the SQL…": the answer is held back
+        page.wait_for_function("(was) => Math.abs(document.scrollingElement.scrollTop - was) <= 2", arg=was)  # there already, on lent room
+        assert len(waiting) == 1 and page.locator(".made-card .calc-sql-code").count() == 0
+        return was, height
+
+    # the page is moved meanwhile, and not by the reader: the room it was lent is given back, so it cannot stay there
+    was, height = leave_from_the_end()
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_function("() => document.scrollingElement.scrollTop === 0")
+    waiting.pop().continue_()
+    page.locator(".made-card .calc-sql-code").wait_for()
+    page.wait_for_function("(was) => Math.abs(document.scrollingElement.scrollTop - was) <= 2", arg=was)
+    assert abs(tall() - height) <= 2  # as tall as it was left, with nothing lent
+    page.wait_for_timeout(300)
+    assert abs(top() - was) <= 2  # and it stays
+
+    # the reader moves it meanwhile with their own hand: the place is theirs, and is the one noted from then on
+    was, height = leave_from_the_end()
+    page.mouse.move(opened.width / 2, 300)
+    page.mouse.wheel(0, -600)
+    page.wait_for_function("(was) => document.scrollingElement.scrollTop < was - 300", arg=was)
+    waiting.pop().continue_()
+    page.locator(".made-card .calc-sql-code").wait_for()
+    page.wait_for_timeout(300)
+    theirs = top()
+    assert theirs < was - 300  # not put back where it was left
+    page.locator(".cols-card a[href='/models/dim_channels']").first.evaluate("(link) => link.click()")
+    page.wait_for_function("() => location.pathname === '/models/dim_channels'")
+    late["on"] = False
+    page.go_back()
+    page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
+    page.locator(".made-card .calc-sql-code").wait_for()
+    page.wait_for_function("(theirs) => Math.abs(document.scrollingElement.scrollTop - theirs) <= 2", arg=theirs)
+
+
 def test_a_place_of_raw_data_lists_its_tables_under_the_row_its_card_is_in(site, opened):
     """With the shelf shown whole, a place's tables open right under the row its card is in, not under every card."""
     page = opened.page
@@ -1344,6 +1416,11 @@ def test_names_in_the_sql_are_links_and_folding_it_back_keeps_the_button_in_plac
     made.get_by_role("button", name="The SQL that makes fct_exchange_rates").click()
     code.wait_for()
     assert ["rates", "/relationships?focus=source.exchange_rates.rates"] in code.locator("a.sql-link").evaluate_all("(nodes) => nodes.map((node) => [node.textContent, node.getAttribute('href')])")
+    # and the first stop of its line is "Raw data", for a raw table as for a seed: it says how many of each
+    raw = page.get_by_role("region", name="Where it sits, from raw data to dashboards").locator("button.stop").first
+    assert squash(raw.inner_text()) == "2 Raw data" and raw.get_attribute("aria-label") == "Raw data: 1 raw table and 1 seed behind it"
+    raw.click()
+    assert page.get_by_role("region", name="Raw data: 1 raw table and 1 seed behind fct_exchange_rates").get_by_role("link").count() == 2
     assert opened.fits() and opened.errors == []
 
 
@@ -1551,7 +1628,7 @@ def test_a_table_nothing_is_built_on_says_what_it_groups(site, opened):
     page.goto(f"{site}/models/dim_channels")
     flow = page.get_by_role("region", name="Where it sits, from raw data to dashboards")
     flow.wait_for()
-    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw table", "dim_channels Dimension", "2 Tables", "7 Metrics", "3 Dashboards"]
+    assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw data", "dim_channels Dimension", "2 Tables", "7 Metrics", "3 Dashboards"]
     # each side has its caption: above a wide line, over the side's first stop on a phone's upright one
     assert flow.locator(".flowline-row > li").evaluate_all("(nodes) => nodes.map((node) => node.dataset.cap || '')") == ["Behind it", "", "Groups the numbers of", "", ""]
     on_stops = flow.locator(".flowline-row > li[data-cap]").evaluate_all("(nodes) => nodes.map((node) => getComputedStyle(node, '::before').content)")
@@ -1738,7 +1815,7 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
     rows["ltv_scores"].get_by_role("link").click()
     page.wait_for_function("() => location.search === '?focus=python.predictions%2Fcustomer_ltv%2Fmodel.py'")
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
-    assert squash(page.locator("h1").inner_text()) == "ltv_scores Model Predicted" and page.locator(".thing-what").inner_text() == "No description yet · A prediction made in Python, or a forecast"
+    assert squash(page.locator("h1").inner_text()) == "ltv_scores Model Predicted" and page.locator(".thing-what").inner_text() == "No description yet · A prediction written in Python"
     assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
     assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == ["Type Python model", "In the project predictions customer_ltv model.py"]
     assert page.locator(".about .thing-file").inner_text() == "model.py"  # the file is the link at the end of its folders

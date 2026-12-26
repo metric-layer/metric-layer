@@ -46,7 +46,7 @@ import { drawn, num, pageLink } from "../metrics/tiles.js";
 import { dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
-import { GROUPS, built, byBuilt, carried, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
+import { GROUPS, built, byBuilt, carried, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindSays, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
 import { allButton, codeLinks, fileChip, filterBox, has, inline, kept, more, openSheet, prose, scard, shelf, short, some, sqlLinks, strip, thing, thingRows, tile, wayback } from "./parts.js";
 
 // What the object is in the warehouse, and what that means in a sentence (the pill's hover).
@@ -487,7 +487,7 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
   // Where the project says nothing, the page says that, and then what its kind means: never a
   // line made up in the place of a description.
   const lede = el("p", { class: `thing-what${description ? " clamp" : " is-none"}` }, description
-    || [el("span", { class: "no-desc" }, "No description yet"), " · ", el("span", { class: "kind-hint" }, GROUPS[group].says)]);
+    || [el("span", { class: "no-desc" }, "No description yet"), " · ", el("span", { class: "kind-hint" }, kindSays(node))]);
   const all = el("button", { type: "button", class: "thing-what-more", "aria-haspopup": "dialog" }, "Show all of it");
   all.hidden = true;
   all.addEventListener("click", () => {
@@ -503,7 +503,7 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
       pageLink(view, tablesPath(view), "Data"), icon("right", 12), pageLink(view, tablesPath(view), "Tables"), icon("right", 12),
       pageLink(view, tablesPath(view, { role: group }), GROUPS[group].many)),
     el("div", { class: "thing-hero" }, tile(node, 44, true), el("div", { class: "thing-hero-text" },
-      el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: GROUPS[group].says }, kindWord(node)),
+      el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: kindSays(node) }, kindWord(node)),
         predicted ? el("span", { class: "forecast-tag", title: model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction" }, "Predicted") : null),
       lede, all)),
     about(view, graph, node, model));

@@ -198,8 +198,10 @@ metric's own definition, so there is nothing to write twice.
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
 - **Where it sits**, in `ml dev`: a line of stops from raw data to dashboards with the metric on it. The stops
-  before it count what is behind it (raw tables, steps, tables, other metrics), the ones after it what is
-  built on it (metrics, dashboards). A count opens its list where it is, nearest first.
+  before it count what is behind it (raw data, steps, tables, other metrics), the ones after it what is
+  built on it (metrics, dashboards). A count opens its list where it is, nearest first. The first stop is
+  **Raw data**, raw tables and seeds alike: its list is headed by how many of each (`Raw data: 1 raw table
+  and 2 seeds behind fct_orders`).
 - **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
   a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
   metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
@@ -239,7 +241,9 @@ are the ones whose files name the raw tables. In narrow space the folders are en
 each indented under the one it is in.
 
 **Back** returns to a page as you left it: as far down, with the same lists, shelves and rows open. That is
-kept with the browser's history entry, not in the address. An address that names nothing says so: `No table
+kept with the browser's history entry, not in the address. A part that was open and is read again (a
+table's SQL) may come in late: the page is where you left it at once, and again when that part is in, unless
+you have scrolled it yourself meanwhile. An address that names nothing says so: `No table
 named …` or `No metric named …`, with the closest names and the way to the list.
 
 A table's own page (Data › Tables › its kind) reads top to bottom:
@@ -288,7 +292,8 @@ A name of a table, a metric, a folder or a file is a link to it wherever it is w
 column has no page: its name opens its row.
 
 A raw table, a forecast and a Python model have the same page. A Python model is named for the table
-it writes (`customer_ltv`), with its file (`model.py`) as the link beside it. In Metric Layer Cloud the same
+it writes (`customer_ltv`), with its file (`model.py`) as the link beside it. With no description, a
+model's page says which of the two it is: `A forecast`, or `A prediction written in Python`. In Metric Layer Cloud the same
 list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
 rule first:
 

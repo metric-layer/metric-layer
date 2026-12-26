@@ -40,7 +40,8 @@ its GitHub release has its section here as the notes.
 - A metric's card says its type in dbt's words (Simple, Ratio, Derived, Cumulative, Conversion), and `GET /lineage`
   says it as `metricKind`.
 - **Back** returns to a page as you left it: as far down, and on the Tables list, a table's page and Lineage
-  with the same lists, shelves, rows and folds open.
+  with the same lists, shelves, rows and folds open. Where a part that was open comes in late (a table's SQL),
+  the page still ends where you left it.
 - In the Tables list a kind and a folder filter together (`/models?folder=…&role=fact`), and the two stops of the
   Lineage line that are several kinds open under their own name and number (`?role=tables`, `?role=raw`).
 - A column's row opens where it is: all of its description, every table it links to and every metric that counts
@@ -94,6 +95,9 @@ its GitHub release has its section here as the notes.
   `grouped by it`).
 - Pressing Copy again and again leaves one message, not a pile of them. A long folder name wraps in the Tables
   list's side instead of being cut.
+- The first stop of a table's or a metric's line is **Raw data**, as on Lineage: it said "Raw table" for a seed
+  too. Its list says how many raw tables and how many seeds.
+- A model with no description says which kind it is (`A forecast`, `A prediction written in Python`), not both.
 
 ## 0.4.2
 
