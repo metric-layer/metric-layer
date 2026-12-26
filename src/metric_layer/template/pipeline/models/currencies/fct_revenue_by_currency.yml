@@ -1,0 +1,32 @@
+# Adding amounts in different currencies makes no sense, so this metric shows one: the currency
+# picked in the filter, else US dollars.
+version: 2
+models:
+  - name: fct_revenue_by_currency
+    description: Each day's revenue in every currency
+    semantic_model: {enabled: true, name: revenue_by_currency}
+    agg_time_dimension: date
+    columns:
+      - name: revenue_by_currency_id
+        entity: {type: primary, name: revenue_by_currency}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: currency
+        entity: {type: foreign, name: currency}
+      - name: date
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: revenue_converted
+        label: Revenue in the Chosen Currency
+        description: >-
+          Revenue converted at the day's exchange rate. Pick one currency. European Central Bank
+          reference rates via Frankfurter (frankfurter.dev), rebased to US dollars by ml.
+        type: simple
+        agg: sum
+        expr: revenue_converted
+        config:
+          tags: [currencies]
+          meta:
+            format: currency
+            currency: {dimension: currency__code, default: USD}

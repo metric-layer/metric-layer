@@ -45,7 +45,7 @@ def refused(blocks: str, line: int, words: str):
         ("  - line: spend\n    right: [cpa, gross_adds]\n    right_by: brand__name\n", 5, "right_by splits one right-axis metric"),
         ("  - line: spend\n    right: cpa\n    right_stack: true\n", 5, "right_stack works when right_type is area or column."),
         ("  - column: spend\n    x: brand__name\n    grain: week\n", 4, "grain doesn't apply when x is a dimension. Remove one."),
-        ("  - column: spend\n    x: brand__name\n    by: channel__name\n", 4, "can't also split by"),
+        ("  - column: spend\n    x: brand__name\n    by: channel__name\n", 4, "can't also group by"),
         ("  - line: spend\n    sort: -spend\n", 4, "sort works on a chart whose x is a dimension"),
         ("  - column: spend\n    x: brand__name\n    sort: -cpa\n", 5, "sort names a metric of the chart or its x dimension"),
         ("  - column: spend\n    colors: {Aurora: pink}\n", 4, "pink isn't a colour. Use a token like series-3"),
@@ -136,13 +136,13 @@ def fake_engine():
     "blocks, words",
     [
         ("  - column: [gross_adds, predicted]\n    x: channel__group_name\n",
-         "Predicted gross adds can't be split by channel__group_name. It has: brand__name, brand."),
+         "Predicted gross adds can't be grouped by channel__group_name. It has: brand__name, brand."),
         ("  - area: rate\n    by: brand__name\n", "Conversion rate is a percent; stacked percents don't add up. Use stack: false."),
         ("  - column: spend\n    right: rate\n    right_type: column\n    right_by: brand__name\n",
          "Conversion rate is a percent; stacked percents don't add up."),
         ("  - line: [cpa]\n    labels: percent\n", "CPA's labels can't be percents: its parts don't add up. Use labels: true."),
         ("  - line: spend\n    right: [spnd]\n", "No metric named spnd. Did you mean spend?"),
-        ("  - line: spend\n    right: cpa\n    right_by: channel__name\n", "CPA can't be split by channel__name."),
+        ("  - line: spend\n    right: cpa\n    right_by: channel__name\n", "CPA can't be grouped by channel__name."),
     ],
 )
 def test_checks_against_the_metrics(blocks, words):

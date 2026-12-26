@@ -11,7 +11,7 @@
 
 import { ApiError } from "./api.js";
 import { blockMenu } from "./blockmenu.js";
-import { el } from "./dom.js";
+import { el, steadily } from "./dom.js";
 import { theme } from "./colors.js";
 import { rangeLabel } from "./format.js";
 import { openFullscreen } from "./fullscreen.js";
@@ -328,13 +328,13 @@ function render(page) {
   blocks.forEach((block, index) => drawBlock(page, api, cards[index], block, block.index ?? index).then(settled));
 
   page.main.classList.remove("refreshing");
-  page.main.replaceChildren(...[
+  steadily(page.main, page.main, () => page.main.replaceChildren(...[
     page.settings.embed ? null : header(page), // the web page says what it shows
     sampleNote(info.samples, page, "dashboard"),
     controlsRow(page),
     failures,
     grid,
-  ].filter(Boolean));
+  ].filter(Boolean)));
   watchTheme(page, cards);
 }
 
@@ -661,7 +661,7 @@ async function drawBlock(page, api, card, described, index, { fresh = false } = 
       },
     };
     card.drawn = drawn;
-    card.redraw = () => {
+    card.redraw = () => steadily(card, page.main, () => {
       card.dispose();
       const parts = kind.bare ? null : top();
       card.replaceChildren(...(parts ? [parts.node] : []));
@@ -671,7 +671,7 @@ async function drawBlock(page, api, card, described, index, { fresh = false } = 
       else if (menu) card.append(menu);
       placePanels(card, block, drawn);
       card.dataset.state = "drawn";
-    };
+    });
     card.removeAttribute("aria-busy");
     card.classList.remove("stale");
     card.redraw();

@@ -649,7 +649,7 @@ def test_500_keeps_the_details_in_the_terminal(project, capfd):
 
 
 def test_501_for_routes_not_built_yet(client):
-    for method, path in [("GET", "/api/metrics/gross_adds/lineage"), ("GET", "/api/queries"),
+    for method, path in [("GET", "/api/queries"),
                          ("POST", "/api/explore/block"), ("POST", "/api/explore/block/sql"), ("POST", "/api/dashboards"),
                          ("POST", "/api/dashboards/growth/layout"), ("GET", "/api/explores"),
                          ("GET", "/api/explores/x"), ("DELETE", "/api/explores/x"), ("POST", "/api/explores/recent"),

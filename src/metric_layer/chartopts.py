@@ -207,13 +207,13 @@ def check(block, engine, fail: Callable[[str], NoReturn]) -> None:
             usable = _splits(engine, metric)
             if x not in usable:
                 label = engine.metrics[metric].label
-                fail(f"{label} can't be split by {x}. It has: {', '.join(usable) or 'no dimensions'}.")
+                fail(f"{label} can't be grouped by {x}. It has: {', '.join(usable) or 'no dimensions'}.")
     right_by = options.get("right_by")
     if right_by is not None:
         [metric] = options["right"]
         usable = _splits(engine, metric)
         if right_by not in usable:
-            fail(f"{engine.metrics[metric].label} can't be split by {right_by}. It has: {', '.join(usable) or 'no dimensions'}.")
+            fail(f"{engine.metrics[metric].label} can't be grouped by {right_by}. It has: {', '.join(usable) or 'no dimensions'}.")
     right = set(options.get("right", ()))
     left = [m for m in metrics if m not in right]
     stack = getattr(block, "stack", None)
@@ -236,7 +236,7 @@ def check(block, engine, fail: Callable[[str], NoReturn]) -> None:
 
 
 def _splits(engine, metric: str) -> list[str]:
-    """What a metric can be split by on an axis: its category dimensions and the
+    """What a metric can be grouped by on an axis: its category dimensions and the
     entities that name a thing."""
     rows = engine.row_entities(metric)
     names = [d for d in engine.dimensions(metric) if d not in engine.time_dimensions and not d.startswith("metric_time")]

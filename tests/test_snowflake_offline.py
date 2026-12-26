@@ -687,8 +687,9 @@ def test_the_shipped_sample_compiles_for_snowflake(tmp_path, key):
                           env=child, capture_output=True, text=True, encoding="utf-8", cwd=root / "pipeline")
     models = {path.stem: path.read_text(encoding="utf-8").lower()
               for path in (project.dbt_target / "compiled" / "pipeline" / "models").rglob("*.sql")}
-    assert {"sample_days", "fct_transactions", "fct_traffic", "fct_cancellations", "fct_revenue_fx", "dim_customers", "dim_channels"} <= set(models), done.stdout + done.stderr
-    assert "convert_timezone('america/new_york'" in models["fct_transactions"] and "timestamp_tz" in models["fct_transactions"]
+    assert {"sample_traffic", "sample_customers", "sample_payments", "fct_transactions", "fct_traffic", "fct_cancellations",
+            "fct_revenue_by_currency", "dim_customers", "dim_channels"} <= set(models), done.stdout + done.stderr
+    assert "convert_timezone('america/new_york'" in models["sample_payments"] and "timestamp_tz" in models["sample_payments"]
     for name, text in models.items():
         assert not re.search(r"\btimestamptz\b|\brange\(|\binterval\b|::", text), name
 

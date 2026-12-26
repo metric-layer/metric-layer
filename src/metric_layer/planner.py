@@ -308,12 +308,12 @@ def plan(
         info = engine.metrics[name]
         own = list(where.get(name, ()) if isinstance(where, Mapping) else where)
         if info.one_of and not _splits(info.one_of["dimension"], group_by):
-            # one value of the dimension, or split by it (2.2): else the default, with a note
+            # one value of the dimension, or group by it (2.2): else the default, with a note
             dimension, default = info.one_of["dimension"], info.one_of["default"]
             picked = [c for c in own if picks(c, dimension)]
             if any(not pins_one_value(c, dimension) for c in picked):  # in, not_in, blank, ranges, trees
                 label = engine.dimension_label(dimension).lower()
-                raise ProjectError(f"{info.label} can be shown for one {label} at a time. Pick one, or split by {dimension}.")
+                raise ProjectError(f"{info.label} can be shown for one {label} at a time. Pick one, or group by {dimension}.")
             if not picked:
                 own.append(filter_clause(dimension, [default]))
                 notes.append(f"{info.label} is shown in {default}. Pick a {engine.dimension_label(dimension).lower()} to change it.")
@@ -381,7 +381,7 @@ def timed_finer(engine: Engine, group_by: Sequence[str], metrics: Sequence[str])
 
 
 def _splits(dimension: str, group_by: Sequence[str]) -> bool:
-    """A split by the dimension, or by the entity it belongs to."""
+    """Grouped by the dimension, or by the entity it belongs to."""
     entity = owner(dimension)
     return dimension in group_by or (entity is not None and entity in group_by)
 

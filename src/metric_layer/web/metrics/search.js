@@ -3,12 +3,13 @@
 // metric's page stays metrics.js's.
 //
 // Every project gets the same rows: the metric (a bookmark when it is featured), its
-// description, how it's calculated, and what it can be split by: two dimensions, then `+60`,
+// description, how it's calculated, and what it can be grouped by: two dimensions, then `+60`,
 // which opens all of them with a box to search them. The rows sit under category headings.
 //
 // A small project (up to 20 metrics) gets the list and nothing else. A big one also gets a
-// search box that leads (`Search 800 metrics`; it always searches every metric, ranks as you
-// type, marks the words it matched, and `/` focuses it), a slim list down the side (Featured,
+// search bar that leads (`Find any of 800 metrics`, the bar every list has: ../controls/findbar.js;
+// it always searches every metric, ranks as you type, marks the words it matched, `/` focuses
+// it and Escape empties it), a slim list down the side (Featured,
 // All metrics, then each category with its count; one click narrows) and one Filter button
 // (facets.js). In narrow space the side list is one `Showing: Featured` menu, and under that
 // each metric is a short stack. The space is the page's own (a container query), not the
@@ -25,22 +26,23 @@
 // it says what is left out and how to see everything again.
 
 import { blockMenu } from "../blockmenu.js";
+import { findBar, findWords } from "../controls/findbar.js";
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { allowed, metricActions } from "../registry.js";
 import { OTHER, categoryCounts, categoryHeading, grouped, hasCategories } from "./categories.js";
 import { FILTERS, activeFilters, canFilter, clearChip, filterButton, filterWords } from "./facets.js";
 import { bookmark, featuredCounts } from "./featured.js";
-import { forecastOrigin, originText } from "./origin.js";
-import { PAGE_SIZE, catalogStyles, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
+import { predictedTag } from "./origin.js";
+import { PAGE_SIZE, catalogStyles, formatGlyph, metricPath, num, pageLink, pageOf, pager } from "./tiles.js";
 
 const SMALL = 20; // a project with up to this many metrics gets the list alone
 const SPLITS_SHOWN = 2;
 const SPLITS_SEARCHED = 12; // a longer list of dimensions gets a box to search it
-const COLUMNS = ["Metric", "Description", "How it's calculated", "Split by"];
+const COLUMNS = ["Metric", "Description", "How it's calculated", "Group by"];
 const sizes = new Map(); // apiBase -> {all, featured}: what the project held when last asked
 
 // ---- small parts of a row, shared with a metric's page (describe.js) ----
@@ -48,9 +50,6 @@ const sizes = new Map(); // apiBase -> {all, featured}: what the project held wh
 export const certifiedBadge = (metric) => (metric.certified ? el("span", { class: "badge certified" }, icon("check", 12), "Certified") : null);
 export const planBadge = (metric) => (metric.plan ? el("span", { class: "badge plan", title: typeof metric.plan === "string" ? `A plan: ${metric.plan}` : "A plan" }, "Plan") : null);
 
-// The small dashed tag of everything predicted.
-const forecastTag = (metric, view) => (metric.predicted
-  ? el("span", { class: "forecast-tag", title: originText(forecastOrigin(metric, view)) }, "Forecast") : null);
 
 // The words of a search as the server splits them: lower case, on spaces, punctuation and
 // "_", a plural s dropped.
@@ -82,7 +81,7 @@ function marked(text, words, found = {}) {
   return parts;
 }
 
-// What a metric can be split by, as names: an entity's key and time are left out (every
+// What a metric can be grouped by, as names: an entity's key and time are left out (every
 // metric has time, and a key is for joining, not for reading).
 function splitNames(metric) {
   const seen = new Set();
@@ -91,6 +90,15 @@ function splitNames(metric) {
     seen.add(String(dimension.label || dimension.name));
   }
   return [...seen];
+}
+
+// "Sum of amount" is words. "Sum of case when plan = 'Add-on' then 0 else amount end" is words and
+// then SQL: the SQL goes in the code font, so it reads as code and wraps as code, not as a
+// sentence that got cut. The text is the server's, unchanged.
+function calcWords(expression) {
+  const found = /^([A-Z][a-z]+(?: [a-z]+)? of )(.+)$/s.exec(expression);
+  if (!found || /, where /.test(found[2]) || !/[()=<>'"*/]|\bcase\b| [-+] /i.test(found[2])) return [expression];
+  return [found[1], el("code", { class: "m-sql" }, found[2])];
 }
 
 // ---- the list ----
@@ -103,10 +111,12 @@ export async function renderMetricsList(main, view) {
   if (view.settings.chrome === "full") document.title = "Metrics";
   const actions = metricActions().filter((action) => allowed(view, action.action));
 
-  const input = el("input", { type: "search", class: "field search-field", placeholder: "Search metrics", "aria-label": "Search metrics", autocomplete: "off", spellcheck: "false" });
+  // The lists' one search bar (`/` focuses it, Escape empties it), with Filter beside it.
+  const bar = findBar(view, { label: "Search metrics", ...findWords(null, "metrics", "metric") });
+  const { input } = bar;
   input.value = query.get("search") || "";
   const filterSlot = el("div", { class: "filter-slot" });
-  const finder = el("div", { class: "finder", hidden: "" }, el("div", { class: "search-box finder-search" }, icon("search", 16), input), filterSlot);
+  const finder = el("div", { class: "finder", hidden: "" }, bar.node, filterSlot);
   const chosen = el("div", { class: "chosen" });
   const pick = el("div", { class: "showing-slot" });
   const rail = el("nav", { class: "rail", "aria-label": "Which metrics to list" });
@@ -202,7 +212,7 @@ export async function renderMetricsList(main, view) {
     if (call !== asked || view.stale()) return;
     const key = asking({ whole: true, limit: 1 });
     if (!featured && !query.get("category")) beside = { key, facets: answer.facets }; // the list's own answer has the counts
-    draw(answer, featured, known);
+    steadily(box, main, () => draw(answer, featured, known));
     if (isBig(known) && (!beside || beside.key !== key)) counts(call, key, answer, featured, known);
   }
 
@@ -234,7 +244,8 @@ export async function renderMetricsList(main, view) {
 
     // The search box and Filter: a big project's only.
     finder.hidden = !big;
-    input.placeholder = `Search ${plural(known.all, "metric")}`;
+    const asks = findWords(known.all, "metrics", "metric");
+    bar.say(asks.long, asks.short);
     filterSlot.replaceChildren(...(big && canFilter(facets, query) ? [filterButton({
       facets, query, total, signal: view.signal,
       onChange: (patch) => change(patch),
@@ -432,18 +443,19 @@ export async function renderMetricsList(main, view) {
     const names = splitNames(metric);
     const cell = el("div", { class: "m-split", role: "cell" });
     if (!names.length) return cell;
-    cell.append(el("span", { class: "split-names" }, names.slice(0, SPLITS_SHOWN).join(", ")));
+    const shown = names.slice(0, SPLITS_SHOWN).join(", ");
+    cell.append(el("span", { class: "split-names", title: shown }, shown));
     const rest = names.length - SPLITS_SHOWN;
     if (rest <= 0) return cell;
-    const button = el("button", { type: "button", class: "split-count", "aria-haspopup": "dialog", "aria-expanded": "false", title: "See every way to split it" }, `+${num(rest)}`);
-    button.setAttribute("aria-label", `${num(rest)} more ways to split ${label}`);
+    const button = el("button", { type: "button", class: "split-count", "aria-haspopup": "dialog", "aria-expanded": "false", title: "See every way to group it" }, `+${num(rest)}`);
+    button.setAttribute("aria-label", `${num(rest)} more ways to group ${label}`);
     let pop = null;
     button.addEventListener("click", () => {
       if (pop && pop.isOpen()) {
         pop.close();
         return;
       }
-      const title = `Split ${label} by`;
+      const title = `Group ${label} by`;
       pop = openPopover(button, { label: title, className: "menu split-pop", signal: view.signal });
       const items = names.map((name) => el("li", { title: name }, name));
       const list = el("ul", { class: "split-list", "aria-label": title, tabindex: "0" }, items);
@@ -452,7 +464,7 @@ export async function renderMetricsList(main, view) {
       pop.node.append(el("div", { class: "pop-heading" }, title));
       let first = list;
       if (names.length > SPLITS_SEARCHED) {
-        const find = el("input", { type: "search", class: "field search-field", placeholder: `Search ${num(names.length)}`, "aria-label": `Search the ${num(names.length)} ways to split ${label}`, autocomplete: "off", spellcheck: "false" });
+        const find = el("input", { type: "search", class: "field search-field", placeholder: `Search ${num(names.length)}`, "aria-label": `Search the ${num(names.length)} ways to group ${label}`, autocomplete: "off", spellcheck: "false" });
         find.addEventListener("input", () => {
           const needle = find.value.trim().toLowerCase();
           let left = 0;
@@ -492,14 +504,15 @@ export async function renderMetricsList(main, view) {
     const node = el("div", { class: "mrow", role: "row" },
       el("div", { class: "m-name", role: "rowheader" },
         bookmark(metric, { size: 16, off: "space", view }),
+        formatGlyph(metric.format),
         el("div", { class: "m-main" },
           el("div", { class: "m-title" },
             pageLink(view, metricPath(view, metric.name), el("span", {}, name), { class: "metric-link" }),
-            forecastTag(metric, view), certifiedBadge(metric), planBadge(metric)),
+            predictedTag(metric, view), certifiedBadge(metric), planBadge(metric)),
           words.length ? whyMatched(metric, inLabel.any, inDescription.any) : null),
         menu),
       el("div", { class: "m-desc", role: "cell" }, description ? el("span", { class: "clamp", title: description }, about) : null),
-      el("div", { class: "m-calc", role: "cell" }, expression ? el("span", { class: "clamp", title: expression }, expression) : null),
+      el("div", { class: "m-calc", role: "cell" }, expression ? el("span", { class: "clamp", title: expression }, calcWords(expression)) : null),
       splitCell(metric, label));
     node.dataset.name = metric.name;
     node.dataset.label = label;
@@ -527,7 +540,7 @@ export async function renderMetricsList(main, view) {
     });
   }
 
-  // ---- the keyboard: `/` focuses the search, the arrows move the outline, Enter opens ----
+  // ---- the keyboard: the arrows move the outline, Enter opens (`/` is the search bar's own key) ----
   function mark(index, { quiet = false } = {}) {
     rows[active]?.classList.remove("active");
     active = Math.max(-1, Math.min(rows.length - 1, index));
@@ -547,14 +560,6 @@ export async function renderMetricsList(main, view) {
     const outer = document.activeElement;
     if (outer && outer !== document.body && outer !== host && !main.contains(outer)) return; // the focus is in the host's own page
     const focus = root.activeElement || null;
-    const typing = Boolean(focus && focus.matches("input, textarea, select, [contenteditable]"));
-    if (event.key === "/" && !typing) {
-      if (finder.hidden) return; // a small project has no search box
-      event.preventDefault();
-      input.focus();
-      input.select();
-      return;
-    }
     if (focus && focus !== input && !body.contains(focus)) return; // a menu, the side list, a popover: its own keys
     if (focus && focus.closest(".pop")) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {

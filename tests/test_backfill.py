@@ -455,10 +455,10 @@ def test_sources_yml_freshness_on_loaded_at(project_copy, monkeypatch):
     rule = parse("freshness: {column: loaded_at, warn_after: 12h}\n", "exchange_rates", "ingestion/exchange_rates.yml",
                  date(2026, 12, 18)).freshness
     data = rawstore.SourceData({"rates": 1})
-    entry = ingest._source_entry(project_copy.target(), "exchange_rates", data, rule)
+    entry = ingest._source_entry(project_copy.target(), "exchange_rates", data, rule)["config"]
     assert entry["freshness"] == {"warn_after": {"count": 12, "period": "hour"}} and "loaded_at_field" not in entry
     assert entry["loaded_at_query"] == "select max(inserted_at) from raw.exchange_rates._dlt_loads where status = 0"
     target = snowflake(project_copy, monkeypatch, {})
-    entry = ingest._source_entry(target, "exchange_rates", data, rule)
+    entry = ingest._source_entry(target, "exchange_rates", data, rule)["config"]
     assert entry["loaded_at_query"] == ("select max(inserted_at) from ANALYTICS.ML_DEV_RAW_EXCHANGE_RATES._DLT_LOADS "
                                         "where status = 0")

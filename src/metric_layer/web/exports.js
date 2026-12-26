@@ -208,7 +208,8 @@ async function renderExportsPage(main, view) {
   }
 
   const counted = items.length ? el("span", { class: "exports-count" }, `${plural(items.length, "export")}${when ? ` · ${synced ? "synced" : "built"} ${when}` : ""}`) : null;
-  // In ml dev's own frame this is Data's Exports tab: Data's title and tabs, then the page's line.
+  // Where Developers is drawn (ml dev's own frame, a host's that turned `data` on) this is its
+  // Exports tab: the place's title and tabs, then the page's line.
   const plain = inData(view);
   if (plain) dataTitle(view, "/exports");
   const head = plain

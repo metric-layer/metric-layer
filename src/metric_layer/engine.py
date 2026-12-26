@@ -203,7 +203,7 @@ class EngineAPI(Protocol):
 
 @dataclass(frozen=True)
 class DimensionInfo:
-    """A dimension or entity some chosen metrics can be split or filtered by
+    """A dimension or entity some chosen metrics can be grouped or filtered by
     (Part 12, 12.2.7), with the entities its join path goes through."""
 
     name: str  # "channel__channel_group__owner"; time dimensions without their grain
@@ -215,10 +215,10 @@ class DimensionInfo:
 
 
 def listed_dimensions(engine: EngineAPI, metric: str) -> list[dict]:
-    """What one metric can be split and filtered by, as list_dimensions and
+    """What one metric can be grouped and filtered by, as list_dimensions and
     GET /metrics/{name} list it: its time dimensions, its category dimensions (its
     own model's too, like order__amount) and the entities that name a thing (brand:
-    split by its key, or filter by keys). Left out: metric_time (a grain stands for
+    group by its key, or filter by keys). Left out: metric_time (a grain stands for
     it), the dates of the entity that identifies the metric's rows (metric_time
     covers them) and that entity itself (2.4.4). Any engine: only EngineAPI's calls."""
     rows = engine.row_entities(metric)
@@ -551,7 +551,7 @@ class Engine:
         if name in self._mixed:
             item, dimension, default = self._mixed[name]
             raise ProjectError(
-                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be split or "
+                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be grouped or "
                 f"filtered by {dimension}, so it would add them together. In {name}'s definition, give {item} a "
                 f"filter that keeps one value, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\"."
             )
@@ -674,7 +674,7 @@ class Engine:
                 continue
             known = self.dimensions(metric) + self.entities(metric) + list(self.entity_paths(metric).values())
             if name not in known:
-                raise ProjectError(f"{metric} can't be split by {name}.{suggestion(name, known)}")
+                raise ProjectError(f"{metric} can't be grouped by {name}.{suggestion(name, known)}")
 
     # ---- compiling and running ----------------------------------------------------------
 
