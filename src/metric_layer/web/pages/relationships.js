@@ -9,7 +9,8 @@
 //
 // In ml dev's own frame the same address is Data's Lineage tab: where the project begins, from raw
 // data to dashboards (../lineage/page.js), with the page above one quiet link away, at
-// /relationships?edit=1.
+// /relationships?edit=1. A host's frame draws it that way too once the host turns the feature
+// `data` on (./data.js's inData), and its bar then calls the tab Lineage (ml.js).
 //
 // A page registered with nav: {parent: "/relationships"} is a tab beside the map (Part 12's
 // Generate). On such a page the shell's own row reads "Relationships | Generate" (ml.js

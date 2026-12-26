@@ -52,6 +52,12 @@ its GitHub release has its section here as the notes.
 - A list shown whole folds back with **Show fewer**, and Escape closes a stop's list.
 - An address that names nothing says `No table named …` or `No metric named …`, with the way back to the list.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
+- An app that mounts the page in its own frame (Metric Layer Cloud does) can turn the pages of Data on there with
+  the feature `data`: `mount(element, {chrome: "embedded", features: {data: true}})`. Its bar then says **Tables**
+  and **Lineage** where it said Models and Relationships, at the same addresses, and the Tables list, a table's
+  page, Lineage and a metric's page read as they do in `ml dev`. Off, which is where it starts, such a page is as
+  it was. What only `ml dev` can do stays off there: a file's link copies its path, and **Edit links** shows only
+  where the app can open a pull request. The app's API has to answer `GET /lineage`.
 
 ### Changed
 

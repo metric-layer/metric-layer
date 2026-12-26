@@ -1,8 +1,8 @@
 # Relationships: how your tables join
 
 Data › **Lineage** in `ml dev` (`/relationships`) is where a project begins: how it connects, from the
-raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in Metric
-Layer Cloud) is where you change the joins: link two tables, add a table, expose dimensions and remove a
+raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in an app
+that mounts the page without the pages of Data, see [In the cloud](#in-the-cloud)) is where you change the joins: link two tables, add a table, expose dimensions and remove a
 link. ml checks the data first and shows the YAML it will write. Relationships stay in dbt's YAML: the page
 reads that YAML and writes it the way you would.
 
@@ -200,6 +200,11 @@ The hosted page shows the same map, checks and suggestions to explorers. A chang
 pull request instead of a file write: the cloud reads the file from GitHub and makes the same
 change with `relationships.apply_to_text`. It refuses the same files and labels, and opens the
 pull request with **Propose as pull request**.
+
+The app that mounts the page chooses what `/relationships` opens there, with the feature `data`
+([catalog.md](catalog.md#in-another-apps-frame)). Off, it is this map, called **Relationships**, a tab
+of Metrics. On, it is **Lineage**, as in `ml dev`, and the map is under **Edit links**, which shows only
+where the app can open a pull request.
 
 ## For scripts and other tracks
 

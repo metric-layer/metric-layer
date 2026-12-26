@@ -45,7 +45,7 @@ export function typeChip(type) {
 export const rowsText = (rows) => (typeof rows === "number" ? `about ${plural(rows, "row")}` : "No estimate");
 
 export async function renderModelsList(main, view) {
-  if (inData(view)) { // Data's Tables tab, in ml dev's own frame
+  if (inData(view)) { // Data's Tables tab in ml dev's own frame, and the same list in a host's that asked for it
     await renderTables(main, view);
     return;
   }

@@ -2062,6 +2062,43 @@ def test_where_nothing_can_be_written_the_page_only_reads(site, opened):
     assert opened.fits() and opened.errors == []
 
 
+def test_in_a_hosts_frame_links_are_changed_only_where_the_host_can_propose(site, opened):
+    """A host that turned the pages of Data on (test_page_sidebar.py's DATA_HOST, where the rest of
+    that frame is checked): a table that is not set up for metrics says so, with the way to set it
+    up only where the host can open a proposal. Nothing is ever written from there."""
+    from test_page_sidebar import DATA_HOST
+
+    page = opened.page
+    page.goto(f"{site}/api/health")  # a page of the same site with nothing of ml dev's own frame on it
+    local = []
+    page.on("request", lambda request: local.append(request.url) if "/relationships/apply" in request.url or request.url.endswith("/open") else None)
+    for propose in (False, True):
+        page.evaluate(DATA_HOST, {"propose": propose, "at": "/models/odd_orders"})
+        page.locator(".thing-page .about").wait_for()
+        page.get_by_role("region", name="More about odd_orders").get_by_role("button", name=re.compile("^Semantic model")).click()
+        said = page.get_by_role("region", name="Semantic model", exact=True)
+        assert squash(said.locator(".lives").inner_text()) == "Kind Table: it holds no metrics and no model links to it Metrics Not set up for metrics." + (" Set it up" if propose else "")
+        assert page.get_by_role("link", name="Edit links").count() == 0  # a table with no key has no links to edit
+        if not propose:
+            # the address of the editor, typed by hand: it reads, and says why it can't write
+            page.evaluate("window.handle.navigate('/relationships?edit=1'); window.handle.ready()")
+            page.locator(".rel-page .rel-box").first.wait_for()
+            assert "Read only here" in page.locator(".rel-readonly-note").inner_text()
+            assert page.locator(".rel-page").get_by_role("button", name=re.compile("^(Link two tables|Add a table|Add|Remove|Expose dimensions|Link these)$")).count() == 0
+    link = said.get_by_role("link", name="Set it up")
+    assert link.get_attribute("href") == "/relationships?edit=1"
+    link.click()
+    page.locator(".rel-page .rel-box").first.wait_for()
+    assert page.locator("h1").all_inner_texts() == ["Edit links"] and page.locator(".rel-readonly-note").count() == 0
+    # a change there is a proposal: the dialog offers the pull request, not a save
+    page.get_by_role("button", name="Add odd_orders to the semantic layer").click()
+    dialog = page.get_by_role("dialog", name="Add a table")
+    dialog.wait_for()
+    assert dialog.get_by_role("button", name="Save", exact=True).count() == 0
+    assert local == [] and page.evaluate("window.proposed") == [] and page.title() == "The host's own title"
+    assert opened.errors == []
+
+
 # The page as a host that opens pull requests mounts it: propose({kind, change}) -> {url, number}.
 PROPOSING_START = """
 import { mount } from "./ml.js";

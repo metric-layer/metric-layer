@@ -19,7 +19,7 @@
 import { el } from "./dom.js";
 import { plural, rangeLabel } from "./format.js";
 import { registerPage } from "./ml.js";
-import { dataHead, dataTitle, inData } from "./pages/data.js";
+import { dataHead, dataTitle, ownFrame } from "./pages/data.js";
 import { instantLabel } from "./shell.js";
 
 const INTRO = "Saved queries written to the warehouse as tables or views, through the same engine as every metric.";
@@ -209,7 +209,7 @@ async function renderExportsPage(main, view) {
 
   const counted = items.length ? el("span", { class: "exports-count" }, `${plural(items.length, "export")}${when ? ` · ${synced ? "synced" : "built"} ${when}` : ""}`) : null;
   // In ml dev's own frame this is Data's Exports tab: Data's title and tabs, then the page's line.
-  const plain = inData(view);
+  const plain = ownFrame(view);
   if (plain) dataTitle(view, "/exports");
   const head = plain
     ? el("div", { class: "data-top" }, ...dataHead(view, "/exports"), el("div", { class: "data-bar" }, el("p", { class: "description" }, INTRO), counted))

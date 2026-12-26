@@ -44,7 +44,7 @@ import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { sqlPart } from "../metrics/calculation.js";
 import { drawn, num, pageLink } from "../metrics/tiles.js";
-import { dataTitle } from "../pages/data.js";
+import { dataCrumbs, dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
 import { GROUPS, built, byBuilt, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joinsIn, joinsOut, kindSays, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
@@ -467,8 +467,10 @@ function folds(view, graph, node, model, page, why = "") {
     others.length ? ["Entities", others.map((each) => el("span", { class: "chip", ...(each.column ? { title: `The column ${each.column}` } : {}) }, `${each.name}${each.type ? ` · ${each.type}` : ""}`))] : null,
     // Why it is a fact, a dimension or neither: the rule that labelled it.
     because ? ["Kind", because] : null,
-    // A table Links can set up says so; a seed, a step or a raw table has nothing to set up.
-    unset ? ["Metrics", ["Not set up for metrics. ", pageLink(view, `${basePath}/relationships?edit=1`, "Set it up", { class: "catalog-link" })]] : null,
+    // A table Links can set up says so, with the way there where this page can change links (it
+    // writes the project's files, or its host opens a proposal); a seed, a step or a raw table has
+    // nothing to set up.
+    unset ? ["Metrics", ["Not set up for metrics.", ...(view.writes ? [" ", pageLink(view, `${basePath}/relationships?edit=1`, "Set it up", { class: "catalog-link" })] : [])]] : null,
   ].filter(Boolean);
   if (rows.length) {
     parts.push(fold("Semantic model", model && model.semanticModel ? [model.semanticModel, key ? `key ${key.name}` : null].filter(Boolean).join(" · ") : unset ? "Not set up for metrics" : because,
@@ -514,7 +516,7 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
 
   const head = el("header", { class: "thing-head" },
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      pageLink(view, tablesPath(view), "Data"), icon("right", 12), pageLink(view, tablesPath(view), "Tables"), icon("right", 12),
+      dataCrumbs(view, tablesPath(view)).flatMap(([name, to]) => [pageLink(view, to, name), icon("right", 12)]),
       pageLink(view, tablesPath(view, { role: group }), GROUPS[group].many)),
     el("div", { class: "thing-hero" }, tile(node, 44, true), el("div", { class: "thing-hero-text" },
       el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: kindSays(node) }, kindWord(node)),

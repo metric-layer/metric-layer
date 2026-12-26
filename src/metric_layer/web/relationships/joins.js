@@ -42,7 +42,7 @@ function joinsCard(view, fill, title = "Joins") {
   return node;
 }
 
-// ml dev's own frame calls the page Data's Links tab; a host's keeps Relationships.
+// Where Data's pages are drawn (ml dev's own frame, a host's that turned `data` on) the page speaks of tables; another host's keeps Relationships.
 const mapLink = (view, table, model = false) => pageLink(view, relationshipsPath(view, table), inData(view) ? (model ? "See it on the map of every table" : `See ${table} in Data, Links`) : `See ${table} on the Relationships map`, { class: "rel-link" });
 
 export function joinsMetricSection(metric, view) {

@@ -34,7 +34,7 @@ import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el, scrollBack, scrollerOf } from "./dom.js";
 import { listen } from "./events.js";
-import { DATA_TABS } from "./pages/data.js";
+import { DATA_TABS, hostData } from "./pages/data.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
 import { allowed, events as registeredEvents, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
@@ -52,7 +52,7 @@ const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
   chrome: "full", // "full": ml's own sidebar; "embedded": the host draws the app bar, and the page a top bar under it
-  features: {}, // openFile, mcp, events, metrics, sql, logs, explore: what the host sets wins over /project's
+  features: {}, // openFile, mcp, events, metrics, sql, logs, explore, data: what the host sets wins over /project's
   theme: "system", // "system" | "light" | "dark": follows the system until the person picks one, which is saved
   refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
   valuesRefresh: null, // the person's window for filter values ("build", "1h")
@@ -75,6 +75,10 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
+// What only a host turns on. data: in its frame the pages of Data draw as ml dev draws them (the
+// Tables list, Lineage, a table's page, the lineage parts of a metric's page), and its bar names
+// them Tables and Lineage. ml dev's own frame draws them that way whatever this says.
+const HOSTED = { data: false };
 // The built-in pages a registered page can be a tab of, and their names.
 const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
 // ml dev's own frame (chrome "full") names its places as Metric Layer Cloud's sidebar does:
@@ -330,7 +334,7 @@ export function mount(root, options = {}) {
     if (info) builtAt = info.builtAt || null;
     const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
     const dashboards = Array.isArray(list) ? list : [];
-    const features = { ...PAGE, ...SERVED, ...((info && info.features) || {}), ...(settings.features || {}) };
+    const features = { ...PAGE, ...SERVED, ...HOSTED, ...((info && info.features) || {}), ...(settings.features || {}) };
     const current = route.page === "dashboard" ? route.name
       : route.page === "home" && dashboards.length ? dashboards[0].name : null;
     // Pages other modules added: the ones this build and this role have.
@@ -348,6 +352,9 @@ export function mount(root, options = {}) {
     for (let page = added; page && dataTabs.length && !dataTab; page = parentOf(page)) dataTab = dataTabs.find((tab) => tab.path === page.path) || null;
     const section = dataTab ? "/data" : added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
     const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar
+    // A host that turned `data` on: its bar says Tables and Lineage where it said Models and Relationships.
+    const hosted = hostData({ settings, features }) ? new Map(DATA_TABS.map((tab) => [tab.path, tab.label])) : new Map();
+    const said = (page, own) => hosted.get(page.path) || own;
     const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section && !named(page));
     const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS) && !named(page))
       .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
@@ -361,8 +368,8 @@ export function mount(root, options = {}) {
     const dataRow = dataTab && added.path !== dataTab.path
       ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
     shell.tabs(dataRow || (tabs.length ? [
-      { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
-      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
+      { href: `${settings.basePath}${section}`, label: parent ? said(parent, parent.title) : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
+      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: said(page, page.nav.label || page.title), on: page === added })),
     ] : null));
     shell.busy(false);
     if (!hooks) { // registerMount: once, now that the server has said what it serves

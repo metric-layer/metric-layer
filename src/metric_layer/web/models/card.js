@@ -17,7 +17,7 @@ import { copyText } from "../logs.js";
 import { pages } from "../registry.js";
 import { toast } from "../toast.js";
 import { catalogStyles, drawn, formatGlyph, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
-import { dataTitle, inData } from "../pages/data.js";
+import { dataCrumbs, dataTitle, inData } from "../pages/data.js";
 import { index, loadGraph, tablesPath } from "../lineage/graph.js";
 import { lineageStyles, lost } from "../lineage/parts.js";
 import { drawThing } from "../lineage/thing.js";
@@ -155,7 +155,7 @@ function columns(model) {
 }
 
 export async function renderModel(main, view, name, sections = []) {
-  const plain = inData(view); // ml dev's own frame: a table of Data
+  const plain = inData(view); // ml dev's own frame, or a host's that asked for it: a table of Data
   // In that frame the page says where the table sits in the lineage; without the graph it draws the table alone.
   // A name the project doesn't have is said as that, with the way back to the list (a host's
   // frame says it in its own way).
@@ -167,7 +167,7 @@ export async function renderModel(main, view, name, sections = []) {
   if (view.stale()) return;
   if (model.missing) {
     dataTitle(view, "/models", `No table named ${name}`);
-    main.replaceChildren(lost(view, { kind: "table", name, crumbs: [["Data", tablesPath(view)], ["Tables", tablesPath(view)]], list: ["See all tables", tablesPath(view)],
+    main.replaceChildren(lost(view, { kind: "table", name, crumbs: dataCrumbs(view, tablesPath(view)), list: ["See all tables", tablesPath(view)],
       near: model.missing.suggestions.map((each) => [each, modelPath(view, each)]) }));
     return;
   }

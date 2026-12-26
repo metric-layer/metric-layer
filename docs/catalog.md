@@ -207,7 +207,8 @@ metric's own definition, so there is nothing to write twice.
   metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
   the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
   an AI tool, each with Copy), **Where it's defined** (its table, the file that defines it, its tags;
-  **Where it comes from** in Metric Layer Cloud) and **Recent explores**. The rows you leave open stay open in that browser.
+  **Where it comes from** in another app's frame that hasn't turned the pages of Data on, see
+  [below](#in-another-apps-frame)) and **Recent explores**. The rows you leave open stay open in that browser.
 
 ## The tables: Data › Tables
 
@@ -296,9 +297,42 @@ column has no page: its name opens its row.
 
 A raw table, a forecast and a Python model have the same page. A Python model is named for the table
 it writes (`customer_ltv`), with its file (`model.py`) as the link beside it. With no description, a
-model's page says which of the two it is: `A forecast`, or `A prediction written in Python`. In Metric Layer Cloud the same
-list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
-rule first:
+model's page says which of the two it is: `A forecast`, or `A prediction written in Python`.
+
+### In another app's frame
+
+An app that mounts the page (Metric Layer Cloud does) draws its own bar around it, and the page draws a
+top bar under that, with no sidebar and no **Data**. The app says what the page offers with `features`,
+and one of them is these pages:
+
+```js
+mount(element, { apiBase, basePath, chrome: "embedded", features: { data: true }, onNavigate });
+```
+
+| `features.data` | The tabs beside Metrics | What they open |
+|---|---|---|
+| off (where it starts) | **Models**, **Relationships** | the list of models with their labels, and the map of links, as before |
+| on | **Tables**, **Lineage** | the pages described here, at the same addresses (`/models`, `/relationships`) |
+
+With `data` on, the Tables list, a table's page, Lineage and the lineage parts of a metric's page read as
+they do in `ml dev`. The page leaves out the **Data** title and its row of tabs, since the app's bar names
+the pages, and a table's crumbs begin at **Tables**. **Exports** stays the link it is in the app's bar.
+`ml dev`'s own frame always draws these pages, whatever `data` says.
+
+What only `ml dev` can do stays off, as the app's other features say:
+
+- A file's link copies its path. A file is opened only where `openFile` is on, and an app turns it off.
+- **Edit links** and **Set it up** show only where the app can open a pull request (it gave the page
+  `propose`). The change is then proposed, never written: only `ml dev` writes the project's files.
+- The history and the window's title are the app's. **Back** returns to the address, so to the table,
+  the kind, the folder or the search in it, but not to how far down the page was or to what was open on
+  it: `ml dev` keeps those in its own history entries, and an app's router has its own.
+
+The app's API has to answer `GET /lineage`, beside the routes the Models pages already asked for
+(`GET /models/{name}`, `GET /models/{name}/sql`).
+
+With `data` off the list is the **Models** tab of Metrics, with the labels in the list. How a model is
+labelled, first rule first:
 
 | Rule | Label |
 |---|---|

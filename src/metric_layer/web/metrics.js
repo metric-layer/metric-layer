@@ -262,7 +262,7 @@ const joined = (names) => (names.length < 3 ? names.join(" and ") : `${names.sli
 
 async function detailPage(main, view, name) {
   const { basePath } = view.settings;
-  // In ml dev's own frame the page also says where the metric comes from, from the lineage graph:
+  // In ml dev's own frame, and a host's that turned `data` on, the page also says where the metric comes from, from the lineage graph:
   // the way back to raw data inside How it's calculated, and the line of stops below the chart.
   // A graph that can't be read leaves the page as it was.
   const flow = inData(view) ? Promise.all([loadGraph(view), lineageStyles(main)]).then(([found]) => found, () => null) : null;

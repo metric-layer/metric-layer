@@ -20,7 +20,7 @@ import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { modelPath, pageLink } from "../metrics/tiles.js";
-import { dataHead, dataTitle, inData } from "../pages/data.js";
+import { dataHead, dataTitle, inData, ownFrame } from "../pages/data.js";
 import { columnUses } from "../models/columns.js";
 import { typeMark } from "../models/types.js";
 import { kindChip, typeChip } from "../models/list.js";
@@ -269,9 +269,11 @@ export async function renderRelationships(main, view) {
   linkTables.addEventListener("click", () => linkDialog(view, data, { from: { model: selected }, onSaved }));
   const tabs = relationshipTabs(view, PATH);
 
-  // In ml dev's own frame this is Data's Links tab: Data's title and tabs, then the page's line and buttons.
+  // In ml dev's own frame this is under Data's Lineage tab: Data's title and tabs, then the page's
+  // line and buttons. In a host's that draws Data's pages the page is named for what it does.
   const intro = el("p", { class: "description" }, tabs ? "How your tables join, and the models ml can write for you."
-    : plain ? "Edit links: how your tables join, and the columns that link them." : "How your tables join: each table's entities, and the links between them.");
+    : plain ? (ownFrame(view) ? "Edit links: how your tables join, and the columns that link them." : "How your tables join, and the columns that link them.")
+      : "How your tables join: each table's entities, and the links between them.");
   if (plain) dataTitle(view, PATH);
   linksCard.classList.add("rel-links-card");
   const layout = el("div", { class: "rel-layout" },
@@ -279,7 +281,7 @@ export async function renderRelationships(main, view) {
     el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard));
   main.replaceChildren(el("div", { class: "rel-page" },
     ...(plain ? [
-      ...dataHead(view, PATH),
+      ...dataHead(view, PATH, "Edit links"),
       el("div", { class: "data-bar" }, el("div", { class: "rel-edit-head" }, pageLink(view, `${basePath}${PATH}`, [icon("right", 12), "Lineage"], { class: "rel-back" }), intro),
         can ? el("div", { class: "actions rel-actions" }, linkTables, addTable) : null),
     ] : [
