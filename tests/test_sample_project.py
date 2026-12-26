@@ -192,6 +192,15 @@ def test_the_lifetime_value_model_learns_who_stays(sample):
         assert value["Referral", plan] > 1.6 * value["Social", plan] and value["Email", plan] > value["Search", plan] > value["Social", plan]
 
 
+def test_the_predicted_lifetime_value_is_the_same_on_every_computer(sample):
+    """Its cents are stored exactly, like every other amount: an average of floats changes in the last digits
+    with the order of the rows, which made a build on Windows differ from one on Linux (portability.yml)."""
+    answers = {str(raw(sample, f"""
+        select channel_id, avg(predicted_ltv), sum(paid_so_far)
+        from (select * from main.fct_customer_ltv order by hash(customer_id || '{order}')) group by 1 order by 1""")) for order in range(6)}
+    assert len(answers) == 1
+
+
 def test_a_metric_of_ones_own_model_is_marked_as_predicted(sample):
     """The build sees that a Python file of the project's own made the table: nothing to set by hand. It isn't
     a forecast, so its dates are the page's own."""
