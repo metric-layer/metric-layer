@@ -38,6 +38,8 @@ the release steps.
   voice too: don't ask again.
 - For a question of taste, show a page instead of asking.
 - Never drop something that was asked for, or that an earlier round built, without saying so.
+- A rule or a preference that should last goes into this file, in a commit to `dev`. Notes a chat
+  keeps for itself stay on one computer and are not read by the next chat elsewhere.
 
 ## The pages
 
