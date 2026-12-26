@@ -12,6 +12,8 @@
 //   finder      the search box that finds anything
 //   thingRows   a list of things, each with what it is
 //   openSheet   a sheet over the page for something long to read; prose() lays its words out
+//   more        "+3", "2 more": a button that opens what it stands for, as a small list beside it
+//               (a sheet from the bottom on a phone)
 //
 // Anything here that redraws after a pick does it through steadily() (dom.js), so the page never
 // moves under the reader.
@@ -20,7 +22,7 @@ import { el, keepFocus, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { catalogStyles, num, pageLink } from "../metrics/tiles.js";
-import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, find, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
+import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, find, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, metricWord, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
 
 const sheets = new WeakMap(); // the stylesheet's link -> a promise for it
 let made = 0; // for ids
@@ -115,6 +117,7 @@ export { filterBox, has };
 // ---- a card of a shelf ----
 
 // scard(view, graph, node, foot?): `foot` is the note under it, in place of what it is made from.
+// A metric's corner says its type in dbt's words (Simple, Ratio, Derived…) where the graph knows it.
 export function scard(view, graph, node, foot = null) {
   const made = parents(graph, node.id).length;
   const from = node.kind === "metric" ? tableOf(graph, node.id) : null;
@@ -123,7 +126,7 @@ export function scard(view, graph, node, foot = null) {
     !from && built(graph, node.id) ? `${num(built(graph, node.id))} built on it` : null,
   ].filter(Boolean).map((text) => el("span", {}, text));
   return pageLink(view, hrefOf(view, node), [
-    el("div", { class: "scard-top" }, tile(node, 30), el("span", { class: "scard-kind" }, predictedMark(node), kindWord(node))),
+    el("div", { class: "scard-top" }, tile(node, 30), el("span", { class: "scard-kind" }, predictedMark(node), metricWord(node))),
     el("div", { class: "scard-name" }, soft(label(node))),
     el("div", { class: "scard-what" }, node.kind === "metric" ? calcWords(node) || what(node) : what(node)),
     el("div", { class: "scard-foot" }, notes),
@@ -234,7 +237,7 @@ export function strip(view, graph, node, page) {
     { ...STOPS[2], list: byBuilt(graph, tables), says: `${s(tables, "table joins it", "tables join it")}`, title: `${s(tables, "table that joins", "tables that join")} ${name}`,
       right: (each) => (by.has(each.id) ? `by ${by.get(each.id)}` : "joins to it") },
     { ...STOPS[4], list: byBuilt(graph, metrics), says: `${s(metrics, "metric", "metrics")} can be grouped by it`, title: `${s(metrics, "metric", "metrics")} that can be grouped by ${name}`,
-      right: (each) => (tableOf(graph, each.id) ? `from ${label(tableOf(graph, each.id))}` : "") },
+      right: (each) => (tableOf(graph, each.id) ? ["from ", pageLink(view, hrefOf(view, tableOf(graph, each.id)), label(tableOf(graph, each.id)), { class: "thing-to" })] : "") },
     { ...STOPS[5], list: byBuilt(graph, dashboards), says: `${s(dashboards, "dashboard shows", "dashboards show")} ${metrics.length === 1 ? "it" : "them"}`,
       title: `${s(dashboards, "dashboard that shows", "dashboards that show")} ${metrics.length === 1 ? "it" : "them"}`, right: () => "" },
   ].filter((group) => group.list.length);
@@ -311,26 +314,20 @@ function listing(view, graph, group, page) {
 
 // ---- the way back ----
 
-// One line from a thing back to the raw data under it; a long middle is folded to a count.
+// One line from a thing back to the raw data under it. A long middle is folded to a count, which
+// opens the steps it stands for, in their order.
 export function wayback(view, graph, node, page, { label: says = "Back to raw data" } = {}) {
   const path = spine(graph, node.id);
   if (path.length < 2) return null;
-  const line = el("ol", { class: "wayback-line" });
-  const draw = (all) => {
-    const show = all || path.length <= 6 ? path.map((each) => [each]) : [[path[0]], [path[1]], [path[2]], ["gap", path.length - 5], [path[path.length - 2]], [path[path.length - 1]]];
-    line.replaceChildren(...show.map(([each, count], at) => {
-      const arrow = at ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
-      if (each !== "gap") return el("li", {}, arrow, thing(view, each, { size: 20 }));
-      const gap = el("button", { type: "button", class: "wayback-gap", title: "Show every step" }, `${count} more`);
-      gap.setAttribute("aria-label", `${count} more steps: show them`);
-      gap.addEventListener("click", () => {
-        steadily(line, page, () => draw(true));
-        line.querySelector("a")?.focus({ preventScroll: true });
-      });
-      return el("li", {}, arrow, gap);
-    }));
-  };
-  draw(false);
+  const hidden = path.length <= 6 ? [] : path.slice(3, -2);
+  const show = hidden.length ? [path[0], path[1], path[2], "gap", path[path.length - 2], path[path.length - 1]] : path;
+  const line = el("ol", { class: "wayback-line" }, show.map((each, at) => {
+    const arrow = at ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
+    if (each !== "gap") return el("li", {}, arrow, thing(view, each, { size: 20 }));
+    return el("li", {}, arrow, more(view, { text: `${num(hidden.length)} more`, className: "wayback-gap", items: hidden,
+      says: `${plural(hidden.length, "more step")} on the way: show ${hidden.length === 1 ? "it" : "them"}`,
+      title: `${plural(hidden.length, "more step")} between ${label(path[2])} and ${label(path[path.length - 2])}` }));
+  }));
   return el("div", { class: "wayback" }, el("span", { class: "wayback-label" }, says), line);
 }
 
@@ -488,7 +485,8 @@ export function prose(written) {
 // (lineage.css). Focus moves in and is kept in; the button, Escape and a press outside close it
 // and put the focus back where it was.
 //   title   what heads it (nodes); label   its name for a screen reader; body   what is read
-export function openSheet(view, { title, label: says, body }) {
+//   onClose   called once it has closed, however it was closed
+export function openSheet(view, { title, label: says, body, onClose = null }) {
   const opener = view.root.getRootNode().activeElement;
   const shut = el("button", { type: "button", class: "sheet-close", "aria-label": "Close" }, icon("x", 16));
   const text = el("div", { class: "sheet-body", tabindex: "0" }, body); // focusable, so a keyboard can scroll it
@@ -502,6 +500,7 @@ export function openSheet(view, { title, label: says, body }) {
       sheet.open = false;
       node.remove();
       if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus({ preventScroll: true });
+      if (onClose) onClose();
     },
   };
   shut.addEventListener("click", () => sheet.close());
@@ -538,4 +537,95 @@ export function openSheet(view, { title, label: says, body }) {
   view.root.append(node);
   shut.focus({ preventScroll: true });
   return sheet;
+}
+
+
+// ---- "+3", "2 more": what a count stands for ----
+
+// A phone's width, where a list opens as a sheet from the bottom (as lineage.css draws the sheet).
+const narrow = () => window.matchMedia("(max-width: 640px)").matches;
+
+// A small list beside the button that opened it, over the page: nothing of the page is drawn
+// again, so it stays where it is. It follows its button when the page scrolls, and closes with
+// Escape, a press outside, or its button gone from view.
+function openPop(view, anchor, { label: says, body, onClose = null }) {
+  const node = el("div", { class: "more-pop", role: "dialog", "aria-label": says, tabindex: "-1" }, body);
+  const pop = {
+    node, open: true,
+    close({ focus = true } = {}) {
+      if (!pop.open) return;
+      pop.open = false;
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+      node.remove();
+      if (focus && anchor.isConnected) anchor.focus({ preventScroll: true });
+      if (onClose) onClose();
+    },
+  };
+  function place() {
+    const at = anchor.getBoundingClientRect();
+    if (!anchor.isConnected || at.bottom < 0 || at.top > window.innerHeight) {
+      pop.close({ focus: false });
+      return;
+    }
+    const box = node.getBoundingClientRect();
+    const below = at.bottom + 6 + box.height <= window.innerHeight - 8 || at.top - 6 - box.height < 8;
+    node.style.left = `${Math.round(Math.max(8, Math.min(at.left, window.innerWidth - box.width - 8)))}px`;
+    node.style.top = `${Math.round(below ? at.bottom + 6 : at.top - 6 - box.height)}px`;
+  }
+  function outside(event) {
+    const path = event.composedPath();
+    if (!path.includes(node) && !path.includes(anchor)) pop.close({ focus: false });
+  }
+  node.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      pop.close();
+      return;
+    }
+    keepFocus(node, event);
+  });
+  view.root.append(node);
+  // A button pressed while it is off the screen (by a screen reader, say) is brought on to it first.
+  const at = anchor.getBoundingClientRect();
+  if (at.bottom < 0 || at.top > window.innerHeight) anchor.scrollIntoView({ block: "center" });
+  place();
+  document.addEventListener("pointerdown", outside, true);
+  window.addEventListener("scroll", place, true);
+  window.addEventListener("resize", place);
+  view.signal.addEventListener("abort", () => pop.close({ focus: false }), { once: true });
+  (node.querySelector("a, button") || node).focus({ preventScroll: true });
+  return pop;
+}
+
+// more(view, {text, says, title, items, right, className}) -> the button.
+//   text    what it shows ("+3", "2 more");   says   what a screen reader hears
+//   title   what heads the list ("3 more tables customer_id links to")
+//   items   the things it stands for: a node is a link to it with its kind's tile, a string is words
+//   right   (item) -> a word at the end of its row
+export function more(view, { text, says, title, items, right = null, className = "" }) {
+  const button = el("button", { type: "button", class: `more ${className}`.trim(), "aria-haspopup": "dialog", "aria-expanded": "false" }, text);
+  button.setAttribute("aria-label", says);
+  let shown = null;
+  button.addEventListener("click", () => {
+    if (shown) {
+      shown.close();
+      return;
+    }
+    const rows = el("ul", { class: "more-list" }, items.map((item) => el("li", { class: "more-row" },
+      item && typeof item === "object" && item.id ? thing(view, item) : el("span", { class: "more-word" }, String(item && typeof item === "object" ? item.label || item.name : item)),
+      right ? el("span", { class: "thing-right" }, right(item)) : null)));
+    const done = () => {
+      shown = null;
+      button.setAttribute("aria-expanded", "false");
+    };
+    const opened = narrow() ? openSheet(view, { label: title, title: el("h2", { class: "sheet-plain" }, title), body: rows, onClose: done })
+      : openPop(view, button, { label: title, body: [el("h3", { class: "more-title" }, title), rows], onClose: done });
+    if (!opened.open) return; // it closed as it opened: nothing is shown, and the button says so
+    shown = opened;
+    button.setAttribute("aria-expanded", "true");
+  });
+  return button;
 }

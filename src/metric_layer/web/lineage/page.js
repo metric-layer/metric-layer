@@ -8,8 +8,9 @@
 //                        models, metrics, dashboards. A stop only where the project has something,
 //                        each with its count, one plain line, and a link to its list
 //   shelves              Dashboards, Bookmarked metrics (Core metrics when none is bookmarked), Core
-//                        tables, Raw data by where it comes in, and the project's Areas. A shelf
-//                        scrolls sideways; "See all" opens it in place
+//                        tables, Raw data by where it comes in, and the project's Areas (each a
+//                        folder: its card opens the Tables list on it). A shelf scrolls sideways;
+//                        "See all" opens it in place
 //
 // One thing in focus, /relationships?focus=metric.orders_amount (and a link from before,
 // ?table=fct_orders), opens that thing's own page. A raw table and a model have no page elsewhere:
@@ -24,7 +25,7 @@ import { plural } from "../format.js";
 import { num, pageLink } from "../metrics/tiles.js";
 import { dataHead, dataTitle } from "../pages/data.js";
 import { relationshipTabs } from "../relationships/page.js";
-import { areaOf, areasOf, built, byBuilt, groupOf, hrefOf, isData, kindWord, label, loadGraph, pagePath, soft, systemOf, tablesPath, what } from "./graph.js";
+import { areaFolder, areaOf, areasOf, built, byBuilt, groupOf, hrefOf, inFolder, inProject, isData, kindWord, label, loadGraph, pagePath, soft, systemOf, tablesPath, what } from "./graph.js";
 import { finder, flowline, lineageStyles, scard, shelf, short, thing, tile } from "./parts.js";
 import { drawThing } from "./thing.js";
 
@@ -92,15 +93,20 @@ export async function renderLineage(main, view) {
     el("div", { class: "scard-number" }, short(built(graph, node.id)), el("small", {}, "built straight from it")),
   ], { class: `scard k-${groupOf(node)}`, title: label(node) });
 
-  const areas = areasOf(graph).filter((area) => area.size >= 3);
-  const area = (each) => {
+  // An area is a folder of the project or a category of its metrics. A folder's card opens the
+  // Tables list on that folder and counts the tables that list will show; a category's card opens
+  // the Metrics list on it. What is neither (tables kept in no folder of their own) has no card.
+  const areas = areasOf(graph).filter((each) => each.size >= 3).map((each) => {
     const inside = all.filter((node) => areaOf(graph, node.id) === each.name);
-    const tables = inside.filter(isData).length;
-    const counted = inside.filter((node) => node.kind === "metric").length;
-    const to = tables ? tablesPath(view, { area: each.name }) : `${basePath}/metrics?${new URLSearchParams({ category: each.name })}`;
-    const dots = el("div", { class: "area-dots", "aria-hidden": "true" }, byBuilt(graph, inside).slice(0, 60).map((node) => el("i", { class: `k-${groupOf(node)}` })));
+    const folder = areaFolder(graph, each.name);
+    const tables = folder ? all.filter((node) => inProject(node) && inFolder(node, folder)).length : 0;
+    return { ...each, inside, folder, tables, counted: inside.filter((node) => node.kind === "metric").length };
+  }).filter((each) => each.tables || each.counted);
+  const area = (each) => {
+    const to = each.tables ? tablesPath(view, { folder: each.folder }) : `${basePath}/metrics?${new URLSearchParams({ category: each.name })}`;
+    const dots = el("div", { class: "area-dots", "aria-hidden": "true" }, byBuilt(graph, each.inside).slice(0, 60).map((node) => el("i", { class: `k-${groupOf(node)}` })));
     return pageLink(view, to, [el("div", { class: "scard-name" }, each.name),
-      el("div", { class: "scard-what" }, joined([tables ? plural(tables, "table") : null, counted ? plural(counted, "metric") : null])), dots], { class: "scard", title: each.name });
+      el("div", { class: "scard-what" }, joined([each.tables ? plural(each.tables, "table") : null, each.counted ? plural(each.counted, "metric") : null])), dots], { class: "scard", title: each.name });
   };
 
   // Raw tables by the place they come in from: a card for each place, its tables listed under the shelf.
@@ -144,7 +150,7 @@ export async function renderLineage(main, view) {
         featured.length ? featured : byBuilt(graph, metrics).slice(0, 16), (each) => scard(view, graph, each)),
       shelf(main, "Core tables", "Most of the project is built on these", hubs, hub, { big: true }),
       shelf(main, "Raw data", "Where it comes in", places, place, { named: (each) => `${each.name} ${each.list.map((node) => node.name).join(" ")}` }),
-      areas.length > 2 ? shelf(main, "Areas", `${plural(areas.length, "part")} of the project`, areas, area, { named: (each) => each.name }) : null,
+      areas.length > 1 ? shelf(main, "Areas", `${plural(areas.length, "part")} of the project`, areas, area, { named: (each) => each.name }) : null,
     ] : [emptyState("Nothing is built yet. Run ml build.")]),
     edit ? el("div", { class: "lin-tools" }, edit) : null,
   ].filter(Boolean)));

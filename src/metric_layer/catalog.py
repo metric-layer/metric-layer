@@ -260,6 +260,30 @@ def _list(value: object) -> list:
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
+# dbt's settings that say how a table is kept, in the order a table's page lists them.
+SETTINGS = ("incremental_strategy", "unique_key", "on_schema_change", "incremental_predicates", "merge_update_columns",
+            "merge_exclude_columns", "full_refresh", "target_lag", "snowflake_warehouse", "refresh_mode", "initialize", "on_configuration_change",
+            "strategy", "updated_at", "check_cols", "partition_by", "cluster_by", "sort", "dist", "transient", "secure")
+
+
+def _settings(node: dict) -> dict:
+    """How the project said a table is kept: the SETTINGS it set in dbt's config, with the values
+    dbt worked out. A default nobody set is left out: dbt lists what was written in a file as
+    `unrendered_config`, and only those keys count; a manifest without that list gives every
+    setting that has a value."""
+    config = node.get("config") if isinstance(node.get("config"), dict) else {}
+    asked = node.get("unrendered_config") if isinstance(node.get("unrendered_config"), dict) else None
+    found = {}
+    for key in SETTINGS:
+        value = config.get(key)
+        if asked is not None and key not in asked:
+            continue
+        if value is None or value == "" or value == [] or value == {} or (value is False and asked is None):
+            continue
+        found[key] = [str(each) for each in value] if isinstance(value, (list, tuple)) else value if isinstance(value, (str, bool, int, float, dict)) else str(value)
+    return found
+
+
 def _strings(values: Iterable[object]) -> list[str]:
     seen: list[str] = []
     for value in values:
@@ -512,6 +536,7 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "dimensions": dimensions,
             "metrics": held,
             "materialized": (node.get("config") or {}).get("materialized") or node.get("resource_type"),
+            "config": _settings(node),
             "tableType": table_type,
             "tableTypeFrom": table_from,
             "rowsAbout": rows.get(_relation_key(node)),
@@ -1418,7 +1443,7 @@ def model_route(ws: Workspace, name: str) -> dict:
             "dimensions": [{"name": d.get("name"), "label": d.get("label"), "type": d.get("type")}
                            for d in model.get("dimensions") or []],
             "metricsDefined": defined, "columns": model.get("columns") or [], "sources": model.get("sources") or [],
-            "tags": model.get("tags") or [], "group": model.get("group"),
+            "tags": model.get("tags") or [], "group": model.get("group"), "config": model.get("config") or {},
             "lineage": f"/metrics/{first}/lineage" if first else None}
 
 

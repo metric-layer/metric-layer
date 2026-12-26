@@ -19,7 +19,8 @@ Below are shelves of places to start, each a row of cards:
 - **Core tables**, the ones most of the project is built on, each with how much is built straight from it.
 - **Raw data**, by where it comes in: a card for each source, and one for the CSV files kept in the project.
   A card lists its tables under the shelf.
-- **Areas**, the parts of the project: its models' folders and its metrics' categories.
+- **Areas**, the parts of the project: its models' folders and its metrics' categories. A folder's card
+  opens the Tables list on that folder.
 
 A shelf never holds more than twelve cards; **See all** opens the rest where it is, with a box to narrow them.
 Every kind of thing has one colour and one drawing (raw data, seeds, steps, facts, dimensions, other tables,

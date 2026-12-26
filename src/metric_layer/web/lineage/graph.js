@@ -3,7 +3,7 @@
 // build, then indexed, so stepping from one thing to the next asks the server nothing.
 //
 //   nodes   {id, kind, name, label, description, file, role?, rows?, metrics?, format?, featured?,
-//            predicted?, expression?, category?, writes?}
+//            predicted?, expression?, category?, metricKind?, writes?}
 //           kind: source, seed, model, snapshot, python, forecast, metric, dashboard
 //           role (tables): fact, dimension, step (a table only other tables are built from), seed, other
 //   edges   [from, to], the way the data flows
@@ -98,6 +98,11 @@ export function groupOf(node) {
   return GROUPS[node.kind] ? node.kind : "other";
 }
 export const kindWord = (node) => GROUPS[groupOf(node)].one;
+// A metric's type in dbt's words (metricKind): what a card says it is in place of "Metric".
+const METRIC_KINDS = { simple: "Simple", ratio: "Ratio", derived: "Derived", cumulative: "Cumulative", conversion: "Conversion" };
+export const metricWord = (node) => (node && node.kind === "metric" && METRIC_KINDS[String(node.metricKind || "").toLowerCase()]) || kindWord(node);
+// Simple metrics, the ones counted straight from a column, before the ones made from them.
+export const simpleFirst = (graph, nodes) => byBuilt(graph, nodes).sort((a, b) => (String(a.metricKind) === "simple" ? 0 : 1) - (String(b.metricKind) === "simple" ? 0 : 1));
 export const kindGlyph = (node) => GROUPS[groupOf(node)].glyph;
 export const kindIcon = (node, size = 14) => icon(kindGlyph(node), size);
 
@@ -118,6 +123,9 @@ export const stopOf = (node) => STOP_OF[groupOf(node)];
 export const isTable = (node) => Boolean(node && ["model", "seed", "snapshot"].includes(node.kind));
 // Anything that holds rows: those, and raw tables and what a prediction writes.
 export const isData = (node) => Boolean(node && node.kind !== "metric" && node.kind !== "dashboard");
+// A table of the project: what "All tables" counts and what its folders hold. Raw data is loaded
+// in from outside, and is a kind of its own.
+export const inProject = (node) => isData(node) && node.kind !== "source";
 // Where a raw table comes in from: the name of its source.
 export const systemOf = (node) => (node && node.kind === "source" ? String(node.name).split(".")[0] : null);
 
@@ -273,11 +281,12 @@ export function tableOf(graph, id) {
 // them is in.
 function areas(graph) {
   return kept(graph, "areas", () => {
-    const folders = (file) => {
+    const split = (file) => {
       const parts = String(file || "").split("/").slice(0, -1);
       const at = parts.indexOf("models");
-      return at >= 0 ? parts.slice(at + 1) : [];
+      return at >= 0 ? [parts.slice(0, at + 1), parts.slice(at + 1)] : [parts, []];
     };
+    const folders = (file) => split(file)[1];
     const all = [...graph.nodes.values()];
     const models = all.filter((node) => node.kind === "model" || node.kind === "snapshot");
     let depth = 1;
@@ -290,9 +299,16 @@ function areas(graph) {
       if (Math.max(...count.values(), 0) < models.length * 0.6) break;
     }
     const area = new Map();
+    const paths = new Map(); // an area -> the folders it could be, each with how many tables say so
     for (const node of models) {
-      const found = folders(node.file).slice(0, depth);
-      if (found.length) area.set(node.id, pretty(found[found.length - 1]));
+      const [head, rest] = split(node.file);
+      const found = rest.slice(0, depth);
+      if (!found.length) continue;
+      const name = pretty(found[found.length - 1]);
+      area.set(node.id, name);
+      const path = [...head, ...found].join("/");
+      if (!paths.has(name)) paths.set(name, new Map());
+      paths.get(name).set(path, (paths.get(name).get(path) || 0) + 1);
     }
     const vote = (ids) => {
       const count = new Map();
@@ -312,11 +328,50 @@ function areas(graph) {
     for (const node of all) if (!area.has(node.id)) area.set(node.id, node.kind === "dashboard" ? "Dashboards" : "Other");
     const count = new Map();
     for (const node of all) count.set(area.get(node.id), (count.get(area.get(node.id)) || 0) + 1);
-    return { of: area, list: [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, size]) => ({ name, size })) };
+    const folder = new Map([...paths].map(([name, found]) => [name, [...found].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0]]));
+    return { of: area, folder, list: [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, size]) => ({ name, size })) };
   });
 }
 export const areaOf = (graph, id) => areas(graph).of.get(id) || "Other";
 export const areasOf = (graph) => areas(graph).list;
+// The folder an area is, where it is one (a category of metrics is not).
+export const areaFolder = (graph, name) => areas(graph).folder.get(name) || null;
+
+// ---- folders ----
+
+// The folders a thing's file is in, as the project has them: pipeline/models/marts/dim_x.sql is
+// in pipeline, in pipeline/models and in pipeline/models/marts.
+export const foldersOf = (node) => String((node && node.file) || "").split("/").slice(0, -1).filter(Boolean);
+export const inFolder = (node, path) => {
+  const own = foldersOf(node).join("/");
+  return own === path || own.startsWith(`${path}/`);
+};
+
+// The project's folders as a tree, with their real names: {root, byPath}. A folder is
+// {name, path, depth, count, list}: `count` tables of the project in it or under it, `list` the
+// folders in it by name; the root holds every table and has depth 0.
+export function folderTree(graph) {
+  return kept(graph, "folders", () => {
+    const root = { name: "", path: "", depth: 0, count: 0, held: new Map(), list: [] };
+    const byPath = new Map();
+    for (const node of graph.nodes.values()) {
+      if (!inProject(node) || !node.file) continue;
+      let at = root;
+      at.count += 1;
+      for (const name of foldersOf(node)) {
+        if (!at.held.has(name)) {
+          const made = { name, path: at.path ? `${at.path}/${name}` : name, depth: at.depth + 1, count: 0, held: new Map(), list: [] };
+          at.held.set(name, made);
+          byPath.set(made.path, made);
+        }
+        at = at.held.get(name);
+        at.count += 1;
+      }
+    }
+    for (const folder of [root, ...byPath.values()]) folder.list = [...folder.held.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return { root, byPath };
+  });
+}
 
 // ---- finding ----
 
@@ -358,11 +413,12 @@ export function pagePath(view, node) {
 // Where a thing opens: every thing has one page.
 export const hrefOf = (view, node) => pagePath(view, node) || explorePath(view, node.id);
 
-// The Tables list, with a group or an area picked.
-export function tablesPath(view, { role = null, area = null } = {}) {
+// The Tables list, with a kind or a folder picked, or a search made.
+export function tablesPath(view, { role = null, folder = null, search = null } = {}) {
   const query = new URLSearchParams();
   if (role) query.set("role", role);
-  if (area) query.set("area", area);
+  if (folder) query.set("folder", folder);
+  if (search) query.set("search", search);
   const text = query.toString();
   return `${view.settings.basePath}/models${text ? `?${text}` : ""}`;
 }

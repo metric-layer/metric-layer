@@ -76,6 +76,9 @@ def test_a_node_says_enough_for_a_page_to_introduce_it(graph):
     assert nodes["metric.cpa"]["expression"] == "Marketing Cost ÷ Sales" and nodes["metric.cpa"]["category"] == "Marketing"
     assert nodes["metric.predicted_sales"]["expression"] == "Forecast of Sales"
     assert all(n["expression"] and n["category"] for n in graph["nodes"] if n["kind"] == "metric")
+    # a metric's type, in dbt's words
+    assert (nodes["metric.revenue"]["metricKind"], nodes["metric.cpa"]["metricKind"], nodes["metric.lifetime_value"]["metricKind"]) == ("simple", "ratio", "derived")
+    assert all(n["metricKind"] for n in graph["nodes"] if n["kind"] == "metric") and "metricKind" not in nodes["model.fct_transactions"]
     assert nodes["model.fct_transactions"]["materialized"] == "table" and nodes["seed.sample_plans"]["materialized"] == "seed"
     assert nodes["source.exchange_rates.rates"]["relation"] == '"raw"."exchange_rates"."rates"'
     assert "expression" not in nodes["model.fct_transactions"] and "materialized" not in nodes["metric.cpa"]

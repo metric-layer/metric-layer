@@ -845,14 +845,18 @@ def test_a_metrics_page_says_the_way_back_to_raw_data_and_where_it_sits(site, op
     assert fold.locator(".fold-body").get_by_role("link", name=re.compile("built from")).count() == 0 and page.locator(".more-card .rel-joins").count() == 0
     if opened.phone:
         assert page.evaluate(SHORT) == []
-    # a long way back folds its middle to a count, which opens where it is
+    # a long way back folds its middle to a count, which opens the steps it stands for: the line itself stays as it is
     page.goto(f"{site}/metrics/predicted_gross_adds")
     back = page.locator(".calc-card .wayback")
     back.wait_for()
-    assert len(hrefs(back)) == 5
-    back.get_by_role("button", name="2 more steps: show them").click()
-    assert hrefs(back) == ["/metrics/predicted_gross_adds", "/models/fct_predicted_gross_adds", "/relationships?focus=forecast.predicted_gross_adds",
-                           "/metrics/gross_adds", "/models/fct_marketing", "/models/dim_brands", "/models/sample_brands"]
+    shown = ["/metrics/predicted_gross_adds", "/models/fct_predicted_gross_adds", "/relationships?focus=forecast.predicted_gross_adds", "/models/dim_brands", "/models/sample_brands"]
+    assert hrefs(back) == shown
+    gap = back.get_by_role("button", name="2 more steps on the way: show them")
+    assert gap.inner_text() == "2 more" and held(gap) and gap.get_attribute("aria-expanded") == "true"
+    steps = page.get_by_role("dialog", name="2 more steps between predicted_gross_adds and dim_brands")
+    assert hrefs(steps) == ["/metrics/gross_adds", "/models/fct_marketing"] and hrefs(back) == shown
+    page.keyboard.press("Escape")
+    assert steps.count() == 0 and gap.get_attribute("aria-expanded") == "false"
     assert opened.fits() and opened.errors == []
 
 
@@ -866,7 +870,8 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     assert squash(crumbs.inner_text()) == "Data Tables Dimensions" and hrefs(crumbs) == ["/models", "/models", "/models?role=dimension"]
     assert squash(page.locator("h1").inner_text()) == "dim_brands Dimension"
     assert page.locator(".thing-what").inner_text() == "What you group by: one row for each customer, product or day"
-    assert squash(page.locator(".thing-facts").inner_text()) == "warehouse.main.dim_brands A table, rebuilt on each run About 5 rows dim_brands.sql"
+    assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == [
+        "Type Table", "In the warehouse warehouse.main.dim_brands About 5 rows", "In the project pipeline models dim_brands.sql described in metrics.yml"]
     # the line of stops, with this table on it; a stop opens its list where it is, nearest first
     assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw table", "dim_brands Dimension", "5 Tables", "1 Model", "8 Metrics", "4 Dashboards"]
     stop = flow.get_by_role("button", name="8 metrics built on it")
@@ -889,13 +894,14 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     assert groups.locator("a.scard[href='/models/fct_predicted_gross_adds'] .forecast-tag").inner_text() == "Predicted"  # the pill of everything predicted
     assert groups.locator(".forecast-tag").count() == 1
     assert hrefs(shelf_of(page, "Built from it")) == ["/models/fct_marketing", "/models/fct_site_visits"]
+    assert shelf_of(page, "Built from it").locator(".shelf-count").inner_text() == "2 built straight from it"  # the line's stop counts all 5 that are built on it
     assert sorted(hrefs(shelf_of(page, "Shown on"))) == ["/dashboards/channels", "/dashboards/currencies", "/dashboards/growth", "/dashboards/today"]  # a card opens the dashboard
     # its columns by what they are for
     assert page.get_by_role("region", name="What's in it").locator(".cols-count").inner_text() == "2 columns"
-    assert columns_of(page) == {"Key": ["brand_name Group by Brand varchar"], "Everything else": ["brand_id integer"]}
+    assert columns_of(page) == {"Key": ["brand_name varchar Group by Brand"], "Everything else": ["brand_id integer"]}  # a column's type, right after its name
     # the joins column to column are a folded row away, with the way to change them
     more = page.get_by_role("region", name="More about dim_brands")
-    assert more.locator(".fold-title").all_inner_texts() == ["Joins", "Where it lives"]
+    assert more.locator(".fold-title").all_inner_texts() == ["Joins", "Semantic model"]
     joins = more.get_by_role("button", name=re.compile("^Joins"))
     assert held(joins)
     body = page.get_by_role("region", name="Joins", exact=True)
@@ -911,15 +917,16 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     page.goto(f"{site}/models/fct_spend_fx")
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
     assert squash(page.locator("h1").inner_text()) == "fct_spend_fx Fact"
-    assert hrefs(shelf_of(page, "Counted from it")) == ["/metrics/spend_converted"]
+    assert hrefs(shelf_of(page, "Metrics")) == ["/metrics/spend_converted"] and shelf_of(page, "Counted from it").count() == 0
+    assert shelf_of(page, "Metrics").locator(".shelf-count").inner_text() == "1 defined on this table" and shelf_of(page, "Metrics").locator(".scard-kind").inner_text() == "Simple"
     by = shelf_of(page, "Group by")
     assert by.locator(".shelf-count").inner_text() == "3 tables it joins, so its numbers can be grouped by them"
     assert [squash(text) for text in by.locator(".scard-foot").all_inner_texts()] == ["by brand_name", "by channel_name", "by currency"]
     assert hrefs(by) == ["/models/dim_brands", "/models/dim_channels", "/models/dim_currencies"]
     columns = columns_of(page)
-    assert list(columns) == ["Key", "Links to other tables", "Dates", "Counted by metrics"]
-    assert columns["Links to other tables"] == ["brand_name Links to Dimension: dim_brands", "channel_name Links to Dimension: dim_channels", "currency Links to Dimension: dim_currencies"]
-    assert columns["Counted by metrics"] == ["spend_converted Counted by $ Metric: Spend in the chosen currency"]
+    assert list(columns) == ["Key", "Links to other tables", "Dates", "Simple metrics"]  # dbt's word for a metric counted straight from a column
+    assert columns["Links to other tables"] == ["brand_name varchar Links to Dimension: dim_brands", "channel_name varchar Links to Dimension: dim_channels", "currency varchar Links to Dimension: dim_currencies"]
+    assert columns["Simple metrics"] == ["spend_converted double Counted by $ Metric: Spend in the chosen currency"]
     # a seed has nothing to set up, and says so nowhere; a raw table and a forecast have a page too
     page.goto(f"{site}/models/sample_brands")
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
@@ -949,6 +956,11 @@ def test_lineage_opens_on_the_line_of_stops_and_its_shelves(site, opened):
     bookmarked = sorted(f"/metrics/{node['name']}" for node in graph["nodes"] if node["kind"] == "metric" and node.get("featured"))
     assert sorted(hrefs(shelf_of(page, "Bookmarked metrics"))) == bookmarked and len(bookmarked) == 4
     assert shelf_of(page, "Bookmarked metrics").locator("a.scard[href='/metrics/predicted_gross_adds'] .forecast-tag").inner_text() == "Predicted"
+    kinds = {card.get_attribute("href"): squash(card.locator(".scard-kind").inner_text()) for card in shelf_of(page, "Bookmarked metrics").locator("a.scard").all()}
+    assert kinds["/metrics/cpa"] == "Ratio" and kinds["/metrics/gross_adds"] == "Simple" and "Metric" not in kinds.values()  # a metric's type, in dbt's words
+    # an area is a category of metrics or a folder of tables; each card says what it holds
+    assert [squash(text) for text in shelf_of(page, "Areas").locator(".scard").all_inner_texts()] == ["Marketing 4 metrics", "Growth 3 metrics"]
+    assert hrefs(shelf_of(page, "Areas")) == ["/metrics?category=Marketing", "/metrics?category=Growth"]
     core = shelf_of(page, "Core tables")
     assert hrefs(core)[0] == "/models/fct_marketing" and "built straight from it" in squash(core.locator(".scard").first.inner_text())
     # See all opens the shelf where it is: its title stays put, and Show fewer folds it again
@@ -1127,13 +1139,16 @@ def test_a_table_nothing_is_built_on_says_what_it_groups(site, opened):
     assert held(metrics) and tables.get_attribute("aria-expanded") == "false"
     panel = page.get_by_role("region", name="7 metrics that can be grouped by dim_channels")
     assert panel.locator(".thing-row").count() == 7 and "/metrics/cpa" in hrefs(panel) and "/metrics/spend_converted" in hrefs(panel)
+    # the table a metric is from is a link to it: a name that is no link is a bug
+    froms = panel.locator(".thing-row .thing-right a").evaluate_all("(nodes) => nodes.map((node) => [node.textContent, node.getAttribute('href')])")
+    assert ["fct_marketing", "/models/fct_marketing"] in froms and all(href == f"/models/{name}" for name, href in froms)
     boards = flow.get_by_role("button", name="3 dashboards show them")
     assert held(boards)
     assert sorted(hrefs(page.get_by_role("region", name="3 dashboards that show them"))) == ["/dashboards/channels", "/dashboards/currencies", "/dashboards/growth"]
     assert held(boards) and flow.locator(".strip-panel").is_hidden()
     # the folded row counts the same things
     more = page.get_by_role("region", name="More about dim_channels")
-    assert more.locator(".fold-title").all_inner_texts() == ["Joins", "What a change reaches", "Where it lives"]
+    assert more.locator(".fold-title").all_inner_texts() == ["Joins", "What a change reaches", "Semantic model"]
     assert more.locator(".fold-sum").nth(1).inner_text() == "Nothing is built from it · 2 tables join to it, with 7 metrics on 3 dashboards"
     if opened.phone:
         # the counts have a column of their own, wide enough for four digits, so the words start on one line down the card
@@ -1193,7 +1208,8 @@ def test_all_of_a_long_description_opens_in_a_sheet_and_the_page_stays_where_it_
     more = page.get_by_role("button", name="Show all of it")
     more.wait_for()
     two_lines = lede.evaluate("(node) => node.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(node).lineHeight) + 1")
-    assert two_lines and lede.inner_text().startswith("Every row is one day of one channel. What It Does:") and more.get_attribute("aria-haspopup") == "dialog"
+    # the summary is the first paragraph, and stops before the heading under it; the rest is one press away
+    assert two_lines and lede.inner_text() == "Every row is one day of one channel." and more.get_attribute("aria-haspopup") == "dialog"
     page.mouse.wheel(0, 60)
     page.wait_for_function("() => document.scrollingElement.scrollTop > 0")
     place = lambda: page.evaluate(f"() => [document.scrollingElement.scrollTop, Math.round({ROOT}.querySelector('.thing-what-more').getBoundingClientRect().top), {ROOT}.querySelector('.thing-page').offsetHeight]")  # noqa: E731
@@ -1287,7 +1303,8 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
     assert squash(page.locator("h1").inner_text()) == "ltv_scores Model Predicted" and page.locator(".thing-what").inner_text() == "A prediction written in Python"
     assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
-    assert page.locator(".thing-facts .thing-file").inner_text() == "model.py"  # the file is the link beside it
+    assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == ["Type Python model", "In the project predictions customer_ltv model.py"]
+    assert page.locator(".about .thing-file").inner_text() == "model.py"  # the file is the link at the end of its folders
     assert page.title() == "ltv_scores · Lineage · Data"
     # it is found by its table's name and by its file's
     box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
@@ -1298,6 +1315,186 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
         box.fill(typed)
         assert squash(page.get_by_role("listbox", name="Matches").get_by_role("option").first.inner_text()).startswith("ltv_scores Model · ")
     assert opened.fits() and opened.errors == []
+
+
+def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project(site, opened):
+    """Under a table's description, three quiet rows: its type with the settings the project set for it, its full name in the
+    warehouse, and its folders and files in the project."""
+    page = opened.page
+
+    def kept(route):  # an incremental table, described in a file of another folder; the type of one of its columns isn't known
+        response = route.fetch()
+        body = response.json()
+        body.update(materialized="incremental", tags=["daily"], group="growth", yamlFile="pipeline/described/marketing.yml",
+                    config={"incremental_strategy": "merge", "unique_key": "fact_id", "on_schema_change": "append_new_columns",
+                            "cluster_by": ["date", "brand_name", "channel_name", "group_name", "ad_spend"], "transient": True})
+        body["columns"] = [{**column, "type": None} if column["name"] == "group_name" else column for column in body["columns"]]
+        route.fulfill(response=response, json=body)
+    page.route("**/api/models/fct_marketing", kept)
+    page.goto(f"{site}/models/fct_marketing")
+    about = page.locator(".thing-page .about")
+    about.wait_for()
+    rows = {squash(row.locator("dt").inner_text()): row.locator("dd") for row in about.locator(".about-row").all()}
+    assert list(rows) == ["Type", "In the warehouse", "In the project"] and page.locator(".thing-facts").count() == 0
+    # what the object is, with a sentence for it, then only what the project set, in everyday names
+    pill = rows["Type"].locator(".type-pill")
+    assert pill.inner_text() == "Incremental table" and pill.get_attribute("title") == "Each run adds or changes rows instead of rebuilding the table"
+    assert [squash(text) for text in rows["Type"].locator(".about-pair").all_inner_texts()] == [
+        "strategy merge", "unique key fact_id", "on schema change append_new_columns", "cluster by date, brand_name, channel_name +2", "transient", "group growth"]
+    assert rows["Type"].locator(".chip").all_inner_texts() == ["daily"]
+    # its full name in the warehouse, with a button that copies it
+    assert squash(rows["In the warehouse"].inner_text()) == "warehouse.main.fct_marketing About 32K rows"
+    rows["In the warehouse"].get_by_role("button", name="Copy the name warehouse.main.fct_marketing").click()
+    page.locator(".toast", has_text="Name copied.").wait_for()
+    assert page.evaluate("navigator.clipboard.readText()") == "warehouse.main.fct_marketing"
+    # its folders, each the way to the tables in it, then its file; the file that describes it has its own folders when it is kept elsewhere
+    project = rows["In the project"]
+    assert [squash(text) for text in project.locator(".about-path").all_inner_texts()] == ["pipeline models fct_marketing.sql", "described in pipeline described marketing.yml"]
+    assert hrefs(project) == ["/models?folder=pipeline", "/models?folder=pipeline%2Fmodels", "/models?folder=pipeline"]  # `described` holds no table: it is no link
+    titles = project.locator(".thing-file").evaluate_all("(nodes) => nodes.map((node) => node.title)")
+    assert titles[0] == "The file that makes it: pipeline/models/fct_marketing.sql" and titles[1].startswith("The file that describes it: pipeline/described/marketing.yml")
+    # the folded row says what is left to say: the semantic model, not the warehouse and the files again
+    more = page.get_by_role("region", name="More about fct_marketing")
+    assert more.locator(".fold-title").all_inner_texts()[-1] == "Semantic model" and more.locator(".thing-file").count() == 0
+    # a column whose type nobody knows has a plain mark and no word, never the drawing of a text column
+    column = lambda name: page.locator(".cols-card .col-row", has=page.locator(".col-name", has_text=re.compile(f"^{name}$")))  # noqa: E731
+    assert column("group_name").locator(".col-blank").count() == 1 and column("group_name").locator(".col-word, svg").count() == 0
+    assert squash(column("gross_billings").locator(".col-id").inner_text()) == "gross_billings integer" and column("gross_billings").locator(".col-blank").count() == 0
+    assert opened.fits()
+    if opened.phone:
+        # stacked: each label over what it says
+        assert about.locator(".about-row").first.evaluate("(row) => row.querySelector('dt').getBoundingClientRect().bottom <= row.querySelector('dd').getBoundingClientRect().top + 1")
+        assert page.evaluate(SHORT) == []
+    # a folder opens the Tables list on that folder
+    project.get_by_role("link", name="models", exact=True).click()
+    page.wait_for_function("() => location.pathname + location.search === '/models?folder=pipeline%2Fmodels'")
+    page.locator(".tlist-row").first.wait_for()
+    assert squash(page.get_by_role("navigation", name="The folder that is listed").inner_text()) == "pipeline models"
+    if opened.phone:
+        assert page.evaluate(SHORT) == []
+    # a plain table says its type and no setting; a raw table and a seed have the rows that apply to them
+    page.unroute("**/api/models/fct_marketing")
+    for path, said in [("/models/fct_marketing", ["Type Table", "In the warehouse warehouse.main.fct_marketing About 32K rows", "In the project pipeline models fct_marketing.sql described in metrics.yml"]),
+                       ("/models/sample_brands", ["Type Seed", "In the warehouse warehouse.main.sample_brands About 5 rows", "In the project pipeline seeds sample_brands.csv"]),
+                       ("/relationships?focus=source.exchange_rates.rates", ["Type Raw table", "In the warehouse raw.exchange_rates.rates", "In the project named in pipeline models ingestion _sources.yml"])]:
+        page.goto(f"{site}{path}")
+        page.locator(".thing-page .about").wait_for()
+        assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == said, path
+    # where a raw table comes in from is the way to the raw data from there
+    system = page.get_by_role("region", name="How it's made").get_by_role("link", name="exchange_rates", exact=True)
+    assert system.get_attribute("href") == "/models?role=source&search=exchange_rates."
+    system.click()
+    page.locator(".tlist-row").first.wait_for()
+    assert page.locator(".tlist-row[data-name]").evaluate_all("(nodes) => nodes.map((node) => node.dataset.name)") == ["exchange_rates.rates"]
+    assert opened.errors == []
+
+
+def test_a_count_that_stands_for_more_opens_what_it_stands_for(site, opened):
+    """"+2" and "+ 2 more" are buttons: each opens what it stands for, as a small list beside it on a wide screen and a sheet
+    from the bottom on a phone. Nothing of the page is drawn again, so it stays where it is."""
+    page = opened.page
+    inputs = ["dim_brands", "dim_channels", "dim_currencies", "sample_channels", "currencies", "odd_orders"]
+
+    def more_inputs(route):  # six tables go into fct_marketing
+        response = route.fetch()
+        body = response.json()
+        body["edges"] += [[each, "model.fct_marketing"] for each in ("model.dim_channels", "model.dim_currencies", "seed.sample_channels", "seed.currencies", "model.odd_orders")]
+        route.fulfill(response=response, json=body)
+
+    def more_metrics(route):  # four metrics count gross_adds, one of them not in the project's graph; five columns to cluster by
+        response = route.fetch()
+        body = response.json()
+        body["metricsDefined"] += [{"name": "visits", "label": "Site visits", "agg": "sum", "expr": "gross_adds"}, {"name": "exchange_rate", "label": "Exchange rate", "agg": "max", "expr": "gross_adds"},
+                                   {"name": "kept_elsewhere", "label": "Kept elsewhere", "agg": "sum", "expr": "gross_adds"}]
+        body["config"] = {"cluster_by": ["date", "brand_name", "channel_name", "group_name", "ad_spend"]}
+        route.fulfill(response=response, json=body)
+    page.route("**/api/lineage", more_inputs)
+    page.route("**/api/models/fct_marketing", more_metrics)
+    page.goto(f"{site}/models/fct_marketing")
+    page.locator(".thing-page .cols-card").wait_for()
+    view = page.viewport_size
+    place = lambda: page.evaluate("() => [document.scrollingElement.scrollTop, document.documentElement.scrollHeight]")  # noqa: E731
+    focused = lambda: page.evaluate(f"() => {{ const at = {ROOT}.activeElement; return at ? at.getAttribute('aria-label') || at.textContent.trim() : null; }}")  # noqa: E731
+    outside = lambda: page.mouse.click(view["width"] / 2, 6) if opened.phone else page.mouse.click(view["width"] - 3, 3)  # noqa: E731
+
+    def opens(button, title: str):
+        """Presses a count: the list it opens, once the page is seen not to have moved."""
+        button.scroll_into_view_if_needed()
+        before, top = place(), button.bounding_box()["y"]
+        assert button.get_attribute("aria-haspopup") == "dialog" and button.get_attribute("aria-expanded") == "false"
+        button.click()
+        listed = page.get_by_role("dialog", name=title, exact=True)
+        listed.wait_for()
+        assert button.get_attribute("aria-expanded") == "true" and place() == before and abs(button.bounding_box()["y"] - top) <= 1
+        listed.evaluate("(node) => Promise.all(node.getAnimations().map((each) => each.finished))")
+        box = listed.bounding_box()
+        if opened.phone:  # a sheet, up from the bottom, as wide as the screen
+            assert round(box["x"]) == 0 and round(box["width"]) == view["width"] and round(box["y"] + box["height"]) == view["height"]
+        else:  # a small list right under its button (over it, where there is no room under), inside the window
+            at = button.bounding_box()
+            assert box["width"] <= 400 and box["x"] >= 8 and box["x"] + box["width"] <= view["width"] - 7 and box["y"] >= 0 and box["y"] + box["height"] <= view["height"]
+            assert abs(box["y"] - (at["y"] + at["height"] + 6)) <= 1 or abs(box["y"] + box["height"] - (at["y"] - 6)) <= 1
+        return listed
+
+    # beside a column: the metrics there was no room for, each a link to it; one the graph doesn't know is its name
+    row = page.locator(".cols-card .col-row", has=page.locator(".col-name", has_text=re.compile("^gross_adds$")))
+    assert hrefs(row) == ["/metrics/gross_adds", "/metrics/visits"]
+    plus = row.get_by_role("button", name="2 more metrics counted from gross_adds: show them")
+    assert plus.inner_text() == "+2"
+    listed = opens(plus, "2 more metrics counted from gross_adds")
+    assert hrefs(listed) == ["/metrics/exchange_rate"] and listed.locator(".more-word").all_inner_texts() == ["Kept elsewhere"] and listed.locator(".more-row").count() == 2
+    assert listed.locator("a .kind-tile.k-metric").count() == 1  # with its kind's tile
+    still = place()
+    if opened.phone:
+        assert focused() == "Close" and page.evaluate(SHORT) == []
+    else:
+        assert focused().endswith("Exchange rate")  # the keyboard is in the list, and stays in it
+        page.keyboard.press("Tab")
+        assert page.evaluate(f"() => {ROOT}.querySelector('.more-pop').contains({ROOT}.activeElement)")
+        page.mouse.move(view["width"] / 2, 120)
+        page.mouse.wheel(0, -30)  # the page scrolls under it, and it stays with its button
+        page.wait_for_function(f"(was) => document.scrollingElement.scrollTop !== was", arg=still[0])
+        at, box = plus.bounding_box(), listed.bounding_box()
+        assert abs(box["y"] - (at["y"] + at["height"] + 6)) <= 1 or abs(box["y"] + box["height"] - (at["y"] - 6)) <= 1
+        still = place()
+    # Escape closes it and gives the focus back to the count; so does a press outside, and the count itself
+    page.keyboard.press("Escape")
+    assert listed.count() == 0 and plus.get_attribute("aria-expanded") == "false" and focused() == "2 more metrics counted from gross_adds: show them" and place() == still
+    listed = opens(plus, "2 more metrics counted from gross_adds")
+    outside()
+    assert listed.count() == 0 and plus.get_attribute("aria-expanded") == "false" and place() == still
+    if not opened.phone:
+        opens(plus, "2 more metrics counted from gross_adds")
+        plus.click()
+        assert page.get_by_role("dialog").count() == 0
+    # a setting's "+2": the rest of its values
+    extra = page.locator(".about").get_by_role("button", name="2 more of cluster by: show them")
+    listed = opens(extra, "cluster by: 2 more")
+    assert listed.locator(".more-word").all_inner_texts() == ["group_name", "ad_spend"] and hrefs(listed) == []
+    page.keyboard.press("Escape")
+    assert listed.count() == 0 and focused() == "2 more of cluster by: show them"
+    # pressed while it is off the screen (a screen reader does that), it opens all the same; beside its button, that button comes into view
+    page.evaluate("window.scrollTo(0, 0)")
+    plus.evaluate("(node) => node.click()")
+    listed = page.get_by_role("dialog", name="2 more metrics counted from gross_adds", exact=True)
+    listed.wait_for()
+    assert plus.get_attribute("aria-expanded") == "true"
+    assert opened.phone or plus.evaluate("(node) => { const box = node.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }")
+    page.keyboard.press("Escape")
+    assert listed.count() == 0 and plus.get_attribute("aria-expanded") == "false"
+    # How it's made: four inputs, and the rest behind "+ 2 more", each saying what kind of thing it is
+    made = page.get_by_role("region", name="How it's made")
+    rest = made.get_by_role("button", name="2 more inputs: show them")
+    assert rest.inner_text() == "+ 2 more" and made.locator(".made-line a.thing").count() == 4
+    listed = opens(rest, "2 more inputs of fct_marketing")
+    assert len(hrefs(listed)) == 2 and listed.locator(".thing-right").count() == 2
+    assert sorted(hrefs(made.locator(".made-line")) + hrefs(listed)) == sorted(f"/models/{name}" for name in inputs)
+    # an entry is a link: it goes to the thing, and the list goes with the page
+    first = hrefs(listed)[0]
+    listed.get_by_role("link").first.click()
+    page.wait_for_function("(path) => location.pathname === path", arg=first)
+    page.locator(".thing-page .flowline").wait_for()
+    assert page.get_by_role("dialog").count() == 0 and opened.errors == []
 
 
 def test_where_nothing_can_be_written_the_page_only_reads(site, opened):

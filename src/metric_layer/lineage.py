@@ -140,8 +140,9 @@ def project_lineage(ws: Workspace) -> dict:
     A node: id, kind (source, seed, model, snapshot, python, forecast, metric, dashboard), name, label,
     description, file. A table adds role, rows, metrics (how many are counted from it), materialized
     and predicted; a raw table adds relation, where the build knows it; a Python file adds writes, the
-    tables it writes; a metric adds format, featured, predicted, category and expression (how it is
-    calculated, in words). An edge goes the way the data does. A link is a join: {"from", "to",
+    tables it writes; a metric adds format, featured, predicted, category, metricKind (dbt's type:
+    simple, ratio, derived, cumulative or conversion) and expression (how it is calculated, in
+    words). An edge goes the way the data does. A link is a join: {"from", "to",
     "column", "key", "entity", "kind"}, from the table that points to the one it points at."""
     from . import calculation, catalog, curation, dashboard_api
     from . import relationships
@@ -180,7 +181,8 @@ def project_lineage(ws: Workspace) -> dict:
             place = placed.get(name)
             shown.update(label=metric.get("label") or shown["label"], description=metric.get("description") or "", format=metric.get("format"),
                          featured=bool(place and place.featured), predicted=catalog._predicted(metric),
-                         category=place.category if place and place.category_from else None, expression=_said(calculation, ws, name))
+                         category=place.category if place and place.category_from else None, metricKind=metric.get("kind"),
+                         expression=_said(calculation, ws, name))
         nodes[node["id"]] = shown
     edges = {(fold.get(a, a), fold.get(b, b)) for a, b in data["edges"]}
     for metric, names in dashboard_api._dashboards_using(ws).items():

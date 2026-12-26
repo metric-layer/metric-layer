@@ -104,6 +104,25 @@ def test_fact_and_dim_for_each_rule_in_both_styles():
     assert [m["name"] for m in built["models"]][:4] == ["fact_sessions", "fct_visits", "mart_tickets", "orders_mart"]
 
 
+def test_a_table_says_the_settings_the_project_set_for_it():
+    """`config` is how a table is kept, as the project set it: a default of dbt's that nobody wrote is left out."""
+    key, kept = node("orders_by_day", config={
+        "materialized": "incremental", "incremental_strategy": "merge", "unique_key": "id", "on_schema_change": "ignore",
+        "cluster_by": ["day", "shop"], "full_refresh": None, "transient": True, "tags": [], "enabled": True},
+        unrendered_config={"materialized": "incremental", "incremental_strategy": "merge", "unique_key": "id", "cluster_by": ["day", "shop"]})
+    assert catalog._settings(kept) == {"incremental_strategy": "merge", "unique_key": "id", "cluster_by": ["day", "shop"]}
+    assert list(catalog._settings(kept)) == ["incremental_strategy", "unique_key", "cluster_by"]  # in the order a page says them
+    # a manifest that doesn't say what was written gives every setting that has a value
+    del kept["unrendered_config"]
+    assert catalog._settings(kept) == {"incremental_strategy": "merge", "unique_key": "id", "on_schema_change": "ignore",
+                                       "cluster_by": ["day", "shop"], "transient": True}
+    assert catalog._settings({"config": {"materialized": "table", "transient": False, "unique_key": ""}}) == {}
+    built = catalog.build_catalog(SEMANTIC, {**DBT, "nodes": {**DBT["nodes"], key: kept}}, ranges=False, warehouse=False)
+    models = {m["name"]: m for m in built["models"]}
+    assert models["orders_by_day"]["materialized"] == "incremental" and models["orders_by_day"]["config"]["incremental_strategy"] == "merge"
+    assert models["orders_mart"]["config"] == {}  # a plain table set nothing
+
+
 def test_a_bad_table_type_names_its_file():
     dbt = {"nodes": dict([node("mart_orders", patch_path="pipeline://models/marts.yml",
                                config={"meta": {"table_type": "facts"}})])}
@@ -225,6 +244,7 @@ def test_get_a_model(ws):
                        "channel_count": "Count of different channel_name", "gross_billings": "Sum of gross_billings"}
     assert {"name": "fact_id", "type": "BIGINT", "entity": "fact"} in found["columns"]
     assert found["lineage"] == "/metrics/gross_adds/lineage"
+    assert found["config"] == {}  # the sample sets nothing about how the table is kept
     brands = catalog.model_route(ws, "dim_brands")
     assert [link["from"] for link in brands["links"]["in"]] == ["fct_marketing", "fct_predicted_gross_adds", "fct_site_visits", "fct_spend_fx"]
     assert brands["links"]["out"] == [] and brands["lineage"] is None and brands["metricsDefined"] == []

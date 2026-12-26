@@ -29,6 +29,16 @@ its GitHub release has its section here as the notes.
   page with its headings and lists. `GET /models/{name}` carries the columns' descriptions, and `GET /lineage` says
   how each metric is calculated and its category, how each table is kept, where a raw table is in the warehouse,
   and which tables a Python file writes: a Python model is named for its table, not its file.
+- A table's page says what the object is in the warehouse (**Type**: Table, View, Incremental table, Dynamic
+  table and so on, with the settings the project set for it, such as `strategy merge` and `unique key id`), its
+  full name there with a button that copies it, and where it is **in the project**: its folders, its file and the
+  file that describes it. `GET /models/{name}` carries the settings as `config`.
+- The Tables list has the project's **Folders** down the side, as a tree with their own names and counts; a pick
+  is kept in the address (`/models?folder=…`), and a folder on a table's page opens the list there.
+- A count that stands for more (`+2`, `+ 10 more`, `2 more`) opens what it stands for, as a small list beside it,
+  or a sheet from the bottom on a phone.
+- A metric's card says its type in dbt's words (Simple, Ratio, Derived, Cumulative, Conversion), and `GET /lineage`
+  says it as `metricKind`.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
@@ -39,7 +49,9 @@ its GitHub release has its section here as the notes.
   dashboards, how it is made, shelves of its metrics, the tables it can be grouped by and the dashboards it shows
   on, its columns under what they are for, and its joins, folded. A metric's page says the way back to raw data
   under its calculation and where it sits under its chart, and ends with how to ask for it and where it is defined,
-  without saying again what the page already says.
+  without saying again what the page already says. On a table's page the metrics shelf is **Metrics** (the ones
+  defined on that table, simple ones first), the columns a metric counts straight from are under **Simple
+  metrics**, every column has its type after its name, and the summary is the first paragraph of the description.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.

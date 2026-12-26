@@ -1,6 +1,6 @@
 // Data > Tables, in ml dev's own frame (the address is still /models): every table of the project,
 // laid out like the Metrics list. A search box, a side list of the kinds of table and the project's
-// areas, and one row for each table: its tile and name, what it is, how much is built straight from
+// folders, and one row for each table: its tile and name, what it is, how much is built straight from
 // it (a small bar, so the tables that matter most are seen first), and its rows. A table nothing
 // is built from that other tables join says how many it groups, on the same bar.
 //
@@ -8,19 +8,25 @@
 //                            each kind under its heading, the most built-on first. A long kind shows
 //                            its first eight and a link to all of them
 //   /models?role=fact        one kind; `source` is the raw data, `predicted` the models
-//   /models?area=Marketing   one area of the project (a folder of models, lineage/graph.js)
+//   /models?folder=pipeline/models/marts
+//                            one folder of the project and what is under it. The side list has
+//                            the project's own folders as a tree, with their real names and how
+//                            many tables each holds: two levels to begin with (and further down
+//                            where one folder holds most of the project), the rest on request.
+//                            In narrow space they are entries of the "Showing" menu, indented
 //   /models?search=orders    by name or description, in what is picked
 //
 // It is drawn from the lineage graph (GET /lineage), which holds every table with what is built
-// from it, so a pick asks the server nothing and never moves the page (steadily). A link from
-// before, /models?type=fact, opens that kind. A host's frame keeps the Models list (list.js).
+// from it, so a pick asks the server nothing and never moves the page (steadily). Links from
+// before still open: /models?type=fact that kind, /models?area=Marketing that area's folder. A
+// host's frame keeps the Models list (list.js).
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
 import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
-import { GROUPS, areaOf, built, children, groupOf, hrefOf, isData, joiners, label, loadGraph, parents, soft, what } from "../lineage/graph.js";
+import { GROUPS, areaFolder, built, children, folderTree, groupOf, hrefOf, inFolder, isData, joiners, label, loadGraph, parents, soft, what } from "../lineage/graph.js";
 import { has, lineageStyles, predictedMark, short, tile } from "../lineage/parts.js";
 import { num, pageLink } from "../metrics/tiles.js";
 import { dataHead, dataTitle } from "../pages/data.js";
@@ -58,10 +64,20 @@ export async function renderTables(main, view) {
   const most = Math.max(...all.map(leansOn), 1);
   const anyRows = all.some((node) => typeof node.rows === "number");
   const inKind = new Map(ORDER.map((key) => [key, all.filter((node) => groupOf(node) === key)]));
-  const inArea = new Map();
-  for (const node of all) inArea.set(areaOf(graph, node.id), (inArea.get(areaOf(graph, node.id)) || 0) + 1);
-  const areas = inArea.size > 3 ? [...inArea].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) : [];
-  if (query.get("area") && !inArea.has(query.get("area"))) query.delete("area");
+  // The project's folders: what its own tables are kept in (raw data is loaded in from outside).
+  const tree = folderTree(graph);
+  if (query.get("area")) { // a link from before the folders
+    if (!query.get("folder") && areaFolder(graph, query.get("area"))) query.set("folder", areaFolder(graph, query.get("area")));
+    query.delete("area");
+  }
+  if (query.get("folder") && !tree.byPath.has(query.get("folder"))) query.delete("folder");
+  if (query.get("folder")) query.delete("role"); // one or the other
+  const turned = new Map(); // a folder's path -> open or not, where the reader said so
+  // Open to begin with: the first level, any folder that holds most of the project (so the tree
+  // shows down to where the project branches), and the way to the folder that is picked.
+  const isOpen = (folder, picked) => (turned.has(folder.path) ? turned.get(folder.path)
+    : folder.depth < 2 || folder.count >= tree.root.count * 0.6 || Boolean(picked && (picked === folder.path || picked.startsWith(`${folder.path}/`))));
+  const seen = (picked, from = tree.root) => from.list.flatMap((folder) => [folder, ...(folder.list.length && isOpen(folder, picked) ? seen(picked, folder) : [])]);
 
   // The box says the number "All tables" says; a search still finds the raw tables beside them.
   const input = el("input", { type: "search", class: "field search-field", placeholder: `Search ${plural(inProject.length || all.length, "table")}`, "aria-label": "Search tables", autocomplete: "off", spellcheck: "false" });
@@ -119,11 +135,10 @@ export async function renderTables(main, view) {
 
   function draw() {
     const role = query.get("role");
-    const area = query.get("area");
+    const folder = query.get("folder");
     const want = (query.get("search") || "").trim().toLowerCase();
-    // What is picked: a kind, an area, or every table of the project (the raw data is a kind of its own).
-    let shown = role ? inKind.get(role) : want || area ? all : inProject;
-    if (area) shown = shown.filter((node) => areaOf(graph, node.id) === area);
+    // What is picked: a kind, a folder, or every table of the project (the raw data is a kind of its own).
+    let shown = role ? inKind.get(role) : folder ? inProject.filter((node) => inFolder(node, folder)) : want ? all : inProject;
     if (want) shown = shown.filter((node) => has(node.name, want) || has(node.description, want));
     const parts = [el("div", { class: "tlist-head", role: "row" },
       ["Table", "What it is", "Built on it"].map((text) => el("span", { role: "columnheader" }, text)), el("span", { role: "columnheader", class: "tlist-end" }, anyRows ? "Rows" : "Made from"))];
@@ -133,7 +148,7 @@ export async function renderTables(main, view) {
       const whole = Boolean(want) || Boolean(role) || these.length <= 12;
       const limit = whole ? (opened.has(key) ? these.length : Math.min(these.length, MANY)) : FEW;
       const group = el("div", { class: "tlist-rows", role: "rowgroup", "aria-label": GROUPS[key].many });
-      if (!role || area) group.append(el("div", { class: "tlist-group", "aria-hidden": "true" }, tile(key, 18), GROUPS[key].many, el("small", {}, num(these.length))));
+      if (!role) group.append(el("div", { class: "tlist-group", "aria-hidden": "true" }, tile(key, 18), GROUPS[key].many, el("small", {}, num(these.length))));
       group.append(...these.slice(0, limit).map(row));
       if (limit < these.length && whole) {
         const more = el("button", { type: "button", class: "tlist-all" }, `Show all ${num(these.length)}`);
@@ -160,28 +175,44 @@ export async function renderTables(main, view) {
       const clear = el("button", { type: "button", class: "plain" }, want ? "Clear search" : "Show all tables");
       clear.addEventListener("click", () => {
         input.value = "";
-        change(want ? { search: null } : { role: null, area: null });
+        change(want ? { search: null } : { role: null, folder: null });
       });
-      const within = [role ? GROUPS[role].many.toLowerCase() : null, area ? `the area ${area}` : null].filter(Boolean).join(" in ");
+      const within = role ? GROUPS[role].many.toLowerCase() : folder ? `the folder ${folder}` : "";
       list.replaceChildren(el("div", { class: "empty with-action" },
         el("span", {}, want ? `No table matches "${want}"${within ? ` among ${within}` : ""}.` : `No ${within || "tables"} here.`), clear));
     } else {
-      list.replaceChildren(el("section", { class: "card catalog-card tlist-card", "aria-label": "Tables" }, el("div", { class: "tlist", role: "table", "aria-label": "Tables" }, parts)));
+      // A folder that is picked says where it is: its folders from the top, each a way back up.
+      const names = folder ? folder.split("/") : [];
+      const up = (at) => {
+        const to = names.slice(0, at + 1).join("/");
+        const link = el("a", { href: `${basePath}${PATH}?${new URLSearchParams({ folder: to })}`, ...(at === names.length - 1 ? { "aria-current": "true" } : {}) }, names[at]);
+        link.addEventListener("click", (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          if (to !== folder) change({ folder: to, role: null });
+        });
+        return link;
+      };
+      const crumbs = folder ? el("nav", { class: "crumbs tlist-crumbs", "aria-label": "The folder that is listed" }, icon("folder", 14),
+        names.flatMap((name, at) => [at ? icon("right", 12) : null, up(at)]).filter(Boolean)) : null;
+      list.replaceChildren(...[crumbs, el("section", { class: "card catalog-card tlist-card", "aria-label": "Tables" }, el("div", { class: "tlist", role: "table", "aria-label": "Tables" }, parts))].filter(Boolean));
     }
-    said.textContent = want || role || area ? `${plural(shown.length, "table")} listed` : "";
-    drawSide(role, area);
+    said.textContent = want || role || folder ? `${plural(shown.length, "table")} listed` : "";
+    drawSide(role, folder);
   }
 
   // The side list (and, in narrow space, the same choices as one menu): All tables, the kinds
-  // this project has, then its areas.
-  function drawSide(role, area) {
-    const now = area ? `area ${area}` : role || "all";
+  // this project has, then its folders.
+  function drawSide(role, folder) {
+    const now = folder ? `folder ${folder}` : role || "all";
+    const folders = seen(folder).map((each) => ({ value: `folder ${each.path}`, label: each.name, count: each.count, folder: each, go: () => change({ folder: each.path, role: null }) }));
     const options = [
-      { value: "all", label: "All tables", count: inProject.length, go: () => change({ role: null, area: null }) },
-      ...ORDER.filter((key) => inKind.get(key).length).map((key) => ({ value: key, label: GROUPS[key].many, count: inKind.get(key).length, lead: () => tile(key, 18), go: () => change({ role: key, area: null }) })),
-      ...areas.map(([name, count], at) => ({ value: `area ${name}`, label: name, count, first: at === 0, go: () => change({ area: name, role: null }) })),
+      { value: "all", label: "All tables", count: inProject.length, go: () => change({ role: null, folder: null }) },
+      ...ORDER.filter((key) => inKind.get(key).length).map((key) => ({ value: key, label: GROUPS[key].many, count: inKind.get(key).length, lead: () => tile(key, 18), go: () => change({ role: key, folder: null }) })),
+      ...folders.map((option, at) => ({ ...option, first: at === 0 })),
     ];
     const current = options.find((option) => option.value === now) || options[0];
+    const again = (value) => [...rail.querySelectorAll("[data-value]")].find((each) => each.dataset.value === value)?.focus({ preventScroll: true });
     const item = (option) => {
       const on = option.value === now;
       const node = el("button", { type: "button", class: `rail-item${on ? " on" : ""}`, ...(on ? { "aria-current": "true" } : {}) },
@@ -191,12 +222,29 @@ export async function renderTables(main, view) {
       node.addEventListener("click", () => {
         if (!on) option.go();
       });
-      return node;
+      if (!option.folder) return node;
+      // A folder: indented under the one it is in, with a twist that opens it when it holds more.
+      const each = option.folder;
+      node.title = each.path;
+      const open = each.list.length > 0 && isOpen(each, folder);
+      const twist = each.list.length ? el("button", { type: "button", class: "rail-twist", "aria-expanded": String(open) }, icon(open ? "chevron" : "right", 12)) : el("span", { class: "rail-twist", "aria-hidden": "true" });
+      if (each.list.length) {
+        twist.dataset.value = `twist ${each.path}`;
+        twist.setAttribute("aria-label", `${open ? "Close" : "Open"} the folder ${each.name}: ${plural(each.list.length, "folder")} in it`);
+        twist.addEventListener("click", () => {
+          turned.set(each.path, !open);
+          steadily(box, main, () => drawSide(role, folder));
+          again(`twist ${each.path}`);
+        });
+      }
+      const row = el("div", { class: "rail-row" }, twist, node);
+      row.style.setProperty("--depth", String(each.depth - 1));
+      return row;
     };
     const kept = rail.getRootNode().activeElement;
     const focus = kept && rail.contains(kept) ? kept.dataset.value : null;
-    rail.replaceChildren(...options.flatMap((option) => [option.first ? el("div", { class: "rail-label" }, "Areas") : null, item(option)]).filter(Boolean));
-    if (focus != null) [...rail.querySelectorAll(".rail-item")].find((each) => each.dataset.value === focus)?.focus({ preventScroll: true });
+    rail.replaceChildren(...options.flatMap((option) => [option.first ? el("div", { class: "rail-label" }, "Folders") : null, item(option)]).filter(Boolean));
+    if (focus != null) again(focus);
 
     // The same choices as one menu, for narrow space (catalog.css shows one or the other).
     const button = el("button", { type: "button", class: "trigger showing-pick", "aria-haspopup": "listbox", "aria-expanded": "false" },
@@ -214,6 +262,10 @@ export async function renderTables(main, view) {
         const on = option.value === now;
         const node = el("button", { type: "button", role: "option", "aria-selected": String(on), class: `menu-item${on ? " on" : ""}` },
           el("span", { class: "rail-lead" }, option.lead ? option.lead() : null, option.label), el("span", { class: "pick-count" }, num(option.count)));
+        if (option.folder) { // a folder sits under the one it is in
+          node.style.paddingLeft = `${10 + (option.folder.depth - 1) * 16}px`;
+          node.title = option.folder.path;
+        }
         node.addEventListener("click", () => {
           pop.close();
           if (!on) option.go();
@@ -221,7 +273,7 @@ export async function renderTables(main, view) {
         return node;
       });
       const menu = el("div", { class: "menu-list", role: "listbox", "aria-label": "Which tables to list" },
-        items.flatMap((node, at) => [options[at].first ? el("div", { class: "pop-heading", role: "presentation" }, "Areas") : null, node]).filter(Boolean));
+        items.flatMap((node, at) => [options[at].first ? el("div", { class: "pop-heading", role: "presentation" }, "Folders") : null, node]).filter(Boolean));
       menu.addEventListener("keydown", (event) => {
         const at = items.indexOf(menu.getRootNode().activeElement);
         const to = event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : null;
