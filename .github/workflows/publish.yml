@@ -1,0 +1,33 @@
+# Publishes ml when a pull request that changes its version is merged to main: the tag v<version> and a
+# GitHub release with the changelog's section as its text. The install site follows by itself, hours
+# later, or at once by hand (docs/releasing.md).
+# Nobody pushes a tag by hand. .github/publish.py says what it checks first; docs/releasing.md, the steps.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+    paths: [src/metric_layer/__init__.py]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false # a release is never stopped half-way by another run
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the tag and the release
+      pull-requests: read # which pull request this commit came from
+      actions: read # and how its checks ended
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 .github/publish.py
+        env:
+          GH_TOKEN: ${{ github.token }}

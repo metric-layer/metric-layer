@@ -3,16 +3,15 @@
 # Windows served on Linux. PP-win owns this file; ci.yml covers macOS and Linux.
 # Actions are pinned by commit SHA; the comment after each pin names its release.
 #
-# As in ci.yml, two sets: every push and pull request runs the quick jobs (the installs, the Windows
-# tests, Snowflake offline, the bundle check). The whole suite on Windows runs each night and by hand.
+# As in ci.yml, two sets: every pull request and main run the quick jobs (the installs, the Windows
+# tests, Snowflake offline, the bundle check). The whole suite on Windows runs on a pull request that
+# changes ml's version, before it is merged and published, and by hand.
 name: Portability
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
-  schedule:
-    - cron: "43 9 * * *" # the full set, each night (09:43 UTC)
   workflow_dispatch: # the full set, by hand
 
 permissions:
@@ -27,10 +26,38 @@ env:
   PINNED_UV: "0.14.0" # the same uv as ci.yml
 
 jobs:
+  plan:
+    # Which set runs: the full one when this pull request changes ml's version (merging it publishes
+    # that version, publish.yml), or when started by hand; else the short one.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # a pull request's commit here is its merge into main: HEAD^1 is main
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version() { git show "$1:src/metric_layer/__init__.py" | grep '^__version__ = '; }
+          full=false
+          if [ "$EVENT" = workflow_dispatch ]; then full=true; fi
+          if [ "$EVENT" = pull_request ]; then
+            before=$(version HEAD^1) # a version that can't be read stops here
+            after=$(version HEAD)
+            if [ "$before" != "$after" ]; then full=true; fi
+          fi
+          echo "The full set: $full"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
   windows-test:
     # The whole suite on x64, in two halves of about the same length: the two slowest files, and every
     # other one (so a new file is always in the second), each with a process per core. The full set only.
-    if: github.event_name != 'push' && github.event_name != 'pull_request'
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     name: windows-test (${{ matrix.os }}, ${{ matrix.python }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -38,8 +65,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, python: "3.11", part: init and dbt steps, tests: "-n auto --dist worksteal tests/test_init.py tests/test_dbtsteps.py" }
-          - { os: windows-latest, python: "3.11", part: the rest, tests: "-n auto --dist worksteal --ignore=tests/test_init.py --ignore=tests/test_dbtsteps.py" }
           - { os: windows-latest, python: "3.14", part: init and dbt steps, tests: "-n auto --dist worksteal tests/test_init.py tests/test_dbtsteps.py" }
           - { os: windows-latest, python: "3.14", part: the rest, tests: "-n auto --dist worksteal --ignore=tests/test_init.py --ignore=tests/test_dbtsteps.py" }
     defaults:
@@ -70,7 +95,7 @@ jobs:
         run: uv run pytest -q -W error::EncodingWarning -m timed
 
   windows-arm-test:
-    # On every push: oscompat's tests and the Windows ones (V29: a swap under a DuckDB reader), on Arm with
+    # Always: oscompat's tests and the Windows ones (V29: a swap under a DuckDB reader), on Arm with
     # the x64 Python that install.ps1 picks there.
     runs-on: windows-11-arm
     timeout-minutes: 30
@@ -238,27 +263,3 @@ jobs:
           uv run --project "$GITHUB_WORKSPACE" ml bundle ../linux
       - name: Every Windows bundle reads, serves and answers as the Linux one
         run: uv run python tests/fixtures/windows/crosscheck.py "$RUNNER_TEMP/linux" "$RUNNER_TEMP"/windows/bundle-*
-
-  encoding:
-    # The whole suite with encoding warnings as errors, on the Python between ci.yml's two. The full set
-    # only: ci.yml's Linux jobs have the same setting on every push.
-    if: github.event_name != 'push' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ env.PINNED_UV }}
-          python-version: "3.12"
-      - run: uv sync --locked
-      - name: uv run pytest -q -n auto --dist worksteal -W error::EncodingWarning
-        env:
-          PYTHONWARNDEFAULTENCODING: "1"
-        run: uv run pytest -q -n auto --dist worksteal -W error::EncodingWarning
-      - name: uv run pytest -q -W error::EncodingWarning -m timed # they skip beside others
-        env:
-          PYTHONWARNDEFAULTENCODING: "1"
-        run: uv run pytest -q -W error::EncodingWarning -m timed

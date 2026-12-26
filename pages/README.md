@@ -23,7 +23,7 @@ The run fails, says why, and changes nothing when:
 
 ### Running it
 
-- After a release, the address follows within the hour. To serve it at once: **Actions** › **Sync
+- After a release, the address follows by itself, some hours later. To serve it at once: **Actions** › **Sync
   the installers** › **Run workflow**, which also deploys the site again. Tick **Say what would
   change** for a dry run.
 - GitHub pauses a public repository's schedules after 60 days without a commit. If a release doesn't
