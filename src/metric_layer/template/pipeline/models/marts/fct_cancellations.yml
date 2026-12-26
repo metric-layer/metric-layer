@@ -1,0 +1,23 @@
+version: 2
+models:
+  - name: fct_cancellations
+    description: Customers who left, one row each
+    semantic_model: {enabled: true, name: cancellations}
+    agg_time_dimension: cancelled_on
+    primary_entity: cancellation
+    columns:
+      - name: customer_id
+        entity: {type: foreign, name: customer}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: cancelled_on
+        granularity: day
+        dimension: {type: time, label: Cancelled On}
+    metrics:
+      - name: cancelled_customers
+        label: Cancelled Customers
+        description: Customers who left when their next payment was due
+        type: simple
+        agg: count
+        expr: customer_id
+        config: {tags: [customers], meta: {format: count, good: down}}

@@ -17,7 +17,7 @@ import { columnName, dimensionOf, entityOf, sameName, kindText, labelFor, labelP
 
 const CHOOSE = { value: "", label: "Choose a column", disabled: true };
 
-// "After the next build, Gross adds and Spend can be split by group__owner and 1 more."
+// "After the next build, Gross adds and Spend can be grouped by group__owner and 1 more."
 // Predicted from the map; the build makes it true (D15.5).
 function possible(data, semanticModels, dimensions) {
   if (!dimensions.length) return null;
@@ -25,7 +25,7 @@ function possible(data, semanticModels, dimensions) {
     .map((name) => data.labels.get(name) || name);
   return notice("info", "After the next build, ",
     metrics.length ? el("b", {}, someOf(metrics)) : ["metrics on ", mono(someOf(semanticModels))],
-    " can be split by ", mono(dimensions[0]), dimensions.length > 1 ? ` and ${dimensions.length - 1} more` : "", ".");
+    " can be grouped by ", mono(dimensions[0]), dimensions.length > 1 ? ` and ${dimensions.length - 1} more` : "", ".");
 }
 
 // The columns that become dimensions: a tick box and a label for each.
@@ -399,7 +399,7 @@ function exposeDialog(view, data, model, onSaved) {
     return { column, marksNew: true, tag: isKey ? "the key" : null };
   }), () => flow.update());
 
-  // Who can split by a dimension of this table: its own metrics, and those of every table
+  // Who can group by a dimension of this table: its own metrics, and those of every table
   // that links to it.
   const reach = [model.semanticModel, ...data.links.filter((link) => link.to.model === model.name)
     .map((link) => (data.models.find((each) => each.name === link.from.model) || {}).semanticModel)].filter(Boolean);

@@ -130,7 +130,7 @@ def test_one_value_of_the_currency_or_a_split_by_it(weekly):
     assert dict(zip(split["fixture_currency__code"], split["spend_in_currency"])) == pytest.approx(
         {"USD": spend, "EUR": 0.9 * spend, "GBP": 0.8 * spend})
     assert split.attrs["notes"] == []
-    with pytest.raises(ProjectError, match=r"Spend in currency can be shown for one currency at a time\. Pick one, or split by fixture_currency__code\."):
+    with pytest.raises(ProjectError, match=r"Spend in currency can be shown for one currency at a time\. Pick one, or group by fixture_currency__code\."):
         weekly.query(["spend_in_currency"], where=[filter_clause("fixture_currency__code", ["EUR", "GBP"])])
     share = weekly.metrics["currency_share"]
     assert share.kind == "ratio" and share.one_of == {"dimension": "fixture_currency__code", "default": "USD"}

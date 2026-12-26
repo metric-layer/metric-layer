@@ -70,10 +70,22 @@ export function categoryAxis(t, d, { categories, label, band = false, width = 0,
   };
 }
 
+// How far apart the labels of an axis fitted to these numbers are, as ECharts picks it: about
+// `parts` round steps of 1, 2, 3, 5 or 10. Null when there is nothing to tell apart.
+export function axisStep(values, parts = 4) {
+  const numbers = values.filter((value) => value != null && Number.isFinite(Number(value))).map(Number);
+  const span = numbers.length ? Math.max(...numbers) - Math.min(...numbers) : 0;
+  if (!(span > 0)) return null;
+  const unit = 10 ** Math.floor(Math.log10(span / parts));
+  const times = span / parts / unit;
+  return unit * (times < 1.5 ? 1 : times < 2.5 ? 2 : times < 4 ? 3 : times < 7 ? 5 : 10);
+}
+
 // A vertical axis. `info` is the metric whose numbers it shows; `percent` is a
-// 100% stack's axis.
-export function valueAxis(t, d, { side = "left", info = null, zero = true, percent = false, only = true }) {
+// 100% stack's axis; `values` are the numbers drawn, for an axis that fits them.
+export function valueAxis(t, d, { side = "left", info = null, zero = true, percent = false, only = true, values = [] }) {
   const decimals = d.decimals(side);
+  const step = zero ? null : axisStep(values, d.ticks(side) || 4);
   return {
     type: "value",
     position: side,
@@ -86,7 +98,7 @@ export function valueAxis(t, d, { side = "left", info = null, zero = true, perce
       show: d.axes.y,
       ...text(t),
       margin: 10,
-      formatter: (value) => (percent ? `${value}%` : fmt(value, info, { compact: "axis", decimals })),
+      formatter: (value) => (percent ? `${value}%` : fmt(value, info, { compact: "axis", decimals, step })),
     },
     // With two axes, only the left one draws grid lines.
     splitLine: { show: d.grid.y && (side === "left" || only), lineStyle: { color: t.grid } },

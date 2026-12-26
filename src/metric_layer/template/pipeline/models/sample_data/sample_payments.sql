@@ -5,10 +5,9 @@
 {%- set tz_type = 'timestamp_tz' if target.type == 'snowflake' else 'timestamptz' -%}
 {%- set day_number = dbt.datediff("cast('2020-01-01' as date)", "paid_on", "day") -%}
 {%- set at = dbt.dateadd("hour", "(" ~ day_number ~ ") * 24 + hour_of_day", "cast('" ~ first.astimezone(modules.pytz.utc).strftime('%Y-%m-%dT%H:%M:%SZ') ~ "' as " ~ tz_type ~ ")") -%}
--- Every payment, one row each: the sale (New), a renewal every four weeks after it (Renewal), and
+-- Made-up payments: each customer's sale (New), a renewal every four weeks after it (Renewal), and
 -- now and then a pack of extra credits (Add-on). Four weeks later is the same weekday, so revenue
--- has the same week as sales. Replace this with your own payments and every metric, forecast and
--- dashboard keeps working.
+-- has the same week as sales.
 with due as (
     select
         customers.customer_id,
@@ -17,7 +16,7 @@ with due as (
         customers.cancelled_on,
         series.generated_number - 1 as renewal_number,
         cast({{ dbt.dateadd("day", "(series.generated_number - 1) * 28", "customers.started_on") }} as date) as paid_on
-    from {{ ref('dim_customers') }} as customers
+    from {{ ref('sample_customers') }} as customers
     cross join ({{ dbt.generate_series(300) }}) as series
     where (series.generated_number - 1) * 28 <= {{ dbt.datediff("customers.started_on", ml_today(), "day") }}
 ),

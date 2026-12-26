@@ -145,7 +145,7 @@ def test_the_nav_and_a_card_for_each_export(exports_site, opened):
     assert links[0] == "Dashboards" and links[links.index("Data") + 1] == "Runs", links
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
-    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Links", "Exports"]
+    assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Lineage", "Exports"]
     tab = tabs.nth(2)
     assert tab.get_attribute("aria-current") == "page" and tab.get_attribute("href") == "/exports"
     assert page.locator("h1").inner_text() == "Data"
@@ -349,7 +349,7 @@ def test_without_the_feature_or_the_role_there_is_no_exports_page(exports_site, 
     if "Data" in links:  # the feature is off, the role may explore: Data keeps its other tabs
         o.page.locator(".side-nav").get_by_role("link", name="Data").click()
         o.page.get_by_role("navigation", name="Data").wait_for()
-        assert [text.split("\n")[0] for text in o.page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Links"]
+        assert [text.split("\n")[0] for text in o.page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Lineage"]
     assert o.page.locator(".exports").count() == 0 and asked == []
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
 

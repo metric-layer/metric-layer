@@ -3,6 +3,109 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Added
+
+- The sample has a model of its own in Python: `predictions/customer_ltv/model.py` learns from every renewal who
+  stays, and predicts what each customer will pay over five years. It is the metric `predicted_ltv`, beside CPA in the
+  Company Overview's table.
+
+- A metric that a Python file of your own predicts has the **Predicted** tag, like a forecast, and its page names the
+  file. ml sees it by itself.
+- Lineage: `ml build` writes how everything connects, from sources and seeds to tables, metrics and dashboards, your own
+  Python files and forecasts included, to `lineage.json`, and `GET /lineage` answers it.
+- **Data › Lineage** is where a project begins, in place of the map of links: a box that finds any table, metric or
+  dashboard, one line of stops from raw data to dashboards, and shelves of places to start (dashboards, bookmarked
+  metrics, the tables most is built on, raw data by where it comes in, and the project's areas). A table's page and
+  a metric's page carry the same line with the thing on it: what is behind it and what is built on it, each a count
+  that opens its list. A dimension that tables only join says what it groups the numbers of, on the line and in the
+  Tables list (`groups 7 tables`). Nothing draws the whole project, so hundreds of tables stay readable. Linking
+  tables is under **Edit links**.
+- One colour and one drawing for each kind of thing (raw data, seeds, steps, facts, dimensions, other tables, metrics
+  and dashboards, and orange for what is predicted), the same on every page.
+- A drawing for each type of column, and `$`, `#` or `%` beside a metric.
+- A table's page shows what the project's YAML says of each column, and all of a long description opens over the
+  page with its headings and lists. `GET /models/{name}` carries the columns' descriptions, and `GET /lineage` says
+  how each metric is calculated and its category, how each table is kept, where a raw table is in the warehouse,
+  and which tables a Python file writes: a Python model is named for its table, not its file.
+- A table's page has a strip of facts under its description, a small caption over each. What it is: its **Type**
+  (Table, View, Incremental table, Dynamic table and so on), each setting the project set for it (**Strategy**,
+  **Unique key**, **Cluster by**…) and its **Rows**. Where it is: **In the warehouse** (its full name, with a button
+  that copies it), **In the project** (its folders and its file) and **Described in** (the file that describes it).
+  `GET /models/{name}` carries the settings as `config`.
+- The Tables list has the project's **Folders** down the side, as a tree with their own names and counts; a pick
+  is kept in the address (`/models?folder=…`), and a folder on a table's page opens the list there.
+- A count that stands for more (`+2`, `+ 10 more`, `2 more`) opens what it stands for, as a small list beside it,
+  or a sheet from the bottom on a phone.
+- A metric's card says its type in dbt's words (Simple, Ratio, Derived, Cumulative, Conversion), and `GET /lineage`
+  says it as `metricKind`.
+- **Back** returns to a page as you left it: as far down, and on the Tables list, a table's page and Lineage
+  with the same lists, shelves, rows and folds open. Where a part that was open comes in late (a table's SQL),
+  the page still ends where you left it.
+- In the Tables list a kind and a folder filter together (`/models?folder=…&role=fact`), and the two stops of the
+  Lineage line that are several kinds open under their own name and number (`?role=tables`, `?role=raw`).
+- A column's row opens where it is: all of its description, every table it links to and every metric that counts
+  it. Code written in backticks is drawn as code, and a table named that way is a link to its page.
+- In a table's SQL the names inside `ref()` and `source()` are links to those tables' pages, and every folder of a
+  raw table's file is a link.
+- A list shown whole folds back with **Show fewer**, and Escape closes a stop's list.
+- An address that names nothing says `No table named …` or `No metric named …`, with the way back to the list.
+- **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
+- An app that mounts the page in its own frame (Metric Layer Cloud does) can turn the pages of Data on there with
+  the feature `data`: `mount(element, {chrome: "embedded", features: {data: true}})`. Its bar then says **Tables**
+  and **Lineage** where it said Models and Relationships, at the same addresses, and the Tables list, a table's
+  page, Lineage and a metric's page read as they do in `ml dev`. Off, which is where it starts, such a page is as
+  it was. What only `ml dev` can do stays off there: a file's link copies its path, and **Edit links** shows only
+  where the app can open a pull request. The app's API has to answer `GET /lineage`.
+
+### Changed
+
+- The Metrics, Tables and Links pages are easier to read. The Tables list is laid out like the Metrics list: a search
+  box, the kinds of table down the side (Facts, Dimensions, Models, Other tables, Steps, Seeds and Raw data), and each
+  row with what is built on it. A table's page reads top to bottom: what it is, where it sits between raw data and
+  dashboards, how it is made, shelves of its metrics, the tables it can be grouped by and the dashboards it shows
+  on, its **Columns** under what they are for, and its joins, folded. A metric's page says the way back to raw data
+  under its calculation and where it sits under its chart, and ends with how to ask for it and where it is defined,
+  without saying again what the page already says. On a table's page the metrics shelf is **Metrics** (the ones
+  defined on that table, simple ones first), the tables built straight from it are **Downstream models**, every
+  column has its type after its name and the metrics that count it on its row, and the summary is the first
+  paragraph of the description.
+- The pages say only what is true of the project. A thing with no description says **No description yet**. A
+  table is summed up everywhere by the same two numbers, `92 metrics · 9 tables`: the metrics defined on it and the
+  tables built straight from it. The way back to raw data follows the input with the shortest way and says **One
+  way back to raw data** where there were others, with a `+3` that opens them.
+- "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
+- Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
+  little. Sales, traffic and marketing cost are as they were.
+- The sample's pipeline is easier to read. Each table in `models/marts` is a plain select, with its columns,
+  dimensions and simple metrics in a file of the same name beside it. Metrics calculated from other metrics are in
+  `models/metrics.yml`, and the made-up data is in `models/sample_data`. No metric or dimension changed its
+  name. The model `fct_revenue_fx` is now `fct_revenue_by_currency`.
+- ml's own dbt macros, like `ml_today()` and `ml_fiscal_columns()`, are no longer files in your project. ml writes the
+  ones a project uses to `pipeline/macros/ml/`, which git ignores, before it runs dbt. A project with its own copies
+  keeps them.
+
+### Fixed
+
+- Changing a filter, the grain or what a chart is grouped by no longer moves the page. A browser that was scrolled
+  down jumped up, on a dashboard all the way to the top, because each chart is emptied before it is drawn again.
+- Seeds, and tables that only other tables are built from, are no longer offered to be set up or suggested as links.
+- Safari on a phone no longer zooms the page in when one place is tapped twice quickly, as happens with a control
+  that opens and closes where it is.
+- An axis that doesn't start at zero no longer writes the same label twice (1.6%, 1.6%): it uses the decimals it needs.
+- dbt 2, and the dbt extension for VS Code, no longer report errors in a new project: two metrics and the sources file
+  ml writes used forms dbt 2 refuses.
+- A box that narrows a shelf or a list finds a thing by anything written on it (its type, its formula, its
+  description), not only by its name.
+- A table with no metrics says **Joins to** where it said **Group by**, and counts read right for one (`1 table`,
+  `grouped by it`).
+- Pressing Copy again and again leaves one message, not a pile of them. A long folder name wraps in the Tables
+  list's side instead of being cut.
+- The first stop of a table's or a metric's line is **Raw data**, as on Lineage: it said "Raw table" for a seed
+  too. Its list says how many raw tables and how many seeds.
+- A model with no description says which kind it is (`A forecast`, `A prediction written in Python`), not both.
+
 ## 0.4.2
 
 One fix. Install or upgrade with the same line as 0.4.0.

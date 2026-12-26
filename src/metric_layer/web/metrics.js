@@ -8,8 +8,8 @@
 // /metrics/{name} is one metric, in four parts: what it is (category, name,
 // description), How it's calculated (metrics/calculation.js), How it's doing (a
 // number with its change and one chart through POST /explore, with dates, grain,
-// split by and filters; the table, the SQL and the CSV are in its menu), and the
-// rest folded (metrics/more.js): Split it by, Used in, Related metrics, For
+// group by and filters; the table, the SQL and the CSV are in its menu), and the
+// rest folded (metrics/more.js): Group by, Used in, Related metrics, For
 // developers. The explorer's view lives in the link, like a dashboard's, and the
 // last 10 explores are kept in this browser as Recent explores (localStorage,
 // keyed by apiBase).
@@ -22,7 +22,7 @@
 // view.host (propose, applyOverride, removeOverride) and view.writes.
 
 import { blockMenu } from "./blockmenu.js";
-import { el } from "./dom.js";
+import { el, steadily } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
 import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
 import { icon } from "./icons.js";
@@ -44,10 +44,13 @@ import { dimPicker } from "./controls/dimpicker.js";
 import { filterControl } from "./controls/filters.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
 import { downloadCsv, fileName } from "./export/csv.js";
+import { loadGraph } from "./lineage/graph.js";
+import { fileChip, lineageStyles, lost, sqlLinks, strip, wayback } from "./lineage/parts.js";
 import { calculationCard } from "./metrics/calculation.js";
 import { moreCard } from "./metrics/more.js";
-import { bookmarkOrigin, forecastOrigin, originFact, originText } from "./metrics/origin.js";
-import { catalogStyles } from "./metrics/tiles.js";
+import { bookmarkOrigin, forecastOrigin, originFact, predictedTag } from "./metrics/origin.js";
+import { catalogStyles, metricPath } from "./metrics/tiles.js";
+import { inData } from "./pages/data.js";
 
 export const SECTIONS = metricSections();
 
@@ -259,8 +262,25 @@ const joined = (names) => (names.length < 3 ? names.join(" and ") : `${names.sli
 
 async function detailPage(main, view, name) {
   const { basePath } = view.settings;
-  const [metric] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main)]);
+  // In ml dev's own frame, and a host's that turned `data` on, the page also says where the metric comes from, from the lineage graph:
+  // the way back to raw data inside How it's calculated, and the line of stops below the chart.
+  // A graph that can't be read leaves the page as it was.
+  const flow = inData(view) ? Promise.all([loadGraph(view), lineageStyles(main)]).then(([found]) => found, () => null) : null;
+  // In that frame a name the project doesn't have is said as that, with the way back to the list.
+  const asked = view.api.get(`/metrics/${encodeURIComponent(name)}`).catch((error) => {
+    if (!inData(view) || error.status !== 404) throw error;
+    return { missing: error };
+  });
+  const [metric, , graph] = await Promise.all([asked, catalogStyles(main), flow]);
   if (view.stale()) return;
+  if (metric.missing) {
+    const all = href(basePath, { page: "metrics" });
+    document.title = `No metric named ${name} · Metrics`;
+    main.replaceChildren(lost(view, { kind: "metric", name, crumbs: [["Metrics", all]], list: ["See all metrics", all],
+      near: metric.missing.suggestions.map((each) => [each, metricPath(view, each)]) }));
+    return;
+  }
+  const here = graph ? graph.nodes.get(`metric.${metric.name}`) : null;
   if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics`;
   const explorer = el("div", { class: "explore-area" });
   const buttons = actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label));
@@ -276,13 +296,20 @@ async function detailPage(main, view, name) {
 
   // The explorer and the folded rows talk to each other: a row splits the chart, the chart's
   // menu opens Recent explores, and the explorer's list of them is drawn inside a row.
-  const page = { split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
+  const page = { split: () => {}, show: () => {}, recents: el("div", { class: "recent-list" }), more: null };
   page.more = drawn(moreCard, metric, view, {
     onSplit: (dimension) => page.split(dimension),
+    onShow: () => page.show(),
     extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
     recents: page.recents,
   });
-  const calculated = drawn(calculationCard, metric, view);
+  const back = here ? drawn(wayback, view, graph, here, main) : null;
+  // In the SQL of a table it is counted from, the names in ref() and source() are links to those
+  // tables' pages, and the file under it opens (or copies its path), as on the table's own page.
+  const sql = graph ? { link: sqlLinks(view, graph), page: main,
+    file: (path, model) => fileChip(view, path, "The file that makes it", () => view.client(view.signal).post(`/models/${encodeURIComponent(model)}/open`, {}), { whole: true }) } : {};
+  const calculated = drawn(calculationCard, metric, view, { below: back ? el("div", { class: "lin" }, back) : null, sql });
+  const stops = here ? drawn(strip, view, graph, here, main) : null;
 
   main.replaceChildren(...[
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"),
@@ -291,13 +318,14 @@ async function detailPage(main, view, name) {
       el("div", { class: "head-text" },
         el("h1", {}, el("span", { class: "metric-title" }, metric.label || metric.name),
           ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean),
-          metric.predicted ? el("span", { class: "forecast-tag", title: originText(forecastOrigin(metric, view)) }, "Forecast") : null),
+          predictedTag(metric, view)),
         metric.description ? el("p", { class: "description metric-lede" }, metric.description) : null,
         facts.length ? el("p", { class: "metric-facts" }, facts) : null,
         sampleNote(metric.samples, view, "metric")),
       buttons.length ? el("div", { class: "actions" }, buttons) : null),
     calculated,
     explorer,
+    stops ? el("div", { class: "lin metric-flow" }, stops) : null,
     page.more ? page.more.node : null,
   ].filter(Boolean));
   await explore(explorer, view, metric, page);
@@ -347,9 +375,14 @@ function whenText(at) {
 }
 
 // "How it's doing": the number for the range with its change (the same answer as a
-// dashboard's stat card: POST /explore's `headline`), then Dates, Grain, Split by and
+// dashboard's stat card: POST /explore's `headline`), then Dates, Grain, Group by and
 // filters, and one chart. What is used less is behind the card's menu: the table, hours,
 // conditions, the SQL, the CSV, Recent explores. The view lives in the link.
+//
+// Beside the controls is one quiet switch, "Start at zero". On, the chart's axis starts at zero, so
+// heights can be compared. Off, the axis fits the numbers, so a line that barely moves shows its
+// shape. It opens on, and off for a ratio (1.5% or 1.7% of what?); the link carries the other choice
+// (`zero=off`, `zero=on`). A table has no axis, and no switch.
 async function explore(area, view, metric, page = {}) {
   const project = view.project || {};
   const today = project.today;
@@ -368,9 +401,12 @@ async function explore(area, view, metric, page = {}) {
   };
   const read = readUrl(view.route.query, info);
   const state = read.state;
-  let rest = read.rest.filter(([name]) => name !== "by" && name !== "show");
+  let rest = read.rest.filter(([name]) => name !== "by" && name !== "show" && name !== "zero");
   let by = dimensions.some((dimension) => dimension.name === view.route.query.get("by")) ? view.route.query.get("by") : "";
   let show = view.route.query.get("show") === "table" ? "table" : "line";
+  const opensAtZero = metric.kind !== "ratio";
+  const askedZero = view.route.query.get("zero");
+  let zero = askedZero === "on" || (askedZero !== "off" && opensAtZero); // the chart's axis starts at zero
   let adding = null; // a filter added and not yet picked: its control is shown, waiting
   let added = {}; // what registered controls add to the request (setRequest)
   let more = Boolean(state.extra && state.extra.w); // the controls other modules add (conditions): shown once asked for
@@ -393,6 +429,7 @@ async function explore(area, view, metric, page = {}) {
     const query = new URLSearchParams(writeUrl(state, info, rest));
     if (by) query.set("by", by);
     if (show === "table") query.set("show", "table");
+    if (zero !== opensAtZero) query.set("zero", zero ? "on" : "off");
     const text = query.toString();
     return `${view.path}${text ? `?${text}` : ""}`;
   };
@@ -418,11 +455,14 @@ async function explore(area, view, metric, page = {}) {
     by = name;
     change({}, { again: !same, ...how });
   }
-  // A row of "Split it by" splits the chart, and brings it into view.
+  // The folded "Group by" row groups the chart above it. The reader is down there, so the row stays
+  // where it is, however tall the chart gets; its own "Show the chart" goes up when they ask.
+  let below = null;
   page.split = (name) => {
+    below = page.more ? page.more.node : null;
     split(name || "");
-    card.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
+  page.show = () => card.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
   function drawControls() {
     if (page.more) page.more.setSplit(by);
@@ -430,7 +470,7 @@ async function explore(area, view, metric, page = {}) {
     const picked = info.filters.filter((filter) => state.filters[filter.dimension] || filter.dimension === adding);
     const free = info.filters.filter((filter) => !picked.includes(filter));
     const options = calendar.length ? [...grains.filter((grain) => FINE.includes(grain) && grain === grainNow()), ...calendar] : grains;
-    controls.replaceChildren(...[
+    const parts = [
       range ? dateControl(ctx, {
         range, asOf: state.asOf, presets: listed, units: project.units || [], today, dataRange: project.dataRange, file: null,
         onApply: (pickedRange) => {
@@ -444,7 +484,7 @@ async function explore(area, view, metric, page = {}) {
         onDispose: (fn) => view.signal.addEventListener("abort", fn, { once: true }),
       }) : null,
       dimensions.length ? dimPicker(ctx, {
-        label: "Split by", className: "control-split", metrics: [metric.name], value: by || null, text: by ? labelOf(by) : "Nothing", none: "Nothing",
+        label: "Group by", className: "control-split", metrics: [metric.name], value: by || null, text: by ? labelOf(by) : "Nothing", none: "Nothing",
         kinds: ["category", "entity"],
         onPick: (dimension) => split(dimension ? dimension.name : "", { focus: ".control-split .trigger" }),
       }) : null,
@@ -476,8 +516,23 @@ async function explore(area, view, metric, page = {}) {
           load();
         },
       })) : []),
-    ].filter(Boolean));
+    ].filter(Boolean);
+    steadily(controls, view.main, () => controls.replaceChildren(...parts));
   }
+
+  // ---- Start at zero: a switch, shown while there is a chart ----
+  const zeroSwitch = el("button", { type: "button", class: "zero-switch", role: "switch", "aria-checked": String(zero),
+    title: "Off: the axis fits the numbers, so small changes show" },
+  el("span", { class: "switch-track", "aria-hidden": "true" }, el("span", { class: "switch-knob" })), el("span", { class: "switch-text" }, "Start at zero"));
+  const options = el("div", { class: "chart-options" }, zeroSwitch);
+  options.hidden = true;
+  zeroSwitch.addEventListener("click", () => {
+    zero = !zero;
+    zeroSwitch.setAttribute("aria-checked", String(zero));
+    view.setUrl(urlFor());
+    draw();
+    drawRecent();
+  });
 
   // ---- the menu: only what applies now ----
 
@@ -576,9 +631,14 @@ async function explore(area, view, metric, page = {}) {
     ].filter(Boolean));
   }
 
-  function draw() {
+  const draw = () => {
+    steadily(card, view.main, drawResult, below);
+    below = null;
+  };
+  function drawResult() {
     dispose();
     dispose = () => {};
+    options.hidden = true;
     if (!run) return;
     if (run.error) {
       number.hidden = true;
@@ -600,7 +660,8 @@ async function explore(area, view, metric, page = {}) {
     if (!data.rows.length) result.append(emptyState());
     else if (show === "table") result.append(pivot(data, grain));
     else {
-      timeChart(result, { type: "line", metrics: [metric.name], yZero: metric.kind !== "ratio" }, data, pageInfo, {
+      options.hidden = false;
+      timeChart(result, { type: "line", metrics: [metric.name], yZero: zero }, data, pageInfo, {
         chips: el("div", {}), aside: (text) => { aside = text; }, onDispose: (fn) => disposers.push(fn), theme: () => themeOf(result), picked: legendShows,
       });
     }
@@ -687,7 +748,7 @@ async function explore(area, view, metric, page = {}) {
   const card = el("section", { class: "card explore-card doing-card", "aria-labelledby": title.id },
     el("div", { class: "card-head" }, el("div", { class: "card-titles" }, title), summary,
       blockMenu({ title: label, label: `More: ${label}`, groups: menu, signal: view.signal })),
-    number, controls, result);
+    number, el("div", { class: "doing-bar" }, controls, options), result);
   number.hidden = true;
   area.replaceChildren(card);
   drawMenu();

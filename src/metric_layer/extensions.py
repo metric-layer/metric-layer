@@ -26,6 +26,7 @@ MODULES = (
     "plans",  # PD4: target options, plan routes
     "catalog",  # PD5: search_metrics and describe_metric tools
     "relationships",  # PD6: relationship routes
+    "lineage",  # GET /lineage and a metric's lineage (2.4.10)
     "react",  # PD7: the react key, frame data routes
     "exports",  # PP-export: export routes
     # Part 12

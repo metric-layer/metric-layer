@@ -1,20 +1,57 @@
 # Relationships: how your tables join
 
-Data › **Links** in `ml dev` (`/relationships`; **Relationships** in Metric Layer Cloud) shows how your tables join: a map of the semantic layer,
-the links between tables, and the tables that aren't in it yet. From the page you can link two
-tables, add a table, expose dimensions and remove a link. ml checks the data first and shows the
-YAML it will write. Relationships stay in dbt's YAML: the page reads that YAML and writes it
-the way you would.
+Data › **Lineage** in `ml dev` (`/relationships`) is where a project begins: how it connects, from the
+raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in an app
+that mounts the page without the pages of Data, see [In the cloud](#in-the-cloud)) is where you change the joins: link two tables, add a table, expose dimensions and remove a
+link. ml checks the data first and shows the YAML it will write. Relationships stay in dbt's YAML: the page
+reads that YAML and writes it the way you would.
+
+## Lineage
+
+The page opens on a box that finds any table, metric or dashboard (`/` puts you in it, the arrows move, Enter
+opens), and under it **How the data flows**: one line of stops, Raw data, Steps, Tables, Models, Metrics and
+Dashboards, each with its count and a line of what is in it. A stop opens its list, headed by the stop's
+own name and number. The box's matches are links, so they open in a new tab like any link, and with more
+matches than fit it says how many there are (`12 of 1,121: keep typing`).
+
+Below are shelves of places to start, each a row of cards:
+
+- **Dashboards**, where the numbers are shown. A card opens the dashboard.
+- **Bookmarked metrics**, or the metrics most others are made from when nothing is bookmarked.
+- **Core tables**, the ones most of the project is built on, each with the metrics defined on it and the
+  tables built straight from it.
+- **Raw data**, by where it comes in: a card for each source, and one for the CSV files kept in the project.
+  A card lists its tables right under the row the card is in.
+- **Areas**, the parts of the project: its models' folders and its metrics' categories. A folder's card
+  opens the Tables list on that folder.
+
+A shelf never holds more than twelve cards; **See all** opens the rest where it is, with a box to narrow them.
+Every kind of thing has one colour and one drawing (raw data, seeds, steps, facts, dimensions, other tables,
+metrics, dashboards, and orange for what is predicted), the same on every page.
+
+Everything opens its own page. A table's page and a metric's page both carry the same line of stops with
+the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
+its list where it is. The first stop is **Raw data** there too, counting raw tables and seeds together. A dimension that tables only join has, on its far side, what it groups the numbers of:
+those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
+one way back to its raw data, and what it joins and by which column. See
+[the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
+elsewhere, so theirs is drawn here (`/relationships?focus=source.shop.orders`); a link like that to a table
+or a metric opens its own page, and one to nothing the project has says so above the page.
+
+The pages never draw the whole project, so they read the same with twenty tables or with hundreds. It all
+comes from `lineage.json`, which `ml build` writes: sources, seeds, tables, your own Python files (`@model`,
+with the metrics they read and the tables they write), forecasts and metrics. `GET /lineage` answers it as a graph.
 
 ## The map
 
-Each semantic model is a box: its table, FACT or DIM, its entities (the key, and the columns
-that point to other tables), and how many dimensions and metrics it has. An arrow runs from a
-foreign entity to the table whose primary entity has its name, labelled `brand · many to one`.
+Each semantic model is a box: its table, FACT or DIM, its **Key** (the primary entity), each **Link**
+(a foreign entity: a column that points to another table's key), and how many metrics and columns to
+group by it has. An arrow runs from each link to its key, labelled `brand · many to one`; arrows to
+one key share a line, and the ones of the table you pick are lit.
 The **Links** list shows the same joins in words.
 
-**Not in the semantic layer yet** lists the models with no semantic model. The time spine isn't
-listed, and neither are seeds and snapshots: dbt adds only models to the semantic layer. To add
+**Not set up yet** lists the models with no semantic model that nothing else is built from. The time spine
+isn't listed, and neither are steps (staging and in-between tables), seeds and snapshots: dbt adds only models to the semantic layer. To add
 one, make a model that selects from it.
 
 Everything comes from `data/catalog.json`, which `ml build` writes. A table you've just added
@@ -56,7 +93,7 @@ group_name is already a dimension of channels. Pick another name.
 ```
 
 The dialog also says what becomes possible: `After the next build, Gross adds, Spend and 3 more
-can be split by channel_group__owner.`
+can be grouped by channel_group__owner.`
 
 If the target table isn't in the semantic layer yet, linking adds it. You name its semantic
 model and choose which columns become dimensions, each with a label.
@@ -163,6 +200,11 @@ The hosted page shows the same map, checks and suggestions to explorers. A chang
 pull request instead of a file write: the cloud reads the file from GitHub and makes the same
 change with `relationships.apply_to_text`. It refuses the same files and labels, and opens the
 pull request with **Propose as pull request**.
+
+The app that mounts the page chooses what `/relationships` opens there, with the feature `data`
+([catalog.md](catalog.md#in-another-apps-frame)). Off, it is this map, called **Relationships**, a tab
+of Metrics. On, it is **Lineage**, as in `ml dev`, and the map is under **Edit links**, which shows only
+where the app can open a pull request.
 
 ## For scripts and other tracks
 

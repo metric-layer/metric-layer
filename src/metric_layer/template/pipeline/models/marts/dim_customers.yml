@@ -1,0 +1,14 @@
+version: 2
+models:
+  - name: dim_customers
+    description: Customers, one row each
+    semantic_model: {enabled: true, name: customers}
+    columns:
+      - name: customer_id
+        entity: {type: primary, name: customer}
+      - name: customer_name
+        dimension: {type: categorical, name: name, label: Customer}
+      - name: plan
+        dimension: {type: categorical, label: Plan}
+      - name: country
+        dimension: {type: categorical, label: Country}

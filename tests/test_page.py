@@ -776,6 +776,11 @@ def settle(page) -> None:
     page.wait_for_timeout(150)
 
 
+def shows(page, dates: str) -> None:
+    """The dates' button says this: Back has reached the page, whose cards are still the ones before it until then."""
+    page.wait_for_function("(dates) => document.getElementById('ml').shadowRoot.querySelector('.date-trigger')?.textContent === dates", arg=dates)
+
+
 def query(page) -> str:
     return page.evaluate("location.search")
 
@@ -812,10 +817,12 @@ def test_the_date_popover_sets_the_range_and_back_restores_it(site, opened):
     assert page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
     # Back and Forward step through views
     page.go_back()
+    shows(page, "Last 90 days · 20 Sep – 18 Dec")
     settle(page)
     assert query(page) == "" and page.locator(".b-stat .stat-note").first.inner_text() == "20 Sep – 18 Dec"
     assert page.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     page.go_forward()
+    shows(page, "Last 10 weeks · 12 Oct – 18 Dec")
     settle(page)
     assert query(page) == "?dates=last_10_weeks" and page.locator(".b-stat .stat-note").first.inner_text() == "12 Oct – 18 Dec"
     assert o.errors == []
@@ -1276,16 +1283,16 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     page.get_by_role("link", name="CPA", exact=True).click()
     page.locator(".explore-result canvas").wait_for()
     assert page.url.endswith("/metrics/cpa")
-    assert page.locator("h1").inner_text().split() == ["CPA"]  # the code name is in For developers
+    assert page.locator("h1").inner_text().split() == ["CPA"]  # the code name is in Ask for it
     # the calculation says the numerator and denominator (test_page_calculation.py); the raw fields are folded away
     assert re.sub(r"\s+", " ", page.locator(".calc-formula").first.text_content()).strip() == "CPA = Spend ÷ Gross adds"
-    facts = _developers(page).locator(".dev-part").all_inner_texts()
-    assert "Name in queries\ncpa" in facts[0] and "Ratio" in facts[0] and "Numerator\nspend" in facts[0] and "Down is good" in facts[0]
-    assert "marketing" in facts[1] and "brand__name" in "".join(facts)
+    facts = _developers(page).inner_text()
+    assert "Counted from\nfct_marketing" in facts and "Defined in\npipeline/models/metrics.yml" in facts and "Down is good" in facts
+    assert "Ratio" not in facts and "Numerator" not in facts  # said once, by the calculation above
     explore = page.locator(".explore-card")
     assert explore.locator(".date-trigger").text_content() == "Last 90 days · 20 Sep – 18 Dec"
     assert explore.locator(".status").count() == 0  # rows and milliseconds are said with the SQL
-    explore.get_by_role("button", name="Split by: Nothing").click()
+    explore.get_by_role("button", name="Group by: Nothing").click()
     page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=brand__name]").click()
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.explore-result .legend button').length >= 5")
     assert query(page) == "?by=brand__name"
@@ -1316,7 +1323,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     assert panel.get_by_role("button", name="Copy").count() == 1
 
     # Recent explores: the last ones, newest first, kept in this browser
-    _more(page, "Recent explores")  # opens For developers, where the list is
+    _more(page, "Recent explores")  # opens the row of that name
     recent = page.locator(".dev-recent .recent")
     assert recent.first.inner_text().split("\n")[:2] == ["CPA by Brand", "Last 90 days · week · Channel group Social"]
     assert recent.count() == 3 and "on" in recent.first.get_attribute("class")
@@ -1328,6 +1335,7 @@ def test_the_metrics_page_recent_explores_and_show_sql(site, opened):
     for n in range(12):  # never more than 10 are kept
         page.goto(f"{site}/metrics/spend?dates=last_{n + 2}_days&grain=day")
         page.locator(".explore-result canvas").wait_for()
+    page.locator(".more-card .fold[data-fold=recent] .fold-head").click()
     assert page.locator(".dev-recent .recent").count() == 10
 
     # on a dashboard, each block's menu has Show SQL too, with one entry for each query
@@ -1405,7 +1413,7 @@ def _more(page, item: str) -> None:
 
 
 def _developers(page):
-    """Opens For developers on a metric's page (it stays open in this browser) and returns its body."""
+    """Opens Where it's defined on a metric's page (its key is still "developers"; it stays open in this browser) and returns its body."""
     head = page.locator(".more-card .fold[data-fold=developers] .fold-head")
     if head.get_attribute("aria-expanded") != "true":
         head.click()
@@ -1975,7 +1983,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
     page.goto(f"{site}/metrics/cpa")
     page.locator(".explore-result canvas").wait_for()
-    assert _developers(page).locator(".test-section").inner_text() == "Backtest of CPA"  # other modules' sections are in For developers
+    assert _developers(page).locator(".test-section").inner_text() == "Backtest of CPA"  # other modules' sections are in Where it's defined
     assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
     page.locator(".head .actions").get_by_role("button", name="Display…").click()
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
@@ -2438,13 +2446,10 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     o = opened()
     page = o.page
     page.goto(f"{site}/metrics/gross_adds")
-    page.locator(".explore-result canvas").wait_for()
+    # the picker groups the metric's dimensions by join path
     # the metric's dimensions, counted by the same groups
-    _developers(page)
-    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelector('.dimension-counts')?.textContent")
-    assert page.locator(".dimension-counts").inner_text() == "Brand 2 · Channel 3 · Time 2"
     explore = page.locator(".explore-card")
-    explore.get_by_role("button", name="Split by: Nothing").click()
+    explore.get_by_role("button", name="Group by: Nothing").click()
     pick = page.get_by_role("dialog", name="Pick a dimension")
     pick.locator(".dim-option[data-name]").first.wait_for()
     assert any(url.endswith("/api/dimensions?metrics=gross_adds") for url in o.requests)
@@ -2478,10 +2483,10 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     assert _focused(page).startswith("Brand")
     page.keyboard.press("Enter")
     page.wait_for_function("() => location.search === '?by=brand__name'")
-    assert explore.get_by_role("button", name="Split by: Brand").count() == 1
-    assert _focused(page) == "Split by: Brand"
+    assert explore.get_by_role("button", name="Group by: Brand").count() == 1
+    assert _focused(page) == "Group by: Brand"
     # Escape closes it and changes nothing
-    explore.get_by_role("button", name="Split by: Brand").click()
+    explore.get_by_role("button", name="Group by: Brand").click()
     assert page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option.on").get_attribute("data-name") == "brand__name"
     page.keyboard.press("Escape")
     assert page.get_by_role("dialog", name="Pick a dimension").count() == 0 and query(page) == "?by=brand__name"
@@ -2496,7 +2501,7 @@ def test_the_dimension_picker_groups_by_join_path(site, opened):
     o2 = opened(width=390, height=844)
     o2.page.goto(f"{site}/metrics/gross_adds")
     o2.page.locator(".explore-result canvas").wait_for()
-    o2.page.locator(".explore-card").get_by_role("button", name="Split by: Nothing").click()
+    o2.page.locator(".explore-card").get_by_role("button", name="Group by: Nothing").click()
     sheet = o2.page.get_by_role("dialog", name="Pick a dimension")
     sheet.locator(".dim-option[data-name]").first.wait_for()
     assert sheet.bounding_box()["height"] == 844 and o2.page.evaluate(SHORT) == []
@@ -3093,7 +3098,7 @@ def test_recent_explores_lists_only_this_pages_own_addresses(site, opened):
     page.evaluate("(kept) => localStorage.setItem('ml:/api:explores', JSON.stringify(kept))", kept)
     page.goto(f"{site}/metrics/gross_adds")
     page.locator(".explore-result canvas").wait_for()
-    _developers(page)
+    page.locator(".more-card .fold[data-fold=recent] .fold-head").click()
     page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.recent').length === 2")
     links = page.locator(".recent").evaluate_all("(nodes) => nodes.map((n) => n.getAttribute('href'))")
     assert links == ["/metrics/gross_adds", "/metrics/spend?grain=day"]

@@ -44,6 +44,12 @@
   --shadow: 0 1px 2px rgba(20, 22, 26, 0.04); --shadow-pop: 0 8px 24px rgba(20, 22, 26, 0.14); --scrim: rgba(20, 22, 26, 0.4);
   /* Predictions: the dashed line, the dashed outline of a predicted stat, the tinted days ahead. */
   --predicted: #c2571a; --predicted-line: #d9a583; --tint: #fbf5ef;
+  /* One colour for each kind of thing, the same wherever it is drawn (lineage/lineage.css): raw data,
+     seeds, steps, facts, dimensions, other tables, models, metrics and dashboards. Violet stays the
+     accent, and orange still only means predicted. A soft tile mixes its colour into the card. */
+  --k-source: #12a594; --k-seed: #5fa544; --k-step: #7a8296; --k-fact: #4a7bf7; --k-dimension: #2ea3dd;
+  --k-other: #6f81a8; --k-metric: #8a63ff; --k-dashboard: #d95fa8; --k-predicted: #e7833e;
+  --tile-mix: 14%; --tile-ink-mix: 28%; --tile-ink-with: black;
   /* The eight series colours (Part 12, P12-Palette). Each reaches 3:1 on the card in its theme.
      No yellow or gold among them: the third is a deep sea blue, pale in the dark theme. */
   --series-1: #2d5be3; --series-2: #0e9f8e; --series-3: #0a3a58; --series-4: #b02a7e;
@@ -73,6 +79,7 @@
   --second-ink: oklch(from var(--second-base) 0.86 0.08 h); --second-bg: oklch(from var(--second-base) 0.27 0.06 h);
   --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5); --scrim: rgba(0, 0, 0, 0.6);
   --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
+  --tile-mix: 22%; --tile-ink-mix: 30%; --tile-ink-with: white;
   --series-1: #6c96ff; --series-2: #12a594; --series-3: #9ceaf2; --series-4: #e86bb5;
   --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
   --ok: #4cc27a; --bad: #ff7a7a;
@@ -92,6 +99,7 @@
     --second-ink: oklch(from var(--second-base) 0.86 0.08 h); --second-bg: oklch(from var(--second-base) 0.27 0.06 h);
     --shadow: none; --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5); --scrim: rgba(0, 0, 0, 0.6);
     --predicted: #f08a4b; --predicted-line: #9a6a4a; --tint: #221a14;
+    --tile-mix: 22%; --tile-ink-mix: 30%; --tile-ink-with: white;
     --series-1: #6c96ff; --series-2: #12a594; --series-3: #9ceaf2; --series-4: #e86bb5;
     --series-5: #9a52e0; --series-6: #9bd469; --series-7: #2f6e9e; --series-8: #ddb0f2;
     --ok: #4cc27a; --bad: #ff7a7a;
@@ -341,6 +349,11 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .legend button[aria-pressed="false"] .key { opacity: 0.35; }
 .legend button.reset { color: var(--accent-ink); font-weight: 500; }
 .ml button:focus-visible, .ml a:focus-visible, .ml [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Safari on a phone zooms the whole page in when one place is tapped twice within a moment, and a
+   control that changes in place is tapped twice all the time ("See all", then "Show fewer").
+   Whatever is pressed takes taps and scrolls, never that zoom; two fingers still zoom. (:where
+   keeps this as weak as a bare tag, so a part with its own touch-action keeps it.) */
+.ml :where(a, button, summary, label, input, select, textarea, [role="button"], [role="option"], [role="tab"], [role="menuitem"], [role="row"], [tabindex]) { touch-action: manipulation; }
 .key { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--key, var(--chart-accent)); }
 .key.line { width: 16px; height: 3px; }
 .key.dash { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px dashed var(--key, var(--predicted)); }

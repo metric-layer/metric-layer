@@ -37,6 +37,8 @@ class Model:
 
 _registered: list[Model] = []
 _engine: Engine | None = None
+_running: Model | None = None  # the model whose code runs now
+_reads: dict[str, list[str]] = {}  # output -> the metrics its code asked for in the build that just ran
 
 
 def model(output: str) -> Callable:
@@ -56,12 +58,16 @@ def query(metrics: Sequence[str] | str, group_by: Sequence[str] = (), **options)
     """Reads metrics through the metric engine, as a pandas DataFrame."""
     if _engine is None:
         raise ProjectError("query() works inside a model while `ml build` runs it.")
+    if _running is not None:
+        asked = _reads.setdefault(_running.output, [])
+        asked += [name for name in ([metrics] if isinstance(metrics, str) else metrics) if name not in asked]
     return _engine.query(metrics, group_by, **options)
 
 
 def discover(project: Project) -> list[Model]:
     """Imports every predictions/*/model.py and returns the models they register."""
     _registered.clear()
+    _reads.clear()
     for path in sorted(project.predictions.glob("*/model.py")):
         name = f"ml_project_models.{path.parent.name}"
         spec = importlib.util.spec_from_file_location(name, path)
@@ -72,6 +78,21 @@ def discover(project: Project) -> list[Model]:
         except Exception as error:
             raise ProjectError(f"{path.relative_to(project.root).as_posix()} failed to load: {error}") from error
     return list(_registered)
+
+
+def files(project: Project) -> dict[str, str]:
+    """The file that makes each output, relative to the project: what the build that just ran
+    discover() stores as predictions.<output>."""
+    found = {}
+    for item in _registered:
+        if item.file.is_relative_to(project.root):
+            found[item.output] = item.file.relative_to(project.root).as_posix()
+    return found
+
+
+def reads(project: Project) -> dict[str, list[str]]:
+    """The metrics each output's code asked query() for in that build: what it is made from."""
+    return {output: list(_reads.get(output, [])) for output in files(project)}
 
 
 def _line_in(error: BaseException, file: Path) -> int | None:
@@ -96,7 +117,7 @@ def _line_in(error: BaseException, file: Path) -> int | None:
 def run_models(project: Project, models: list[Model], context: BuildContext) -> list[tuple[Model, int]]:
     """Runs each model against the warehouse being built and stores its output
     in the target's predictions schema, through the build."""
-    global _engine
+    global _engine, _running
     from .engine import Engine
 
     _engine = Engine(project.dbt_manifest, context.warehouse())
@@ -104,6 +125,7 @@ def run_models(project: Project, models: list[Model], context: BuildContext) -> 
     try:
         for item in models:
             where = item.file.relative_to(project.root).as_posix()
+            _running = item
             try:
                 frame = item.function()
             except ProjectError as error:
@@ -120,5 +142,5 @@ def run_models(project: Project, models: list[Model], context: BuildContext) -> 
             context.write_table(context.target.predictions_schema, item.output, frame)
             done.append((item, len(frame)))
     finally:
-        _engine = None
+        _engine = _running = None
     return done

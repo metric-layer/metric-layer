@@ -1,0 +1,12 @@
+version: 2
+models:
+  - name: dim_channels
+    description: Where customers come from, one row per channel and medium
+    semantic_model: {enabled: true, name: channels}
+    columns:
+      - name: channel_id
+        entity: {type: primary, name: channel}
+      - name: channel_name
+        dimension: {type: categorical, name: name, label: Channel}
+      - name: medium
+        dimension: {type: categorical, label: Medium}

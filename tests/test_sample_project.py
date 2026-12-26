@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import duckdb
 import pytest
+import yaml
 
 from conftest import SHIPPED_TEMPLATE
 from metric_layer import catalog, dashboard_api
@@ -29,7 +30,8 @@ LABELS = {
     "click_through_rate": "Click-Through Rate", "visits": "Visits", "marketing_cost": "Marketing Cost",
     "conversion_rate": "Conversion Rate", "cpa": "CPA", "sales": "Sales", "predicted_sales": "Predicted Sales",
     "cancelled_customers": "Cancelled Customers", "churn_rate": "Churn Rate", "lifetime_value": "Lifetime Value",
-    "predicted_revenue": "Predicted Revenue", "revenue_converted": "Revenue in the Chosen Currency", "exchange_rate": "Exchange Rate"}
+    "predicted_revenue": "Predicted Revenue", "predicted_ltv": "Predicted Lifetime Value",
+    "revenue_converted": "Revenue in the Chosen Currency", "exchange_rate": "Exchange Rate"}
 FIVE = ["day", "week", "month", "quarter", "year"]
 
 
@@ -51,6 +53,26 @@ def raw(sample, sql):
 
 def test_it_has_the_metrics_people_know_with_names_in_capitals(sample):
     assert {name: info.label for name, info in sample.engine.metrics.items()} == LABELS
+
+
+def test_its_code_is_easy_to_find_and_read(sample):
+    """The marts are plain selects, each with its metadata and simple metrics in a file of the same name
+    beside it; metrics.yml has the calculated ones; the made-up data has a folder of its own; and ml's
+    macros are ml's, written by the build."""
+    models = SHIPPED_TEMPLATE / "pipeline" / "models"
+    assert sorted(p.name for p in models.iterdir() if p.name != ".DS_Store") == [
+        "calendar", "currencies", "exports.yml", "marts", "metrics.yml", "sample_data"]
+    for table in [*(models / "marts").glob("*.sql"), *(models / "currencies").glob("*.sql")]:
+        [model] = yaml.safe_load(table.with_suffix(".yml").read_text(encoding="utf-8"))["models"]
+        assert model["name"] == table.stem and model["description"]
+        assert {m["type"] for m in model.get("metrics", ())} <= {"simple"}, table.name
+        if table.parent.name == "marts":
+            text = table.read_text(encoding="utf-8")
+            assert len(text.splitlines()) <= 15 and "{%" not in text, table.name
+    calculated = yaml.safe_load((models / "metrics.yml").read_text(encoding="utf-8"))["metrics"]
+    assert {m["type"] for m in calculated} == {"ratio", "derived"}
+    assert not list((SHIPPED_TEMPLATE / "pipeline").rglob("macros/**/*.sql"))
+    assert sorted(p.name for p in (sample.root / "pipeline" / "macros").rglob("*.sql")) == ["ml_calendar.sql", "ml_today.sql"]
 
 
 def test_every_metric_is_what_its_name_says(sample):
@@ -104,7 +126,7 @@ def test_one_row_per_payment_on_the_projects_clock(sample):
 
 
 def test_it_has_four_years_that_grow(sample):
-    [(first, last)] = raw(sample, "select min(date_day), max(date_day) from main.sample_days")
+    [(first, last)] = raw(sample, "select min(date_day), max(date_day) from main.sample_traffic")
     assert first == date(2023, 1, 1) and last == sample.today
     quarters = sample.engine.query(["revenue"], ["metric_time__quarter"], order_by=["metric_time__quarter"])["revenue"].astype(float)
     whole = list(quarters)[:-1]
@@ -154,6 +176,31 @@ def test_the_forecasts_are_close_and_reach_two_whole_months_ahead(sample):
         end = date(2026 + (month + 2) // 12, (month + 2) % 12 + 1, 1) - timedelta(days=1)
         assert (end - start).days <= 92
     assert (last if isinstance(last, date) else last.date()) == sample.today + timedelta(days=92)
+
+
+def test_the_lifetime_value_model_learns_who_stays(sample):
+    """predictions/customer_ltv/model.py: a model of one's own that becomes a metric. Whoever left is worth
+    what they paid; the others, more. It finds what the plan alone doesn't say: which channels' customers stay."""
+    [(customers, left_exact, more)] = raw(sample, """
+        select count(*), bool_and(predicted_ltv = paid_so_far) filter (cancelled_on is not null),
+               bool_and(predicted_ltv > paid_so_far) filter (cancelled_on is null)
+        from main.fct_customer_ltv join main.dim_customers using (customer_id)""")
+    assert left_exact and more and [(customers,)] == raw(sample, "select count(*) from main.dim_customers")
+    assert raw(sample, "select round(sum(paid_so_far), 2) from main.fct_customer_ltv") == raw(sample, "select sum(amount) from main.fct_transactions")
+    value = sample.engine.query(["predicted_ltv"], ["channel__name", "customer__plan"]).set_index(["channel__name", "customer__plan"])["predicted_ltv"]
+    for plan in ("Starter", "Pro", "Team"):
+        assert value["Referral", plan] > 1.6 * value["Social", plan] and value["Email", plan] > value["Search", plan] > value["Social", plan]
+
+
+def test_a_metric_of_ones_own_model_is_marked_as_predicted(sample):
+    """The build sees that a Python file of the project's own made the table: nothing to set by hand. It isn't
+    a forecast, so its dates are the page's own."""
+    file = "predictions/customer_ltv/model.py"
+    listed = {m["name"]: m for m in catalog.metrics_route(sample.ws, predicted="true")["metrics"]}
+    assert set(listed) == {"predicted_sales", "predicted_revenue", "predicted_ltv"}
+    assert {name: m["madeBy"] for name, m in listed.items()} == {"predicted_sales": None, "predicted_revenue": None, "predicted_ltv": file}
+    assert not listed["predicted_ltv"]["predicted"] and catalog.metric_route(sample.ws, "predicted_ltv")["madeBy"] == file
+    assert {m["name"] for m in catalog.load(sample.ws).models if m["madeBy"]} == {"fct_customer_ltv"}
 
 
 def test_every_block_of_every_dashboard_draws(sample):

@@ -24,7 +24,7 @@ export const entityOf = (model, column) => (column.entity
 export const dimensionOf = (model, column) => (column.dimension ? model.dimensions.find((each) => each.name === column.dimension) || null : null);
 
 export const columnName = (at) => `${at.model}.${at.column}`;
-export const mono = (text, attrs = {}) => el("span", { ...attrs, class: `rel-mono${attrs.class ? ` ${attrs.class}` : ""}` }, text);
+export const mono = (text, attrs = {}) => el("span", { ...attrs, class: `rel-mono${attrs.class ? ` ${attrs.class}` : ""}` }, ...[].concat(text));
 
 // "Gross adds and Spend"; "Gross adds, Spend and 3 more".
 export function someOf(list, shown = 2) {

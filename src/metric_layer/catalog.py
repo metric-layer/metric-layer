@@ -192,6 +192,7 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
     measures = {m.get("name"): sm_name for sm_name, sm in sms.items() for m in sm.get("measures") or []}
     sm_of_metric = {name: _semantic_model_of(name, defs, leaves, measures) for name in defs}
     model_ranges = _model_ranges(engine, defs, sm_of_metric) if ranges and engine is not None else {}
+    made_by = _made_by(nodes, dbt_manifest, project)
 
     metrics = []
     for name, definition in defs.items():
@@ -232,6 +233,10 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
             "inputs": _inputs(definition),
             "dataRange": model_ranges.get(sm),
             "predicts": getattr(info, "predicts", None) or meta.get("predicts") or None,
+            # The project's own Python file that predicts it. A metric counted straight from that file's
+            # table that isn't a prediction itself says `predicted: false`.
+            "madeBy": made_by.get(model_of_sm.get(sm, {}).get("unique_id"))
+            if definition.get("type") == "simple" and meta.get("predicted") is not False else None,
             "plan": _plan(meta),
             "targetFor": meta.get("target_for") if isinstance(meta.get("target_for"), str) else None,
             # Part 12 (NEW-5.4, NEW-14.2): the build-time parts; curation.resolve adds the rest when asked.
@@ -240,7 +245,7 @@ def build_catalog(semantic: dict, dbt_manifest: dict, engine: Any = None, *, pro
         }
         metrics.append(entry)
 
-    models = _models(nodes, sms, model_of_sm, dbt_sms, defs, sm_of_metric, engine if warehouse else None)
+    models = _models(nodes, sms, model_of_sm, dbt_sms, defs, sm_of_metric, engine if warehouse else None, made_by)
     return {"format": FORMAT, "metrics": metrics, "models": models}
 
 
@@ -253,6 +258,30 @@ def _list(value: object) -> list:
     if value is None:
         return []
     return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+# dbt's settings that say how a table is kept, in the order a table's page lists them.
+SETTINGS = ("incremental_strategy", "unique_key", "on_schema_change", "incremental_predicates", "merge_update_columns",
+            "merge_exclude_columns", "full_refresh", "target_lag", "snowflake_warehouse", "refresh_mode", "initialize", "on_configuration_change",
+            "strategy", "updated_at", "check_cols", "partition_by", "cluster_by", "sort", "dist", "transient", "secure")
+
+
+def _settings(node: dict) -> dict:
+    """How the project said a table is kept: the SETTINGS it set in dbt's config, with the values
+    dbt worked out. A default nobody set is left out: dbt lists what was written in a file as
+    `unrendered_config`, and only those keys count; a manifest without that list gives every
+    setting that has a value."""
+    config = node.get("config") if isinstance(node.get("config"), dict) else {}
+    asked = node.get("unrendered_config") if isinstance(node.get("unrendered_config"), dict) else None
+    found = {}
+    for key in SETTINGS:
+        value = config.get(key)
+        if asked is not None and key not in asked:
+            continue
+        if value is None or value == "" or value == [] or value == {} or (value is False and asked is None):
+            continue
+        found[key] = [str(each) for each in value] if isinstance(value, (list, tuple)) else value if isinstance(value, (str, bool, int, float, dict)) else str(value)
+    return found
 
 
 def _strings(values: Iterable[object]) -> list[str]:
@@ -392,7 +421,7 @@ def _sm_dimensions(sm: str | None, sms: dict) -> list[dict]:
 
 
 def _dimensions(engine: Any, name: str) -> list[dict] | None:
-    """What a metric can be split by, as the Metrics page lists them: categorical
+    """What a metric can be grouped by, as the Metrics page lists them: categorical
     dimensions with their labels (time and the metric's own row keys left out).
     None when the engine can't say (the snapshot's or the semantic model's own then)."""
     if engine is None or not callable(getattr(engine, "dimensions", None)):
@@ -433,10 +462,25 @@ def _model_ranges(engine: Any, defs: dict, sm_of_metric: dict) -> dict[str, dict
 # ---- models (D15.3, NEW-14.4) ----------------------------------------------------------------------
 
 TABLE_TYPES = ("fact", "dimension", "other")
+ROLES = ("fact", "dimension", "step", "seed", "other")
+
+
+def _made_by(nodes: dict, dbt_manifest: dict, project: Any) -> dict[str, str]:
+    """dbt models that read what a Python model of the project's own returned (@model), by the file
+    that made it: {"model.shop.fct_customer_ltv": "predictions/customer_ltv/model.py"}."""
+    from . import models
+    from .predictions import SOURCE
+
+    files = models.files(project) if project is not None else {}
+    sources = dbt_manifest.get("sources") if isinstance(dbt_manifest.get("sources"), dict) else {}
+    outputs = {key: files[source["name"]] for key, source in sources.items()
+               if source.get("source_name") == SOURCE and source.get("name") in files}
+    return {node_id: outputs[parent] for node_id, node in nodes.items() if outputs and isinstance(node, dict)
+            for parent in (node.get("depends_on") or {}).get("nodes") or [] if parent in outputs}
 
 
 def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict, sm_of_metric: dict,
-            engine: Any) -> list[dict]:
+            engine: Any, made_by: dict) -> list[dict]:
     sm_by_node = {}
     for sm_name, node in model_of_sm.items():
         if node.get("unique_id"):
@@ -472,12 +516,16 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
         patch = str(node.get("patch_path") or "").split("://", 1)[-1] or None
         sm_file = (dbt_sms.get(sm_name) or {}).get("original_file_path") if sm_name else None
         dimension_columns = {str(d["column"]).lower(): d["name"] for d in dimensions}
+        # What the project's YAML says of a column, where it says anything.
+        said = {str(name).lower(): " ".join(str(column.get("description") or "").split())
+                for name, column in (node.get("columns") or {}).items() if isinstance(column, dict)}
         found.append({
             "name": node.get("name"),
             "resourceType": node.get("resource_type"),
             "description": node.get("description") or "",
             "relation": relation,
             "sqlFile": _file(node.get("original_file_path")),
+            "madeBy": made_by.get(node_id),
             "yamlFile": _file(patch),
             # where the semantic model is written (an older project's semantic_models: can be anywhere; PD6 edits it)
             "semanticModelFile": _file(sm_file),
@@ -488,21 +536,38 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "dimensions": dimensions,
             "metrics": held,
             "materialized": (node.get("config") or {}).get("materialized") or node.get("resource_type"),
+            "config": _settings(node),
             "tableType": table_type,
             "tableTypeFrom": table_from,
             "rowsAbout": rows.get(_relation_key(node)),
             "columns": [{"name": c, "type": t,
                          **({"entity": entity_columns[c.lower()]} if c.lower() in entity_columns else {}),
-                         **({"dimension": dimension_columns[c.lower()]} if c.lower() in dimension_columns else {})}
+                         **({"dimension": dimension_columns[c.lower()]} if c.lower() in dimension_columns else {}),
+                         **({"description": said[c.lower()]} if said.get(c.lower()) else {})}
                         for c, t in cols],
             "tags": _strings(node.get("tags") or []),
             "group": node.get("group") or (node.get("config") or {}).get("group") or None,
             "sources": _sources(node_id, nodes),
             "parents": _parents(node, nodes),
         })
+    feeds = {parent for model in found for parent in model["parents"]}
+    for model in found:
+        model["role"] = role_of(model["resourceType"], model, model["name"] in feeds)
     kinds, resources = {"fact": 0, "dimension": 1, "other": 2}, {"model": 0, "snapshot": 1, "seed": 2}
     found.sort(key=lambda m: (kinds.get(m["tableType"], 3), resources.get(m["resourceType"], 3), str(m["name"])))
     return found
+
+
+def role_of(resource: str | None, model: dict, feeds: bool = False) -> str:
+    """What a table is for, as people sort them: a fact, a dimension, a seed (a CSV file that comes
+    with the project), a step (a table with no semantic model that other tables are built from:
+    staging and whatever is in between), or other. Seeds and steps are never offered to be set up
+    or linked: the tables built from them are."""
+    if resource == "seed":
+        return "seed"
+    if model.get("tableType") in ("fact", "dimension"):
+        return model["tableType"]
+    return "step" if feeds and not model.get("semanticModel") and "time_spine" not in str(model.get("name")) else "other"
 
 
 def _table_type(node: dict, meta: dict, held: list, entities: list[dict], foreign: set) -> tuple[str, str]:
@@ -946,6 +1011,11 @@ def _wanted(filters: Mapping[str, Any]) -> dict:
 _NONE: frozenset = frozenset()
 
 
+def _predicted(entry: dict) -> bool:
+    """A forecast from predictions.yml, or a metric a Python model of the project's own predicts."""
+    return bool(entry.get("predicts") or entry.get("madeBy"))
+
+
 def _failed(entry: dict, place: Any, wanted: dict) -> frozenset:
     """The filters a metric fails (none, most of the time)."""
     failed = []
@@ -963,7 +1033,7 @@ def _failed(entry: dict, place: Any, wanted: dict) -> frozenset:
         failed.append("format")
     if wanted["certified"] is not None and bool(entry.get("certified")) != wanted["certified"]:
         failed.append("certified")
-    if wanted["predicted"] is not None and bool(entry.get("predicts")) != wanted["predicted"]:
+    if wanted["predicted"] is not None and _predicted(entry) != wanted["predicted"]:
         failed.append("predicted")
     if wanted["plan"] is not None and (entry.get("plan") is not None) != wanted["plan"]:
         failed.append("plan")
@@ -1005,7 +1075,7 @@ def _facets(rows: list, placed: Any) -> dict:
             counters["categories"][place.category if place is not None else "Other"] += 1
         if others(failed, "certified") and entry.get("certified"):
             counters["certified"]["true"] += 1
-        if others(failed, "predicted") and entry.get("predicts"):
+        if others(failed, "predicted") and _predicted(entry):
             counters["predicted"]["true"] += 1
         if others(failed, "plan") and entry.get("plan") is not None:
             counters["plan"]["true"] += 1
@@ -1086,6 +1156,7 @@ def describe(ws: Workspace, name: str) -> dict:
         "dashboards": dashboards,
         "predicts": info.predicts,
         "predictedBy": predicted_by,
+        "madeBy": entry.get("madeBy"),
         "targetFor": entry.get("targetFor"),
         "plans": plans,
         "plan": entry.get("plan"),
@@ -1244,7 +1315,7 @@ def _project_kinds(catalog: Catalog) -> list[str]:
     return [kind for kind in KINDS if kind in found] + sorted(found - set(KINDS))
 
 
-_LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "synonyms", "plan", "semanticModel",
+_LIST_FIELDS = ("score", "matched", "tags", "group", "owner", "certified", "synonyms", "plan", "semanticModel", "madeBy",
                 "featured", "featuredFrom", "category", "categoryFrom")
 
 
@@ -1256,7 +1327,7 @@ def metric_route(ws: Workspace, name: str) -> dict:
 
     entry = dashboard_api.metric(ws, name)
     described = describe(ws, name)
-    for key in ("synonyms", "owner", "certified", "tags", "group", "related", "plans", "plan", "predictedBy",
+    for key in ("synonyms", "owner", "certified", "tags", "group", "related", "plans", "plan", "predictedBy", "madeBy",
                 "targetFor", "example", "dataRange", "sources", "featured", "featuredFrom", "category",
                 "categoryFrom", "hidden"):
         entry[key] = described.get(key)
@@ -1279,18 +1350,21 @@ def _shown_metrics(model: dict, catalog: Catalog) -> list[str]:
 def _model_row(model: dict, catalog: Catalog) -> dict:
     return {"name": model["name"], "resourceType": model.get("resourceType"), "semanticModel": model.get("semanticModel"),
             "tableType": model.get("tableType"), "tableTypeFrom": model.get("tableTypeFrom"),
-            "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
+            "role": model.get("role") or role_of(model.get("resourceType"), model), "materialized": model.get("materialized"), "rowsAbout": model.get("rowsAbout"),
             "metrics": len(_shown_metrics(model, catalog)), "dimensions": len(model.get("dimensions") or []),
-            "description": model.get("description") or "", "sqlFile": model.get("sqlFile")}
+            "description": model.get("description") or "", "sqlFile": model.get("sqlFile"), "madeBy": model.get("madeBy")}
 
 
-def models_route(ws: Workspace, search: str | None = None, type: str | None = None,
+def models_route(ws: Workspace, search: str | None = None, type: str | None = None, role: str | None = None,
                  limit: str | None = None, cursor: str | None = None) -> dict:
     """GET /models (NEW-14.5): the build's dbt models and seeds, FACT, DIM or other,
     matching every word of `search` in the name, semantic model, description or
-    file; `type` is fact, dimension or other. Facet counts ignore the type filter."""
+    file; `type` is fact, dimension or other, and
+    `role` also tells steps and seeds apart (role_of). Facet counts ignore the type filter."""
     if type not in (None, "") and type not in TABLE_TYPES:
         raise ProjectError("type is fact, dimension or other.")
+    if role not in (None, "") and role not in ROLES:
+        raise ProjectError("role is fact, dimension, step, seed or other.")
     try:
         size = MODELS_LIMIT if limit in (None, "") else int(limit)
         start = int(cursor or 0)
@@ -1306,10 +1380,17 @@ def models_route(ws: Workspace, search: str | None = None, type: str | None = No
         if all(any(w == word or w.startswith(word) for w in text) for word in asked):
             matching.append(model)
     counts = Counter(m.get("tableType") or "other" for m in matching)
+    roles = {m["name"]: _model_row(m, catalog)["role"] for m in matching}
     shown = [m for m in matching if type in (None, "") or m.get("tableType") == type]
+    if role not in (None, ""):
+        shown = [m for m in shown if roles[m["name"]] == role]
+    order = {name: at for at, name in enumerate(ROLES)}
+    shown.sort(key=lambda m: order[roles[m["name"]]])  # facts, dimensions, steps, seeds, the rest; stable in each
+    by_role = Counter(roles.values())
     page = shown[start:start + size]
     return {"total": len(shown), "all": len(catalog.models), "models": [_model_row(m, catalog) for m in page],
-            "facets": {"tableTypes": [[kind, counts[kind]] for kind in TABLE_TYPES if counts[kind]]},
+            "facets": {"tableTypes": [[kind, counts[kind]] for kind in TABLE_TYPES if counts[kind]],
+                       "roles": [[name, by_role[name]] for name in ROLES if by_role[name]]},
             "nextCursor": str(start + size) if start + size < len(shown) else None}
 
 
@@ -1353,8 +1434,8 @@ def model_route(ws: Workspace, name: str) -> dict:
     for metric in _shown_metrics(model, catalog):
         entry = labels.get(metric) or {}
         defined.append({"name": metric, "label": entry.get("label") or metric, "agg": entry.get("agg"),
-                        "expr": entry.get("expr"), "kind": entry.get("kind"), "hidden": bool(entry.get("hidden")),
-                        "expression": calculation.words(ws, metric)})
+                        "expr": entry.get("expr"), "kind": entry.get("kind"), "format": entry.get("format"),
+                        "hidden": bool(entry.get("hidden")), "expression": calculation.words(ws, metric)})
     first = next((m["name"] for m in defined if not m["hidden"]), None)
     return {**_model_row(model, catalog), "relation": model.get("relation"), "file": model.get("sqlFile"),
             "yamlFile": model.get("yamlFile"), "primaryEntity": primary, "entities": model.get("entities") or [],
@@ -1362,7 +1443,7 @@ def model_route(ws: Workspace, name: str) -> dict:
             "dimensions": [{"name": d.get("name"), "label": d.get("label"), "type": d.get("type")}
                            for d in model.get("dimensions") or []],
             "metricsDefined": defined, "columns": model.get("columns") or [], "sources": model.get("sources") or [],
-            "tags": model.get("tags") or [], "group": model.get("group"),
+            "tags": model.get("tags") or [], "group": model.get("group"), "config": model.get("config") or {},
             "lineage": f"/metrics/{first}/lineage" if first else None}
 
 
@@ -1402,9 +1483,9 @@ class OpenModelFailed(ProjectError):
         self.path = str(path)
 
 
-def open_model(ws: Workspace, name: str) -> dict:
+def open_model(ws: Workspace, name: str, body: dict | None = None) -> dict:
     """POST /models/{name}/open (ml dev): opens the model's SQL file the way POST
-    /open opens a metric's. The name goes through the catalog: no path from the
+    /open opens a metric's; {"file": "yaml"} the file that describes it. The name goes through the catalog: no path from the
     browser is ever opened."""
     from . import curation
     from .dashboard_api import NotFound, clip
@@ -1413,7 +1494,7 @@ def open_model(ws: Workspace, name: str) -> dict:
     if model is None:
         raise NotFound(f"No model named {clip(name)}.")
     root = curation.project_root(ws)
-    file = model.get("sqlFile")
+    file = model.get("yamlFile" if isinstance(body, dict) and body.get("file") == "yaml" else "sqlFile")
     if root is None or not file or ":" in file:
         raise ProjectError(f"ml can't tell which file defines {name} here. Run ml build, then try again.")
     from .devserver import app as devserver
@@ -1461,8 +1542,8 @@ def cli_metrics(ws: Workspace, search: str | None = None, tags: Iterable[str] = 
     return {"search": search or None, "tags": list(tags), "featured": featured, "category": category,
             "kind": kind.lower() if kind else None,
             "total": every.total, "featuredTotal": featured_count, "matched": len(metrics),
-            "metrics": [{key: m.get(key) for key in ("name", "label", "format", "kind", "certified", "predicts", "featured",
-                                                     "category", "tags", "matched", "score")} for m in metrics]}
+            "metrics": [{key: m.get(key) for key in ("name", "label", "format", "kind", "certified", "predicts", "madeBy",
+                                                     "featured", "category", "tags", "matched", "score")} for m in metrics]}
 
 
 def cli_lines(listed: dict) -> list[str]:
@@ -1508,7 +1589,8 @@ def cli_lines(listed: dict) -> list[str]:
         label = label if len(label) <= 40 else label[:39] + "…"
         kind = str(m.get("kind") or "simple")
         extras = [kind] + (["certified"] if m.get("certified") else []) + \
-            ([f"predicts {m['predicts']}"] if m.get("predicts") else [])
+            ([f"predicts {m['predicts']}"] if m.get("predicts") else []) + \
+            ([f"predicted by {m['madeBy']}"] if m.get("madeBy") else [])
         return f"    {star} {m['name']:<{name_width}}{label:<{label_width}}{m.get('format') or ''!s:<10}{' · '.join(extras)}"
 
     if searching:  # ranked, each row ending with why it matched, in one column
@@ -1579,7 +1661,7 @@ def describe_metric(
                                max_length=200)],
 ) -> dict:
     """Reads one metric in full: its definition in words, synonyms, tags, owner, whether it is
-    certified, its grains and dimensions (what it can be split and filtered by), the semantic
+    certified, its grains and dimensions (what it can be grouped and filtered by), the semantic
     model and dbt model behind it, the dates its data covers, the dashboards and plans that use
     it, related metrics, and an example query whose metrics, group_by, grain and dates
     query_metrics takes as they are."""

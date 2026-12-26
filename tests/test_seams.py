@@ -1100,7 +1100,7 @@ def test_an_entity_filter_is_a_pick_for_one_of(weekly_project):
         unpicked = engine.query(["spend_in_currency"])
         assert unpicked.attrs["notes"]  # the default, with its note
         several = workspace.where("spend_in_currency", {"fixture_currency": ["EUR", "GBP"]})
-        with pytest.raises(ProjectError, match=r"can be shown for one .* at a time\. Pick one, or split by fixture_currency__code\."):
+        with pytest.raises(ProjectError, match=r"can be shown for one .* at a time\. Pick one, or group by fixture_currency__code\."):
             engine.query(["spend_in_currency"], where=several)
     finally:
         workspace.close()

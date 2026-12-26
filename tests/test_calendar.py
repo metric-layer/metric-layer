@@ -30,15 +30,14 @@ import duckdb
 import pytest
 import yaml
 
-from metric_layer import calendar
+from metric_layer import calendar, dbtmacros
 from metric_layer.calendar import CALENDAR, Calendar, YearEnd
 from metric_layer.files import FileError, ProjectError
 from metric_layer.project import load_project
-from metric_layer.scaffold import TEMPLATE
 
 TODAY = date(2026, 12, 18)  # a Friday, as conftest's ML_TODAY
 FIXTURE = Path(__file__).parent / "fixtures" / "pd1" / "fiscal_days"
-MACRO = TEMPLATE / "pipeline" / "macros" / "ml_calendar.sql"
+MACRO = dbtmacros.SHIPPED / "ml_calendar.sql"
 FIRST, LAST = date(2000, 1, 1), date(2040, 12, 31)
 DAYS = (LAST - FIRST).days + 1  # 14,976, as models/fiscal_days.sql generates
 

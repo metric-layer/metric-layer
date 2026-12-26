@@ -201,7 +201,8 @@ What happens:
    read.
 
 **Today.** ml passes today, in the project's time zone, to dbt as the variable
-`ml_today`, and the template's models read it through the `ml_today()` macro, so the
+`ml_today`, and the sample's models read it through ml's own `ml_today()` macro (written to
+`pipeline/macros/ml/` when a project uses it), so the
 sample data ends on the same day on every warehouse. The template's sample models
 use dbt's cross-database macros (`dbt.generate_series`, `dbt.dateadd`,
 `dbt.datediff`) and plain arithmetic, so the same files build on DuckDB and Snowflake.

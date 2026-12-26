@@ -32,9 +32,9 @@
 import "./plugins.js"; // every Part 11 module registers itself before the page draws (W-2)
 import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
-import { el } from "./dom.js";
+import { el, scrollBack, scrollerOf } from "./dom.js";
 import { listen } from "./events.js";
-import { DATA_TABS } from "./pages/data.js";
+import { DATA_TABS, hostData } from "./pages/data.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
 import { allowed, events as registeredEvents, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
@@ -52,7 +52,7 @@ const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
   chrome: "full", // "full": ml's own sidebar; "embedded": the host draws the app bar, and the page a top bar under it
-  features: {}, // openFile, mcp, events, metrics, sql, logs, explore: what the host sets wins over /project's
+  features: {}, // openFile, mcp, events, metrics, sql, logs, explore, data: what the host sets wins over /project's
   theme: "system", // "system" | "light" | "dark": follows the system until the person picks one, which is saved
   refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
   valuesRefresh: null, // the person's window for filter values ("build", "1h")
@@ -75,6 +75,10 @@ const DEFAULTS = {
 // has said, none. The page's own parts are on unless the host turns them off.
 const SERVED = { openFile: false, events: false, mcp: false, logs: false };
 const PAGE = { metrics: true, sql: true };
+// What only a host turns on. data: in its frame the pages of Data draw as ml dev draws them (the
+// Tables list, Lineage, a table's page, the lineage parts of a metric's page), and its bar names
+// them Tables and Lineage. ml dev's own frame draws them that way whatever this says.
+const HOSTED = { data: false };
 // The built-in pages a registered page can be a tab of, and their names.
 const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
 // ml dev's own frame (chrome "full") names its places as Metric Layer Cloud's sidebar does:
@@ -152,6 +156,51 @@ export function mount(root, options = {}) {
   let result = null; // {blocks, errors} once the shown page has drawn; null while it draws
   const waiting = []; // ready()'s callers
 
+  // What a history entry remembers, so Back and Forward return to where the reader was: how far
+  // down the page, and what the page says was open on it (view.memory). It is kept with the entry
+  // (history.state), never in the address, and only where this page keeps the history itself: a
+  // host's router has its own.
+  const owns = !settings.onNavigate;
+  const entryOf = () => {
+    const state = owns ? history.state : null;
+    return state && typeof state === "object" && state.ml && typeof state.ml === "object" ? state.ml : {};
+  };
+  let noted = null; // what the page on screen has said since it was last written down
+  let noting = null;
+  let open = {}; // what the page on screen has open, by the page's own names
+  let settling = 0; // the show() that is putting the reader back: no scroll is noted meanwhile
+  function write() {
+    clearTimeout(noting);
+    noting = null;
+    if (!noted || !owns || unmounted) return;
+    const patch = noted;
+    noted = null;
+    try { // a browser allows only so many of these a second: the next one says it
+      history.replaceState({ ...(history.state && typeof history.state === "object" ? history.state : {}), ml: { ...entryOf(), ...patch } }, "");
+    } catch (_) { /* nothing is lost but this entry's place */ }
+  }
+  // Written once the reader pauses: a scroll says where it is many times a second.
+  function note(patch) {
+    if (!owns) return;
+    noted = { ...(noted || {}), ...patch };
+    clearTimeout(noting);
+    noting = setTimeout(write, 160);
+  }
+  const place = () => Math.round(scrollerOf(shell.main).scrollTop);
+  const forget = () => { // what is not written yet belongs to a page that is gone
+    clearTimeout(noting);
+    noting = null;
+    noted = null;
+  };
+  let last = null; // the place last noted, so a scroll inside a list or a sheet notes nothing
+  const onScroll = () => {
+    if (settling || shown === null || !started) return;
+    const top = place();
+    if (top === last) return;
+    last = top;
+    note({ top });
+  };
+
   // The page on screen has drawn: after the fonts and two frames, so charts have painted.
   function drawn(call, found) {
     const frames = new Promise((done) => {
@@ -174,6 +223,8 @@ export function mount(root, options = {}) {
       settings.onNavigate(fullPath, { replace: replace || again });
       return;
     }
+    if (owns && shown !== null && !settling) note({ top: place() });
+    write(); // the page being left keeps its place
     history[replace || again ? "replaceState" : "pushState"](null, "", fullPath);
     show(fullPath);
   }
@@ -182,8 +233,14 @@ export function mount(root, options = {}) {
   function setUrl(fullPath, { replace = false } = {}) {
     if (fullPath === shown) return;
     shown = fullPath;
-    if (settings.onNavigate) settings.onNavigate(fullPath, { replace });
-    else history[replace ? "replaceState" : "pushState"](null, "", fullPath);
+    if (settings.onNavigate) {
+      settings.onNavigate(fullPath, { replace });
+      return;
+    }
+    // The page is the same one: what it has open goes with it to the new address.
+    if (!settling) note({ top: place() });
+    write();
+    history[replace ? "replaceState" : "pushState"](history.state, "", fullPath);
   }
 
   // keep: the same page again (refresh(), a changed file, Back within a dashboard):
@@ -197,6 +254,11 @@ export function mount(root, options = {}) {
     }
     intercept = null;
     result = null;
+    // Back, Forward and a reload return to the entry's place; a link begins at the top.
+    if (!moved) write(); // the page on screen, drawn again: what it said it has open stays
+    const back = owns && (moved || !started) ? entryOf() : null;
+    open = { ...(entryOf().open || {}) };
+    last = null;
     keep = keep || (started && shown !== null && pathOf(shown) === pathOf(fullPath));
     started = true;
     stop();
@@ -208,6 +270,47 @@ export function mount(root, options = {}) {
     shown = fullPath;
     const call = ++showing;
     const stale = () => unmounted || call !== showing;
+    settling = back ? call : 0;
+    const holds = []; // parts the page is still reading that were open when the reader left (memory.hold)
+    // Once the page has drawn: down to where the reader was, and scrolls are noted again. Where a
+    // part that was open is still being read, once more when it is in: it may be above that place,
+    // and the page may have moved meanwhile without the reader (room it was lent and gave back, a
+    // browser that keeps a row in view while the page grows). Only the reader's own hand makes the
+    // place theirs: a wheel, a finger, a key, a press. From then on the page is left where they put it.
+    const settle = () => {
+      if (settling !== call) return;
+      const top = Number(back.top) || 0;
+      const put = () => {
+        if (moved || top > 0) scrollBack(shell.main, top);
+      };
+      const end = () => requestAnimationFrame(() => {
+        if (settling === call) settling = 0;
+      });
+      put();
+      if (!holds.length) {
+        end();
+        return;
+      }
+      const signs = ["wheel", "touchstart", "touchmove", "keydown", "mousedown", "pointerdown"];
+      const keys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]); // the keys that move a page
+      let theirs = false;
+      const taken = (event) => {
+        if (event.type === "keydown" ? !keys.has(event.key) : event.button > 2) return; // not the key or the mouse button that went Back
+        theirs = true;
+        release();
+        if (settling === call) settling = 0; // their scrolling is noted from here on
+      };
+      const release = () => {
+        for (const sign of signs) window.removeEventListener(sign, taken, true);
+      };
+      for (const sign of signs) window.addEventListener(sign, taken, { capture: true, passive: true });
+      Promise.race([Promise.allSettled(holds), new Promise((resolve) => setTimeout(resolve, 10000))]).then(() => {
+        release();
+        if (theirs || settling !== call || unmounted) return;
+        put();
+        end();
+      });
+    };
     await styled;
     if (stale()) return;
     const main = shell.main;
@@ -231,7 +334,7 @@ export function mount(root, options = {}) {
     if (info) builtAt = info.builtAt || null;
     const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
     const dashboards = Array.isArray(list) ? list : [];
-    const features = { ...PAGE, ...SERVED, ...((info && info.features) || {}), ...(settings.features || {}) };
+    const features = { ...PAGE, ...SERVED, ...HOSTED, ...((info && info.features) || {}), ...(settings.features || {}) };
     const current = route.page === "dashboard" ? route.name
       : route.page === "home" && dashboards.length ? dashboards[0].name : null;
     // Pages other modules added: the ones this build and this role have.
@@ -249,6 +352,9 @@ export function mount(root, options = {}) {
     for (let page = added; page && dataTabs.length && !dataTab; page = parentOf(page)) dataTab = dataTabs.find((tab) => tab.path === page.path) || null;
     const section = dataTab ? "/data" : added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
     const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar
+    // A host that turned `data` on: its bar says Tables and Lineage where it said Models and Relationships.
+    const hosted = hostData({ settings, features }) ? new Map(DATA_TABS.map((tab) => [tab.path, tab.label])) : new Map();
+    const said = (page, own) => hosted.get(page.path) || own;
     const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section && !named(page));
     const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS) && !named(page))
       .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
@@ -262,8 +368,8 @@ export function mount(root, options = {}) {
     const dataRow = dataTab && added.path !== dataTab.path
       ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
     shell.tabs(dataRow || (tabs.length ? [
-      { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
-      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
+      { href: `${settings.basePath}${section}`, label: parent ? said(parent, parent.title) : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
+      ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: said(page, page.nav.label || page.title), on: page === added })),
     ] : null));
     shell.busy(false);
     if (!hooks) { // registerMount: once, now that the server has said what it serves
@@ -276,6 +382,22 @@ export function mount(root, options = {}) {
     const view = {
       api, client, signal, settings, features, project: info, dashboards, main, go, stale, route, host, fresh,
       root: wrapper, path: pathOf(fullPath), setUrl,
+      // What the page has open (a shelf shown whole, a folded row, a list): kept with the history
+      // entry, so Back returns to it. get(key) is what was kept; set(key, value) keeps it (null drops it).
+      memory: {
+        get: (key) => (stale() ? undefined : open[key]),
+        set: (key, value) => {
+          if (stale() || !owns) return;
+          if (value == null) delete open[key];
+          else open[key] = value;
+          note({ open: { ...open } });
+        },
+        // A part that was open is being read again (its SQL): the page is put back where the
+        // reader was once more when `promise` is done.
+        hold: (promise) => {
+          if (!stale() && settling === call) holds.push(promise);
+        },
+      },
       reshow: () => { if (!stale()) show(shown, { keep: true }); },
       // What the host offers, for pages and sections other modules add: a proposal when the
       // host opens them; else the project's own files, where ml dev can write them.
@@ -292,6 +414,7 @@ export function mount(root, options = {}) {
       if (info.built === false) {
         notBuilt(view, listing.status === "rejected" && listing.reason.code === "not_built" ? listing.reason.message : null);
         done();
+        settle();
         return;
       }
       if (listing.status === "rejected") throw listing.reason;
@@ -299,6 +422,7 @@ export function mount(root, options = {}) {
       if (current !== null) {
         await showDashboard(view, current); // says itself when its blocks have drawn
         main.classList.remove("refreshing");
+        if (!stale()) settle();
         return;
       }
       if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
@@ -313,6 +437,7 @@ export function mount(root, options = {}) {
       if (stale()) return;
       main.classList.remove("refreshing");
       done();
+      settle();
     } catch (error) {
       if (stale() || error.code === "aborted") return;
       if (settings.chrome === "full") document.title = "ml";
@@ -321,6 +446,7 @@ export function mount(root, options = {}) {
       main.replaceChildren(state);
       shell.busy(false);
       view.drawn({ blocks: 0, errors: 1 });
+      settle();
     }
   }
 
@@ -387,8 +513,18 @@ export function mount(root, options = {}) {
     }, 150);
   });
 
-  const onPopState = () => show(location.pathname + location.search, { moved: true });
-  if (!settings.onNavigate) window.addEventListener("popstate", onPopState);
+  const onPopState = () => {
+    forget();
+    show(location.pathname + location.search, { moved: true });
+  };
+  if (owns) {
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    window.addEventListener("pagehide", write);
+    // ml dev's own page puts the reader back itself, once the page has drawn: the browser would
+    // try before there is anything to scroll.
+    if (settings.chrome === "full" && "scrollRestoration" in history) history.scrollRestoration = "manual";
+  }
 
   styled.then(() => {
     if (unmounted) return;
@@ -424,6 +560,9 @@ export function mount(root, options = {}) {
       clearTimeout(resizing);
       observer.disconnect();
       window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      window.removeEventListener("pagehide", write);
+      forget();
       theme.dispose();
       stylesheet.remove();
       wrapper.remove();

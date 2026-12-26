@@ -5,6 +5,10 @@
 // Open the file where ml dev can (else nothing: the cloud's Open on GitHub is the host's);
 // See lineage once a page answers that path; then the sections other tracks registered
 // (page.js's registerModelSection), each drawn alone so one that fails leaves the rest.
+//
+// In ml dev's own frame it is a table of Data, and its page is the one every kind of thing has
+// there (../lineage/thing.js): what it is, where it sits between the raw data and the dashboards,
+// how it is made, what it connects to, and what is in it. A host's frame keeps the page above.
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
@@ -12,9 +16,12 @@ import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { pages } from "../registry.js";
 import { toast } from "../toast.js";
-import { catalogStyles, drawn, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
-import { dataTitle, inData } from "../pages/data.js";
-import { TYPE_LABELS, rowsText, typeChip } from "./list.js";
+import { catalogStyles, drawn, formatGlyph, metricPath, modelPath, pageLink } from "../metrics/tiles.js";
+import { dataCrumbs, dataTitle, inData } from "../pages/data.js";
+import { index, loadGraph, tablesPath } from "../lineage/graph.js";
+import { lineageStyles, lost } from "../lineage/parts.js";
+import { drawThing } from "../lineage/thing.js";
+import { TYPE_LABELS, roleOf, rowsText, typeChip } from "./list.js";
 
 // Why a model has its label (tableTypeFrom, NEW-14.4), after the chip.
 function typeReason(model) {
@@ -125,7 +132,7 @@ function metricsDefined(model, view) {
   if (!list.length) return null;
   return card("Metrics defined here", plural(list.length, "metric"),
     el("div", { class: "defined" }, list.map((metric) => el("div", { class: "defined-row" },
-      el("span", { class: "defined-name" },
+      el("span", { class: "defined-name" }, formatGlyph(metric.format),
         pageLink(view, metricPath(view, metric.name), metric.label || metric.name, { class: "catalog-link" }),
         metric.hidden ? el("span", { class: "badge hidden-metric", title: "Left out of lists and search; still answers by name" }, "Hidden") : null),
       el("code", {}, metric.expression || [metric.agg, metric.expr].filter(Boolean).join(" of ") || metric.kind || "")))));
@@ -148,19 +155,40 @@ function columns(model) {
 }
 
 export async function renderModel(main, view, name, sections = []) {
-  const [model] = await Promise.all([view.api.get(`/models/${encodeURIComponent(name)}`), catalogStyles(main)]);
+  const plain = inData(view); // ml dev's own frame, or a host's that asked for it: a table of Data
+  // In that frame the page says where the table sits in the lineage; without the graph it draws the table alone.
+  // A name the project doesn't have is said as that, with the way back to the list (a host's
+  // frame says it in its own way).
+  const asked = view.api.get(`/models/${encodeURIComponent(name)}`).catch((error) => {
+    if (!plain || error.status !== 404) throw error;
+    return { missing: error };
+  });
+  const [model, map] = await Promise.all([asked, plain ? loadGraph(view).catch(() => null) : null, plain ? lineageStyles(main) : catalogStyles(main)]);
   if (view.stale()) return;
+  if (model.missing) {
+    dataTitle(view, "/models", `No table named ${name}`);
+    main.replaceChildren(lost(view, { kind: "table", name, crumbs: dataCrumbs(view, tablesPath(view)), list: ["See all tables", tablesPath(view)],
+      near: model.missing.suggestions.map((each) => [each, modelPath(view, each)]) }));
+    return;
+  }
   const { basePath } = view.settings;
-  const plain = inData(view); // ml dev's own frame: a table of Data
-  if (plain) dataTitle(view, "/models", model.name);
-  else if (view.settings.chrome === "full") document.title = `${model.name} · Models`;
-  const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
   const kind = model.resourceType && model.resourceType !== "model" ? model.resourceType : null;
+
+  if (plain) {
+    const found = map ? ["model", "seed", "snapshot"].map((each) => map.nodes.get(`${each}.${model.name}`)).find(Boolean) : null;
+    const id = `${kind || "model"}.${model.name}`;
+    const graph = found ? map : index({ nodes: [{ id, kind: kind || "model", name: model.name, label: model.name, description: model.description || "",
+      file: model.sqlFile || model.file || null, role: roleOf(model), rows: model.rowsAbout, predicted: Boolean(model.madeBy) }], edges: [], links: [] });
+    drawThing(main, view, graph, found || graph.nodes.get(id), { model, sections, why: typeReason(model) });
+    return;
+  }
+  if (view.settings.chrome === "full") document.title = `${model.name} · Models`;
+  const buttons = [lineage(view, model), view.features.openFile ? openFile(view, model) : null].filter(Boolean);
 
   main.replaceChildren(
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
-      plain ? el("span", {}, "Data") : pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12),
-      pageLink(view, `${basePath}/models`, plain ? "Tables" : "Models"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
+      pageLink(view, `${basePath}/metrics`, "Metrics"), icon("right", 12),
+      pageLink(view, `${basePath}/models`, "Models"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
     el("div", { class: "head" },
       el("div", { class: "head-text" },
         el("h1", {}, model.name, " ", typeChip(model.tableType)),

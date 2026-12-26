@@ -51,6 +51,7 @@ blocks:
       - conversion_rate
       - marketing_cost
       - cpa
+      - predicted_ltv
     by: [channel__name, channel__medium]
     title: Channels
     sort: -sales

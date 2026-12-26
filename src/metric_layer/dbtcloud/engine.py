@@ -249,7 +249,7 @@ class DbtCloudEngine:
         if name in self._mixed:
             item, dimension, default = self._mixed[name]
             raise ProjectError(
-                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be split or "
+                f"{name} is made of {item}, which is in one {dimension} at a time, but {name} can't be grouped or "
                 f"filtered by {dimension}, so it would add them together. In {name}'s definition, give {item} a "
                 f"filter that keeps one value, like filter: \"{{{{ Dimension('{dimension}') }}}} = '{default}'\".")
 
@@ -331,7 +331,7 @@ class DbtCloudEngine:
                 continue
             known = self.dimensions(metric) + self.entities(metric) + list(self.entity_paths(metric).values())
             if name not in known:
-                raise ProjectError(f"{metric} can't be split by {name}.{suggestion(name, known)}")
+                raise ProjectError(f"{metric} can't be grouped by {name}.{suggestion(name, known)}")
 
     # ---- running queries -------------------------------------------------------------------
 

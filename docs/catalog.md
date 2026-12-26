@@ -125,9 +125,9 @@ The file is parsed, never run: no anchors, aliases or YAML tags.
 ## The Metrics page
 
 The list is one table, the same for every project. Each row is a metric: its name (with a
-bookmark when it is featured, and the **Certified**, **Plan** and dashed **Forecast** tags), its
-description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be split by.
-**Split by** names the first two dimensions and then `+60`, which opens all of them with a box to
+bookmark when it is featured, and the **Certified**, **Plan** and dashed **Predicted** tags), its
+description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be grouped by.
+**Group by** names the first two dimensions and then `+60`, which opens all of them with a box to
 search them; keys and time aren't counted. A long name wraps, a long description takes two lines
 (the whole text is on hover and on the metric's page), and a metric with no description shows
 none. A forecast nobody described says what its method does. The rows sit under the categories'
@@ -180,33 +180,159 @@ metric's own definition, so there is nothing to write twice.
 
 - **What it is.** Its category (a link to the list narrowed to it), its name, a bookmark when it is
   featured, a **Certified** badge, the description, and, when it has them, what else it is called
-  and who owns it. A predicted metric is tagged **Forecast**. In `ml dev` this is also where the
-  page says `Bookmarked in catalog.yml` and `Forecast set up in predictions/predictions.yml`; a
-  click on the file's name opens it.
-- **How it's calculated.** The formula above.
+  and who owns it. A predicted metric is tagged **Predicted**: a forecast, and a metric counted
+  from a table that a Python file of your own makes (`@model`). ml sees that by itself; a metric on
+  such a table that isn't a prediction says `predicted: false` in its `config.meta`. In `ml dev` this
+  is also where the page says `Bookmarked in catalog.yml`, `Forecast set up in
+  predictions/predictions.yml` and `Predicted by predictions/customer_ltv/model.py`; a click on the
+  file's name opens it.
+- **How it's calculated.** The formula above. In `ml dev` it ends with **Back to raw data**: one line from the
+  metric, through the tables it is counted from, to the raw data under them. Where a table on the way is made
+  from several, the line follows the one with the shortest way to raw data, a `+3` beside it opens the inputs it
+  did not follow, and the line is called **One way back to raw data**. A long way folds its middle to `3 more`.
+  In the SQL of a table, the names inside `ref()` and `source()` are links to those tables' pages.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
-  the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Split by
-  and filters change it, and the view lives in the link. The card's menu has what is used less:
+  the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
+  and filters change it, and the view lives in the link. **Start at zero** says where the chart's
+  axis starts: turn it off to see only the range the numbers are in (a ratio opens that way). The card's menu has what is used less:
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
-- **The rest, folded**, each row with a one-line summary: **Split it by** (every way to split it;
-  a click splits the chart, and past a dozen there is a search box), **Used in** (dashboards,
-  plans, forecasts), **Related metrics** (each with why: part of its calculation, calculated from
-  it, shares a part with it, from the same table) and **For developers** (the name to use in
-  queries, the file, the definition as written, the table and semantic model, grains, every
-  dimension's name, tags and group, an example query to copy for a terminal and as MCP arguments,
-  joins, and Recent explores). The rows you leave open stay open in that browser.
+- **Where it sits**, in `ml dev`: a line of stops from raw data to dashboards with the metric on it. The stops
+  before it count what is behind it (raw data, steps, tables, other metrics), the ones after it what is
+  built on it (metrics, dashboards). A count opens its list where it is, nearest first. The first stop is
+  **Raw data**, raw tables and seeds alike: its list is headed by how many of each (`Raw data: 1 raw table
+  and 2 seeds behind fct_orders`).
+- **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
+  a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
+  metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
+  the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
+  an AI tool, each with Copy), **Where it's defined** (its table, the file that defines it, its tags;
+  **Where it comes from** in another app's frame that hasn't turned the pages of Data on, see
+  [below](#in-another-apps-frame)) and **Recent explores**. The rows you leave open stay open in that browser.
 
 ## The tables: Data › Tables
 
-In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
-the build, with what it holds (*Things that happened*, *Things you split by*, or *Other*), its
-rows (the warehouse's own estimate, no scan; views have none), how many metrics are counted from
-it, and the file that makes it. Search by name, or pick one of the three kinds. A table's own page
-(Data › Tables › its name) adds the **FACT**, **DIM** or **Other** label, its semantic model, how
-it is materialized, its links, dimensions, metrics and columns. In Metric Layer Cloud the same
-list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
-rule first:
+In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`), laid out like the Metrics list: a
+search box, the kinds of table down the side, and the tables under a heading for each kind. The kinds are
+**Facts** (what you count, one row for each thing that happened), **Dimensions** (what you group by, one row
+for each customer, channel or day), **Models** (a forecast, or a Python file of your own), **Other tables**,
+**Steps** (tables only other tables are built from), **Seeds** (CSV files kept in the project) and **Raw
+tables** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page. A
+row says what the project says of the table (**No description yet** where it says nothing), what leans on it
+(`4 metrics · 2 tables`: the metrics defined on it and the tables built straight from it, the same two numbers
+wherever a table is summed up) and about how many rows it holds (the warehouse's own estimate, no scan; views
+have none), with the **Predicted** pill on what is predicted. A table nothing is built from that other tables
+join says so instead (`groups 7 tables`): their numbers can be grouped by it. Search by name or description,
+or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
+them, and a search finds them too. A long kind shows its first hundred and **Show all**, which folds back with
+**Show fewer**.
+
+Two stops of the Lineage line are several kinds together, and open the list under the stop's own name and
+number: **Tables** (`/models?role=tables`: facts, dimensions and other tables) and **Raw data**
+(`/models?role=raw`: raw tables and seeds).
+
+Under the kinds are the project's **Folders**, as a tree with their own names and how many tables each
+holds (`pipeline › models › marts`). The first two levels are open, and further down where one folder holds
+most of the project; the mark before a folder opens what is in it. A pick lists that folder and everything
+under it, with its path over the list, and is kept in the address (`/models?folder=pipeline/models/marts`).
+A kind and a folder are picked together (`/models?folder=pipeline/models/marts&role=fact` is the facts in that
+folder): each kind then says how many it has in the folder, each folder how many of the kind, and a press on
+what is picked unpicks it. A long folder name wraps to a second line. With **Raw tables** picked, the folders
+are the ones whose files name the raw tables. In narrow space the folders are entries of the **Showing** menu,
+each indented under the one it is in.
+
+**Back** returns to a page as you left it: as far down, with the same lists, shelves and rows open. That is
+kept with the browser's history entry, not in the address. A part that was open and is read again (a
+table's SQL) may come in late: the page is where you left it at once, and again when that part is in, unless
+you have scrolled it yourself meanwhile. An address that names nothing says so: `No table
+named …` or `No metric named …`, with the closest names and the way to the list.
+
+A table's own page (Data › Tables › its kind) reads top to bottom:
+
+- its name, its kind and the first paragraph of what the project says of it, on two lines at most;
+  **Show all of it** opens the whole of it over the page, with its headings and lists as they were
+  written. Where the project says nothing the page says **No description yet**, and what its kind means.
+  Under it, between two thin lines, a strip of facts with a small caption over each:
+  - what it is: **Type** (Table, View, Incremental table, Dynamic table, Materialized view, Snapshot, Seed,
+    Ephemeral, Python model), then each setting the project set for it under its own caption (**Strategy**
+    `merge`, **Unique key** `id`, **On schema change**, **Incremental predicates**, **Target lag**,
+    **Cluster by**, its group and **Tags**), and **Rows** (`About 325K`). A setting nobody set is left out, and
+    a list shows its first two with a `+3` that opens the rest;
+  - where it is: **In the warehouse** (its full name, with a button that copies it), **In the project** (its
+    folders, each a link to the Tables list on that folder, then its file: a press opens it in your editor, or
+    copies its path) and **Described in** (the file that describes it: its name when it is beside the first
+    file, else the way there, `../orders.yml`, with the whole path on hover). A raw table has **Named in**,
+    the file of the project that names it, and a table a Python file predicts has **Predicted by**.
+
+  On a phone the facts are two to a line and the places one under another;
+- **where it sits**: the same line of stops a metric's page has, from raw data to dashboards. A table
+  nothing is built on, that other tables join, isn't the end of the line: its far side says what it
+  **groups the numbers of** (the tables that join it, the metrics that can be grouped by it, and the
+  dashboards that show them), tied to it by a dashed line, because that is a join and not a build. A
+  stop's list shows eight, **Show all** and then **Show fewer**; its box finds a row by its name, its
+  description or its formula, and Escape closes it. A table with nothing around it says so in a sentence;
+- **How it's made**: `fct_orders = stg_orders + stg_payments`, one way back to raw data, and the SQL, folded,
+  where the names inside `ref()` and `source()` are links, each as tall as its line. A table that reads no other says that;
+- shelves of what is around it: **Metrics** (the ones defined on this table, simple ones first, each card
+  with its type in dbt's words: Simple, Ratio, Derived, Cumulative or Conversion), **Group by** (the tables
+  it joins, so its numbers can be grouped by them, each with the column that does it; **Joins to** on a
+  table with no metrics), **Groups the numbers of** (for a dimension, the tables that join it), **Downstream
+  models** (the tables built straight from it) and **Shown on** (dashboards). A long shelf shows twelve and **See
+  all**, which opens where it is; its box finds a card by anything it prints, its type and formula included;
+- **Columns**, with how many beside the title and, past a dozen, a box to find one: each with its type after
+  its name, under what it is for (the key, links to other tables, dates, group by, other columns), each group
+  with how many columns it has, each column with what the project's YAML says of it (code written in
+  backticks is drawn as code, and a table named that way is a link to it) and, on its right, the table it
+  links to and the metrics that count it. A column's row opens where it is: all of its description, every
+  table it links to and every metric that counts it. A column whose type isn't known yet has a plain mark and
+  no type;
+- folded rows: **Joins** (column to column, with **Edit links**) and **Semantic model** (its name, its key
+  and entities, and why the table is a fact or a dimension).
+
+A count that stands for more than is shown (`+2` beside a column's metrics, `+ 10 more` in **How it's
+made**, `2 more` on the way back to raw data) opens what it stands for: a small list beside it, or a sheet
+from the bottom of a phone's screen. The page under it doesn't move, and Escape or a press outside closes it.
+A name of a table, a metric, a folder or a file is a link to it wherever it is written, in the SQL too. A
+column has no page: its name opens its row.
+
+A raw table, a forecast and a Python model have the same page. A Python model is named for the table
+it writes (`customer_ltv`), with its file (`model.py`) as the link beside it. With no description, a
+model's page says which of the two it is: `A forecast`, or `A prediction written in Python`.
+
+### In another app's frame
+
+An app that mounts the page (Metric Layer Cloud does) draws its own bar around it, and the page draws a
+top bar under that, with no sidebar and no **Data**. The app says what the page offers with `features`,
+and one of them is these pages:
+
+```js
+mount(element, { apiBase, basePath, chrome: "embedded", features: { data: true }, onNavigate });
+```
+
+| `features.data` | The tabs beside Metrics | What they open |
+|---|---|---|
+| off (where it starts) | **Models**, **Relationships** | the list of models with their labels, and the map of links, as before |
+| on | **Tables**, **Lineage** | the pages described here, at the same addresses (`/models`, `/relationships`) |
+
+With `data` on, the Tables list, a table's page, Lineage and the lineage parts of a metric's page read as
+they do in `ml dev`. The page leaves out the **Data** title and its row of tabs, since the app's bar names
+the pages, and a table's crumbs begin at **Tables**. **Exports** stays the link it is in the app's bar.
+`ml dev`'s own frame always draws these pages, whatever `data` says.
+
+What only `ml dev` can do stays off, as the app's other features say:
+
+- A file's link copies its path. A file is opened only where `openFile` is on, and an app turns it off.
+- **Edit links** and **Set it up** show only where the app can open a pull request (it gave the page
+  `propose`). The change is then proposed, never written: only `ml dev` writes the project's files.
+- The history and the window's title are the app's. **Back** returns to the address, so to the table,
+  the kind, the folder or the search in it, but not to how far down the page was or to what was open on
+  it: `ml dev` keeps those in its own history entries, and an app's router has its own.
+
+The app's API has to answer `GET /lineage`, beside the routes the Models pages already asked for
+(`GET /models/{name}`, `GET /models/{name}/sql`).
+
+With `data` off the list is the **Models** tab of Metrics, with the labels in the list. How a model is
+labelled, first rule first:
 
 | Rule | Label |
 |---|---|
@@ -288,7 +414,9 @@ equal to a metric's name or label adds 10. Certified metrics win ties, then name
 | `GET /metrics?search=&tag=&group=&model=&kind=&format=&certified=&predicted=&plan=&featured=&category=&limit=&cursor=` | `{"metrics": [...each with score, matched, tags, group, owner, certified, synonyms, featured, featuredFrom, category, categoryFrom, expression, and methodNote (what a forecast's method does, in a sentence; null otherwise)...], "total", "nextCursor", "facets": {"tags", "groups", "models", "formats", "kinds", "featured", "categories", "certified", "predicted", "plan"}, "all", "featured", "categories"}`; each facet's counts ignore its own filter |
 | `GET /metrics/{name}` | the metric with `synonyms`, `owner`, `certified`, `tags`, `group`, `related`, `dashboards`, `plans`, `example` (with its `ml query` line), `featured`, `category`, `expression` (`Revenue ÷ Orders`), `calculation` (`{"root", "metrics": {name: {"label", "formula", "words", "where", "notes", "source", "asWritten", "inputs"}}}`, the metric and all it is made of) and `samples` (the sources it reads that still hold sample data) |
 | `GET /models?search=&type=&limit=&cursor=` | `{"total", "models": [{"name", "semanticModel", "tableType", "tableTypeFrom", "materialized", "rowsAbout", "metrics", "dimensions", "description"}], "facets": {"tableTypes": [["fact", 4], ["dimension", 3], ["other", 4]]}, "nextCursor"}` |
-| `GET /models/{name}` | the row with `relation`, `file`, `primaryEntity`, `links` (`out`, `in`), `dimensions`, `metricsDefined`, `columns` |
+| `GET /lineage` | the whole project as a graph: `nodes` (sources, seeds, models, your own Python files, forecasts, metrics, dashboards), `edges` the way the data goes, and `links`, the joins with their columns. A table says its `role`, `rows` and `materialized`; a raw table its `relation`; a Python file what it `writes` (the tables); a metric its `format`, `category`, `expression` (`Revenue ÷ Orders`) and `metricKind` (`simple`, `ratio`, `derived`, `cumulative` or `conversion`) |
+| `GET /metrics/{name}/lineage` | one metric and everything upstream of it |
+| `GET /models/{name}` | the row with `relation`, `file`, `primaryEntity`, `links` (`out`, `in`), `dimensions`, `metricsDefined`, `columns` (each with its `type`, and its `description` where the YAML says one) and `config`: the settings the project set for how the table is kept (`incremental_strategy`, `unique_key`, `on_schema_change`, `target_lag`, `cluster_by` and the like), without the defaults nobody set |
 | `GET /models/{name}/sql` | `{"name", "file", "sql"}`: the model's file as its author wrote it, from the build |
 | `POST /models/{name}/open` | `ml dev` only: opens the model's SQL file in your editor |
 
