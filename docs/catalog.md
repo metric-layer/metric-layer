@@ -186,31 +186,53 @@ metric's own definition, so there is nothing to write twice.
   is also where the page says `Bookmarked in catalog.yml`, `Forecast set up in
   predictions/predictions.yml` and `Predicted by predictions/customer_ltv/model.py`; a click on the
   file's name opens it.
-- **How it's calculated.** The formula above.
+- **How it's calculated.** The formula above. In `ml dev` it ends with **Back to raw data**: one line from the
+  metric, through the tables it is counted from, to the raw data under them. A long way folds its middle to
+  `3 more`.
 - **How it's doing.** The number for the last 90 days and its change against the 90 days before,
   the same figures a dashboard's stat card shows, then one chart by week. Dates, Grain, Group by
   and filters change it, and the view lives in the link. **Start at zero** says where the chart's
   axis starts: turn it off to see only the range the numbers are in (a ratio opens that way). The card's menu has what is used less:
   Show as a table, By the hour (for a metric kept by the hour), Add conditions, Show the SQL (with
   the rows and milliseconds), Download CSV and Recent explores.
+- **Where it sits**, in `ml dev`: a line of stops from raw data to dashboards with the metric on it. The stops
+  before it count what is behind it (raw tables, steps, tables, other metrics), the ones after it what is
+  built on it (metrics, dashboards). A count opens its list where it is, nearest first.
 - **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
   a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
   metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
   the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
-  an AI tool, each with Copy), **Where it comes from** (its table, the file that defines it, its tags)
-  and **Recent explores**. The rows you leave open stay open in that browser.
+  an AI tool, each with Copy), **Where it's defined** (its table, the file that defines it, its tags;
+  **Where it comes from** in Metric Layer Cloud) and **Recent explores**. The rows you leave open stay open in that browser.
 
 ## The tables: Data › Tables
 
-In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`): every dbt model and seed of
-the build under **Facts** (what you count, one row for each thing that happened), **Dimensions** (what
-you group by, one row for each customer, channel or day) and **Other**, with its description, its rows
-(the warehouse's own estimate, no scan; views have none), how many metrics are counted from it, and the
-file that makes it, with the **Predicted** tag on what is predicted. Search by name, or pick one of the
-three. A table's own page (Data › Tables › its name) opens with where the table is, its size, the files
-that make and describe it, and the tables it is built from and feeds. Then come its links as a picture,
-its columns, each with what it's for (the key, a link, a dimension, the metrics that use it), its
-metrics, and the SQL that makes it. In Metric Layer Cloud the same
+In `ml dev`, **Data** in the sidebar opens on **Tables** (`/models`), laid out like the Metrics list: a
+search box, the kinds of table down the side, and the tables under a heading for each kind. The kinds are
+**Facts** (what you count, one row for each thing that happened), **Dimensions** (what you group by, one row
+for each customer, channel or day), **Models** (a forecast, or a Python file of your own), **Other tables**,
+**Steps** (tables only other tables are built from), **Seeds** (CSV files kept in the project) and **Raw
+data** (what is loaded in from outside). Each kind has one colour and one drawing, the same on every page. A
+row says what the table is, what is built straight from it (`4 metrics · 2 tables`) and about how many rows
+it holds (the warehouse's own estimate, no scan; views have none), with the **Predicted** pill on what is
+predicted. Search by name or description, or pick a kind; a project whose models sit in folders lists those too, as areas.
+
+A table's own page (Data › Tables › its kind) reads top to bottom:
+
+- its name, its kind and what the project says of it, then where it is in the warehouse, how it is kept
+  (`A table, rebuilt on each run`), about how many rows, and the file that makes it;
+- **where it sits**: the same line of stops a metric's page has, from raw data to dashboards;
+- **How it's made**: `fct_orders = stg_orders + stg_payments`, the way back to raw data, and the SQL, folded;
+- shelves of what is around it: **Counted from it** (its metrics), **Group by** (the tables it joins, so its
+  numbers can be grouped by them, each with the column that does it), **Groups the numbers of** (for a
+  dimension, the tables that join it), **Built from it** and **Shown on** (dashboards). A long shelf shows
+  twelve and **See all**, which opens where it is;
+- **What's in it**: its columns under what they are for (the key, links to other tables, dates, counted by
+  metrics, group by, everything else), each with what the project's YAML says of it;
+- folded rows: **Joins** (column to column, with **Edit links**), **What a change reaches**, and **Where it
+  lives** (the warehouse, the files that make and describe it, tags).
+
+A raw table, a forecast and a Python model have the same page. In Metric Layer Cloud the same
 list is the **Models** tab of Metrics, with the labels in the list. How a model is labelled, first
 rule first:
 
@@ -294,9 +316,9 @@ equal to a metric's name or label adds 10. Certified metrics win ties, then name
 | `GET /metrics?search=&tag=&group=&model=&kind=&format=&certified=&predicted=&plan=&featured=&category=&limit=&cursor=` | `{"metrics": [...each with score, matched, tags, group, owner, certified, synonyms, featured, featuredFrom, category, categoryFrom, expression, and methodNote (what a forecast's method does, in a sentence; null otherwise)...], "total", "nextCursor", "facets": {"tags", "groups", "models", "formats", "kinds", "featured", "categories", "certified", "predicted", "plan"}, "all", "featured", "categories"}`; each facet's counts ignore its own filter |
 | `GET /metrics/{name}` | the metric with `synonyms`, `owner`, `certified`, `tags`, `group`, `related`, `dashboards`, `plans`, `example` (with its `ml query` line), `featured`, `category`, `expression` (`Revenue ÷ Orders`), `calculation` (`{"root", "metrics": {name: {"label", "formula", "words", "where", "notes", "source", "asWritten", "inputs"}}}`, the metric and all it is made of) and `samples` (the sources it reads that still hold sample data) |
 | `GET /models?search=&type=&limit=&cursor=` | `{"total", "models": [{"name", "semanticModel", "tableType", "tableTypeFrom", "materialized", "rowsAbout", "metrics", "dimensions", "description"}], "facets": {"tableTypes": [["fact", 4], ["dimension", 3], ["other", 4]]}, "nextCursor"}` |
-| `GET /lineage` | the whole project as a graph: `nodes` (sources, seeds, models, your own Python files, forecasts, metrics, dashboards), `edges` the way the data goes, and `links`, the joins with their columns |
+| `GET /lineage` | the whole project as a graph: `nodes` (sources, seeds, models, your own Python files, forecasts, metrics, dashboards), `edges` the way the data goes, and `links`, the joins with their columns. A table says its `role`, `rows` and `materialized`; a raw table its `relation`; a metric its `format`, `category` and `expression` (`Revenue ÷ Orders`) |
 | `GET /metrics/{name}/lineage` | one metric and everything upstream of it |
-| `GET /models/{name}` | the row with `relation`, `file`, `primaryEntity`, `links` (`out`, `in`), `dimensions`, `metricsDefined`, `columns` |
+| `GET /models/{name}` | the row with `relation`, `file`, `primaryEntity`, `links` (`out`, `in`), `dimensions`, `metricsDefined`, `columns` (each with its `type`, and its `description` where the YAML says one) |
 | `GET /models/{name}/sql` | `{"name", "file", "sql"}`: the model's file as its author wrote it, from the build |
 | `POST /models/{name}/open` | `ml dev` only: opens the model's SQL file in your editor |
 

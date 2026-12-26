@@ -15,20 +15,29 @@ its GitHub release has its section here as the notes.
   file. ml sees it by itself.
 - Lineage: `ml build` writes how everything connects, from sources and seeds to tables, metrics and dashboards, your own
   Python files and forecasts included, to `lineage.json`, and `GET /lineage` answers it.
-- **Data › Lineage** explores it, in place of the map of links. Find any table, metric or dashboard and see its whole
-  path, what it is built from and feeds, what it joins to, and how many tables, metrics and dashboards a change to it
-  reaches. A click moves to the next thing. It never draws the whole project, so hundreds of tables stay readable.
-  Linking tables is under **Edit links**.
+- **Data › Lineage** is where a project begins, in place of the map of links: a box that finds any table, metric or
+  dashboard, one line of stops from raw data to dashboards, and shelves of places to start (dashboards, bookmarked
+  metrics, the tables most is built on, raw data by where it comes in, and the project's areas). A table's page and
+  a metric's page carry the same line with the thing on it: what is behind it and what is built on it, each a count
+  that opens its list. Nothing draws the whole project, so hundreds of tables stay readable. Linking tables is under
+  **Edit links**.
+- One colour and one drawing for each kind of thing (raw data, seeds, steps, facts, dimensions, other tables, metrics
+  and dashboards, and orange for what is predicted), the same on every page.
 - A drawing for each type of column, and `$`, `#` or `%` beside a metric.
+- A table's page shows what the project's YAML says of each column. `GET /models/{name}` carries it, and
+  `GET /lineage` says how each metric is calculated and its category, how each table is kept, and where a raw
+  table is in the warehouse.
 - **Start at zero**, a switch on a metric's chart: off, the axis shows only the range the numbers are in.
 
 ### Changed
 
-- The Metrics, Tables and Links pages are easier to read. A table's page says what the table is at one look: where it
-  is, what it is built from and feeds, its links as a picture, and what each column is for. Tables are Facts,
-  Dimensions and Other. Seeds and Steps (tables only
-  other tables are built from) are groups of their own. A metric's page ends with how to
-  ask for it and where it comes from, without saying again what the page already says.
+- The Metrics, Tables and Links pages are easier to read. The Tables list is laid out like the Metrics list: a search
+  box, the kinds of table down the side (Facts, Dimensions, Models, Other tables, Steps, Seeds and Raw data), and each
+  row with what is built on it. A table's page reads top to bottom: what it is, where it sits between raw data and
+  dashboards, how it is made, shelves of its metrics, the tables it can be grouped by and the dashboards it shows
+  on, its columns under what they are for, and its joins, folded. A metric's page says the way back to raw data
+  under its calculation and where it sits under its chart, and ends with how to ask for it and where it is defined,
+  without saying again what the page already says.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.

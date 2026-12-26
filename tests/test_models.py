@@ -124,6 +124,21 @@ class Recording:
         return self.answers.pop(0)
 
 
+def test_a_column_keeps_what_the_projects_yaml_says_of_it():
+    """A column the project describes carries those words, on one line, whatever case the warehouse
+    gives its name; a column it says nothing of carries none."""
+    unique, made = node("fct_orders", database="ANALYTICS", schema="ML_PROD")
+    made["columns"] = {"order_id": {"name": "order_id", "description": "One order,\n  counted once"}, "status": {"name": "status", "description": ""}}
+    found = catalog.build_catalog(
+        {"semantic_models": [], "metrics": []}, {"nodes": {unique: made}, "semantic_models": {}},
+        type("E", (), {"warehouse": Recording("snowflake", [
+            pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", "ORDER_ID", "NUMBER"],
+                          ["ANALYTICS", "ML_PROD", "FCT_ORDERS", "STATUS", "TEXT"]]),
+            pd.DataFrame([["ANALYTICS", "ML_PROD", "FCT_ORDERS", 10]])])})(), ranges=False)
+    assert found["models"][0]["columns"] == [{"name": "ORDER_ID", "type": "NUMBER", "description": "One order, counted once"},
+                                             {"name": "STATUS", "type": "TEXT"}]
+
+
 def test_row_estimates_and_column_types_on_duckdb_and_compiled_for_snowflake(tmp_path):
     from metric_layer.warehouse import DuckDbWarehouse
 

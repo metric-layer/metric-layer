@@ -69,6 +69,31 @@ def test_a_table_says_what_it_is_for_and_its_links_which_column_joins(graph):
             "entity": "customer", "kind": "many_to_one"} in graph["links"]
 
 
+def test_a_node_says_enough_for_a_page_to_introduce_it(graph):
+    """How a metric is calculated and where it is filed, how a table is kept, and where a raw table is in the warehouse."""
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert nodes["metric.cpa"]["expression"] == "Marketing Cost ÷ Sales" and nodes["metric.cpa"]["category"] == "Marketing"
+    assert nodes["metric.predicted_sales"]["expression"] == "Forecast of Sales"
+    assert all(n["expression"] and n["category"] for n in graph["nodes"] if n["kind"] == "metric")
+    assert nodes["model.fct_transactions"]["materialized"] == "table" and nodes["seed.sample_plans"]["materialized"] == "seed"
+    assert nodes["source.exchange_rates.rates"]["relation"] == '"raw"."exchange_rates"."rates"'
+    assert "expression" not in nodes["model.fct_transactions"] and "materialized" not in nodes["metric.cpa"]
+
+
+def test_a_raw_table_keeps_what_the_project_says_of_it():
+    """lineage.json: a raw table's description and its place in the warehouse, where dbt's manifest holds them."""
+    found = lineage.graph({"sources": {
+        "source.p.shop.orders": {"name": "orders", "source_name": "shop", "description": "Orders, as the shop sends them",
+                                 "relation_name": '"raw"."shop"."orders"', "original_file_path": "models/_sources.yml"},
+        "source.p.shop.refunds": {"name": "refunds", "source_name": "shop", "original_file_path": "models/_sources.yml"}},
+        "nodes": {"model.p.stg_orders": {"name": "stg_orders", "resource_type": "model", "config": {"materialized": "view"},
+                                         "depends_on": {"nodes": ["source.p.shop.orders"]}}}})
+    nodes = {n["id"]: n for n in found["nodes"]}
+    assert nodes["source.shop.orders"]["description"] == "Orders, as the shop sends them" and nodes["source.shop.orders"]["relation"] == '"raw"."shop"."orders"'
+    assert "description" not in nodes["source.shop.refunds"] and "relation" not in nodes["source.shop.refunds"]
+    assert nodes["model.stg_orders"]["materialized"] == "view" and found["edges"] == [["source.shop.orders", "model.stg_orders"]]
+
+
 def test_every_edge_and_link_joins_two_nodes_once(graph):
     ids = [n["id"] for n in graph["nodes"]]
     assert len(ids) == len(set(ids)) and not any(i.startswith("semantic_model.") for i in ids)

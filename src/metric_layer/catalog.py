@@ -492,6 +492,9 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
         patch = str(node.get("patch_path") or "").split("://", 1)[-1] or None
         sm_file = (dbt_sms.get(sm_name) or {}).get("original_file_path") if sm_name else None
         dimension_columns = {str(d["column"]).lower(): d["name"] for d in dimensions}
+        # What the project's YAML says of a column, where it says anything.
+        said = {str(name).lower(): " ".join(str(column.get("description") or "").split())
+                for name, column in (node.get("columns") or {}).items() if isinstance(column, dict)}
         found.append({
             "name": node.get("name"),
             "resourceType": node.get("resource_type"),
@@ -514,7 +517,8 @@ def _models(nodes: dict, sms: dict, model_of_sm: dict, dbt_sms: dict, defs: dict
             "rowsAbout": rows.get(_relation_key(node)),
             "columns": [{"name": c, "type": t,
                          **({"entity": entity_columns[c.lower()]} if c.lower() in entity_columns else {}),
-                         **({"dimension": dimension_columns[c.lower()]} if c.lower() in dimension_columns else {})}
+                         **({"dimension": dimension_columns[c.lower()]} if c.lower() in dimension_columns else {}),
+                         **({"description": said[c.lower()]} if said.get(c.lower()) else {})}
                         for c, t in cols],
             "tags": _strings(node.get("tags") or []),
             "group": node.get("group") or (node.get("config") or {}).get("group") or None,

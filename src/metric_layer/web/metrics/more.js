@@ -9,6 +9,8 @@
 //   Ask for it            its name in queries, the terminal command and the AI tool's
 //                         arguments, each with Copy
 //   Where it comes from   the table it is counted from and the file that defines it, as links
+//                         (Where it's defined in ml dev's own frame: metrics.js draws the line
+//                         of stops above this card, which says where it comes from)
 //                         (the table's own page has its columns, links and SQL); which way is
 //                         good; what a forecast predicts and how far off it was; tags; and what
 //                         other modules add (registerMetricSection)
@@ -28,7 +30,6 @@ import { icon } from "../icons.js";
 import { readStored, storageKey, writeStored } from "../theme.js";
 import { copyText } from "../logs.js";
 import { inData } from "../pages/data.js";
-import { pages } from "../registry.js";
 import { exampleQuery } from "./describe.js";
 import { metricPath, modelPath, pageLink } from "./tiles.js";
 
@@ -220,9 +221,6 @@ function source(metric, view, extras) {
       metric.modelName ? ["Counted from", [pageLink(view, modelPath(view, metric.modelName), metric.modelName, { class: "catalog-link" }),
         el("span", { class: "dev-note" }, "its columns, links and SQL are on the table's page")], true] : null,
       model.file ? ["Defined in", [el("span", { class: "dev-file" }, model.file), open]] : null,
-      // The way into the explorer, with this metric in focus (ml dev's own frame has it).
-      inData(view) && pages().some((page) => page.path === "/relationships") ? ["Lineage", pageLink(view, `${view.settings.basePath}/relationships?${new URLSearchParams({ focus: `metric.${metric.name}` })}`,
-        "See what it is built from, and where it is used", { class: "catalog-link" }), true] : null,
       metric.predicted ? ["Predicts", metric.predicts || "a metric"] : null,
       metric.predicted && typeof metric.heldOutError === "number" ? ["Held-out error", `${share(metric.heldOutError)} a day`, true] : null,
       // The definition as it was written, where the page above can't say it: an answer with no
@@ -241,8 +239,9 @@ function source(metric, view, extras) {
     ]), ...drawn.map((each) => el("div", { class: "dev-part dev-extra" }, each))];
   };
   // The row's key is still "developers": hosts and other modules open it by that name to reach
-  // what they registered, from when it was called For developers.
-  return { key: "developers", title: "Where it comes from", summary: [metric.modelName, model.file].filter(Boolean).join(" \u00b7 "), body };
+  // what they registered, from when it was called For developers. In ml dev's own frame the line
+  // of stops above the card says where the metric comes from, so the row says what it holds.
+  return { key: "developers", title: inData(view) ? "Where it's defined" : "Where it comes from", summary: [metric.modelName, model.file].filter(Boolean).join(" \u00b7 "), body };
 }
 
 // ---- Recent explores ----

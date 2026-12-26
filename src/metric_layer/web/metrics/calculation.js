@@ -287,16 +287,23 @@ function node(calc, name, view, above = []) {
   return made_;
 }
 
-// The card. Hidden until catalog.css is in, so it is never drawn unstyled.
-export function calculationCard(metric, view) {
+// The card. Hidden until catalog.css is in, so it is never drawn unstyled. `below` is one more
+// line under the calculation, above its folded parts: the metric page's way back to raw data.
+export function calculationCard(metric, view, { below = null } = {}) {
   const calc = metric && metric.calculation;
   if (!calc || typeof calc !== "object" || !calc.metrics || typeof calc.metrics !== "object") return null;
   const entry = calc.metrics[calc.root];
   if (!entry || !list(entry.formula).length) return null;
   const id = `calc-title-${++made}`;
+  const root = node(calc, calc.root, view);
+  if (below) {
+    const folds = [...root.children].find((each) => each.classList.contains("calc-folds"));
+    if (folds) root.insertBefore(below, folds);
+    else root.append(below);
+  }
   const card = el("section", { class: "card calc-card", "aria-labelledby": id },
     el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", { id }, "How it's calculated"))),
-    node(calc, calc.root, view));
+    root);
   card.hidden = true;
   catalogStyles(view.main).then(() => {
     card.hidden = false;

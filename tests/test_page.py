@@ -1413,7 +1413,7 @@ def _more(page, item: str) -> None:
 
 
 def _developers(page):
-    """Opens Where it comes from on a metric's page (its key is still "developers"; it stays open in this browser) and returns its body."""
+    """Opens Where it's defined on a metric's page (its key is still "developers"; it stays open in this browser) and returns its body."""
     head = page.locator(".more-card .fold[data-fold=developers] .fold-head")
     if head.get_attribute("aria-expanded") != "true":
         head.click()
@@ -1983,7 +1983,7 @@ def test_a_plug_in_registers_each_seam_and_sees_it_called(site, opened):
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]
     page.goto(f"{site}/metrics/cpa")
     page.locator(".explore-result canvas").wait_for()
-    assert _developers(page).locator(".test-section").inner_text() == "Backtest of CPA"  # other modules' sections are in Where it comes from
+    assert _developers(page).locator(".test-section").inner_text() == "Backtest of CPA"  # other modules' sections are in Where it's defined
     assert page.evaluate("window.seen.section[0]") == {"metric": "cpa", "propose": "null", "writes": "file", "apply": "null", "remove": "null", "saved": "null"}
     page.locator(".head .actions").get_by_role("button", name="Display…").click()
     assert page.evaluate("window.seen.action") == [{"metric": "cpa", "api": "function"}]

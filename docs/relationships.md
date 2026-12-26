@@ -1,28 +1,42 @@
 # Relationships: how your tables join
 
-Data › **Lineage** in `ml dev` (`/relationships`) is where you explore how a project connects, from the
-raw data to the dashboards, and how its tables join. **Edit links** there (`/relationships?edit=1`;
-**Relationships** in Metric Layer Cloud) is where you change the joins: link two tables, add a table,
-expose dimensions and remove a link. ml checks the data first and shows the YAML it will write.
-Relationships stay in dbt's YAML: the page reads that YAML and writes it the way you would.
+Data › **Lineage** in `ml dev` (`/relationships`) is where a project begins: how it connects, from the
+raw data to the dashboards. **Edit links** there (`/relationships?edit=1`; **Relationships** in Metric
+Layer Cloud) is where you change the joins: link two tables, add a table, expose dimensions and remove a
+link. ml checks the data first and shows the YAML it will write. Relationships stay in dbt's YAML: the page
+reads that YAML and writes it the way you would.
 
 ## Lineage
 
-It starts with the whole project by stage (raw data, steps, tables, metrics, dashboards), each with its
-count and places to start. Find any table, metric or dashboard (`/` puts you in the search box), and it is
-in focus:
+The page opens on a box that finds any table, metric or dashboard (`/` puts you in it, the arrows move, Enter
+opens), and under it **How the data flows**: one line of stops, Raw data, Steps, Tables, Models, Metrics and
+Dashboards, each with its count and a line of what is in it. A stop opens its list.
 
-- **From raw data to dashboards** is its whole path: everything it is built from, and everything built from
-  it. A line above says what a change to it reaches: `1 built from it · 40 tables join to that, with 152
-  metrics on 8 dashboards`.
-- **One step each way** is what it is built from and what it feeds, and under that, apart, what it joins
-  to and by which column. A side with many shows a few and `34 more`, a list to search.
-- Beside it: what it is, its rows, its columns with what each is for, or its formula.
+Below are shelves of places to start, each a row of cards:
 
-A click on anything puts that in focus, and Back returns. The page never draws the whole project, so it reads
-the same with twenty tables or with hundreds. It comes from `lineage.json`, which `ml build` writes: sources,
-seeds, tables, your own Python files (`@model`, with the metrics they read), forecasts and metrics.
-`GET /lineage` answers it all as a graph.
+- **Dashboards**, where the numbers are shown. A card opens the dashboard.
+- **Bookmarked metrics**, or the metrics most others are made from when nothing is bookmarked.
+- **Core tables**, the ones most of the project is built on, each with how much is built straight from it.
+- **Raw data**, by where it comes in: a card for each source, and one for the CSV files kept in the project.
+  A card lists its tables under the shelf.
+- **Areas**, the parts of the project: its models' folders and its metrics' categories.
+
+A shelf never holds more than twelve cards; **See all** opens the rest where it is, with a box to narrow them.
+Every kind of thing has one colour and one drawing (raw data, seeds, steps, facts, dimensions, other tables,
+metrics, dashboards, and orange for what is predicted), the same on every page.
+
+Everything opens its own page. A table's page and a metric's page both carry the same line of stops with
+the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
+its list where it is. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
+the way back to its raw data, what it joins and by which column, and what a change to it reaches: `3 things
+are built from it · 40 tables join to that, with 152 metrics on 8 dashboards`. See
+[the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
+elsewhere, so theirs is drawn here (`/relationships?focus=source.shop.orders`); a link like that to a table
+or a metric opens its own page.
+
+The pages never draw the whole project, so they read the same with twenty tables or with hundreds. It all
+comes from `lineage.json`, which `ml build` writes: sources, seeds, tables, your own Python files (`@model`,
+with the metrics they read), forecasts and metrics. `GET /lineage` answers it as a graph.
 
 ## The map
 

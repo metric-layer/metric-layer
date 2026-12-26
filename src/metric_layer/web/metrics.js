@@ -44,10 +44,13 @@ import { dimPicker } from "./controls/dimpicker.js";
 import { filterControl } from "./controls/filters.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
 import { downloadCsv, fileName } from "./export/csv.js";
+import { loadGraph } from "./lineage/graph.js";
+import { lineageStyles, strip, wayback } from "./lineage/parts.js";
 import { calculationCard } from "./metrics/calculation.js";
 import { moreCard } from "./metrics/more.js";
 import { bookmarkOrigin, forecastOrigin, originFact, predictedTag } from "./metrics/origin.js";
 import { catalogStyles } from "./metrics/tiles.js";
+import { inData } from "./pages/data.js";
 
 export const SECTIONS = metricSections();
 
@@ -259,8 +262,13 @@ const joined = (names) => (names.length < 3 ? names.join(" and ") : `${names.sli
 
 async function detailPage(main, view, name) {
   const { basePath } = view.settings;
-  const [metric] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main)]);
+  // In ml dev's own frame the page also says where the metric comes from, from the lineage graph:
+  // the way back to raw data inside How it's calculated, and the line of stops below the chart.
+  // A graph that can't be read leaves the page as it was.
+  const flow = inData(view) ? Promise.all([loadGraph(view), lineageStyles(main)]).then(([found]) => found, () => null) : null;
+  const [metric, , graph] = await Promise.all([view.api.get(`/metrics/${encodeURIComponent(name)}`), catalogStyles(main), flow]);
   if (view.stale()) return;
+  const here = graph ? graph.nodes.get(`metric.${metric.name}`) : null;
   if (view.settings.chrome === "full") document.title = `${metric.label || metric.name} · Metrics`;
   const explorer = el("div", { class: "explore-area" });
   const buttons = actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label));
@@ -283,7 +291,9 @@ async function detailPage(main, view, name) {
     extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
     recents: page.recents,
   });
-  const calculated = drawn(calculationCard, metric, view);
+  const back = here ? drawn(wayback, view, graph, here, main) : null;
+  const calculated = drawn(calculationCard, metric, view, { below: back ? el("div", { class: "lin" }, back) : null });
+  const stops = here ? drawn(strip, view, graph, here, main) : null;
 
   main.replaceChildren(...[
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"),
@@ -299,6 +309,7 @@ async function detailPage(main, view, name) {
       buttons.length ? el("div", { class: "actions" }, buttons) : null),
     calculated,
     explorer,
+    stops ? el("div", { class: "lin metric-flow" }, stops) : null,
     page.more ? page.more.node : null,
   ].filter(Boolean));
   await explore(explorer, view, metric, page);

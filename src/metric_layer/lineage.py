@@ -75,7 +75,9 @@ def graph(manifest: dict, *, files: dict[str, str] | None = None, reads: dict[st
             edges.add((f"metric.{forecasts[table]}", node))
         else:
             name = f"{source.get('source_name')}.{table}"
-            add({"id": f"source.{name}", "kind": "source", "name": name, "file": _file(source.get("original_file_path"))}, unique)
+            add({"id": f"source.{name}", "kind": "source", "name": name, "file": _file(source.get("original_file_path")),
+                 **({"description": str(source["description"])} if source.get("description") else {}),
+                 **({"relation": str(source["relation_name"])} if source.get("relation_name") else {})}, unique)
     for unique, node in each("nodes"):
         kind = node.get("resource_type")
         if kind in TABLES:
@@ -135,10 +137,12 @@ def project_lineage(ws: Workspace) -> dict:
     """GET /lineage: {"nodes", "edges", "links"} for a page to walk.
 
     A node: id, kind (source, seed, model, snapshot, python, forecast, metric, dashboard), name, label,
-    description, file. A table adds role, rows, metrics (how many are counted from it) and predicted; a
-    metric adds format, featured and predicted. An edge goes the way the data does. A link is a join:
-    {"from", "to", "column", "key", "entity", "kind"}, from the table that points to the one it points at."""
-    from . import catalog, curation, dashboard_api
+    description, file. A table adds role, rows, metrics (how many are counted from it), materialized
+    and predicted; a raw table adds relation, where the build knows it; a metric adds format, featured,
+    predicted, category and expression (how it is calculated, in words). An edge goes the way the data
+    does. A link is a join: {"from", "to", "column", "key", "entity", "kind"}, from the table that points
+    to the one it points at."""
+    from . import calculation, catalog, curation, dashboard_api
     from . import relationships
 
     data = load(ws)
@@ -156,11 +160,15 @@ def project_lineage(ws: Workspace) -> dict:
         kind, name = node["kind"], node["name"]
         if node["id"] in fold:
             continue
-        shown = {"id": node["id"], "kind": kind, "name": name, "label": node.get("label") or name, "description": "", "file": node.get("file")}
+        shown = {"id": node["id"], "kind": kind, "name": name, "label": node.get("label") or name,
+                 "description": node.get("description") or "", "file": node.get("file")}
+        if kind == "source" and node.get("relation"):
+            shown["relation"] = node["relation"]
         if kind in TABLES:
             model = tables.get(name) or {}
             shown.update(description=model.get("description") or "", role=model.get("role") or catalog.role_of(kind, model),
                          rows=model.get("rowsAbout"), metrics=len(catalog._shown_metrics(model, held)),
+                         materialized=model.get("materialized") or node.get("materialized"),
                          predicted=bool(model.get("madeBy")) or _makes_forecast(name, metrics))
         elif kind == "metric":
             metric = metrics.get(name) or {}
@@ -168,7 +176,8 @@ def project_lineage(ws: Workspace) -> dict:
                 continue
             place = placed.get(name)
             shown.update(label=metric.get("label") or shown["label"], description=metric.get("description") or "", format=metric.get("format"),
-                         featured=bool(place and place.featured), predicted=catalog._predicted(metric))
+                         featured=bool(place and place.featured), predicted=catalog._predicted(metric),
+                         category=place.category if place and place.category_from else None, expression=_said(calculation, ws, name))
         nodes[node["id"]] = shown
     edges = {(fold.get(a, a), fold.get(b, b)) for a, b in data["edges"]}
     for metric, names in dashboard_api._dashboards_using(ws).items():
@@ -180,6 +189,14 @@ def project_lineage(ws: Workspace) -> dict:
               "key": link["to"]["column"], "entity": link["entity"], "kind": link["kind"]} for link in relationships.map(ws)["links"]]
     return {"nodes": list(nodes.values()), "edges": sorted([a, b] for a, b in edges if a != b and a in nodes and b in nodes),
             "links": [link for link in links if link["from"] in nodes and link["to"] in nodes]}
+
+
+def _said(calculation, ws: Workspace, name: str) -> str:
+    """How a metric is calculated, in words, as the Metrics list writes it; nothing when it can't be said."""
+    try:
+        return calculation.words(ws, name) or ""
+    except Exception:  # noqa: BLE001 - one metric that can't be put in words leaves the graph whole
+        return ""
 
 
 def _makes_forecast(name: str, metrics: dict[str, dict]) -> bool:

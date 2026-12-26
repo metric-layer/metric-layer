@@ -91,41 +91,41 @@ def test_data_has_three_tabs_at_the_old_addresses(site, opened):  # noqa: F811
     o = opened()
     page = o.page
     page.goto(f"{site}/models")
-    page.locator(".data-table tbody tr[data-name]").first.wait_for()
+    page.locator(".tlist-row[data-name]").first.wait_for()
     assert page.locator("h1").inner_text() == "Data" and page.title() == "Tables · Data"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     tabs = page.get_by_role("navigation", name="Data").get_by_role("link")
     page.wait_for_function(f"() => {ROOT}.querySelector('.line-tab-count').textContent !== ''")
     assert [text.split("\n")[0] for text in tabs.all_inner_texts()] == ["Tables", "Lineage", "Exports"]
     assert tabs.nth(0).get_attribute("aria-current") == "page" and tabs.nth(1).get_attribute("href") == "/relationships"
-    total = page.evaluate("fetch('/api/models?limit=1').then((r) => r.json()).then((b) => b.all)")
-    assert tabs.nth(0).inner_text().split("\n")[1] == str(total)
-    # the list under Facts, Dimensions and Other; one chip, Fact or Dimension, on a table's own page
-    # (what a table holds is its band's heading; each row keeps it for a screen reader)
-    assert [text.strip() for text in page.locator(".data-table thead th").all_text_contents()] == ["Table", "What it is", "Holds", "Rows", "Metrics", "Made by"]
-    assert page.locator(".data-table .data-group").all_text_contents() == ["Facts", "Dimensions", "Seeds", "Other"]
-    row = page.locator(".data-table tr[data-name=fct_marketing]")
-    assert row.locator("td.data-holds").text_content() == "Facts" and row.locator("td.data-made").inner_text().endswith(".sql")
-    assert page.locator(".data-table .type-chip").count() == 0
-    # search and the tiles still filter, and live in the link
+    # the tab counts what the list holds under All tables: every table of the project and what a model writes, not the raw data
+    held = [node for node in page.evaluate("fetch('/api/lineage').then((r) => r.json())")["nodes"] if node["kind"] not in ("metric", "dashboard", "source")]
+    assert tabs.nth(0).inner_text().split("\n")[1] == str(len(held)) == page.locator(".rail-item[data-value=all] .rail-count").inner_text()
+    # the list under a heading for each kind, laid out like the Metrics list; a row says what is built on it
+    assert page.locator(".tlist-head [role=columnheader]").all_text_contents() == ["Table", "What it is", "Built on it", "Rows"]
+    assert page.locator(".tlist-rows").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == ["Facts", "Dimensions", "Models", "Other tables", "Seeds"]
+    row = page.locator(".tlist-row[data-name=fct_marketing]")
+    assert row.get_attribute("data-role") == "fact" and row.get_by_role("link").get_attribute("href") == "/models/fct_marketing"
+    assert page.locator(".tlist .type-chip").count() == 0
+    # search and the side list still filter, and live in the link
     page.get_by_role("searchbox", name="Search tables").fill("dim_")
     page.wait_for_function("() => location.search.includes('search=dim_')")
-    page.wait_for_function(f"() => [...{ROOT}.querySelectorAll('.data-table tbody tr[data-name]')].every((row) => row.dataset.name.startsWith('dim_'))")
+    page.wait_for_function(f"() => [...{ROOT}.querySelectorAll('.tlist-row[data-name]')].every((row) => row.dataset.name.startsWith('dim_'))")
     page.get_by_role("searchbox", name="Search tables").fill("")
     page.wait_for_function("() => !location.search.includes('search')")
-    page.get_by_role("button", name="Dimensions").click()
+    page.get_by_role("navigation", name="Which tables to list").get_by_role("button", name="Dimensions").click()
     page.wait_for_function("() => location.search.includes('role=dimension')")
-    # a table's page: Data › Tables › its name, with its label as a detail
+    # a table's page: Data › Tables › its kind, with its kind as a pill beside its name
     page.goto(f"{site}/models/fct_marketing")
     page.locator(".crumbs").wait_for()
-    assert page.locator(".crumbs").inner_text().replace("\n", " ").split() == ["Data", "Tables", "fct_marketing"]
-    assert page.title() == "fct_marketing · Tables · Data" and page.locator("h1 .type-chip").inner_text() == "Fact"
+    assert page.locator(".crumbs").inner_text().replace("\n", " ").split() == ["Data", "Tables", "Facts"]
+    assert page.title() == "fct_marketing · Tables · Data" and page.locator("h1 .kind-pill").inner_text() == "Fact"
     assert page.locator(".side-nav [aria-current=page]").inner_text() == "Data"
     page.locator(".crumbs").get_by_role("link", name="Tables").click()
     page.wait_for_function("() => location.pathname === '/models'")
-    # Lineage: the project by stage; changing links is one quiet button away
+    # Lineage: the project as a line of stops and shelves; changing links is one quiet link away
     page.get_by_role("navigation", name="Data").get_by_role("link", name="Lineage").click()
-    page.locator(".lg-stage").first.wait_for()
+    page.locator(".lin-page .flowline").wait_for()
     assert page.url.endswith("/relationships") and page.title() == "Lineage · Data"
     assert page.locator("h1").inner_text() == "Data" and page.locator(".crumbs").count() == 0
     assert page.get_by_role("button", name="Link two tables").count() == 0
@@ -149,7 +149,7 @@ def test_data_has_no_exports_tab_when_the_server_has_none(site, opened):  # noqa
     page = o.page
     _edit(page, "**/api/project", lambda body: body["features"].update(exports=False))
     page.goto(f"{site}/relationships")
-    page.locator(".lg-stage").first.wait_for()
+    page.locator(".lin-page .flowline").wait_for()
     assert [text.split("\n")[0] for text in page.get_by_role("navigation", name="Data").get_by_role("link").all_inner_texts()] == ["Tables", "Lineage"]
     # a role that may not explore has no Data at all
     o2 = opened()

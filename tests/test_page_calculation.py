@@ -16,7 +16,7 @@ What is here:
 - a predicted metric, with its notes in dashed orange; a running total's note; conditions in words;
 - the keyboard, aria-expanded and aria-controls, focus rings, 44 px targets on a phone;
 - nothing is wider than the window, however long the formula;
-- an answer with no `calculation` has no card, and the definition as written is under Where it comes from; a name the answer doesn't hold is plain text;
+- an answer with no `calculation` has no card, and the definition as written is under Where it's defined; a name the answer doesn't hold is plain text;
 - a label that is markup stays text.
 """
 
@@ -149,7 +149,7 @@ def sentence(node) -> str:
 
 
 def facts(page) -> dict[str, str]:
-    """What the row Where it comes from says (its key is still "developers"), opened."""
+    """What the row Where it's defined says (its key is still "developers"), opened."""
     fold = page.locator(".more-card .fold[data-fold=developers]")
     if fold.locator(".fold-head").get_attribute("aria-expanded") != "true":
         fold.locator(".fold-head").click()
@@ -187,7 +187,7 @@ def test_a_ratio_reads_as_a_sentence_and_the_definition_card_doesnt_repeat_it(si
     }}""")
     # the card says the definition, so the folded rows don't say it again
     assert page.get_by_role("heading", name="Definition").count() == 0
-    assert list(facts(page)) == ["Counted from", "Defined in", "Lineage", "Change"]
+    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
     assert fits(o)
 
 
@@ -284,7 +284,7 @@ def test_a_simple_metric_shows_its_table_and_the_sql_that_makes_it(site, opened)
     assert sentence(card.locator(".calc-formula")) == "Gross adds = Sum of gross_adds"
     assert card.locator(".calc-tok").count() == 0 and card.get_by_role("link", name="Open Gross adds").count() == 0
     assert squash(card.locator(".calc-from").inner_text()) == "From the table fct_marketing · dated by date"
-    assert list(facts(page)) == ["Counted from", "Defined in", "Lineage", "Change"]
+    assert list(facts(page)) == ["Counted from", "Defined in", "Change"]
     fold = card.get_by_role("button", name="The SQL that makes fct_marketing")
     assert fold.get_attribute("aria-expanded") == "false"
     assert not any(url.endswith("/sql") for url in o.requests)  # asked for only when someone opens it
@@ -319,7 +319,7 @@ def test_conditions_and_running_totals_are_said_in_words(site, opened):
     card = go(page, site, "website_spend")
     assert sentence(card.locator(".calc-formula")) == (
         "Website spend = Sum of ad_spend where Channel is Paid search and Date is on or after 1 Jan 2026")
-    assert "channel__name" in facts(page)["Filter, as written"]  # in its own words, under Where it comes from
+    assert "channel__name" in facts(page)["Filter, as written"]  # in its own words, under Where it's defined
     card = go(page, site, "big_days")
     assert sentence(card.locator(".calc-formula")) == "Big days = Count of rows where gross_adds is more than 10"
     assert card.locator(".calc-where code").all_inner_texts() == ["gross_adds"]  # a column's own name is set as code

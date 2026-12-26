@@ -1,14 +1,15 @@
 // Data, in ml dev's own frame (chrome "full"): one place for the tables the metrics are counted
 // from, how they link, and what is sent out. Its tabs are three pages that keep their addresses:
 //
-//   Tables    /models          every dbt model and seed (../models/list.js)
-//   Lineage   /relationships   everything from raw data to dashboards, one thing at a time (../lineage/page.js)
+//   Tables    /models          every table of the project, by its kind (../models/tables.js)
+//   Lineage   /relationships   the project from raw data to dashboards, on shelves (../lineage/page.js)
 //   Exports   /exports         the tables written for other tools (../exports.js), when the server has them
 //
 // Each of those pages draws dataHead() where its own title was. In a host's frame (chrome
 // "embedded") they keep their own names and titles, and nothing here is used.
 
 import { el } from "../dom.js";
+import { isData, loadGraph } from "../lineage/graph.js";
 import { allowed, pages } from "../registry.js";
 
 export const DATA_TABS = [
@@ -36,8 +37,15 @@ function counts(view, tabs) {
   if (kept && kept.built === built) return kept.found;
   const api = view.client(null); // not the shown page's signal: the answer outlives it
   const ask = (path, read) => (tabs.some((tab) => tab.path === path) ? api.get(path === "/models" ? "/models?limit=1" : path).then(read, () => null) : Promise.resolve(null));
+  // The tables are counted as the Tables list counts "All tables" (models/tables.js): everything
+  // in the project that holds rows, so the two numbers on that page are one. Without the lineage
+  // (an older server), the tables the server lists.
+  const listed = () => ask("/models", (answer) => (typeof answer.all === "number" ? answer.all : typeof answer.total === "number" ? answer.total : null));
+  const counted = () => (tabs.some((tab) => tab.path === "/models")
+    ? loadGraph(view).then((graph) => [...graph.nodes.values()].filter((node) => isData(node) && node.kind !== "source").length || listed(), listed)
+    : Promise.resolve(null));
   const found = Promise.all([
-    ask("/models", (answer) => (typeof answer.all === "number" ? answer.all : typeof answer.total === "number" ? answer.total : null)),
+    counted(),
     ask("/exports", (answer) => (Array.isArray(answer.exports) ? answer.exports.length : null)),
   ]).then(([tables, exports]) => ({ "/models": tables, "/exports": exports }));
   COUNTS.set(view.root, { built, found });

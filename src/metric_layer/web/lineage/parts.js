@@ -1,0 +1,388 @@
+// The pieces Lineage, a table's page, the Tables list and a metric's page are made of, so a kind
+// of thing looks and reads the same wherever it is named (lineage.css draws them):
+//
+//   tile        a kind's small drawing in the kind's colour; filled for what a page is about
+//   thing       a tile and a name, a link to the thing's page
+//   scard       a card for a shelf: what it is, its name, a line about it, a note
+//   shelf       a title, a count and a row of cards to flick through; "See all" opens it in place
+//   flowline    the line of stops from raw data to dashboards
+//   strip       that line with one thing in the middle: what is behind it, what is built on it
+//   wayback     one line from a thing back to the raw data under it
+//   finder      the search box that finds anything
+//   thingRows   a list of things, each with what it is
+//
+// Anything here that redraws after a pick does it through steadily() (dom.js), so the page never
+// moves under the reader.
+
+import { el, steadily } from "../dom.js";
+import { plural } from "../format.js";
+import { icon } from "../icons.js";
+import { catalogStyles, num, pageLink } from "../metrics/tiles.js";
+import { GROUPS, STOPS, areaOf, built, calcWords, find, groupOf, hops, hrefOf, kindWord, label, parents, soft, spine, stopOf, tableOf, what } from "./graph.js";
+
+const sheets = new WeakMap(); // the stylesheet's link -> a promise for it
+let made = 0; // for ids
+
+// Links lineage.css into the root `node` lives in, once, after catalog.css. Resolves when both
+// have loaded, so a page can wait and never draw unstyled.
+export function lineageStyles(node) {
+  const root = node.getRootNode();
+  const holder = root instanceof Document ? root.head : root;
+  const linked = holder.querySelector("link[data-ml-lineage]");
+  if (linked && sheets.has(linked)) return sheets.get(linked);
+  const catalog = catalogStyles(node);
+  const sheet = el("link", { rel: "stylesheet", href: new URL("./lineage.css", import.meta.url).href, "data-ml-lineage": "" });
+  const loaded = new Promise((resolve) => {
+    sheet.addEventListener("load", resolve);
+    sheet.addEventListener("error", resolve);
+  });
+  const ready = Promise.all([catalog, loaded]);
+  sheets.set(sheet, ready);
+  const after = holder.querySelector("link[data-ml-relationships]") || holder.querySelector("link[data-ml-catalog]");
+  if (after) after.after(sheet);
+  else holder.append(sheet);
+  return ready;
+}
+
+// A count as a big number says it: 1,265, 14K, 1.2M.
+export function short(n) {
+  if (typeof n !== "number") return "—";
+  if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(Math.abs(n) >= 1e7 ? 0 : 1).replace(/\.0$/, "")}M`;
+  if (Math.abs(n) >= 1e4) return `${Math.round(n / 1e3)}K`;
+  return Math.round(n).toLocaleString("en-US");
+}
+export const some = (names, most = 3) => (names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", "));
+// A filter reads a space and an underscore alike, as the search box does: "order items" finds order_items.
+const flat = (text) => String(text || "").toLowerCase().replace(/[\s_]+/g, " ").trim();
+const has = (text, want) => flat(text).includes(flat(want));
+
+// ---- a kind's tile ----
+
+const symbol = (node) => (node.format === "currency" ? "$" : node.format === "percent" ? "%" : "#");
+
+// tile(node | group, size?, filled?): a metric's tile says what its number is ($, #, %).
+export function tile(of, size = null, filled = false) {
+  const group = typeof of === "string" ? of : groupOf(of);
+  const node = el("span", { class: `kind-tile k-${group}${filled ? " filled" : ""}`, title: GROUPS[group].one, "aria-hidden": "true" },
+    group === "metric" && typeof of !== "string" ? symbol(of) : icon(GROUPS[group].glyph, 16));
+  if (size) node.style.setProperty("--s", `${size}px`);
+  return node;
+}
+
+// The pill of everything predicted, as the Metrics list and a metric's page wear it.
+export const predictedMark = (node) => (node && node.predicted && groupOf(node) !== "predicted"
+  ? el("span", { class: "forecast-tag", title: "Made by a prediction" }, "Predicted") : null);
+
+// A thing by name: its tile and its name, a link to its page.
+export function thing(view, node, { boxed = false, link = true, size = null, filled = false } = {}) {
+  const content = [tile(node, size, filled), el("span", { class: "sr" }, `${kindWord(node)}: `), el("span", { class: "thing-name" }, label(node))];
+  const attrs = { class: `thing${boxed ? " boxed" : ""}`, title: label(node) };
+  return link ? pageLink(view, hrefOf(view, node), content, attrs) : el("span", attrs, content);
+}
+
+// ---- a list of things ----
+
+// thingRows(view, graph, nodes, {why, right, most, page}): each a thing, what it is, and a word on the right.
+export function thingRows(view, graph, nodes, { why = null, right = null, most = 12, page = null } = {}) {
+  const box = el("div", {});
+  const draw = (all) => {
+    const shown = all ? nodes : nodes.slice(0, most);
+    box.replaceChildren(el("ul", { class: "thing-rows" }, shown.map((node) => el("li", { class: "thing-row" }, thing(view, node),
+      el("span", { class: "thing-why" }, why ? why(node) : node.kind === "metric" ? calcWords(node) : what(node)),
+      el("span", { class: "thing-right" }, right ? right(node) : kindWord(node))))));
+    if (!all && nodes.length > most) {
+      const more = el("button", { type: "button", class: "lin-more" }, `Show all ${num(nodes.length)}`);
+      more.addEventListener("click", () => steadily(box, page || box, () => draw(true)));
+      box.append(more);
+    }
+  };
+  draw(false);
+  return box;
+}
+
+// A small box that narrows a list as you type.
+function filterBox(text, onInput) {
+  const input = el("input", { type: "search", class: "field", placeholder: text, "aria-label": text, autocomplete: "off", spellcheck: "false" });
+  input.addEventListener("input", () => onInput(input.value.trim().toLowerCase()));
+  const box = el("label", { class: "lin-filter" }, icon("search", 14), input);
+  box.input = input;
+  return box;
+}
+export { filterBox, has };
+
+// ---- a card of a shelf ----
+
+// scard(view, graph, node, foot?): `foot` is the note under it, in place of what it is made from.
+export function scard(view, graph, node, foot = null) {
+  const made = parents(graph, node.id).length;
+  const from = node.kind === "metric" ? tableOf(graph, node.id) : null;
+  const notes = foot || [
+    from ? `from ${label(from)}` : made ? `made from ${num(made)}` : groupOf(node) === "source" ? "where it starts" : null,
+    !from && built(graph, node.id) ? `${num(built(graph, node.id))} built on it` : null,
+  ].filter(Boolean).map((text) => el("span", {}, text));
+  return pageLink(view, hrefOf(view, node), [
+    el("div", { class: "scard-top" }, tile(node, 30), el("span", { class: "scard-kind" }, predictedMark(node), kindWord(node))),
+    el("div", { class: "scard-name" }, soft(label(node))),
+    el("div", { class: "scard-what" }, node.kind === "metric" ? calcWords(node) || what(node) : what(node)),
+    el("div", { class: "scard-foot" }, notes),
+  ], { class: `scard k-${groupOf(node)}`, title: label(node) });
+}
+
+// ---- a shelf ----
+
+// shelf(page, title, count, items, draw, {big, shown, named}) -> the section, or null with nothing to show.
+//   draw(item, under)   a card; `under` is a box below the row a card may fill (a place's tables)
+//   named(item)         the words a filter matches, when the items aren't nodes
+export function shelf(page, title, count, items, draw, { big = false, shown = 12, named = null } = {}) {
+  if (!items.length) return null;
+  const id = `shelf-${++made}`;
+  const row = el("div", { class: "shelf-row", id });
+  const under = el("div", { class: "shelf-below" });
+  const box = el("section", { class: `shelf${big ? " is-big" : ""}${items.length <= 4 ? " fits" : ""}`, "aria-label": title });
+  let all = false;
+  let want = "";
+  const see = items.length > 4 ? el("button", { type: "button", class: "shelf-see", "aria-expanded": "false", "aria-controls": id }) : null;
+  const words = named || ((item) => `${label(item)} ${item.name || ""}`);
+  const filter = filterBox(`Find in these ${num(items.length)}`, (text) => {
+    want = text;
+    steadily(box, page, fill);
+  });
+  filter.classList.add("shelf-filter");
+  function fill() {
+    const list = all ? (want ? items.filter((item) => has(words(item), want)) : items) : items.slice(0, shown);
+    row.replaceChildren(...list.map((item) => draw(item, under)));
+    if (!list.length) row.append(el("p", { class: "shelf-none" }, `Nothing here matches "${want}".`));
+    if (!all && items.length > shown) {
+      const more = el("button", { type: "button", class: "scard is-more" }, `See all ${num(items.length)}`);
+      more.addEventListener("click", toggle);
+      row.append(more);
+    }
+    if (see) {
+      see.replaceChildren(all ? "Show fewer" : `See all ${num(items.length)}`, icon(all ? "chevron" : "right", 12));
+      see.setAttribute("aria-expanded", String(all));
+      see.setAttribute("aria-label", `${all ? "Show fewer" : `See all ${num(items.length)}`}: ${title}`);
+    }
+    box.classList.toggle("is-all", all);
+    filter.hidden = !(all && items.length > 16);
+  }
+  // Opens in place: the shelf's title stays where it is on screen, whatever its length now.
+  function toggle() {
+    const inRow = row.contains(row.getRootNode().activeElement);
+    all = !all;
+    if (!all) {
+      want = "";
+      filter.input.value = "";
+    }
+    steadily(box, page, fill, head);
+    if (!all) row.scrollLeft = 0;
+    if (inRow && see) see.focus({ preventScroll: true });
+  }
+  if (see) see.addEventListener("click", toggle);
+  const head = el("div", { class: "shelf-head" }, el("h2", {}, title), count ? el("span", { class: "shelf-count" }, count) : null, see);
+  box.append(head, filter, row, under);
+  fill();
+  return box;
+}
+
+// ---- the line of stops ----
+
+// flowline(stops, {head, caps, panel, cols, label}): stops are {key, node}; each draws the stretch
+// to the next one, from its own colour to the next one's.
+export function flowline(stops, { head = null, caps = null, panel = null, cols = null, label: says = "" } = {}) {
+  stops.forEach((stop, at) => {
+    if (stops[at + 1]) stop.node.style.setProperty("--next", `var(--k-${stops[at + 1].key})`);
+  });
+  const box = el("section", { class: "flowline", "aria-label": says },
+    head ? el("h2", { class: "flowline-head" }, head) : null, caps,
+    el("ol", { class: "flowline-row" }, stops.map((stop) => el("li", {}, stop.node))), panel);
+  box.style.setProperty("--cols", cols || `repeat(${stops.length}, minmax(0, 1fr))`);
+  return box;
+}
+
+// Where a thing sits: what is behind it and what is built on it, as numbers. Each number opens a
+// list of those things under the line, nearest first.
+export function strip(view, graph, node, page) {
+  const behind = hops(graph, node.id, "up");
+  const ahead = hops(graph, node.id, "down");
+  const side = (far) => STOPS.map((stop, at) => ({ ...stop, list: [...far.keys()].filter((id) => id !== node.id).map((id) => graph.nodes.get(id)).filter((each) => stopOf(each) === at) }))
+    .filter((group) => group.list.length);
+  const left = side(behind);
+  const right = side(ahead);
+  if (!left.length && !right.length) return null;
+  const id = `strip-${++made}`;
+  const panel = el("div", { class: "strip-panel", id, role: "region" });
+  panel.hidden = true;
+  let open = null;
+  const buttons = [];
+  let box = null;
+  const stat = (group, far, word) => {
+    const many = group.list.length === 1 ? group.one : group.many;
+    const button = el("button", { type: "button", class: `stop k-${group.key}`, "aria-expanded": "false", "aria-controls": id },
+      tile(group.key, 36, true), el("span", { class: "stop-count" }, short(group.list.length)), el("span", { class: "stop-label" }, many));
+    button.setAttribute("aria-label", `${num(group.list.length)} ${many.toLowerCase()} ${word === "back" ? "behind it" : "built on it"}`);
+    button.addEventListener("click", () => {
+      open = open === button ? null : button;
+      steadily(box, page, () => {
+        for (const each of buttons) each.setAttribute("aria-expanded", String(each === open));
+        panel.hidden = !open;
+        panel.replaceChildren(...(open ? [listing(view, graph, group, far, word, node, page)] : []));
+        if (open) panel.setAttribute("aria-label", panel.querySelector("h3").textContent);
+      }, button);
+    });
+    buttons.push(button);
+    return { key: group.key, node: button };
+  };
+  const group = groupOf(node);
+  const here = { key: group, node: el("div", { class: `stop is-here k-${group}`, "aria-current": "true" }, tile(node, 44, true),
+    el("span", { class: "stop-name" }, soft(label(node))), el("span", { class: "stop-kind" }, kindWord(node))) };
+  const cap = (text, from, span) => {
+    const made_ = el("span", {}, text);
+    made_.style.gridColumn = `${from} / span ${span}`;
+    return made_;
+  };
+  const caps = el("div", { class: "flowline-caps", "aria-hidden": "true" },
+    left.length ? cap("Behind it", 1, left.length) : null, right.length ? cap("Built on it", left.length + 2, right.length) : null);
+  box = flowline([...left.map((each) => stat(each, behind, "back")), here, ...right.map((each) => stat(each, ahead, "on"))],
+    { caps, panel, label: "Where it sits, from raw data to dashboards", cols: [...left.map(() => "minmax(0, 1fr)"), "minmax(0, 1.5fr)", ...right.map(() => "minmax(0, 1fr)")].join(" ") });
+  return box;
+}
+
+// The things of one stop, nearest first; a long list starts with eight and can be searched.
+function listing(view, graph, group, far, word, node, page) {
+  const list = [...group.list].sort((a, b) => far.get(a.id) - far.get(b.id) || built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b)));
+  const rows = el("div", {});
+  let all = false;
+  let want = "";
+  const draw = () => {
+    const hits = want ? list.filter((each) => has(label(each), want) || has(each.name, want)) : list;
+    const shown = all || want ? hits : hits.slice(0, 8);
+    rows.replaceChildren(shown.length ? el("ul", { class: "thing-rows" }, shown.map((each) => el("li", { class: "thing-row" }, thing(view, each),
+      el("span", { class: "thing-why" }, each.kind === "metric" ? calcWords(each) || what(each) : what(each)),
+      el("span", { class: "thing-right" }, `${plural(far.get(each.id), "step")} ${word}`)))) : el("p", { class: "thing-none" }, `Nothing here matches "${want}".`));
+    if (shown.length < hits.length) {
+      const more = el("button", { type: "button", class: "lin-more" }, `Show all ${num(hits.length)}`);
+      more.addEventListener("click", () => {
+        all = true;
+        steadily(rows, page, draw);
+      });
+      rows.append(more);
+    }
+  };
+  const filter = list.length > 8 ? filterBox(`Find in these ${num(list.length)}`, (text) => {
+    want = text;
+    steadily(rows, page, draw);
+  }) : null;
+  draw();
+  const many = (list.length === 1 ? group.one : group.many).toLowerCase();
+  return el("div", {}, el("div", { class: "strip-panel-head" },
+    el("h3", {}, `${num(list.length)} ${many} ${word === "back" ? "behind" : "built on"} ${label(node)}`), filter), rows);
+}
+
+// ---- the way back ----
+
+// One line from a thing back to the raw data under it; a long middle is folded to a count.
+export function wayback(view, graph, node, page, { label: says = "Back to raw data" } = {}) {
+  const path = spine(graph, node.id);
+  if (path.length < 2) return null;
+  const line = el("ol", { class: "wayback-line" });
+  const draw = (all) => {
+    const show = all || path.length <= 6 ? path.map((each) => [each]) : [[path[0]], [path[1]], [path[2]], ["gap", path.length - 5], [path[path.length - 2]], [path[path.length - 1]]];
+    line.replaceChildren(...show.map(([each, count], at) => {
+      const arrow = at ? el("span", { class: "wayback-sep", "aria-hidden": "true" }, icon("back", 12)) : null;
+      if (each !== "gap") return el("li", {}, arrow, thing(view, each, { size: 20 }));
+      const gap = el("button", { type: "button", class: "wayback-gap", title: "Show every step" }, `${count} more`);
+      gap.setAttribute("aria-label", `${count} more steps: show them`);
+      gap.addEventListener("click", () => {
+        steadily(line, page, () => draw(true));
+        line.querySelector("a")?.focus({ preventScroll: true });
+      });
+      return el("li", {}, arrow, gap);
+    }));
+  };
+  draw(false);
+  return el("div", { class: "wayback" }, el("span", { class: "wayback-label" }, says), line);
+}
+
+// ---- finding anything ----
+
+// finder(view, graph, {onPick}) -> the box. `/` focuses it, the arrows move, Enter picks.
+export function finder(view, graph, { onPick = null } = {}) {
+  const main = view.main;
+  const id = `lin-found-${++made}`;
+  // A phone has no room for the long line: its placeholder would be cut mid-word.
+  const text = main.clientWidth && main.clientWidth < 560 ? "Find a table or a metric" : `Find any of ${num(graph.nodes.size)} tables, metrics and dashboards`;
+  const input = el("input", { type: "search", class: "field search-field", placeholder: text, "aria-label": "Find a table, metric or dashboard", autocomplete: "off", spellcheck: "false",
+    role: "combobox", "aria-expanded": "false", "aria-controls": id, "aria-autocomplete": "list" });
+  const found = el("ul", { class: "lin-found", id, role: "listbox", "aria-label": "Matches" });
+  found.hidden = true;
+  let matches = [];
+  let active = -1;
+  const mark = (to) => {
+    active = matches.length ? (to + matches.length) % matches.length : -1;
+    [...found.children].forEach((row, at) => {
+      row.classList.toggle("active", at === active);
+      row.setAttribute("aria-selected", String(at === active));
+    });
+    if (active >= 0) input.setAttribute("aria-activedescendant", found.children[active].id);
+    else input.removeAttribute("aria-activedescendant");
+    found.children[active]?.scrollIntoView({ block: "nearest" });
+  };
+  const close = () => {
+    found.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+  };
+  const take = (node) => {
+    input.value = "";
+    close();
+    input.blur();
+    if (onPick) onPick(node);
+    else view.go(hrefOf(view, node));
+  };
+  input.addEventListener("input", () => {
+    const asked = input.value.trim();
+    matches = find(graph, asked).map((each) => graph.nodes.get(each));
+    found.replaceChildren(...(matches.length ? matches.map((node, at) => {
+      const row = el("li", { class: "lin-found-row", role: "option", id: `${id}-${at}`, "aria-selected": "false" },
+        tile(node, 26), el("span", { class: "lin-found-name" }, label(node)),
+        el("span", { class: "lin-found-kind" }, `${kindWord(node)} · ${areaOf(graph, node.id)}`));
+      row.addEventListener("pointerdown", (event) => event.preventDefault()); // the box keeps the focus
+      row.addEventListener("click", () => take(node));
+      return row;
+    }) : asked ? [el("li", { class: "lin-found-none", role: "option", "aria-disabled": "true" }, `Nothing is called "${asked}".`)] : []));
+    found.hidden = !asked;
+    input.setAttribute("aria-expanded", String(Boolean(asked)));
+    mark(0);
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (found.hidden) return;
+      event.preventDefault();
+      mark(active + (event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Enter" && !found.hidden && matches[active]) {
+      event.preventDefault();
+      take(matches[active]);
+    } else if (event.key === "Escape" && !found.hidden) {
+      event.stopPropagation();
+      input.value = "";
+      close();
+    }
+  });
+  input.addEventListener("blur", close);
+  input.addEventListener("focus", () => {
+    if (input.value.trim()) input.dispatchEvent(new Event("input"));
+  });
+  // `/` focuses the box, unless something is being typed into.
+  function onKey(event) {
+    if (view.stale() || !input.isConnected || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.key !== "/") return;
+    const root = main.getRootNode();
+    const outer = document.activeElement;
+    if (outer && outer !== document.body && outer !== (root.host || null) && !main.contains(outer)) return;
+    const at = root.activeElement || null;
+    if (at && at.matches("input, textarea, select, [contenteditable]")) return;
+    event.preventDefault();
+    input.focus();
+  }
+  document.addEventListener("keydown", onKey, { signal: view.signal });
+  return el("div", { class: "lin-begin" },
+    el("div", { class: "search-box lin-find" }, icon("search", 18), input, el("kbd", { class: "kbd", "aria-hidden": "true" }, "/")), found);
+}

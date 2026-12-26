@@ -138,7 +138,7 @@ function picture(view, model, data) {
 // On a table's page in ml dev's own frame this is the page's one card about links, so it is
 // called Links and speaks of tables; a host's page has its own Relationships card above it.
 export function joinsModelSection(model, view) {
-  // In ml dev's own frame a table's page draws its place in the lineage itself (../lineage/picture.js).
+  // In ml dev's own frame a table's page says what it joins itself: the Group by shelf and the Joins fold (../lineage/thing.js).
   if (!model || !model.name || !allowed(view, "explore") || inData(view)) return null;
   const plain = false;
   return joinsCard(view, (data) => {

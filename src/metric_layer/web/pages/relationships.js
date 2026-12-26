@@ -7,8 +7,9 @@
 //   a metric's page      a Joins card: what the metric's semantic model joins
 //   a model's page       a Joins card: its links out and in, column to column
 //
-// In ml dev's own frame the same address is Data's Lineage tab: the explorer (../lineage/page.js),
-// with the page above one quiet button away, at /relationships?edit=1.
+// In ml dev's own frame the same address is Data's Lineage tab: where the project begins, from raw
+// data to dashboards (../lineage/page.js), with the page above one quiet link away, at
+// /relationships?edit=1.
 //
 // A page registered with nav: {parent: "/relationships"} is a tab beside the map (Part 12's
 // Generate). On such a page the shell's own row reads "Relationships | Generate" (ml.js

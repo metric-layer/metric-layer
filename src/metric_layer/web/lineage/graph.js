@@ -2,7 +2,8 @@
 // with the way the data flows between them and the joins between tables. Read once for each
 // build, then indexed, so stepping from one thing to the next asks the server nothing.
 //
-//   nodes   {id, kind, name, label, description, file, role?, rows?, metrics?, format?, featured?, predicted?}
+//   nodes   {id, kind, name, label, description, file, role?, rows?, metrics?, format?, featured?,
+//            predicted?, expression?, category?}
 //           kind: source, seed, model, snapshot, python, forecast, metric, dashboard
 //           role (tables): fact, dimension, step (a table only other tables are built from), seed, other
 //   edges   [from, to], the way the data flows
@@ -10,6 +11,9 @@
 //
 // Two things here are never mixed up: what a thing is built from and feeds (edges), and what a
 // table joins to (links).
+//
+// Every page that names a thing says what kind it is the same way: one word, one drawing and one
+// colour for each group (GROUPS; the colours are ml.css's --k-* and the tile is parts.js's).
 
 import { icon } from "../icons.js";
 
@@ -25,7 +29,8 @@ export function loadGraph(view) {
   return cache.get(key);
 }
 
-function index(answer) {
+// A graph of what is given: the pages' own, and a page that has only one table to show.
+export function index(answer) {
   const nodes = new Map((Array.isArray(answer.nodes) ? answer.nodes : []).filter((node) => node && node.id).map((node) => [node.id, node]));
   const up = new Map();
   const down = new Map();
@@ -45,9 +50,15 @@ function index(answer) {
     push(joinsTo, link.from, link);
     push(joinedBy, link.to, link);
   }
-  const graph = { nodes, up, down, joinsTo, joinedBy };
-  for (const list of [up, down]) for (const [key, ids] of list) list.set(key, [...new Set(ids)].sort((a, b) => order(graph, a) - order(graph, b) || label(nodes.get(a)).localeCompare(label(nodes.get(b)))));
+  const graph = { nodes, up, down, joinsTo, joinedBy, kept: new Map() };
+  for (const list of [up, down]) for (const [key, ids] of list) list.set(key, [...new Set(ids)].sort((a, b) => stopOf(nodes.get(a)) - stopOf(nodes.get(b)) || label(nodes.get(a)).localeCompare(label(nodes.get(b)))));
   return graph;
+}
+
+// What is worked out once for a graph and asked for again and again.
+function kept(graph, key, make) {
+  if (!graph.kept.has(key)) graph.kept.set(key, make());
+  return graph.kept.get(key);
 }
 
 // A thing's name as people read it; a Python file by its last folder and name.
@@ -56,102 +67,242 @@ export const label = (node) => {
   return node && node.kind === "python" ? text.split("/").slice(-2).join("/") : text;
 };
 
-// A long name with places to break after each _ and /, so it never breaks inside a word.
-export const soft = (text) => String(text).split(/(?<=[_/])/).flatMap((part, at) => (at ? [document.createElement("wbr"), part] : [part]));
+// A long name with places to break after each _ . and /, so it never breaks inside a word.
+export const soft = (text) => String(text).split(/(?<=[_/.])/).flatMap((part, at) => (at ? [document.createElement("wbr"), part] : [part]));
 
 // ---- what a thing is ----
 
-// The stages of a project, in the order the data moves through them.
-export const STAGES = [
-  { key: "raw", one: "Raw data", many: "Raw data", says: "Sources and seeds: where the data comes in" },
-  { key: "step", one: "Step", many: "Steps", says: "Tables only other tables are built from: staging and in-between" },
-  { key: "dimension", one: "Dimension", many: "Dimensions", says: "What you group by" },
-  { key: "fact", one: "Fact", many: "Facts", says: "What you count" },
-  { key: "other", one: "Table", many: "Other tables", says: "Tables nothing is counted from" },
-  { key: "predict", one: "Prediction", many: "Predictions", says: "Forecasts and the project's own Python models" },
-  { key: "metric", one: "Metric", many: "Metrics", says: "The numbers people ask for" },
-  { key: "dashboard", one: "Dashboard", many: "Dashboards", says: "Where the numbers are shown" },
-];
-const STAGE_AT = new Map(STAGES.map((stage, at) => [stage.key, at]));
+// The groups, each with its word for one and for many, and its drawing.
+export const GROUPS = {
+  source: { one: "Raw data", many: "Raw data", glyph: "database", says: "Data loaded into the warehouse from outside" },
+  seed: { one: "Seed", many: "Seeds", glyph: "seed", says: "A CSV file kept in the project and loaded as a table" },
+  step: { one: "Step", many: "Steps", glyph: "step", says: "A table only other tables are built from" },
+  fact: { one: "Fact", many: "Facts", glyph: "fact", says: "What you count: one row for each thing that happened" },
+  dimension: { one: "Dimension", many: "Dimensions", glyph: "dimension", says: "What you group by: one row for each customer, product or day" },
+  other: { one: "Table", many: "Other tables", glyph: "table", says: "A table nothing is counted from" },
+  predicted: { one: "Model", many: "Models", glyph: "trend", says: "A prediction made in Python, or a forecast" },
+  metric: { one: "Metric", many: "Metrics", glyph: "metric", says: "A number people ask for" },
+  dashboard: { one: "Dashboard", many: "Dashboards", glyph: "dashboard", says: "Where the numbers are shown" },
+};
 
-export function stageOf(node) {
+export function groupOf(node) {
   if (!node) return "other";
-  if (node.kind === "source" || node.kind === "seed") return "raw";
-  if (node.kind === "metric" || node.kind === "dashboard") return node.kind;
-  if (node.kind === "python" || node.kind === "forecast") return "predict";
-  return ["fact", "dimension", "step"].includes(node.role) ? node.role : "other";
+  if (node.kind === "model" || node.kind === "snapshot") return node.role && node.role !== "seed" && GROUPS[node.role] ? node.role : "other";
+  if (node.kind === "python" || node.kind === "forecast") return "predicted";
+  return GROUPS[node.kind] ? node.kind : "other";
 }
-const order = (graph, id) => STAGE_AT.get(stageOf(graph.nodes.get(id))) ?? 9;
-
-// The word for one thing, and the drawing that goes with it.
-const WORDS = { source: "Source", seed: "Seed", snapshot: "Snapshot", python: "Python model", forecast: "Forecast", metric: "Metric", dashboard: "Dashboard" };
-const ROLE_WORDS = { fact: "Fact", dimension: "Dimension", step: "Step", seed: "Seed" };
-export const kindWord = (node) => (node.kind === "model" || node.kind === "snapshot" ? ROLE_WORDS[node.role] || WORDS[node.kind] || "Table" : WORDS[node.kind] || "Table");
-const GLYPHS = { source: "database", seed: "seed", python: "code", forecast: "trend", metric: "metric", dashboard: "dashboard" };
-const ROLE_GLYPHS = { fact: "fact", dimension: "dimension", step: "step", seed: "seed" };
-export const kindGlyph = (node) => (node.kind === "model" || node.kind === "snapshot" ? ROLE_GLYPHS[node.role] || "table" : GLYPHS[node.kind] || "table");
+export const kindWord = (node) => GROUPS[groupOf(node)].one;
+export const kindGlyph = (node) => GROUPS[groupOf(node)].glyph;
 export const kindIcon = (node, size = 14) => icon(kindGlyph(node), size);
 
-// What a thing is, in a sentence.
-export function sentenceOf(node) {
-  if (node.kind === "source") return "A source: raw data loaded into the warehouse from outside.";
-  if (node.kind === "seed") return "A seed: a CSV file kept in the project and loaded as a table.";
-  if (node.kind === "python") return "The project's own Python model: it reads metrics and writes a table of predictions.";
-  if (node.kind === "forecast") return "A forecast: ml predicts a metric ahead and keeps the days in a table.";
-  if (node.kind === "metric") return "A metric: a number people ask for.";
-  if (node.kind === "dashboard") return "A dashboard: where metrics are shown.";
-  return { fact: "A fact table: what you count, one row for each thing that happened.",
-    dimension: "A dimension table: what you group by, one row for each customer, product or day.",
-    step: "A step: a table only other tables are built from." }[node.role] || "A table nothing is counted from.";
+// The stops of the line from raw data to dashboards, in the order the data flows. A model (a
+// prediction made in Python, a forecast) has a stop of its own, after the tables it reads.
+export const STOPS = [
+  { key: "source", one: "Raw table", many: "Raw tables" },
+  { key: "step", one: "Step", many: "Steps" },
+  { key: "fact", one: "Table", many: "Tables" },
+  { key: "predicted", one: "Model", many: "Models" },
+  { key: "metric", one: "Metric", many: "Metrics" },
+  { key: "dashboard", one: "Dashboard", many: "Dashboards" },
+];
+const STOP_OF = { source: 0, seed: 0, step: 1, fact: 2, dimension: 2, other: 2, predicted: 3, metric: 4, dashboard: 5 };
+export const stopOf = (node) => STOP_OF[groupOf(node)];
+
+// A table with a page of its own under Tables: a dbt model, a seed or a snapshot.
+export const isTable = (node) => Boolean(node && ["model", "seed", "snapshot"].includes(node.kind));
+// Anything that holds rows: those, and raw tables and what a prediction writes.
+export const isData = (node) => Boolean(node && node.kind !== "metric" && node.kind !== "dashboard");
+// Where a raw table comes in from: the name of its source.
+export const systemOf = (node) => (node && node.kind === "source" ? String(node.name).split(".")[0] : null);
+
+// A description as plain words: a project writes Markdown in them, the page shows sentences.
+export const tidy = (text) => String(text || "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
+export const pretty = (text) => String(text || "").replace(/[_-]+/g, " ").replace(/^\w/, (first) => first.toUpperCase());
+
+// A description's first sentence, cut at a word when it runs long.
+export function firstSentence(text, most = 120) {
+  const clean = tidy(text);
+  if (!clean) return "";
+  const stop = clean.search(/[.!?](\s|$)/);
+  const one = stop > 20 && stop < most ? clean.slice(0, stop) : clean;
+  return one.length > most ? `${one.slice(0, most - 1).replace(/\s+\S*$/, "")}…` : one;
 }
 
-export const isTable = (node) => Boolean(node && ["model", "seed", "snapshot"].includes(node.kind));
+// What a thing is, in a line: what the project says of it, else what its kind says.
+export function what(node, most = 120) {
+  const said = firstSentence(node.description, most);
+  if (said) return said;
+  const group = groupOf(node);
+  if (group === "source") return `Raw data from ${pretty(systemOf(node))}`;
+  if (group === "seed") return "A CSV file kept in the project";
+  if (group === "step") return "A step on the way to a table";
+  if (node.kind === "forecast") return "A forecast: a metric predicted ahead";
+  if (group === "predicted") return "Made by a prediction in Python";
+  return "";
+}
+
+// How a metric is calculated, in words (the server's, as the Metrics list writes it).
+export const calcWords = (node) => String((node && node.expression) || "");
 
 // ---- walking ----
 
 // Everything upstream (way "up") or downstream ("down") of a thing, nearest first.
 export function reach(graph, id, way) {
+  return [...hops(graph, id, way).keys()].slice(1);
+}
+
+// How many steps each thing is from `id`, walking one way: Map(id -> steps), `id` itself at 0.
+export function hops(graph, id, way) {
   const next = way === "up" ? graph.up : graph.down;
-  const seen = new Set([id]);
-  const found = [];
+  const far = new Map([[id, 0]]);
   let edge = [id];
   while (edge.length) {
     const after = [];
     for (const at of edge) {
       for (const to of next.get(at) || []) {
-        if (seen.has(to)) continue;
-        seen.add(to);
-        found.push(to);
+        if (far.has(to)) continue;
+        far.set(to, far.get(at) + 1);
         after.push(to);
       }
     }
     edge = after;
   }
-  return found;
+  return far;
 }
 
-// The same, by stage, in the order of the pipeline: [{stage, ids}].
-export function byStage(graph, ids) {
-  const groups = new Map();
-  for (const id of ids) {
-    const key = stageOf(graph.nodes.get(id));
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(id);
-  }
-  return STAGES.filter((stage) => groups.has(stage.key)).map((stage) => ({ stage, ids: groups.get(stage.key) }));
+export const parents = (graph, id) => graph.up.get(id) || [];
+export const children = (graph, id) => graph.down.get(id) || [];
+export const joinsOut = (graph, id) => graph.joinsTo.get(id) || [];
+export const joinsIn = (graph, id) => graph.joinedBy.get(id) || [];
+
+// How much is built straight from a thing: what every list of things is sorted by, so the first
+// ones are the ones that matter most.
+export const built = (graph, id) => children(graph, id).length;
+export const byBuilt = (graph, nodes) => [...nodes].sort((a, b) => built(graph, b.id) - built(graph, a.id) || label(a).localeCompare(label(b)));
+
+// What a thing is made from, the input closest to it by name first and look-ups last.
+const stem = (name) => String(name).toLowerCase().split(".").pop().replace(/^(fct|fact|dim|stg|int|raw|seed|mt)_/, "");
+const RANK = { metric: 3, step: 2, fact: 2, other: 2, predicted: 2, source: 1, seed: 0, dimension: 0, dashboard: 0 };
+function ordered(graph, id) {
+  const want = stem(graph.nodes.get(id).name);
+  const score = (each) => {
+    const node = graph.nodes.get(each);
+    const own = stem(node.name);
+    return (own === want ? 8 : own.includes(want) || want.includes(own) ? 4 : 0) + RANK[groupOf(node)];
+  };
+  return [...parents(graph, id)].sort((a, b) => score(b) - score(a) || built(graph, b) - built(graph, a) || (a < b ? -1 : 1));
+}
+export const inputs = (graph, id) => kept(graph, `inputs ${id}`, () => ordered(graph, id).map((each) => graph.nodes.get(each)));
+
+// The shortest way back from a thing to where its data starts: [the thing, …, the raw table].
+// It ends at raw data (a raw table or a seed) where there is any behind the thing; only a thing
+// built on none ends at the nearest table nothing is behind (a calendar the project makes).
+export function spine(graph, id) {
+  return kept(graph, `spine ${id}`, () => {
+    const from = new Map([[id, null]]);
+    const way = (at) => {
+      const path = [];
+      for (let each = at; each; each = from.get(each)) path.unshift(each);
+      return path.map((each) => graph.nodes.get(each));
+    };
+    let edge = [id];
+    let start = null; // the nearest thing with nothing behind it, raw or not
+    while (edge.length) {
+      const after = [];
+      for (const at of edge) {
+        if (!parents(graph, at).length && at !== id) {
+          if (["source", "seed"].includes(graph.nodes.get(at).kind)) return way(at);
+          start = start || at;
+        }
+        for (const parent of ordered(graph, at)) {
+          if (from.has(parent)) continue;
+          from.set(parent, at);
+          after.push(parent);
+        }
+      }
+      edge = after;
+    }
+    return start ? way(start) : [graph.nodes.get(id)];
+  });
 }
 
-// How much hangs on a thing: what a list of starting points is sorted by.
-export function weight(graph, id) {
-  const node = graph.nodes.get(id);
-  return (graph.up.get(id) || []).length + (graph.down.get(id) || []).length + (graph.joinedBy.get(id) || []).length
-    + (node && node.featured ? 100 : 0) + (node && node.metrics ? node.metrics * 2 : 0);
+// The table a metric is counted from, through the metrics it is made of.
+export function tableOf(graph, id) {
+  return kept(graph, `table ${id}`, () => {
+    const seen = new Set();
+    let edge = [id];
+    while (edge.length) {
+      const after = [];
+      for (const at of edge) {
+        for (const parent of parents(graph, at)) {
+          if (seen.has(parent)) continue;
+          seen.add(parent);
+          if (graph.nodes.get(parent).kind !== "metric") return graph.nodes.get(parent);
+          after.push(parent);
+        }
+      }
+      edge = after;
+    }
+    return null;
+  });
 }
+
+// ---- areas ----
+
+// An area is a folder of the project, at the depth where no one folder holds most of it. A metric
+// takes its category, else its table's area; raw data and seeds take the area most of what reads
+// them is in.
+function areas(graph) {
+  return kept(graph, "areas", () => {
+    const folders = (file) => {
+      const parts = String(file || "").split("/").slice(0, -1);
+      const at = parts.indexOf("models");
+      return at >= 0 ? parts.slice(at + 1) : [];
+    };
+    const all = [...graph.nodes.values()];
+    const models = all.filter((node) => node.kind === "model" || node.kind === "snapshot");
+    let depth = 1;
+    for (; depth < 3; depth += 1) {
+      const count = new Map();
+      for (const node of models) {
+        const key = folders(node.file).slice(0, depth).join("/");
+        count.set(key, (count.get(key) || 0) + 1);
+      }
+      if (Math.max(...count.values(), 0) < models.length * 0.6) break;
+    }
+    const area = new Map();
+    for (const node of models) {
+      const found = folders(node.file).slice(0, depth);
+      if (found.length) area.set(node.id, pretty(found[found.length - 1]));
+    }
+    const vote = (ids) => {
+      const count = new Map();
+      for (const id of ids) if (area.has(id)) count.set(area.get(id), (count.get(area.get(id)) || 0) + 1);
+      return ([...count].sort((a, b) => b[1] - a[1])[0] || [])[0];
+    };
+    for (const node of all) {
+      if (area.has(node.id) || node.kind === "metric" || node.kind === "dashboard") continue;
+      const found = vote(children(graph, node.id)) || vote(parents(graph, node.id));
+      if (found) area.set(node.id, found);
+    }
+    for (const node of all) {
+      if (node.kind !== "metric") continue;
+      const table = tableOf(graph, node.id);
+      area.set(node.id, node.category || (table && area.get(table.id)) || "Other");
+    }
+    for (const node of all) if (!area.has(node.id)) area.set(node.id, node.kind === "dashboard" ? "Dashboards" : "Other");
+    const count = new Map();
+    for (const node of all) count.set(area.get(node.id), (count.get(area.get(node.id)) || 0) + 1);
+    return { of: area, list: [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, size]) => ({ name, size })) };
+  });
+}
+export const areaOf = (graph, id) => areas(graph).of.get(id) || "Other";
+export const areasOf = (graph) => areas(graph).list;
 
 // ---- finding ----
 
 // The things whose name or label holds the words typed, best first: a name that starts with
-// them, then a word in it that does, then anywhere.
+// them, then a word in it that does, then anywhere; among equals, what more is built from.
 export function find(graph, text, most = 12) {
   const words = String(text || "").toLowerCase().split(/[\s_]+/).filter(Boolean);
   if (!words.length) return [];
@@ -164,22 +315,35 @@ export function find(graph, text, most = 12) {
     const whole = words.join(" ");
     const flat = name.replace(/_/g, " ");
     const score = shown === whole || flat === whole ? 0 : shown.startsWith(whole) || flat.startsWith(whole) ? 1
-      : new RegExp(`(^|\\s)${words[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(both) ? 2 : 3;
-    scored.push([score, STAGE_AT.get(stageOf(node)) ?? 9, both.length, node.id]);
+      : new RegExp(`(^|[\\s.])${words[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(both) ? 2 : 3;
+    scored.push([score, -built(graph, node.id), both.length, node.id]);
   }
-  scored.sort((a, b) => a[0] - b[0] || a[2] - b[2] || a[1] - b[1] || (a[3] < b[3] ? -1 : 1));
+  scored.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (a[3] < b[3] ? -1 : 1));
   return scored.slice(0, most).map((each) => each[3]);
 }
 
 // ---- addresses ----
 
+// A thing in focus on Lineage: the page of what has no page elsewhere (a raw table, a model).
 export const explorePath = (view, id = null) => `${view.settings.basePath}/relationships${id ? `?${new URLSearchParams({ focus: id })}` : ""}`;
 
-// A thing's own page, when it has one.
+// A thing's own page, when it has one under Tables, Metrics or Dashboards.
 export function pagePath(view, node) {
   const { basePath } = view.settings;
   if (isTable(node)) return `${basePath}/models/${encodeURIComponent(node.name)}`;
   if (node.kind === "metric") return `${basePath}/metrics/${encodeURIComponent(node.name)}`;
   if (node.kind === "dashboard") return `${basePath}/dashboards/${encodeURIComponent(node.name)}`;
   return null;
+}
+
+// Where a thing opens: every thing has one page.
+export const hrefOf = (view, node) => pagePath(view, node) || explorePath(view, node.id);
+
+// The Tables list, with a group or an area picked.
+export function tablesPath(view, { role = null, area = null } = {}) {
+  const query = new URLSearchParams();
+  if (role) query.set("role", role);
+  if (area) query.set("area", area);
+  const text = query.toString();
+  return `${view.settings.basePath}/models${text ? `?${text}` : ""}`;
 }

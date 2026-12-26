@@ -15,7 +15,7 @@ What is here:
   Recent explores, and only what applies;
 - the rest folded: summaries, Group by grouping the chart, a search past a dozen, rows with
   nothing to say left out, the open rows remembered, and everything the old cards showed now
-  in Ask for it and Where it comes from;
+  in Ask for it and Where it's defined;
 - everyday words outside those two rows; the keyboard; a phone; names that are markup;
 - mounted by a host in a narrow frame, where the page goes by its own width; an older server.
 """
@@ -164,9 +164,9 @@ def test_the_top_says_what_it_is_in_everyday_words(site, opened):
     assert description.evaluate("(node) => getComputedStyle(node).fontSize") == "16px"
     # no file path, no code name, no Open the file above the cards
     assert page.locator(".metric-head .file, .metric-head .name-chip, .metric-head .actions").count() == 0
-    # the cards, in order
+    # the cards, in order; the line of stops (where it sits, from raw data to dashboards) is under How it's doing
     assert page.evaluate(f"""() => [...{ROOT}.querySelector('.metric-head').parentElement.children].filter((each) => !each.hidden)
-        .map((each) => each.classList[each.classList.length - 1])""") == ["crumbs", "metric-head", "calc-card", "explore-area", "more-card"]
+        .map((each) => each.classList[each.classList.length - 1])""") == ["crumbs", "metric-head", "calc-card", "explore-area", "metric-flow", "more-card"]
     assert page.locator(".card h2").all_inner_texts()[:2] == ["How it's calculated", "How it's doing"]
     # outside the rows about queries and files the page uses no modelling words
     outside = page.evaluate(f"""() => {{
@@ -470,7 +470,7 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
         "Used in Channels and brands, Growth overview",
         "Related metrics Gross adds, Spend, Channels, Gross billings",
         "Ask for it ml query cpa --by brand__name --grain month --dates last_12_months",
-        "Where it comes from fct_marketing · pipeline/models/metrics.yml",
+        "Where it's defined fct_marketing · pipeline/models/metrics.yml",
         "Recent explores The last 10, kept in this browser",
     ]
     heads = rows.locator(".fold-head")
@@ -534,7 +534,7 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
 
     changed(page, "cpa", change)
     go(page, site, "cpa")
-    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "Ask for it", "Where it comes from", "Recent explores"]
+    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "Ask for it", "Where it's defined", "Recent explores"]
     assert squash(row(page, "split", open_=False).locator(".fold-sum").inner_text()) == "Way 00, Way 01, Way 02 and 12 more"
     body = row(page, "split")
     search = body.get_by_role("searchbox", name="Search 15 ways to group")
@@ -554,12 +554,13 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
     page.unroute("**/api/metrics/cpa")
     changed(page, "cpa", bare)
     go(page, site, "cpa")
-    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Ask for it", "Where it comes from", "Recent explores"]
+    assert page.locator(".more-card .fold-title").all_inner_texts() == ["Ask for it", "Where it's defined", "Recent explores"]
 
 
-def test_the_last_rows_say_how_to_ask_for_it_and_where_it_comes_from_once(site, opened):
-    """What the page above already says (type, aggregation, expression, filter, format, category, grains)
-    isn't said again; what is left is how to ask for it, where it comes from, and the explores run here."""
+def test_the_last_rows_say_how_to_ask_for_it_and_where_it_is_defined_once(site, opened):
+    """What the page above already says (type, aggregation, expression, filter, format, category, grains,
+    and where it sits between raw data and dashboards) isn't said again; what is left is how to ask
+    for it, where it is defined, and the explores run here."""
     o, page = opened, opened.page
     detail = api(site, "/metrics/cpa")
     go(page, site, "cpa")
@@ -575,16 +576,16 @@ def test_the_last_rows_say_how_to_ask_for_it_and_where_it_comes_from_once(site, 
     page.locator(".toast", has_text="Command copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == detail["example"]["command"]
     assert ask.get_by_role("button", name="Copy: For an AI tool (MCP arguments)").count() == 1
-    # Where it comes from: the table and the file as links, and only what the page doesn't say elsewhere
+    # Where it's defined: the table and the file as links, and only what the page doesn't say elsewhere
+    # (what it is built from and where it is used is the line of stops above: tests/test_page_relationships.py)
     source = row(page, "developers")
     facts = {squash(fact.locator("dt").inner_text()): squash(fact.locator("dd").inner_text()) for fact in source.locator(".dev-fact").all()}
     assert facts == {
         "Counted from": "fct_marketing its columns, links and SQL are on the table's page",
         "Defined in": "pipeline/models/metrics.yml Open the file",
-        "Lineage": "See what it is built from, and where it is used",
         "Change": "Down is good (guessed from the name)",
     }
-    assert source.get_by_role("link", name="See what it is built from, and where it is used").get_attribute("href") == "/relationships?focus=metric.cpa"
+    assert source.get_by_role("link", name="See what it is built from, and where it is used").count() == 0
     assert source.get_by_role("link", name="fct_marketing", exact=True).get_attribute("href") == "/models/fct_marketing"
     assert source.locator(".rel-joins").count() == 0  # the table's page draws its links
     # Recent explores: its own row

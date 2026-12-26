@@ -130,7 +130,7 @@ def test_room_lent_below_is_given_back(site, page):
     box = page.get_by_role("searchbox").first
     before = put_near_the_top(page, box)
     box.fill("dim_brands")
-    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.models-table tbody tr[data-name]').length === 1")
+    page.wait_for_function("() => document.getElementById('ml').shadowRoot.querySelectorAll('.tlist-row[data-name]').length === 1")
     quiet(page)
     assert abs(top_of(box) - before) < 3
     page.evaluate("scrollTo(0, 0)")
