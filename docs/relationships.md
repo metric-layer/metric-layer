@@ -33,8 +33,7 @@ Everything opens its own page. A table's page and a metric's page both carry the
 the thing on it: what is behind it on one side, what is built on it on the other, each a count that opens
 its list where it is. The first stop is **Raw data** there too, counting raw tables and seeds together. A dimension that tables only join has, on its far side, what it groups the numbers of:
 those tables, their metrics and the dashboards that show them, tied to it by a dashed line. A table's page also says how it is made (`fct_orders = stg_orders + stg_payments`),
-one way back to its raw data, what it joins and by which column, and what a change to it reaches: `Built from
-it: 2 tables and 1 metric · 40 more tables join those, which puts 152 more metrics and 8 dashboards in reach`. See
+one way back to its raw data, and what it joins and by which column. See
 [the catalog](catalog.md#the-tables-data--tables). A raw table, a forecast and a Python model have no page
 elsewhere, so theirs is drawn here (`/relationships?focus=source.shop.orders`); a link like that to a table
 or a metric opens its own page, and one to nothing the project has says so above the page.

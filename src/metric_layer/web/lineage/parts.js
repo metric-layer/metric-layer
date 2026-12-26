@@ -782,10 +782,11 @@ export function more(view, { text, says, title, items, right = null, className =
 
 // fileChip(view, path, says, open?) -> a button: the file's name. A press opens the file where ml
 // dev can (`open()` asks it to), else copies its path.
-export function fileChip(view, path, says, open = null, { whole = false } = {}) {
-  const name = whole ? String(path) : String(path).split("/").pop(); // whole: where no folders are written beside it
+export function fileChip(view, path, says, open = null, { whole = false, shown = null } = {}) {
+  // whole: where no folders are written beside it; shown: the way to it from another file ("../orders.yml")
+  const name = shown || (whole ? String(path) : String(path).split("/").pop());
   const can = Boolean(open && view.features.openFile);
-  const button = el("button", { type: "button", class: "thing-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, name));
+  const button = el("button", { type: "button", class: "thing-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, soft(name)));
   button.setAttribute("aria-label", `${says}: ${path}. ${can ? "Open the file" : "Copy the path"}`);
   button.addEventListener("click", async () => {
     const root = button.closest(".ml");

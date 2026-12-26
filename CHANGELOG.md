@@ -29,10 +29,11 @@ its GitHub release has its section here as the notes.
   page with its headings and lists. `GET /models/{name}` carries the columns' descriptions, and `GET /lineage` says
   how each metric is calculated and its category, how each table is kept, where a raw table is in the warehouse,
   and which tables a Python file writes: a Python model is named for its table, not its file.
-- A table's page says what the object is in the warehouse (**Type**: Table, View, Incremental table, Dynamic
-  table and so on, with the settings the project set for it, such as `strategy merge` and `unique key id`), its
-  full name there with a button that copies it, and where it is **in the project**: its folders, its file and the
-  file that describes it. `GET /models/{name}` carries the settings as `config`.
+- A table's page has a strip of facts under its description, a small caption over each. What it is: its **Type**
+  (Table, View, Incremental table, Dynamic table and so on), each setting the project set for it (**Strategy**,
+  **Unique key**, **Cluster by**…) and its **Rows**. Where it is: **In the warehouse** (its full name, with a button
+  that copies it), **In the project** (its folders and its file) and **Described in** (the file that describes it).
+  `GET /models/{name}` carries the settings as `config`.
 - The Tables list has the project's **Folders** down the side, as a tree with their own names and counts; a pick
   is kept in the address (`/models?folder=…`), and a folder on a table's page opens the list there.
 - A count that stands for more (`+2`, `+ 10 more`, `2 more`) opens what it stands for, as a small list beside it,
@@ -58,16 +59,16 @@ its GitHub release has its section here as the notes.
   box, the kinds of table down the side (Facts, Dimensions, Models, Other tables, Steps, Seeds and Raw data), and each
   row with what is built on it. A table's page reads top to bottom: what it is, where it sits between raw data and
   dashboards, how it is made, shelves of its metrics, the tables it can be grouped by and the dashboards it shows
-  on, its columns under what they are for, and its joins, folded. A metric's page says the way back to raw data
+  on, its **Columns** under what they are for, and its joins, folded. A metric's page says the way back to raw data
   under its calculation and where it sits under its chart, and ends with how to ask for it and where it is defined,
   without saying again what the page already says. On a table's page the metrics shelf is **Metrics** (the ones
-  defined on that table, simple ones first), the columns a metric counts straight from are under **Simple
-  metrics**, every column has its type after its name, and the summary is the first paragraph of the description.
+  defined on that table, simple ones first), the tables built straight from it are **Downstream models**, every
+  column has its type after its name and the metrics that count it on its row, and the summary is the first
+  paragraph of the description.
 - The pages say only what is true of the project. A thing with no description says **No description yet**. A
   table is summed up everywhere by the same two numbers, `92 metrics · 9 tables`: the metrics defined on it and the
   tables built straight from it. The way back to raw data follows the input with the shortest way and says **One
-  way back to raw data** where there were others, with a `+3` that opens them. **What a change reaches** names
-  each number, and none is counted twice.
+  way back to raw data** where there were others, with a `+3` that opens them.
 - "Split by" is "Group by" everywhere: on the pages, in messages and in the docs. Links and `by:` work as before.
 - Customers from some channels now stay longer than others, so the sample's churn, revenue and lifetime value moved a
   little. Sales, traffic and marketing cost are as they were.

@@ -41,6 +41,12 @@ pytestmark = pytest.mark.browser
 
 # The page's root: everything is drawn inside #ml's shadow root.
 ROOT = "document.getElementById('ml').shadowRoot"
+
+
+def facts_of(page) -> list[list[str]]:
+    """The strip of facts under a thing's description: its lines (what it is, where it is), each fact as "Caption: what it says"."""
+    return page.evaluate(f"""() => [...{ROOT}.querySelectorAll(".thing-page .about .about-line")].map((line) => [...line.querySelectorAll(".about-cell")].map((cell) =>
+      cell.querySelector("dt").textContent + ": " + cell.querySelector("dd").innerText.replace(/\\s+/g, " ").trim()))""")
 FEATURED = {"gross_adds", "predicted_gross_adds", "spend", "cpa"}  # the template's catalog.yml
 SHAPES = [(1280, "light"), (1280, "dark"), (390, "light"), (390, "dark")]
 
@@ -1152,13 +1158,14 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     assert page.locator("h1 .kind-pill").get_attribute("title").startswith("What you count")
     # one look, top to bottom: where it sits, how it is made, what is built on it, what is in it, and the rest folded
     assert page.locator(".thing-page > section, .thing-page .shelf").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == [
-        "Where it sits, from raw data to dashboards", "How it's made", "Metrics", "Group by", "Built from it", "Shown on", "What's in it", "More about fct_marketing"]
+        "Where it sits, from raw data to dashboards", "How it's made", "Metrics", "Group by", "Downstream models", "Shown on", "Columns", "More about fct_marketing"]
     assert page.get_by_role("heading", name="For developers").count() == 0 and page.get_by_role("heading", name="Relationships").count() == 0
-    # three quiet rows under its name: what it is in the warehouse, its name there and about how many rows, and its folders and files
+    # a strip of facts under its name, a caption over each: what it is (its type, about how many rows), then where it is
+    # (its name in the warehouse, its file under its folders, and the file beside it that describes it)
     about = page.locator(".thing-page .about")
-    assert [squash(text) for text in about.locator(".about-row").all_inner_texts()] == [
-        "Type Table", "In the warehouse warehouse.main.fct_marketing About 32K rows", "In the project pipeline models fct_marketing.sql described in metrics.yml"]
-    assert about.locator(".type-pill").get_attribute("title") == "Each run builds the whole table again"
+    assert facts_of(page) == [["Type: Table", "Rows: About 32K"],
+                              ["In the warehouse: warehouse.main.fct_marketing", "In the project: pipeline models fct_marketing.sql", "Described in: metrics.yml"]]
+    assert about.locator(".about-type").get_attribute("title") == "Each run builds the whole table again"
     file = about.locator(".thing-file").first
     assert file.get_attribute("title") == "The file that makes it: pipeline/models/fct_marketing.sql"
     assert about.locator(".thing-file").nth(1).get_attribute("title").startswith("The file that describes it: pipeline/models/metrics.yml")
@@ -1168,7 +1175,7 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     assert [squash(text).rsplit(" ", 4)[0] for text in counted.all_inner_texts()][:2] == ["# Simple Gross adds Sum of gross_adds", "$ Simple Spend Sum of ad_spend"]
     assert counted.locator(".scard-kind").all_inner_texts() == ["Simple", "Simple", "Simple", "Simple", "Ratio"]
     assert page.locator(".shelf[aria-label='Group by'] a.scard").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))") == ["/models/dim_brands", "/models/dim_channels"]
-    # each column once, under what it is for: the key, a link and to where, a date, the metrics that count it
+    # each column once, under what it is for: the key, a link and to where, a date, the rest; the metrics that count a column are on its row
     detail = api(site, "/models/fct_marketing")
     columns = page.evaluate(f"""() => Object.fromEntries([...{ROOT}.querySelectorAll(".cols-card .cols-group")].map((group) => [
       group.querySelector(".cols-title").firstChild.textContent.trim(),
@@ -1178,10 +1185,14 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     # every column says its type after its name; the right side is for what it is used for
     assert columns["Links to other tables"] == ["brand_name varchar Links to Dimension: dim_brands", "channel_name varchar Links to Dimension: dim_channels, counted by # Metric: Channels"]
     assert columns["Dates"] == ["date date"]
-    assert "gross_adds integer Counted by # Metric: Gross adds" in columns["Simple metrics"] and "ad_spend integer Counted by $ Metric: Spend" in columns["Simple metrics"]
-    assert "Counted by metrics" not in columns and columns["Everything else"] == ["group_name varchar"]
-    # each group says how many columns it has: "Simple metrics 3 columns", never a bare number that reads as metrics
-    assert page.locator(".cols-card .cols-title small").all_inner_texts() == ["1 column", "2 columns", "1 column", "3 columns", "1 column"]
+    # the columns a metric counts have no group of their own (the Metrics shelf lists those metrics): they are with the other columns
+    assert list(columns) == ["Key", "Links to other tables", "Dates", "Other columns"]
+    assert "gross_adds integer Counted by # Metric: Gross adds" in columns["Other columns"] and "ad_spend integer Counted by $ Metric: Spend" in columns["Other columns"]
+    assert "group_name varchar" in columns["Other columns"] and len(columns["Other columns"]) == 4
+    # each group says how many columns it has ("Dates 1 column"); the last one's name says they are columns, so it has the number alone
+    assert page.locator(".cols-card .cols-title small").all_inner_texts() == ["1 column", "2 columns", "1 column", "4"]
+    # the card is "Columns", with how many beside its title as a shelf has its number
+    assert squash(page.get_by_role("region", name="Columns").locator(".card-head").inner_text()) == f"Columns {len(detail['columns'])}"
     assert page.locator(".cols-card").get_by_role("link", name=re.compile("dim_brands")).get_attribute("href") == "/models/dim_brands"
     # the SQL that makes it, folded
     page.get_by_role("button", name="The SQL that makes fct_marketing").click()
@@ -1222,9 +1233,8 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     # the project says nothing of it: the page says so, quietly, and then what a seed is. No line is made up
     assert page.locator(".thing-what").inner_text() == "No description yet · A CSV file kept in the project and loaded as a table"
     assert page.locator(".thing-what .no-desc").inner_text() == "No description yet" and page.locator(".thing-what-more").is_hidden()
-    assert [squash(text) for text in page.locator(".about .about-row").all_inner_texts()] == [
-        "Type Seed", "In the warehouse warehouse.main.sample_brands About 5 rows", "In the project pipeline seeds sample_brands.csv"]
-    assert page.locator(".about .type-pill").get_attribute("title") == "A CSV file kept in the project and loaded as a table"
+    assert facts_of(page) == [["Type: Seed", "Rows: About 5"], ["In the warehouse: warehouse.main.sample_brands", "In the project: pipeline seeds sample_brands.csv"]]
+    assert page.locator(".about .about-type").get_attribute("title") == "A CSV file kept in the project and loaded as a table"
     assert [error for error in o.errors if "a section that fails" not in error] == []
     o.errors.clear()
     # a table that isn't there: the page says so in the app's words, with its title and the way back to the list

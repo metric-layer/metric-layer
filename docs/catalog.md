@@ -251,15 +251,19 @@ A table's own page (Data › Tables › its kind) reads top to bottom:
 - its name, its kind and the first paragraph of what the project says of it, on two lines at most;
   **Show all of it** opens the whole of it over the page, with its headings and lists as they were
   written. Where the project says nothing the page says **No description yet**, and what its kind means.
-  Under it, three rows:
-  - **Type**: what the object is in the warehouse (Table, View, Incremental table, Dynamic table,
-    Materialized view, Snapshot, Seed, Ephemeral, Python model), and the settings the project set for it,
-    as `strategy merge`, `unique key id`, `on schema change append_new_columns`, `target lag 1 hour`,
-    `cluster by a, b, c`, with its group and tags. A setting nobody set is left out;
-  - **In the warehouse**: its full name, with a button that copies it, and about how many rows;
-  - **In the project**: its folders, each a link to the Tables list on that folder (for a raw table, to the
-    raw tables named in it), then its file (a press opens it in your editor, or copies its path), and the
-    file that describes it, with its own folders when it is kept somewhere else;
+  Under it, between two thin lines, a strip of facts with a small caption over each:
+  - what it is: **Type** (Table, View, Incremental table, Dynamic table, Materialized view, Snapshot, Seed,
+    Ephemeral, Python model), then each setting the project set for it under its own caption (**Strategy**
+    `merge`, **Unique key** `id`, **On schema change**, **Incremental predicates**, **Target lag**,
+    **Cluster by**, its group and **Tags**), and **Rows** (`About 325K`). A setting nobody set is left out, and
+    a list shows its first two with a `+3` that opens the rest;
+  - where it is: **In the warehouse** (its full name, with a button that copies it), **In the project** (its
+    folders, each a link to the Tables list on that folder, then its file: a press opens it in your editor, or
+    copies its path) and **Described in** (the file that describes it: its name when it is beside the first
+    file, else the way there, `../orders.yml`, with the whole path on hover). A raw table has **Named in**,
+    the file of the project that names it, and a table a Python file predicts has **Predicted by**.
+
+  On a phone the facts are two to a line and the places one under another;
 - **where it sits**: the same line of stops a metric's page has, from raw data to dashboards. A table
   nothing is built on, that other tables join, isn't the end of the line: its far side says what it
   **groups the numbers of** (the tables that join it, the metrics that can be grouped by it, and the
@@ -271,19 +275,18 @@ A table's own page (Data › Tables › its kind) reads top to bottom:
 - shelves of what is around it: **Metrics** (the ones defined on this table, simple ones first, each card
   with its type in dbt's words: Simple, Ratio, Derived, Cumulative or Conversion), **Group by** (the tables
   it joins, so its numbers can be grouped by them, each with the column that does it; **Joins to** on a
-  table with no metrics), **Groups the numbers of** (for a dimension, the tables that join it), **Built from
-  it** (the tables built straight from it) and **Shown on** (dashboards). A long shelf shows twelve and **See
+  table with no metrics), **Groups the numbers of** (for a dimension, the tables that join it), **Downstream
+  models** (the tables built straight from it) and **Shown on** (dashboards). A long shelf shows twelve and **See
   all**, which opens where it is; its box finds a card by anything it prints, its type and formula included;
-- **What's in it**: its columns, each with its type after its name, under what they are for (the key, links
-  to other tables, dates, **Simple metrics** for the columns a metric counts straight from, group by,
-  everything else), each group with how many columns it has, each column with what the project's YAML says
-  of it (code written in backticks is drawn as code, and a table named that way is a link to it). A column's row opens where it is: all of its
-  description, every table it links to and every metric that counts it. A column whose type isn't known yet
-  has a plain mark and no type;
-- folded rows: **Joins** (column to column, with **Edit links**), **What a change reaches** (`Built from it:
-  12 tables and 124 metrics · 6 more tables join those, which puts 86 more metrics in reach`: no number is
-  counted twice), and **Semantic model** (its name, its key and entities, and why the table is a fact or a
-  dimension).
+- **Columns**, with how many beside the title and, past a dozen, a box to find one: each with its type after
+  its name, under what it is for (the key, links to other tables, dates, group by, other columns), each group
+  with how many columns it has, each column with what the project's YAML says of it (code written in
+  backticks is drawn as code, and a table named that way is a link to it) and, on its right, the table it
+  links to and the metrics that count it. A column's row opens where it is: all of its description, every
+  table it links to and every metric that counts it. A column whose type isn't known yet has a plain mark and
+  no type;
+- folded rows: **Joins** (column to column, with **Edit links**) and **Semantic model** (its name, its key
+  and entities, and why the table is a fact or a dimension).
 
 A count that stands for more than is shown (`+2` beside a column's metrics, `+ 10 more` in **How it's
 made**, `2 more` on the way back to raw data) opens what it stands for: a small list beside it, or a sheet

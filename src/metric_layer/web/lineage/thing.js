@@ -9,28 +9,29 @@
 //   what it is      its tile in its kind's colour, its name, its kind, Predicted when it is, and
 //                   the first paragraph of what the project says of it (two lines; "Show all of it"
 //                   opens the whole of it in a sheet over the page). Where the project says
-//                   nothing, "No description yet", and what its kind means. Then three quiet rows:
-//                     Type               what the object is in the warehouse (Table, View,
-//                                        Incremental table…) and the settings the project set for it
-//                     In the warehouse   its full name, with a button that copies it, and its rows
-//                     In the project     its folders, each a link to the Tables list on that
-//                                        folder, and its file (a press opens it, or copies its
-//                                        path); then the file that describes it
+//                   nothing, "No description yet", and what its kind means. Then a strip of
+//                   facts between two hairlines, a small caption over each:
+//                     what it is     Type (Table, View, Incremental table…), each setting the
+//                                    project set for it under its own caption, and its rows
+//                     where it is    In the warehouse (its full name, with a button that copies
+//                                    it), In the project (its folders, each a link to the Tables
+//                                    list on that folder, and its file: a press opens it, or
+//                                    copies its path), Described in (the file that describes it)
 //   where it sits   the line of stops with this thing in the middle: how much is behind it and how
 //                   much is built on it; each number opens the list, nearest first (parts.js's
 //                   strip). A thing with nothing around it says so in a sentence
 //   How it's made   a sentence, `name = input + input + 3 more`, one way back to the raw data in
 //                   one line, and the SQL, folded: the names in its ref() and source() are links
 //   shelves         Metrics (the ones defined on it, simple ones first), Group by (the tables it
-//                   joins), Groups the numbers of (the tables that join it), Built from it (tables),
-//                   Shown on (dashboards)
-//   What's in it    its columns, each with its type, grouped by what each is for: the key, links
-//                   to other tables, dates, what simple metrics count, what you group by, the rest.
-//                   A column's row opens in place: all of its description, every table it links
-//                   to and every metric that counts it
-//   folded          Joins (column to column, and the way to edit them), What a change reaches,
-//                   Semantic model (its name, key and entities, and why the table is a fact or a
-//                   dimension), then what other modules add (registerModelSection)
+//                   joins), Groups the numbers of (the tables that join it), Downstream models
+//                   (the tables built straight from it), Shown on (dashboards)
+//   Columns         how many, then each with its type, grouped by what it is for: the key, links
+//                   to other tables, dates, what you group by, the other columns. A column's row
+//                   opens in place: all of its description, every table it links to and every
+//                   metric that counts it
+//   folded          Joins (column to column, and the way to edit them), Semantic model (its name,
+//                   key and entities, and why the table is a fact or a dimension), then what other
+//                   modules add (registerModelSection)
 //
 // A count that stands for things not shown ("+2", "+ 10 more") opens them as a small list
 // (parts.js's more). A name of a table, a metric, a folder or a file is a link to it wherever it is
@@ -46,8 +47,8 @@ import { drawn, num, pageLink } from "../metrics/tiles.js";
 import { dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
-import { GROUPS, built, byBuilt, carried, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joiners, joinsIn, joinsOut, kindSays, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
-import { allButton, codeLinks, fileChip, filterBox, has, inline, kept, more, openSheet, prose, scard, shelf, short, some, sqlLinks, strip, thing, thingRows, tile, wayback } from "./parts.js";
+import { GROUPS, built, byBuilt, children, folderTree, groupOf, hrefOf, inputs, isData, isTable, joinsIn, joinsOut, kindSays, kindWord, label, pretty, reach, simpleFirst, soft, systemOf, tablesPath, tidy } from "./graph.js";
+import { allButton, codeLinks, fileChip, filterBox, has, inline, kept, more, openSheet, prose, scard, shelf, short, some, sqlLinks, strip, thing, tile, wayback } from "./parts.js";
 
 // What the object is in the warehouse, and what that means in a sentence (the pill's hover).
 const TYPES = {
@@ -78,7 +79,7 @@ const said = (relation) => String(relation || "").replace(/"([^"]+)"/g, "$1");
 const tidyMarks = (text) => String(text || "").replace(/\s+/g, " ").trim();
 let made = 0;
 
-// ---- what it is in the warehouse and in the project: three quiet rows under the description ----
+// ---- what it is and where it is: a strip of facts under the description, a caption over each ----
 
 // What kind of object it is: [its name, what that means].
 function typeOf(node, model) {
@@ -87,19 +88,45 @@ function typeOf(node, model) {
   return TYPES[key] || (key ? [pretty(key), ""] : null);
 }
 
-// The settings the project set for how it is kept, as `name value` (GET /models/{name}'s config:
-// defaults nobody set aren't in it). A list shows three; "+N" opens the rest.
+// One fact: a small caption over its value. A value too long for half a phone's width (some 20
+// letters of code) takes the whole line there.
+function fact(caption, value, attrs = {}) {
+  const says = el("dd", attrs, value);
+  return el("div", { class: `about-cell${says.textContent.length > 20 ? " is-long" : ""}` }, el("dt", {}, caption), says);
+}
+
+// What the developer typed, in the font of code. A list (cluster by, tags) shows its first two;
+// "+N" opens the rest.
+function typed(view, name, values) {
+  const rest = values.slice(2);
+  return [el("code", { title: values.join(", ") }, values.slice(0, 2).join(", ")),
+    rest.length ? more(view, { text: `+${num(rest.length)}`, className: "col-more", items: rest, title: `${name}: ${num(rest.length)} more`,
+      says: `${num(rest.length)} more of ${name}: show ${rest.length === 1 ? "it" : "them"}` }) : null];
+}
+
+// The settings the project set for how it is kept, each under its own caption (GET /models/{name}'s
+// config: defaults nobody set aren't in it).
 function settings(view, model) {
   const config = model && model.config && typeof model.config === "object" ? model.config : {};
   return Object.entries(config).map(([key, value]) => {
     const name = SETTING[key] || key.replace(/_/g, " ");
-    if (value === true) return el("span", { class: "about-pair" }, el("span", { class: "about-key" }, name));
-    const values = (Array.isArray(value) ? value : [value]).map((each) => (each && typeof each === "object" ? String(each.field || JSON.stringify(each)) : String(each)));
-    const rest = values.slice(3);
-    return el("span", { class: "about-pair" }, el("span", { class: "about-key" }, name), el("code", { title: values.join(", ") }, values.slice(0, 3).join(", ")),
-      rest.length ? more(view, { text: `+${num(rest.length)}`, className: "col-more", items: rest, title: `${name}: ${num(rest.length)} more`,
-        says: `${num(rest.length)} more of ${name}: show ${rest.length === 1 ? "it" : "them"}` }) : null);
+    const caption = name.charAt(0).toUpperCase() + name.slice(1);
+    if (typeof value === "boolean") return fact(caption, value ? "Yes" : "No");
+    return fact(caption, typed(view, name, (Array.isArray(value) ? value : [value]).map((each) => (each && typeof each === "object" ? String(each.field || JSON.stringify(each)) : String(each)))));
   });
+}
+
+// A file as it is reached from the folder of the file beside it: its name alone when the two are
+// in one folder, else the shortest way there ("../marts/orders.yml"); its whole path where
+// climbing out would be the longer way to write it.
+function nearPath(path, beside) {
+  if (!beside) return String(path);
+  const to = String(path).split("/");
+  const from = String(beside).split("/").slice(0, -1);
+  let same = 0;
+  while (same < from.length && same < to.length - 1 && from[same] === to[same]) same += 1;
+  const way = [...from.slice(same).map(() => ".."), ...to.slice(same)];
+  return (way.length <= to.length ? way : to).join("/");
 }
 
 function about(view, graph, node, model) {
@@ -113,38 +140,45 @@ function about(view, graph, node, model) {
   // A file where it is in the project: its folders, each a link to what is kept in it (the tables
   // of the project in it; for a raw table, the raw tables named in it), then the file. Only a
   // folder that holds no table of any kind has nothing to open.
-  const place = (path, chip, word = null, folders = true) => el("span", { class: "about-path" }, word ? el("span", { class: "about-word" }, word) : null,
-    (folders ? String(path).split("/").slice(0, -1) : []).flatMap((name, at, all) => {
+  const place = (path, chip) => el("span", { class: "about-path" },
+    String(path).split("/").slice(0, -1).flatMap((name, at, all) => {
       const to = all.slice(0, at + 1).join("/");
       const held = tree.byPath.get(to);
       const raw = held && (group === "source" || !held.count);
-      const link = !held ? el("span", { class: "about-crumb" }, name)
-        : pageLink(view, tablesPath(view, raw ? { role: "source", folder: to } : { folder: to }), name, { class: "about-crumb", title: `The ${raw ? "raw tables named" : "tables"} in ${to}` });
+      const link = !held ? el("span", { class: "about-crumb" }, soft(name))
+        : pageLink(view, tablesPath(view, raw ? { role: "source", folder: to } : { folder: to }), soft(name), { class: "about-crumb", title: `The ${raw ? "raw tables named" : "tables"} in ${to}` });
       return [link, icon("right", 11)];
     }), chip);
-  const folder = (path) => String(path).split("/").slice(0, -1).join("/");
   const copy = relation ? el("button", { type: "button", class: "about-copy", title: "Copy the name" }, icon("copy", 13)) : null;
   if (copy) {
     copy.setAttribute("aria-label", `Copy the name ${said(relation)}`);
     copy.addEventListener("click", () => copyText(copy.closest(".ml"), said(relation), "Name copied."));
   }
   const defined = list(model && model.metricsDefined);
-  const rows = [
-    type ? ["Type", [el("span", { class: "type-pill", ...(type[1] ? { title: type[1] } : {}) }, type[0]), ...settings(view, model),
-      model && model.group ? el("span", { class: "about-pair" }, el("span", { class: "about-key" }, "group"), el("code", {}, String(model.group))) : null,
-      ...list(model && model.tags).map((tag) => el("span", { class: "chip" }, tag))]] : null,
-    relation || rowsAbout !== null ? ["In the warehouse", [
-      relation ? el("span", { class: "about-name" }, el("span", { class: "mono" }, soft(said(relation))), copy) : null,
-      rowsAbout !== null ? el("span", { class: "about-note" }, `About ${short(rowsAbout)} ${rowsAbout === 1 ? "row" : "rows"}`) : null]] : null,
-    file || (model && (model.yamlFile || model.madeBy)) ? ["In the project", [
-      file ? place(file, fileChip(view, file, group === "seed" ? "The CSV file it is loaded from" : group === "source" ? "The file that names it" : group === "predicted" ? "The file that predicts it" : "The file that makes it",
-        model ? () => api().post(`/models/${encodeURIComponent(model.name)}/open`, {}) : null), group === "source" ? "named in" : null) : null,
-      // The file that describes it, with its own folders when it is kept somewhere else.
-      model && model.yamlFile ? place(model.yamlFile, fileChip(view, model.yamlFile, "The file that describes it", () => api().post(`/models/${encodeURIComponent(model.name)}/open`, { file: "yaml" })),
-        "described in", folder(model.yamlFile) !== folder(file || "")) : null,
-      model && model.madeBy ? place(model.madeBy, fileChip(view, model.madeBy, "The Python file that predicts it", defined[0] ? () => api().post("/open", { made: defined[0].name }) : null), "predicted by") : null]] : null,
+  const tags = list(model && model.tags).map(String);
+  // What it is: its type, each setting that is set, and its rows where they are counted.
+  const what = [
+    type ? fact("Type", type[0], { class: "about-type", ...(type[1] ? { title: type[1] } : {}) }) : null,
+    ...settings(view, model),
+    model && model.group ? fact("Group", typed(view, "group", [String(model.group)])) : null,
+    tags.length ? fact("Tags", typed(view, "tags", tags)) : null,
+    rowsAbout !== null ? fact("Rows", `About ${short(rowsAbout)}`) : null,
   ].filter(Boolean);
-  return rows.length ? el("dl", { class: "about" }, rows.map(([name, value]) => el("div", { class: "about-row" }, el("dt", {}, name), el("dd", {}, value)))) : null;
+  // Where it is: its name in the warehouse, its file under its folders, and the file that
+  // describes it, written from the first one's folder so the long path is there once.
+  const where = [
+    relation ? fact("In the warehouse", el("span", { class: "about-name" }, el("span", { class: "mono" }, soft(said(relation))), copy)) : null,
+    file ? fact(group === "source" ? "Named in" : "In the project", place(file, fileChip(view, file,
+      group === "seed" ? "The CSV file it is loaded from" : group === "source" ? "The file that names it" : group === "predicted" ? "The file that predicts it" : "The file that makes it",
+      model ? () => api().post(`/models/${encodeURIComponent(model.name)}/open`, {}) : null))) : null,
+    model && model.yamlFile ? fact("Described in", fileChip(view, model.yamlFile, "The file that describes it",
+      () => api().post(`/models/${encodeURIComponent(model.name)}/open`, { file: "yaml" }), { shown: nearPath(model.yamlFile, file) })) : null,
+    // The Python file that predicts it is kept elsewhere in the project: under its own folders.
+    model && model.madeBy ? fact("Predicted by", place(model.madeBy, fileChip(view, model.madeBy, "The Python file that predicts it",
+      defined[0] ? () => api().post("/open", { made: defined[0].name }) : null))) : null,
+  ].filter(Boolean);
+  const lines = [[what, "is-what", "What it is"], [where, "is-where", "Where it is"]].filter(([cells]) => cells.length);
+  return lines.length ? el("div", { class: "about" }, lines.map(([cells, kind, says]) => el("dl", { class: `about-line ${kind}`, "aria-label": says }, cells))) : null;
 }
 
 // The first paragraph of what a project wrote: up to the first blank line, heading or list.
@@ -217,12 +251,13 @@ function madeLine(view, graph, node, sql = false) {
   return line;
 }
 
-// ---- What's in it: the columns, grouped by what each is for ----
+// ---- Columns: grouped by what each is for ----
 function columnsCard(view, graph, node, model, page) {
   const named = codeLinks(view, graph, node.id); // a table named in a column's description is a link to it
   const columns = list(model && model.columns);
-  const card = el("section", { class: "card cols-card", "aria-label": "What's in it" });
-  const title = el("div", { class: "card-titles" }, el("h2", {}, "What's in it"));
+  const card = el("section", { class: "card cols-card", "aria-label": "Columns" });
+  // Its title with how many beside it, as a shelf has its number.
+  const title = el("div", { class: "card-titles" }, el("h2", {}, "Columns"), columns.length ? el("span", { class: "shelf-count" }, num(columns.length)) : null);
   if (!columns.length) {
     card.append(el("div", { class: "card-head" }, title), el("p", { class: "cols-none" }, node.kind === "source" ? "Raw data comes in as it is: its columns aren't described in the project."
       : groupOf(node) === "predicted" ? "What it writes is read by the tables built on it." : "Its columns aren't known yet. Run ml build."));
@@ -250,15 +285,17 @@ function columnsCard(view, graph, node, model, page) {
     const name = (out.find((each) => each.entity === entity.name) || {}).to;
     return [name ? ["model", "seed", "snapshot"].map((kind) => graph.nodes.get(`${kind}.${name}`)).find(Boolean) || { name } : { name: entity.name }];
   };
+  // The metrics counted straight from a column are on its row, not a group of their own: the
+  // Metrics shelf lists them.
   const counted = new Map(columns.map((column) => [column.name, metricsUsing(defined, column.name)]).filter(([, users]) => users.length));
+  const REST = "Other columns";
   const dated = (column) => (dimensionOf(column) || {}).type === "time" || ["clock", "calendar"].includes(kindOf(column.type).glyph);
   const groups = [
     ["Key", (column) => { const entity = entityOf(column); return Boolean(entity && entity.type !== "foreign"); }],
     ["Links to other tables", (column) => Boolean(targets(column).length)],
     ["Dates", dated],
-    ["Simple metrics", (column) => counted.has(column.name)], // dbt's word for a metric counted straight from a column
     ["Group by", (column) => Boolean(column.dimension)],
-    ["Everything else", () => true],
+    [REST, () => true],
   ];
   const placed = new Set();
   const sorted = groups.map(([name, test]) => [name, columns.filter((column) => !placed.has(column.name) && test(column) && placed.add(column.name))]).filter(([, found]) => found.length);
@@ -350,17 +387,18 @@ function columnsCard(view, graph, node, model, page) {
         buttons.set(name, button);
       }
       if (folds) buttons.get(name).set(opened.has(name));
-      return el("div", { class: "cols-group" }, el("h3", { class: "cols-title" }, name, el("small", {}, plural(hits.length, "column"))),
+      // each group says how many columns it has ("Dates 3 columns"); the last one's name says they are columns
+      return el("div", { class: "cols-group" }, el("h3", { class: "cols-title" }, name, el("small", {}, name === REST ? num(hits.length) : plural(hits.length, "column"))),
         el("ul", { class: "cols-list" }, hits.slice(0, limit).map(row)), folds ? buttons.get(name).node : null);
     }).filter(Boolean);
     body.replaceChildren(...(parts.length ? parts : [el("p", { class: "cols-none" }, `No column matches "${want}".`)]));
   };
-  const filter = columns.length > 12 ? filterBox(`Find in ${num(columns.length)} columns`, (text) => {
+  const filter = columns.length > 12 ? filterBox("Find a column", (text) => {
     want = text;
     remember();
     steadily(body, page, draw);
-  }) : el("span", { class: "cols-count" }, plural(columns.length, "column"));
-  if (filter.input) filter.input.value = want;
+  }) : null;
+  if (filter) filter.input.value = want;
   card.append(el("div", { class: "card-head" }, title, filter), body);
   draw();
   return card;
@@ -386,7 +424,7 @@ function shelves(view, graph, node, model, page) {
     shelf(page, metrics.length ? "Group by" : "Joins to", metrics.length ? `${plural(out.length, "table")} it joins, so its numbers can be grouped by ${out.length === 1 ? "it" : "them"}` : plural(out.length, "table"),
       out, (link) => scard(view, graph, graph.nodes.get(link.to), by(link)), { view, named: (link) => `${label(graph.nodes.get(link.to))} ${link.column}` }),
     shelf(page, "Groups the numbers of", `${plural(from.length, "table")} that ${from.length === 1 ? "joins" : "join"} it`, byBuilt(graph, from), (each) => scard(view, graph, each), { view }),
-    shelf(page, "Built from it", `${plural(tables.length, "table")} built straight from it`, tables, (each) => scard(view, graph, each), { view }),
+    shelf(page, "Downstream models", `${num(tables.length)} built straight from it`, tables, (each) => scard(view, graph, each), { view }),
     shelf(page, "Shown on", plural(boards.length, "dashboard"), boards, (each) => scard(view, graph, each), { view }),
   ].filter(Boolean);
   return found.length ? el("div", { class: "shelves" }, found) : null;
@@ -414,30 +452,6 @@ function folds(view, graph, node, model, page, why = "") {
         edit ? el("div", { class: "fold-tools" }, edit) : null,
       ];
     }, page, kept(view, "fold Joins")));
-  }
-
-  // A change to a thing reaches what is built from it (the line of stops counts those) and, past
-  // that, the tables that join to it or to something built from it, with what those carry. Each
-  // number is named, and none is counted twice: the tables that join are not built from it, and
-  // the metrics they put in reach are not among the ones built from it (graph.js's joiners, carried).
-  const joined = joiners(graph, node.id);
-  if (joined.length) {
-    const { metrics, dashboards } = carried(graph, node.id);
-    const down = reach(graph, node.id, "down").map((id) => graph.nodes.get(id));
-    const and = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
-    const count = (nodes, test, word) => { const total = nodes.filter(test).length; return total ? plural(total, word) : null; };
-    const isModel = (each) => isData(each) && groupOf(each) === "predicted"; // the line of stops counts Models beside Tables: so does this
-    const builtSays = and([count(down, (each) => isData(each) && !isModel(each), "table"), count(down, isModel, "model"),
-      count(down, (each) => each.kind === "metric", "metric"), count(down, (each) => each.kind === "dashboard", "dashboard")].filter(Boolean));
-    const some_ = down.length ? " more" : "";
-    const those = down.length ? "those" : "it";
-    const reachSays = metrics.length ? `, which puts ${num(metrics.length)}${some_} ${metrics.length === 1 ? "metric" : "metrics"}${dashboards.length ? ` and ${num(dashboards.length)}${down.some((each) => each.kind === "dashboard") ? " more" : ""} ${dashboards.length === 1 ? "dashboard" : "dashboards"}` : ""} in reach` : "";
-    const joinSays = `${num(joined.length)}${some_} ${joined.length === 1 ? "table joins" : "tables join"} ${those}${reachSays}`;
-    const direct = new Set(joinsIn(graph, node.id).map((link) => link.from));
-    parts.push(fold("What a change reaches", `${down.length ? `Built from it: ${builtSays}` : "Nothing is built from it"} · ${joinSays}`, () => [
-      el("p", { class: "reach-says" }, `${down.length ? `Built from it: ${builtSays}.` : "Nothing is built from it."} ${joinSays}.`),
-      thingRows(view, graph, byBuilt(graph, joined), { right: (each) => (direct.has(each.id) ? "joins it" : "joins what is built from it"), page, memo: kept(view, "reach all") }),
-    ], page, kept(view, "fold What a change reaches")));
   }
 
   // The semantic model: its name, its key and entities, and why the table is a fact, a dimension
