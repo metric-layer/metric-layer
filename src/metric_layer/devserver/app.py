@@ -242,9 +242,9 @@ class OpenFailed(ProjectError):
 
 
 def _open(ctx: Context):
-    """POST /open {"dashboard": "growth"}, {"metric": "gross_adds"} or {"file": "catalog"}:
-    names go through the store, the metrics or the two files a metric's page names, so no
-    path from the browser is ever opened."""
+    """POST /open {"dashboard": "growth"}, {"metric": "gross_adds"}, {"file": "catalog"} or
+    {"made": "predicted_ltv"} (the Python file that predicts that metric): names go through the
+    store, the metrics or the files a metric's page names, so no path from the browser is ever opened."""
 
     async def open_file(request: Request) -> Response:
         from starlette.concurrency import run_in_threadpool
@@ -263,7 +263,7 @@ def _open(ctx: Context):
 
 
 def _file_for(ctx: Context, body: object) -> Path:
-    if not isinstance(body, dict) or len(body) != 1 or set(body) - {"dashboard", "metric", "file"}:
+    if not isinstance(body, dict) or len(body) != 1 or set(body) - {"dashboard", "metric", "file", "made"}:
         raise dashboard_api.BadRequest('Send {"dashboard": "growth"}, {"metric": "gross_adds"} or {"file": "catalog"}.')
     ws = ctx.workspace
     if "file" in body:
@@ -271,6 +271,15 @@ def _file_for(ctx: Context, body: object) -> Path:
         path = files.get(body["file"]) if isinstance(body["file"], str) else None
         if path is None or not path.is_file():
             raise dashboard_api.NotFound(f"There is no {dashboard_api.clip(body['file'])} file here to open.")
+        return path
+    if "made" in body:
+        from .. import catalog
+
+        entry = catalog.load(ws).metric(body["made"]) if isinstance(body["made"], str) else None
+        file = (entry or {}).get("madeBy")
+        path = ctx.project.root / file if file and ctx.project is not None else None
+        if path is None or not path.is_file():
+            raise dashboard_api.NotFound(f"There is no Python file here that predicts {dashboard_api.clip(body['made'])}.")
         return path
     if "dashboard" in body:
         name = body["dashboard"]

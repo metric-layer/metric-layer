@@ -1,0 +1,32 @@
+# Exchange rates: European Central Bank reference rates via Frankfurter (frankfurter.dev), rebased
+# to US dollars by ml. Weekends and holidays use the previous business day. Keep this credit wherever
+# you show them: it is in the metrics' descriptions, so their pages say it.
+version: 2
+models:
+  - name: fct_exchange_rates
+    description: One rate per day and currency, against the US dollar
+    semantic_model: {enabled: true, name: exchange_rates}
+    agg_time_dimension: date
+    columns:
+      - name: exchange_rate_id
+        entity: {type: primary, name: exchange_rate}
+      - name: currency
+        entity: {type: foreign, name: currency}
+      - name: date
+        granularity: day
+        dimension: {type: time}
+    metrics:
+      - name: exchange_rate
+        label: Exchange Rate
+        description: >-
+          Units of the currency per US dollar, averaged over the days shown. European Central Bank
+          reference rates via Frankfurter (frankfurter.dev), rebased to US dollars by ml.
+        type: simple
+        agg: average
+        expr: usd_rate
+        config:
+          tags: [currencies]
+          meta:
+            format: number
+            decimals: 4
+            one_of: {dimension: currency__code, default: EUR}

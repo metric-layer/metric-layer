@@ -138,7 +138,7 @@ $ ml export
 
 ## The Exports tab and CSV downloads
 
-`ml dev` shows **Exports** as the third tab of **Data** (`/exports`) when the build has exports: each export with its
+`ml dev` shows **Exports** as the third tab of **Developers** (`/exports`) when the build has exports: each export with its
 saved query, rows, columns, date range and **Download CSV**. The page reads two routes, which
 the hosted page serves too (only to Explorers and above: Viewers see no exports):
 

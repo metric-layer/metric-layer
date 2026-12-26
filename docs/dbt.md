@@ -42,7 +42,7 @@ of yours is edited or moved:
   they are, and so does `package-lock.yml`.
 - **Folders of generated files** may appear later: `ml_generated/` in your models folder when you add a
   prediction or a source, and `macros/ml/` when you build on Snowflake
-  ([all-or-nothing builds](snowflake.md#all-or-nothing-builds)). ml writes and removes them itself; add
+  ([all-or-nothing builds](snowflake.md#all-or-nothing-builds)) or use one of ml's macros, like `ml_today()`. ml writes and removes them itself; add
   them to your `.gitignore`.
 - **What your project does itself still happens.** A build runs your dbt hooks, and a DuckDB `external` model
   that names its `location` writes that file, as with your own dbt; ml says so. One that names none goes to

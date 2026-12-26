@@ -158,7 +158,7 @@ def parser() -> argparse.ArgumentParser:
     query = command("query", "query_command:run", "read metrics through the metric engine")
     query.add_argument("metrics", nargs="+", metavar="METRIC", help="metric names, like revenue")
     query.add_argument("--by", nargs="+", action="extend", default=[], metavar="DIM", help="dimensions, like brand__name")
-    query.add_argument("--grain", metavar="GRAIN", help="split by time: day, week, month, quarter or year")
+    query.add_argument("--grain", metavar="GRAIN", help="group by time: day, week, month, quarter or year")
     dates = query.add_mutually_exclusive_group()
     dates.add_argument("--dates", metavar="PHRASE", help="a date range, like last_10_weeks or this_month")
     dates.add_argument("--last", type=_days, metavar="N", help="only the last N days (1 to 999)")

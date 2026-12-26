@@ -35,22 +35,24 @@ function money(info, text, negative) {
 // fraction) -> "12.5%". `info` is a metric's entry from the describe payload
 // ({format, decimals, currency}) or a format's name.
 // compact: "stat" shortens big numbers as stats do ("$18.9M", "$12K");
-// "axis" as axes do ("60K", "$1.5M"). decimals overrides the metric's own.
-export function fmt(value, info, { compact = false, decimals = null } = {}) {
+// "axis" as axes do ("60K", "$1.5M"). decimals overrides the metric's own. `step` is how far
+// apart an axis's labels are: they get the decimals that tell two of them apart ("1.55%", "1.60%").
+export function fmt(value, info, { compact = false, decimals = null, step = null } = {}) {
   if (value == null || value === "" || Number.isNaN(Number(value))) return DASH;
   const meta = typeof info === "string" ? { format: info } : info || {};
   const format = meta.format || "count";
   const n = Number(value);
   const set = decimals ?? meta.decimals ?? null;
-  if (format === "percent") return `${grouped(n * 100, set ?? 1)}%`;
+  const fine = (unit, least) => (step ? Math.max(least, Math.min(6, Math.ceil(-Math.log10(step / unit) - 1e-9))) : least);
+  if (format === "percent") return `${grouped(n * 100, decimals ?? fine(0.01, set ?? 1))}%`;
   const isMoney = format === "currency";
   const abs = Math.abs(n);
   const wrap = (text) => (isMoney ? money(meta, text, n < 0) : `${n < 0 ? "-" : ""}${text}`);
   if (compact === "axis") {
-    if (abs >= 1e9) return wrap(`${trimmed(abs / 1e9, 1)}B`);
-    if (abs >= 1e6) return wrap(`${trimmed(abs / 1e6, 1)}M`);
-    if (abs >= 1e3) return wrap(`${trimmed(abs / 1e3, 1)}K`);
-    return wrap(set != null ? grouped(abs, set) : trimmed(abs, 2));
+    if (abs >= 1e9) return wrap(`${trimmed(abs / 1e9, fine(1e9, 1))}B`);
+    if (abs >= 1e6) return wrap(`${trimmed(abs / 1e6, fine(1e6, 1))}M`);
+    if (abs >= 1e3) return wrap(`${trimmed(abs / 1e3, fine(1e3, 1))}K`);
+    return wrap(set != null ? grouped(abs, decimals ?? fine(1, set)) : trimmed(abs, fine(1, 2)));
   }
   if (compact === "stat") {
     if (abs >= 1e9) return wrap(`${grouped(abs / 1e9, 1)}B`);

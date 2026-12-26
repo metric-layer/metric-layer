@@ -1,4 +1,4 @@
-# Metrics that ml build predicts. Each entry becomes a metric like any other:
+# Forecasts: metrics that ml build predicts. Each entry becomes a metric like any other:
 # ml build reads the metric through the semantic layer, runs the method, stores
 # the result and adds the new metric, which dashboards and ml query can use.
 version: 1

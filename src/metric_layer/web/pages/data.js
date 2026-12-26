@@ -1,25 +1,43 @@
-// Data, in ml dev's own frame (chrome "full"): one place for the tables the metrics are counted
-// from, how they link, and what is sent out. Its tabs are three pages that keep their addresses:
+// Developers, in ml dev's own frame (chrome "full"): one place for how the project is built, from
+// the raw data to the dashboards, the tables the metrics are counted from, and what is sent out.
+// (The module, its helpers and the feature are still named for what the place was first called,
+// Data.) Its tabs are three pages that keep their addresses:
 //
-//   Tables    /models          every dbt model and seed (../models/list.js)
-//   Links     /relationships   the map of tables and the links between them (../relationships/page.js)
+//   Overview  /relationships   the project from raw data to dashboards, on shelves (../lineage/page.js);
+//                              the place opens here
+//   Tables    /models          every table of the project, by its kind (../models/tables.js)
 //   Exports   /exports         the tables written for other tools (../exports.js), when the server has them
 //
 // Each of those pages draws dataHead() where its own title was. In a host's frame (chrome
-// "embedded") they keep their own names and titles, and nothing here is used.
+// "embedded") they keep their own names and titles, and nothing here is used, unless the host
+// turns the feature `data` on. Then the same pages draw there as they do here (Overview, the
+// Tables list, a table's page, the lineage parts of a metric's page), under the same title and
+// tabs, and the host's bar has Developers beside Metrics (ml.js). What a host cannot do stays off
+// as its other features say: a file is not opened (features.openFile), and links are changed only
+// where the host can propose (view.writes). The window's title stays the host's.
 
 import { el } from "../dom.js";
+import { isData, loadGraph } from "../lineage/graph.js";
 import { allowed, pages } from "../registry.js";
 
+export const PLACE = "Developers"; // what the place is called, wherever it is named
 export const DATA_TABS = [
+  { path: "/relationships", label: "Overview" },
   { path: "/models", label: "Tables" },
-  { path: "/relationships", label: "Links" },
   { path: "/exports", label: "Exports" },
 ];
-const INTRO = "The tables your metrics are counted from, how they link, and what you send out.";
+const INTRO = "How the project is built, from raw data to dashboards: its tables and what you send out.";
 
-// Whether this page draws Data's title and tabs: ml dev's own frame does, a host's doesn't.
-export const inData = (view) => view.settings.chrome === "full" && !view.settings.embed;
+// ml dev's own frame: it has Developers in its sidebar.
+export const ownFrame = (view) => view.settings.chrome === "full" && !view.settings.embed;
+// A host's frame whose host turned the feature `data` on: {settings, features}, as a view has them.
+export const hostData = (view) => view.settings.chrome === "embedded" && !view.settings.embed && Boolean(view.features && view.features.data);
+// Whether the pages of Developers draw as ml dev draws them, under its title and tabs: always in
+// its own frame, and in a host's when the host asks for it.
+export const inData = (view) => ownFrame(view) || hostData(view);
+// The crumbs that lead to a table: "Developers > Tables". The place's own crumb opens its first
+// tab, as the sidebar does; `to` is the Tables list.
+export const dataCrumbs = (view, to) => [[PLACE, `${view.settings.basePath}${(tabsOf(view)[0] || DATA_TABS[1]).path}`], ["Tables", to]];
 
 // The tabs this build and this role have.
 function tabsOf(view) {
@@ -36,26 +54,33 @@ function counts(view, tabs) {
   if (kept && kept.built === built) return kept.found;
   const api = view.client(null); // not the shown page's signal: the answer outlives it
   const ask = (path, read) => (tabs.some((tab) => tab.path === path) ? api.get(path === "/models" ? "/models?limit=1" : path).then(read, () => null) : Promise.resolve(null));
+  // The tables are counted as the Tables list counts "All tables" (models/tables.js): everything
+  // in the project that holds rows, so the two numbers on that page are one. Without the lineage
+  // (an older server), the tables the server lists.
+  const listed = () => ask("/models", (answer) => (typeof answer.all === "number" ? answer.all : typeof answer.total === "number" ? answer.total : null));
+  const counted = () => (tabs.some((tab) => tab.path === "/models")
+    ? loadGraph(view).then((graph) => [...graph.nodes.values()].filter((node) => isData(node) && node.kind !== "source").length || listed(), listed)
+    : Promise.resolve(null));
   const found = Promise.all([
-    ask("/models", (answer) => (typeof answer.all === "number" ? answer.all : typeof answer.total === "number" ? answer.total : null)),
+    counted(),
     ask("/exports", (answer) => (Array.isArray(answer.exports) ? answer.exports.length : null)),
   ]).then(([tables, exports]) => ({ "/models": tables, "/exports": exports }));
   COUNTS.set(view.root, { built, found });
   return found;
 }
 
-// "Tables · Data", or "fct_orders · Tables · Data".
+// "Tables · Developers", or "fct_orders · Tables · Developers". A host's window keeps its own title.
 export function dataTitle(view, path, name = null) {
   const tab = DATA_TABS.find((each) => each.path === path);
-  if (view.settings.chrome === "full") document.title = [name, tab && tab.label, "Data"].filter(Boolean).join(" · ");
+  if (view.settings.chrome === "full") document.title = [name, tab && tab.label, PLACE].filter(Boolean).join(" · ");
 }
 
-// Data's title, its one line, and its tabs with `path`'s one lit: [head, tabs].
+// The place's title, its one line, and its tabs with `path`'s one lit: [head, tabs].
 export function dataHead(view, path) {
   const { basePath } = view.settings;
   const tabs = tabsOf(view);
   const slots = new Map();
-  const row = el("nav", { class: "line-tabs", "aria-label": "Data" }, tabs.map((tab) => {
+  const row = el("nav", { class: "line-tabs", "aria-label": PLACE }, tabs.map((tab) => {
     const on = tab.path === path;
     const count = el("span", { class: "line-tab-count" });
     slots.set(tab.path, count);
@@ -73,7 +98,7 @@ export function dataHead(view, path) {
     for (const [tabPath, slot] of slots) if (typeof found[tabPath] === "number") slot.textContent = found[tabPath].toLocaleString("en-US");
   });
   return [
-    el("div", { class: "head data-head" }, el("div", { class: "head-text" }, el("h1", {}, "Data"), el("p", { class: "description" }, INTRO))),
+    el("div", { class: "head data-head" }, el("div", { class: "head-text" }, el("h1", {}, PLACE), el("p", { class: "description" }, INTRO))),
     row,
   ];
 }

@@ -1,0 +1,9 @@
+# The made-up data. Delete this folder when marts/ reads your own tables.
+version: 2
+models:
+  - name: sample_traffic
+    description: Made-up visits, ads and sales, one row per day and channel
+  - name: sample_customers
+    description: Made-up customers, one for every sale
+  - name: sample_payments
+    description: Made-up payments, each customer's sale, renewals and add-ons

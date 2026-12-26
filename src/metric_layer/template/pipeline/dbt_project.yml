@@ -1,4 +1,4 @@
-# The dbt project. ml build runs it; you can also run dbt here yourself.
+# The dbt project. ml build runs it; after a first build you can also run dbt here yourself.
 name: pipeline
 version: "1.0.0"
 profile: ml

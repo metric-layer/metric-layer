@@ -4,7 +4,7 @@
 // ml dev's own page (chrome "full") has the sidebar Metric Layer Cloud has, down the left:
 // the ml mark and the project's name; Dashboards, with the project's dashboards listed under
 // it (past 8, the first six and "All 40 dashboards", which opens the whole list with a search);
-// Metrics, Explore, Data and Runs when the server serves them, then pages other modules add;
+// Metrics, Explore, Developers and Runs when the server serves them, then pages other modules add;
 // at the foot Connect AI, Collapse sidebar, and This computer with when the data was built.
 // This computer opens a menu: the theme, Refresh the numbers, and where the data lives.
 // Collapsed, the sidebar is a 64 px rail of icons with tooltips; that choice and whether the
@@ -13,7 +13,8 @@
 //
 // A host's page (chrome "embedded") keeps the top bar: the host draws its own app bar and has
 // its own header and main landmarks, so the badge and name are left out and plain divs stand
-// in for header and main. Dashboards, Metrics, Explore and MCP when the server serves them,
+// in for header and main. Dashboards, Metrics, Explore and MCP when the server serves them
+// (and Developers, when the host turned the feature `data` on),
 // then pages other modules add; the chip from the data's source, when it was built or synced,
 // Refresh, and the theme. Up to 6 dashboards are a row under the bar on a dashboard's page;
 // past 6 the item is a menu. On a phone the bar keeps Refresh and a menu button, and the rest
@@ -153,10 +154,11 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
   }
 
   // section: the built-in page a registered page is a tab of ("/metrics"), which stays lit.
-  function pageLinks({ route, features, pages, section }) {
+  function pageLinks({ route, features, pages, section, places }) {
     const links = [];
     if (features.metrics) links.push(link(href(basePath, { page: "metrics" }), "Metrics", route.page === "metrics" || route.page === "metric" || section === "/metrics"));
     if (features.explore) links.push(link(href(basePath, { page: "explore" }), "Explore", route.page === "explore" || section === "/explore"));
+    if (places && places.data) links.push(link(places.data.href, "Developers", places.data.on)); // a host that turned `data` on
     for (const page of pages || []) links.push(link(`${basePath}${page.path}`, page.title, Boolean(page.on)));
     if (features.mcp) links.push(link(href(basePath, { page: "mcp" }), "MCP", route.page === "mcp" || section === "/mcp")); // last, as in the cloud's sidebar
     return links;
@@ -215,10 +217,11 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
     main,
     // project: /project's answer, or null when it failed (the last name and chip stay);
     // dashboards: /dashboards' list; current: the dashboard shown; pages: [{path, title, on}] from
-    // other modules (registerPage with nav: true); section: the nav item a tab belongs to.
-    draw({ project, label, dashboards, route, current, features, pages = [], section = null }) {
+    // other modules (registerPage with nav: true); section: the nav item a tab belongs to;
+    // places: {data: {href, on} or null}, Developers where the host turned the feature `data` on.
+    draw({ project, label, dashboards, route, current, features, pages = [], section = null, places = {} }) {
       for (const dispose of disposers.splice(0)) dispose();
-      drawn = { project, label, dashboards, route, current, features, pages, section };
+      drawn = { project, label, dashboards, route, current, features, pages, section, places };
       closeDrawer();
       if (project) name.textContent = titleOf(project);
       const onDashboards = route.page === "dashboard" || route.page === "home";
@@ -539,7 +542,7 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
       el("li", {}, el("div", { class: "nav-row" }, top, fold), sub),
       features.metrics ? item({ to: href(basePath, { page: "metrics" }), label: "Metrics", glyph: "metrics", key: "metrics", on: route.page === "metrics" || route.page === "metric" || section === "/metrics" }) : null,
       features.explore ? item({ to: href(basePath, { page: "explore" }), label: "Explore", glyph: "compass", key: "explore", on: route.page === "explore" || section === "/explore" }) : null,
-      places.data ? item({ to: places.data.href, label: "Data", glyph: "data", key: "data", on: places.data.on }) : null,
+      places.data ? item({ to: places.data.href, label: "Developers", glyph: "developers", key: "data", on: places.data.on }) : null,
       places.runs ? item({ to: places.runs.href, label: "Runs", glyph: "runs", key: "runs", on: places.runs.on }) : null,
       ...pages.map((page) => item({ to: `${basePath}${page.path}`, label: page.title, glyph: "page", key: `p:${page.path}`, on: Boolean(page.on) })),
     ].filter(Boolean));

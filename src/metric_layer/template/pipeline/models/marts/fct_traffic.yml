@@ -1,0 +1,43 @@
+version: 2
+models:
+  - name: fct_traffic
+    description: Traffic and marketing cost, one row per day and channel
+    semantic_model: {enabled: true, name: traffic}
+    agg_time_dimension: date_day
+    columns:
+      - name: traffic_id
+        entity: {type: primary, name: traffic}
+      - name: channel_id
+        entity: {type: foreign, name: channel}
+      - name: date_day
+        granularity: day
+        dimension: {type: time, label: Day}
+    metrics:
+      - name: impressions
+        label: Impressions
+        description: Times an ad, a post or a search result was shown
+        type: simple
+        agg: sum
+        expr: impressions
+        config: {tags: [marketing], meta: {format: count, good: up}}
+      - name: clicks
+        label: Clicks
+        description: Clicks on ads, posts and search results
+        type: simple
+        agg: sum
+        expr: clicks
+        config: {tags: [marketing], meta: {format: count, good: up}}
+      - name: visits
+        label: Visits
+        description: Traffic, counted as visits to the site from every channel
+        type: simple
+        agg: sum
+        expr: visits
+        config: {tags: [marketing], meta: {format: count, good: up, featured: true}}
+      - name: marketing_cost
+        label: Marketing Cost
+        description: What was spent on ads and referral fees
+        type: simple
+        agg: sum
+        expr: marketing_cost
+        config: {tags: [marketing], meta: {format: currency, good: neutral}}

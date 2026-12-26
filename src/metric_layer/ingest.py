@@ -2024,33 +2024,29 @@ def _source_entry(target: Target, name: str, data, freshness=None) -> dict:
     """One source of _sources.yml. Snowflake schemas are written out (raw_schema): a
     raw_from target reads another environment's schemas, and an atomic build's dbt
     runs under a scratch schema name (D23), so `{{ target.schema }}` can't name them.
-    `freshness` (D22.2's rule) becomes dbt's, for ml freshness (D29.3)."""
+    `freshness` (D22.2's rule) becomes dbt's, for ml freshness (D29.3). These settings sit
+    under `config`: dbt 2 refuses them beside the name."""
     database, _ = target.raw_location(name)
     schema = raw_schema(target, name, reading=True)
-    entry = {
-        "name": name,
-        "database": database,
-        "schema": schema,
-        "meta": {"ml_ingestion": True, "sample": bool(data.sample)},
-    }
+    config: dict = {"meta": {"ml_ingestion": True, "sample": bool(data.sample)}}
     if freshness is not None:
         rule = {}
         if freshness.warn_after is not None:
             rule["warn_after"] = _dbt_period(freshness.warn_after)
         if freshness.error_after is not None:
             rule["error_after"] = _dbt_period(freshness.error_after)
-        entry["freshness"] = rule
+        config["freshness"] = rule
         if freshness.column == "loaded_at":  # when ml loaded the rows: dlt's load table (dbt 1.10 and later)
             loads = f"{database}.{schema}._dlt_loads" if target.type == "duckdb" else (
                 f"{database}.{schema}._DLT_LOADS")
-            entry["loaded_at_query"] = f"select max(inserted_at) from {loads} where status = 0"
+            config["loaded_at_query"] = f"select max(inserted_at) from {loads} where status = 0"
         else:  # dbt's freshness takes only a timestamp: a date column (the template's) counts from its
             # midnight UTC, and a timestamp keeps its moment (DuckDB's epoch reads a naive time as UTC, as dbt does)
             column = freshness.column
-            entry["loaded_at_field"] = (f"to_timestamp(epoch({column}))" if target.type == "duckdb"
-                                        else f"cast({column} as timestamp_ntz)")
-    entry["tables"] = [{"name": table} for table in sorted(data.tables)]
-    return entry
+            config["loaded_at_field"] = (f"to_timestamp(epoch({column}))" if target.type == "duckdb"
+                                         else f"cast({column} as timestamp_ntz)")
+    return {"name": name, "database": database, "schema": schema, "config": config,
+            "tables": [{"name": table} for table in sorted(data.tables)]}
 
 
 def _dbt_period(delta: timedelta) -> dict:

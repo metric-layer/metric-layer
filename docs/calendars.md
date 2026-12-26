@@ -51,13 +51,13 @@ dbt allows one daily time spine, so ml doesn't add another: your daily spine car
 three columns and declares them as dbt custom granularities. The template's does:
 
 ```sql
--- pipeline/models/metricflow_time_spine.sql
+-- pipeline/models/calendar/metricflow_time_spine.sql
 select date_day, {{ ml_fiscal_columns('date_day') }}
 from …
 ```
 
 ```yaml
-# pipeline/models/time_spines.yml
+# pipeline/models/calendar/time_spines.yml
   - name: metricflow_time_spine
     time_spine:
       standard_granularity_column: date_day
@@ -72,11 +72,12 @@ from …
       - {name: fiscal_year_start}
 ```
 
-`ml_fiscal_columns` (in `pipeline/macros/ml_calendar.sql`; for a dbt project you already
-had, copy that file from a new project made with `ml setup`) reads the calendar ml passes to dbt and writes each period's first
-day. Run with plain `dbt` (no calendar passed), the columns are calendar months,
-quarters and years, so the project still builds. A project with `calendar:` whose
-spine lacks the columns is refused when a fiscal grain is asked for:
+`ml_fiscal_columns` is ml's own macro: when a project uses it, ml writes it to
+`pipeline/macros/ml/` (git-ignored) before it runs dbt, in a dbt project you already had
+too. It reads the calendar ml passes to dbt and writes each period's first day. Run with
+plain `dbt` (no calendar passed), the columns are calendar months, quarters and years,
+so the project still builds. A project with `calendar:` whose spine lacks the columns is
+refused when a fiscal grain is asked for:
 `Fiscal quarter needs fiscal columns in the project's daily time spine. Add {{ ml_fiscal_columns('date_day') }} to its select and the custom_granularities in docs/calendars.md.`
 
 ### Fiscal ranges
@@ -162,10 +163,10 @@ stored by the hour (or minute, second) needs a spine at that grain, whatever gra
 shown by: MetricFlow can't run it otherwise, and ml's check step says so:
 `Ticks to date is a running total stored by second, so it needs a time spine by second. This project's finest time spine is by hour; docs/calendars.md shows how to add one.`
 dbt declares a spine with its own `time_spine` entry; the template's hourly sample
-brings `pipeline/models/metricflow_time_spine_hour.sql` and its entry in `time_spines.yml`:
+brings `pipeline/models/calendar/metricflow_time_spine_hour.sql` and its entry in `time_spines.yml`:
 
 ```sql
--- pipeline/models/metricflow_time_spine_hour.sql: one row per hour
+-- pipeline/models/calendar/metricflow_time_spine_hour.sql: one row per hour
 select cast(... as timestamp) as ts_hour from ...
 ```
 

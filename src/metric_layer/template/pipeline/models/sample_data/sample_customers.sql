@@ -1,16 +1,15 @@
 {%- set names = ["Maya", "Liam", "Sofia", "Noah", "Priya", "Lucas", "Emma", "Mateo", "Chloe", "Ethan", "Aisha", "Oliver", "Nina",
                  "Daniel", "Grace", "Hugo", "Leila", "Owen", "Zoe", "Marcus", "Ivy", "Theo", "Hana", "Jack", "Ruby", "Omar", "Ella",
                  "Felix", "Nora", "Caleb", "Lena"] -%}
-{%- set today = modules.datetime.date.fromisoformat((var("ml_today", modules.datetime.date.today().isoformat()) | string)[:10]) -%}
--- Customers, one row each: the plan they pay for, the channel that brought them, and the day
--- they left, if they did. Plans renew every four weeks, so a customer leaves on a day a payment
--- was due.
+-- Made-up customers: one for every sale in sample_traffic, with a name, a country and a plan.
+-- Plans renew every four weeks, so a customer leaves on a day a payment was due. Customers from
+-- Referral and Email stay longest, those from Social leave soonest: predictions/customer_ltv finds that.
 with joined as (
     select
         days.date_day as started_on,
         days.channel_id,
         row_number() over (order by days.date_day, days.channel_id, series.generated_number) as customer_id
-    from {{ ref('sample_days') }} as days
+    from {{ ref('sample_traffic') }} as days
     inner join ({{ dbt.generate_series(100) }}) as series
         on series.generated_number <= days.sales
 ),
@@ -29,12 +28,15 @@ planned as (
         mixed.*,
         plans.plan,
         plans.price,
-        -- how many times they pay before they leave, from the plan's churn
-        cast(1 + floor(ln((mod(mix_2, 9973) + 1) / 9974.0) / ln(1 - plans.churn)) as integer) as payments
+        -- how many times they pay before they leave: from the plan's churn, and how well customers of
+        -- their channel stay; whoever has stayed a while is a little less likely to go
+        cast(1 + floor(0.72 * channels.stays * power(ln((mod(mix_2, 9973) + 1) / 9974.0) / ln(1 - plans.churn), 1.12)) as integer) as payments
     from mixed
     inner join {{ ref('sample_plans') }} as plans
         on mod(mixed.mix_1, 100) >= plans.from_percent
         and mod(mixed.mix_1, 100) < plans.to_percent
+    inner join {{ ref('sample_channels') }} as channels
+        on channels.channel_id = mixed.channel_id
 ),
 
 dated as (
@@ -59,5 +61,5 @@ select
     price,
     channel_id,
     started_on,
-    case when leaves_on <= cast('{{ today.isoformat() }}' as date) then leaves_on end as cancelled_on
+    case when leaves_on <= {{ ml_today() }} then leaves_on end as cancelled_on
 from dated

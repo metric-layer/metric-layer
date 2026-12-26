@@ -180,6 +180,7 @@ export function timeChart(card, block, answer, page, slots) {
         zero: block.yZero !== false,
         percent: percentSide(side),
         only: sides.length === 1,
+        values: rows.flatMap((row) => onSide(side).map((s) => row[s.key])),
       }));
     }
     if (sides.length === 1 && sides[0] === "right") option.yAxis.unshift(valueAxis(t, d, { side: "left" }));

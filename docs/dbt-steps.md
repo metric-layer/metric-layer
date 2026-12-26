@@ -118,8 +118,8 @@ snapshots:
 ```
 
 A YAML snapshot's config can't call your project's macros (dbt renders it without them),
-so the two lines above say the place out. A SQL snapshot's `config()` can, and the
-template's two macros in `pipeline/macros/ml_snapshots.sql` give the same place:
+so the two lines above say the place out. A SQL snapshot's `config()` can, and two of ml's
+own macros give the same place. ml writes them to `pipeline/macros/ml/` when a snapshot uses them:
 
 ```sql
 {% snapshot channels_snapshot %}

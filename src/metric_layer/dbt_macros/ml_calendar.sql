@@ -1,5 +1,4 @@
 {#- ml_fiscal_columns(day): the fiscal columns of a daily time spine (contract D11.4).
-    ml writes this file (in new projects, and in ml init projects when it is missing);
     ml's own calendar code (metric_layer/calendar.py) works out the same days, and its
     tests check that the two agree for every day from 2000 to 2040.
 

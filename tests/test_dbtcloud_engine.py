@@ -110,7 +110,7 @@ def test_errors_name_the_metric_before_anything_is_sent(engine, server):
     start = len(server.fake.log)
     with pytest.raises(ProjectError, match=r"^No metric named grosss_adds\. Did you mean gross_adds\?"):
         engine.query(["grosss_adds"], ["brand__name"])
-    with pytest.raises(ProjectError, match="gross_adds can't be split by brand__nam"):
+    with pytest.raises(ProjectError, match="gross_adds can't be grouped by brand__nam"):
         engine.query(["gross_adds"], ["brand__nam"])
     with pytest.raises(ProjectError, match="isn't a time column"):
         engine.query(["gross_adds"], ["metric_time__fortnight"])

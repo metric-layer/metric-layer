@@ -1,7 +1,7 @@
 """One plain sentence that says what a block or a query shows (contract Part 12,
 12.2.10), built from labels by rules, never by AI:
 
-    <metrics>[ by <x>][, split by <split>][, <grain>], <range> (<dates>)[, compared with
+    <metrics>[ by <x>][, grouped by <split>][, <grain>], <range> (<dates>)[, compared with
     <comparison>][, where <conditions>][, <top or bottom n>][, as of <date>].
 
 `Gross adds and predicted gross adds, weekly, last 10 weeks (12 Oct – 18 Dec).`
@@ -310,7 +310,7 @@ def block_summary(engine, block, *, range: ranges.DateRange | None, grain: str |
     dimensions = [x] if x else ([by] if isinstance(by, str) else list(by or []))
     split = ""
     if kind in ("line", "area", "column") and by and not x:
-        dimensions, split = [], f"split by {_dimension(engine, by)}"
+        dimensions, split = [], f"grouped by {_dimension(engine, by)}"
     if dimensions:
         words += f" by {_join([_dimension(engine, d) for d in dimensions])}"
     parts = [words, split]

@@ -14,7 +14,7 @@
 // (a cycle) is written as plain text, never a button that opens nothing. All text is set as
 // text (dom.js), so a label can't become markup.
 
-import { el } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { catalogStyles, metricPath, modelPath, pageLink } from "./tiles.js";
@@ -94,19 +94,45 @@ function firstSqlLine(sql) {
   return at >= sql.length ? 0 : sql.slice(0, at).split("\n").length - 1;
 }
 
-function sqlLines(lines) {
+// `link(kind, names, at)` says where a name inside ref() or source() leads ({href, title}), or
+// nothing: then the name stays text. A name in a comment is never a link.
+const NAMED = /\b(ref|source)(\(\s*)((?:(['"])[\w.\- ]+\4\s*,?\s*)+)\)/g;
+function sqlWords(text, view, link) {
+  if (!link) return [text];
+  const parts = [];
+  let from = 0;
+  for (const found of text.matchAll(NAMED)) {
+    const names = [...found[3].matchAll(/(['"])([\w.\- ]+)\1/g)];
+    const all = names.map((each) => each[2]);
+    const at = found.index + found[1].length + found[2].length; // where the names begin
+    names.forEach((each, index) => {
+      const to = link(found[1], all, index);
+      const start = at + each.index + 1; // inside the quotes
+      if (!to) return;
+      parts.push(text.slice(from, start), pageLink(view, to.href, each[2], { class: "sql-link", ...(to.title ? { title: to.title } : {}) }));
+      from = start + each[2].length;
+    });
+  }
+  parts.push(text.slice(from));
+  return parts;
+}
+function sqlLines(lines, view = null, link = null) {
   const code = el("code", {});
   lines.forEach((line, index) => {
     const comment = /^\s*--/.test(line) ? 0 : line.search(/\s--\s/);
-    if (comment < 0) code.append(line);
-    else code.append(line.slice(0, comment), el("span", { class: "calc-sql-comment" }, line.slice(comment)));
+    if (comment < 0) code.append(...sqlWords(line, view, link));
+    else code.append(...sqlWords(line.slice(0, comment), view, link), el("span", { class: "calc-sql-comment" }, line.slice(comment)));
     if (index < lines.length - 1) code.append("\n");
   });
   return code;
 }
 
 // The folded SQL: a button, and under it the file, with Copy and "Show all N lines".
-function sqlPart(source, view) {
+//   link(kind, names, at)   where the name at `at` inside a ref() or a source() leads: {href, title}
+//   file(path, model)       what to print for the file under the SQL, in place of its path as text
+//   page                    the page, so that folding the SQL back keeps the button under the pointer
+//   memo                    {get(), set(value)}: that it is open, and shown whole, is kept through it
+export function sqlPart(source, view, { link = null, file = null, page = null, memo = null } = {}) {
   const model = source.model;
   const id = `calc-sql-${++made}`;
   const box = el("div", { class: "calc-sql", id, role: "group", "aria-label": `The SQL that makes ${model}` });
@@ -114,6 +140,11 @@ function sqlPart(source, view) {
   const button = el("button", { type: "button", class: "calc-fold", "aria-expanded": "false", "aria-controls": id },
     icon("right", 14), `The SQL that makes ${model}`);
   let asked = false;
+  const was = (memo && memo.get()) || {};
+  const keep = (patch) => {
+    if (memo) memo.set(patch ? { ...(memo.get() || {}), ...patch } : null);
+  };
+  const whole = () => page || box.closest("main") || box.parentNode || box;
 
   function draw(found) {
     const text = String(found.sql || "").replace(/\s+$/, "");
@@ -127,32 +158,51 @@ function sqlPart(source, view) {
     const more = folds ? el("button", { type: "button", class: "plain small calc-sql-more", "aria-expanded": "false" }) : null;
     const show = (all) => {
       box.classList.toggle("cut", folds && !all);
-      pre.replaceChildren(sqlLines(all || !folds ? lines : lines.slice(start)));
+      pre.replaceChildren(sqlLines(all || !folds ? lines : lines.slice(start), view, link));
       pre.scrollTop = 0;
       if (more) {
         more.textContent = all ? "Show fewer lines" : `Show all ${lines.length} lines`;
         more.setAttribute("aria-expanded", String(all));
       }
     };
-    if (more) more.addEventListener("click", () => show(more.getAttribute("aria-expanded") !== "true"));
-    show(false);
+    // Folding it back makes the page much shorter: the button stays where it is on screen.
+    if (more) {
+      more.addEventListener("click", () => {
+        const all = more.getAttribute("aria-expanded") !== "true";
+        keep({ all: all || null });
+        steadily(box, whole(), () => show(all), all ? null : more);
+      });
+    }
+    const path = found.file || source.sqlFile || "";
     box.replaceChildren(pre, el("div", { class: "calc-sql-foot" },
-      el("span", { class: "calc-sql-file", title: found.file || "" }, found.file || source.sqlFile || ""),
+      (file && path && file(path, model)) || el("span", { class: "calc-sql-file", title: path }, path),
       el("span", { class: "calc-sql-buttons" }, more, copy)));
+    show(Boolean(was.all) && folds);
   }
 
-  button.addEventListener("click", () => {
-    const open = box.hidden;
-    box.hidden = !open;
-    button.setAttribute("aria-expanded", String(open));
-    if (!open || asked) return;
+  function open(now) {
+    box.hidden = !now;
+    button.setAttribute("aria-expanded", String(now));
+    if (!now || asked) return null;
     asked = true;
     box.replaceChildren(el("p", { class: "calc-sql-note", role: "status" }, "Reading the SQL…"));
-    view.api.get(`/models/${encodeURIComponent(model)}/sql`).then(draw, (error) => {
+    return view.api.get(`/models/${encodeURIComponent(model)}/sql`).then(draw, (error) => {
       box.replaceChildren(el("p", { class: "calc-sql-note", role: "status" }, error && error.status === 404
         ? `This build kept no SQL for ${model}.` : `The SQL for ${model} couldn't be read. ${(error && error.message) || ""}`.trim()));
     });
+  }
+  button.addEventListener("click", () => {
+    const now = box.hidden;
+    keep(now ? { open: true } : null);
+    if (box.isConnected) steadily(box.parentNode, whole(), () => open(now), button);
+    else open(now);
   });
+  // Left open when the reader went elsewhere: open again when they come back, and the page waits
+  // for the SQL before it puts them where they were.
+  if (was.open) {
+    const read = open(true);
+    if (read && view.memory && view.memory.hold) view.memory.hold(read);
+  }
   return [button, box];
 }
 
@@ -184,7 +234,7 @@ function writtenPart(entry) {
 
 // ---- one metric: its formula, what it is counted from, and its inputs' panels ----
 
-function node(calc, name, view, above = []) {
+function node(calc, name, view, above = [], sql = {}) {
   const entry = calc.metrics[name];
   const root = above.length === 0;
   const label = entry.label || name;
@@ -209,7 +259,7 @@ function node(calc, name, view, above = []) {
     const held = panels.get(metric);
     const open = held.panel.hidden;
     if (open && !held.filled) {
-      held.panel.append(node(calc, metric, view, path));
+      held.panel.append(node(calc, metric, view, path, sql));
       held.filled = true;
     }
     held.panel.hidden = !open;
@@ -273,7 +323,7 @@ function node(calc, name, view, above = []) {
   const notes = list(entry.notes).filter(Boolean);
   if (notes.length) parts.push(el("ul", { class: `calc-notes${entry.predicted ? " predicted" : ""}` }, notes.map((note) => el("li", {}, String(note)))));
   const folds = [
-    source && source.model && source.sqlFile ? sqlPart(source, view) : null,
+    source && source.model && source.sqlFile ? sqlPart(source, view, sql) : null,
     saysMore(entry) ? writtenPart(entry) : null,
   ].filter(Boolean);
   // The inputs' panels come before the folded parts, so the first one sits under the formula it opens from.
@@ -287,16 +337,24 @@ function node(calc, name, view, above = []) {
   return made_;
 }
 
-// The card. Hidden until catalog.css is in, so it is never drawn unstyled.
-export function calculationCard(metric, view) {
+// The card. Hidden until catalog.css is in, so it is never drawn unstyled. `below` is one more
+// line under the calculation, above its folded parts: the metric page's way back to raw data.
+// `sql` is what every SQL fold of the card is given (sqlPart's link, file and page).
+export function calculationCard(metric, view, { below = null, sql = {} } = {}) {
   const calc = metric && metric.calculation;
   if (!calc || typeof calc !== "object" || !calc.metrics || typeof calc.metrics !== "object") return null;
   const entry = calc.metrics[calc.root];
   if (!entry || !list(entry.formula).length) return null;
   const id = `calc-title-${++made}`;
+  const root = node(calc, calc.root, view, [], sql);
+  if (below) {
+    const folds = [...root.children].find((each) => each.classList.contains("calc-folds"));
+    if (folds) root.insertBefore(below, folds);
+    else root.append(below);
+  }
   const card = el("section", { class: "card calc-card", "aria-labelledby": id },
     el("div", { class: "card-head" }, el("div", { class: "card-titles" }, el("h2", { id }, "How it's calculated"))),
-    node(calc, calc.root, view));
+    root);
   card.hidden = true;
   catalogStyles(view.main).then(() => {
     card.hidden = false;
