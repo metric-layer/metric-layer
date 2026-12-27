@@ -8,7 +8,10 @@ help:  ## list these
 
 demo:  ## the sample project, made fresh from this checkout, on http://127.0.0.1:4031
 	rm -rf scratch/demo
+	@$(MAKE) --no-print-directory dev
+
+dev:  ## the same, keeping the sample that is there (made the first time)
 	mkdir -p scratch
-	cd scratch && $(ML) demo
-	cd scratch/demo && $(ML) build
+	test -f scratch/demo/ml.yml || (cd scratch && $(ML) demo)
+	test -f scratch/demo/data/warehouse.duckdb || (cd scratch/demo && $(ML) build)
 	cd scratch/demo && $(ML) dev --no-mcp --port $(PORT)
