@@ -72,7 +72,7 @@ esac
 cat <<EOF
 
   Next:
-    ml demo                try it with sample data
-    ml init my-company     or start your own project
+    $ML demo --open         see it with sample data, in your browser
+    $ML init my-company     or start your own project
 
 EOF

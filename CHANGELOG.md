@@ -13,6 +13,8 @@ unchanged.
 ### Added
 
 - **`ml demo`** makes My Business, the sample project, in a folder called `demo` or the name you give.
+  **`ml demo --open`** also builds it and opens it in your browser: one command from nothing to a dashboard. Run
+  again, it opens the one you have.
 - **`ml init NAME`** starts a project with no data in it, and so does `ml init` in an empty folder or a new
   repository. It builds as it is, and its README leads to a first metric and dashboard in four small files. In a
   dbt project, `ml init` works as before.

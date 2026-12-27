@@ -123,7 +123,7 @@ function Install-Ml {
   & $ml --version
   Write-Host ''
   Write-Host '  Next:'
-  Write-Host '    ml demo                try it with sample data'
+  Write-Host '    ml demo --open         see it with sample data, in your browser'
   Write-Host '    ml init my-company     or start your own project'
   Write-Host ''
 }

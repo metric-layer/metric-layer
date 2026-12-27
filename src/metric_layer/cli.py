@@ -83,6 +83,7 @@ def parser() -> argparse.ArgumentParser:
 
     demo = command("demo", "scaffold:demo", "try ml with a sample project")
     demo.add_argument("name", nargs="?", metavar="NAME", help="folder to create (default: demo)")
+    demo.add_argument("--open", action="store_true", help="also build it and open it in a browser (Ctrl+C stops it)")
     demo.add_argument("--git", action="store_true", help="also make it a git repository, with a first commit")
 
     init = command("init", "init:run", "start your own project, new or on your dbt project")

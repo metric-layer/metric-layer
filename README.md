@@ -13,11 +13,11 @@ One local data project: a dbt pipeline, metrics, predictions made from those met
 
 ```bash
 curl -LsSf https://metric-layer.github.io/install.sh | sh   # installs the ml command
-ml demo                      # My Business, a sample project
-cd demo
-ml build
-ml dev                       # http://localhost:4000
+ml demo --open               # My Business, a sample project: made, built and opened in your browser
 ```
+
+`ml demo --open` is three commands in one: `ml demo` makes the project in `demo/`, and there `ml build` builds
+it and `ml dev` serves it on http://localhost:4000.
 
 The first line is for macOS and Linux; on Windows, see [docs/windows.md](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md).
 

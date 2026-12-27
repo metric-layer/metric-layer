@@ -118,11 +118,14 @@ def start_git(root: Path) -> str:
 
 
 def demo(args) -> None:
-    """`ml demo [NAME] [--git]`: the sample business, to try ml with."""
+    """`ml demo [NAME] [--open] [--git]`: the sample business, to try ml with. With --open it is one
+    command from nothing to a page: made, built and served; the next time, only served."""
     name = args.name or DEMO
     target = Path(name)
     if target.exists() and any(target.iterdir()):
         there = (target / "ml.yml").is_file()
+        if there and args.open:
+            return _open(target, name)
         raise ProjectError(f"{name}/ already exists" + (f": cd {name} && ml build. For another copy, name it: ml demo NAME."
                                                         if there else ". Name another folder: ml demo NAME."))
     root = create_project(target, title=None if args.name else DEMO_TITLE)
@@ -134,8 +137,29 @@ def demo(args) -> None:
     print("    dashboards/   Company Overview, and Transactions: every payment")
     if args.git:
         print(f"\n  {start_git(root)}")
+    if args.open:
+        return _open(root, name)
     print(f"\n  Next: cd {name} && ml build, then ml dev")
     print("  To start a project of your own: ml init NAME\n")
+
+
+def _open(root: Path, name: str) -> None:
+    """Builds the demo if it isn't built, then runs `ml dev --open` on it, on the first free port."""
+    from argparse import Namespace
+
+    from . import devserver
+    from .build import build
+    from .dashboard_api import is_built
+    from .project import find_project
+    from .workspace import Workspace
+
+    project = find_project(root)
+    if not is_built(Workspace.for_project(project, project.target())):
+        print("\n  Building it, which takes a few seconds\n", flush=True)
+        build(project)
+    port = next((n for n in range(4000, 4010) if not devserver.in_use(n)), 4000)
+    print(f"\n  Opening it in your browser. To see it again later: ml demo{'' if name == DEMO else f' {name}'} --open", flush=True)
+    devserver.run(Namespace(projects=[str(root)], port=port, open=True))
 
 
 def new(target: Path, *, git: bool = False, dbt_cloud: bool = False) -> None:
