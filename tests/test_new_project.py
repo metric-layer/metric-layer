@@ -40,6 +40,27 @@ def test_ml_demo_makes_the_sample(here, capsys):
     assert git(here / "acme-shop", "log", "--format=%s") == "Start the project" and not git(here / "acme-shop", "status", "--porcelain")
 
 
+def test_ml_demo_open_makes_builds_and_serves_it_and_the_next_time_only_serves_it(here, monkeypatch, capsys):
+    from metric_layer import build, devserver
+
+    builds, served = [], []
+    real = build.build
+    monkeypatch.setattr(build, "build", lambda project, *args, **kwargs: (builds.append(1), real(project, *args, **kwargs))[1])
+    monkeypatch.setattr(devserver, "run", lambda args: served.append((args.projects, args.port, args.open)))
+    monkeypatch.setattr(devserver, "in_use", lambda port: port < 4002)  # something else has the first two
+    assert main(["demo", "--open"]) == 0
+    assert "To see it again later: ml demo --open" in capsys.readouterr().out
+    assert main(["demo", "--open"]) == 0
+    assert builds == [1] and len(served) == 2
+    for projects, port, opens in served:
+        assert (here / projects[0]).resolve() == (here / "demo").resolve() and (port, opens) == (4002, True)
+    # a folder that is something else is still refused
+    (here / "full").mkdir()
+    (here / "full/a.txt").write_text("a", encoding="utf-8")
+    assert main(["demo", "full", "--open"]) == 1
+    assert "full/ already exists. Name another folder" in capsys.readouterr().err and len(served) == 2
+
+
 def test_ml_setup_names_the_two_commands_that_replaced_it(here, capsys):
     for argv in (["setup"], ["setup", "acme"], ["setup", "acme", "--dbt-cloud"], ["setup", "--empty", "acme"]):
         assert main(argv) == 2
