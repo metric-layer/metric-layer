@@ -3,7 +3,7 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
-## Unreleased
+## 0.5.0
 
 Two ways to start: `ml demo` to try ml, and `ml init` for a project of your own.
 
