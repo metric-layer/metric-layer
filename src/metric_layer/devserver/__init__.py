@@ -136,7 +136,7 @@ def _bind(port: int, projects: list[Project | None]) -> socket.socket:
     not a traceback. macOS lets 127.0.0.1 be bound while another program listens
     on every address or on ::1, and localhost would then reach that program, so
     first the port must not answer on either loopback address."""
-    if _answers("127.0.0.1", port) or _answers("::1", port):
+    if in_use(port):
         _busy(port, projects)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -156,6 +156,11 @@ def _busy(port: int, projects: list[Project | None]):
     if running:
         raise ProjectError(f"ml dev is already running for {running} at http://localhost:{port}.")
     raise ProjectError(f"Port {port} is busy. Try ml dev --port {port + 1}.")
+
+
+def in_use(port: int) -> bool:
+    """Whether another program answers on the port, on either loopback address."""
+    return _answers("127.0.0.1", port) or _answers("::1", port)
 
 
 def _answers(host: str, port: int) -> bool:

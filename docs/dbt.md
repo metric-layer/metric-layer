@@ -160,9 +160,12 @@ and Fusion take stop dbt 1.12, and `ml init` names the file: a setting dbt 1.12 
 ## If you use dbt Cloud
 
 `ml init` reads the project's files and builds them. To read metrics from dbt Cloud's Semantic Layer as they
-are, without building, start with `ml setup NAME --dbt-cloud` ([dbt-cloud.md](dbt-cloud.md)).
+are, without building, start with `ml init NAME --dbt-cloud` ([dbt-cloud.md](dbt-cloud.md)).
 
 ## ml init
+
+In an empty folder, or with a new name (`ml init my-company`), `ml init` starts a new project instead: this
+page is about the dbt project you have.
 
 ```
 ml init [PATH] [--dashboards] [--duckdb] [--profiles-dir DIR] [--profile NAME] [--target NAME] [--vars YAML] [--yes]

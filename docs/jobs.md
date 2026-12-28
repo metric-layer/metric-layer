@@ -44,9 +44,10 @@ jobs:
       - ml build --select tag:slow
 ```
 
-`ml setup` writes a `jobs.yml` with three jobs: `daily` (`ml ingest`, then `ml build`, on
+`ml demo` writes a `jobs.yml` with three jobs: `daily` (`ml ingest`, then `ml build`, on
 weekday afternoons), `build` (`ml build` on every push) and `ci` (`ml build` on each pull
-request). A project without `jobs.yml` has one job, `build: {steps: [ml build], on_push: true}`.
+request). A new project from `ml init` has the last two. A project without `jobs.yml` has one
+job, `build: {steps: [ml build], on_push: true}`.
 
 ## Settings
 

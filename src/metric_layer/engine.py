@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 __all__ = ["Capabilities", "DimensionInfo", "Engine", "EngineAPI", "Explained", "MetricInfo", "suggestion", "FORMATS"]
 
 FORMATS = ("count", "number", "currency", "percent")
-NO_METRICS = "No metrics yet. Add one in pipeline/models/ (docs/metrics.md)."
+NO_METRICS = "No metrics yet. Add one in pipeline/models/, as the project's README.md shows."
 
 
 @dataclass(frozen=True)

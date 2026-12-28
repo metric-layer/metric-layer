@@ -423,7 +423,7 @@ export function mount(root, options = {}) {
         if (!stale()) settle();
         return;
       }
-      if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/."));
+      if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/. The project's README.md shows how."));
       else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
       else if (added && (route.page !== "explore" || features.explore)) {

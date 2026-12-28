@@ -41,11 +41,14 @@
   <h2>Windows (PowerShell)</h2>
   <pre><code>powershell -ExecutionPolicy ByPass -c "irm https://metric-layer.github.io/install.ps1 | iex"</code></pre>
 
-  <h2>Then</h2>
-  <pre><code>ml setup my-project
-cd my-project
+  <h2>Try the demo</h2>
+  <pre><code>ml demo
+cd demo
 ml build
 ml dev        # http://localhost:4000</code></pre>
+
+  <h2>Start your own</h2>
+  <pre><code>ml init my-company</code></pre>
 
   <footer>
     <p>The installer adds <a href="https://docs.astral.sh/uv/">uv</a> if you don't have it, then the newest release of ml from its GitHub repository. Run it again to upgrade.</p>

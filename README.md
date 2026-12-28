@@ -13,17 +13,27 @@ One local data project: a dbt pipeline, metrics, predictions made from those met
 
 ```bash
 curl -LsSf https://metric-layer.github.io/install.sh | sh   # installs the ml command
-ml setup my-project
-cd my-project
-ml build
-ml dev                       # http://localhost:4000
+ml demo --open               # My Business, a sample project: made, built and opened in your browser
 ```
 
-That line is for macOS and Linux; on Windows, see [docs/windows.md](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md).
+`ml demo --open` is three commands in one: `ml demo` makes the project in `demo/`, and there `ml build` builds
+it and `ml dev` serves it on http://localhost:4000.
+
+The first line is for macOS and Linux; on Windows, see [docs/windows.md](https://github.com/metric-layer/metric-layer/blob/main/docs/windows.md).
+
+## Start your own
+
+```bash
+ml init my-company           # a new project with no data in it
+```
+
+Its README takes you from there to your first metric and dashboard, in four small files.
 
 **Already have a dbt project?** Run `ml init --dashboards` in its folder, then `ml build` and `ml dev`, to see your own metrics. It adds `ml.yml` beside your project and changes none of your files. It works with DuckDB, and with Snowflake, which hasn't been tried on a real account yet: [docs/dbt.md](https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md).
 
-`ml setup` creates a project with the made-up numbers of a small app business: its traffic, marketing cost,
+## What the demo shows
+
+`ml demo` creates a project with the made-up numbers of a small app business: its traffic, marketing cost,
 customers and payments since it launched, and the metrics you'd ask about first (sales, revenue, CPA,
 conversion rate, churn and lifetime value). `ml build` runs it in three steps:
 
@@ -107,8 +117,8 @@ uv run pytest -m timed  # the few tests with a tight time limit, which need the 
 | Module | Does |
 |---|---|
 | `cli.py` | the `ml` command |
-| `scaffold.py` | `ml setup`, from `template/` |
-| `init.py` | `ml init`: ml beside a dbt project you already have |
+| `scaffold.py` | `ml demo`, from `template/`, and the new project `ml init` starts, from `template_new/` |
+| `init.py` | `ml init`: a new project, or ml beside a dbt project you already have |
 | `dbtprofile.py`, `existing.py` | reading that project's `profiles.yml`, and what its builds need |
 | `build.py` | `ml build`: the pipeline, the predictions, the checks, then the file swap |
 | `dbt.py` | runs the dbt installed with ml, in its own process |

@@ -62,8 +62,8 @@ const saved = new Map();
 function savedSince(view) {
   const key = view.settings.apiBase;
   const built = (view.project && view.project.builtAt) || null;
-  if (!saved.has(key) || saved.get(key).built !== built) saved.set(key, { built, items: [] });
-  return saved.get(key).items;
+  if (!saved.has(key) || saved.get(key).built !== built) saved.set(key, { built, items: [], added: new Set() });
+  return saved.get(key);
 }
 
 const card = (title, note, ...children) => el("section", { class: "card rel-card", "aria-label": title },
@@ -95,7 +95,7 @@ export async function renderRelationships(main, view) {
   if (view.stale()) return;
   for (const key of ["models", "links", "unmodelled", "dangling"]) if (!Array.isArray(data[key])) data[key] = [];
   // A seed is a CSV file and a step is only there to build other tables: neither is offered to be set up.
-  const offered = data.unmodelled.filter((model) => !["seed", "step"].includes(model.role) && model.resourceType !== "seed");
+  const offered = () => data.unmodelled.filter((model) => !["seed", "step"].includes(model.role) && model.resourceType !== "seed");
   const metrics = Array.isArray(listed.metrics) ? listed.metrics : [];
   data.labels = new Map(metrics.map((metric) => [metric.name, metric.label || metric.name]));
   const everyMetric = metrics.length > 0 && metrics.length >= (Number(listed.total) || 0);
@@ -106,14 +106,21 @@ export async function renderRelationships(main, view) {
   const named = query.get("table");
   let selected = data.models.some((model) => model.name === named) ? named : (data.models[0] || {}).name || null;
 
-  const pending = savedSince(view);
+  // A table added since the last build isn't on the map yet, but it can't be added again.
+  const { items: pending, added } = savedSince(view);
+  const leaveOutAdded = () => { data.unmodelled = data.unmodelled.filter((model) => !added.has(model.name)); };
+  leaveOutAdded();
   const pendingSlot = el("div", { class: "rel-slot" });
   const drawPending = () => pendingSlot.replaceChildren(...(pending.length ? [notice("info",
     el("div", {}, el("b", {}, `Saved since the last build: ${plural(pending.length, "change")}.`), " Run ml build to see ", pending.length === 1 ? "it" : "them", " on the map."),
     pending.map((text) => el("div", {}, text)))] : []));
-  const onSaved = ({ summary }) => {
+  const onSaved = ({ summary, added: name = null }) => {
     pending.push(summary || "A change to the project's YAML.");
     drawPending();
+    if (!name) return;
+    added.add(name);
+    leaveOutAdded();
+    drawWaiting();
   };
 
   // ---- the map ----
@@ -247,11 +254,12 @@ export async function renderRelationships(main, view) {
   });
 
   // ---- Not in the semantic layer yet ----
-  const waitingCard = offered.length
-    ? card(inData(view) ? "Not set up yet" : "Not in the semantic layer yet",
+  const waitingSlot = el("div", { class: "rel-slot" });
+  const drawWaiting = () => waitingSlot.replaceChildren(...(offered().length
+    ? [card(inData(view) ? "Not set up yet" : "Not in the semantic layer yet",
       inData(view) ? "Tables with no key or dimensions yet."
         : `Tables with no semantic model.${can ? " Add one to give it a key and dimensions." : ""}`,
-      el("div", { class: "rel-waiting" }, offered.map((model) => {
+      el("div", { class: "rel-waiting" }, offered().map((model) => {
         const add = can ? el("button", { type: "button", class: "plain small", "aria-label": `Add ${model.name} to the semantic layer` }, "Add") : null;
         if (add) add.addEventListener("click", () => dimensionsDialog(view, data, { model: model.name, onSaved }));
         const row = el("div", { class: "rel-waiting-row" },
@@ -259,8 +267,9 @@ export async function renderRelationships(main, view) {
           add);
         row.dataset.model = model.name;
         return row;
-      })))
-    : null;
+      })))]
+    : []));
+  drawWaiting();
 
   // ---- the page ----
   const addTable = el("button", { type: "button", class: "plain small rel-edit" }, icon("plus", 14), "Add a table");
@@ -278,7 +287,7 @@ export async function renderRelationships(main, view) {
   linksCard.classList.add("rel-links-card");
   const layout = el("div", { class: "rel-layout" },
     el("div", { class: "rel-main", style: `--rel-map: ${map.width + 42}px` }, mapCard, linksCard),
-    el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingCard));
+    el("div", { class: "rel-side" }, selectedSlot, suggestionsCard, waitingSlot));
   main.replaceChildren(el("div", { class: "rel-page" },
     ...(plain ? [
       ...dataHead(view, PATH),

@@ -8,7 +8,7 @@ on the current build, and `ml dev`'s **Exports** page downloads each one as CSV.
 
 ## An export
 
-`ml setup` puts one in `pipeline/models/exports.yml`:
+`ml demo` puts one in `pipeline/models/exports.yml`:
 
 ```yaml
 saved_queries:

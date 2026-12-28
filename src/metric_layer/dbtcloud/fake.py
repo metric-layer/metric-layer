@@ -732,7 +732,7 @@ def free_port() -> int:
 
 
 def new_project(root: Path, zone: str = "UTC") -> Project:
-    """A dbt Cloud project made as `ml setup NAME --dbt-cloud` makes one."""
+    """A dbt Cloud project made as `ml init NAME --dbt-cloud` makes one."""
     from .. import scaffold
     from ..project import load_project
 

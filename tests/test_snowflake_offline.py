@@ -664,7 +664,7 @@ def test_ml_builds_preparation_writes_snowflake_sources(sf_project):
 
 
 def test_the_shipped_sample_compiles_for_snowflake(tmp_path, key):
-    """`ml setup`'s own sample (the tests above run on the marketing one): every model compiles for
+    """`ml demo`'s own sample (the tests above run on the marketing one): every model compiles for
     Snowflake with nothing only DuckDB has, and a payment's instant carries the project zone's offset."""
     from conftest import SHIPPED_TEMPLATE
     from metric_layer import calendar
@@ -698,7 +698,7 @@ def test_the_shipped_sample_compiles_for_snowflake(tmp_path, key):
 
 
 def test_the_portable_sql_builds_on_duckdb(project):
-    """The template as `ml setup` makes it (built once per session): 800 days to
+    """The template as `ml demo` makes it (built once per session): 800 days to
     ML_TODAY for every brand and channel, a spine to a year after it, and the
     values the arithmetic gives (the demo's numbers for 2026-12-18)."""
     import duckdb

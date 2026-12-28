@@ -510,8 +510,8 @@ def test_ml_says_the_long_path_sentence_instead_of_a_traceback(monkeypatch, caps
         raise error
 
     monkeypatch.setattr(oscompat, "WINDOWS", True)
-    monkeypatch.setattr("metric_layer.scaffold.run", too_long)
-    assert cli.main(["setup", "demo"]) == 1
+    monkeypatch.setattr("metric_layer.scaffold.demo", too_long)
+    assert cli.main(["demo"]) == 1
     assert "Windows refused a path longer than 260 characters: C:/folder" in capsys.readouterr().err
 
 

@@ -507,11 +507,11 @@ def test_ml_yml_can_never_name_this_computer(acme, server, monkeypatch, capsys):
         load_project(acme.root)
 
 
-def test_ml_setup_dbt_cloud_makes_a_project_with_no_pipeline(tmp_path, monkeypatch, capsys):
+def test_ml_init_dbt_cloud_makes_a_project_with_no_pipeline(tmp_path, monkeypatch, capsys):
     from metric_layer.project import load_project
 
     monkeypatch.chdir(tmp_path)
-    assert main(["setup", "acme", "--dbt-cloud"]) == 0
+    assert main(["init", "acme", "--dbt-cloud"]) == 0
     assert capsys.readouterr().out.splitlines()[1:7] == [
         "  New ml project in acme/, reading its metrics from dbt Cloud",
         "    ml.yml        the dbt Cloud target: set its host and environment ID",

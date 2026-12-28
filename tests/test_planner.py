@@ -288,7 +288,7 @@ def test_an_empty_semantic_layer(project, tmp_path):
     empty.write_text(json.dumps(manifest), encoding="utf-8")
     engine = Engine(empty, project.warehouse)
     assert engine.metrics == {}
-    with pytest.raises(ProjectError, match=r"No metrics yet\. Add one in pipeline/models/ \(docs/metrics\.md\)\."):
+    with pytest.raises(ProjectError, match=r"No metrics yet\. Add one in pipeline/models/, as the project's README\.md shows\."):
         engine.query(["gross_adds"])
     engine.close()
 

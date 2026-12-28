@@ -168,7 +168,7 @@ function connectCards(connect) {
       connect.projectPath ? el("p", { class: "mcp-note" }, "Run it in ", el("span", { class: "mcp-path" }, connect.projectPath), ".") : null,
       connect.mcpJson
         ? el("p", { class: "mcp-note mcp-tick" }, el("span", { class: "mcp-ok-ink" }, ICONS.check()),
-          el("span", {}, code(".mcp.json"), " (written by ", code("ml setup"), ") already declares it, so Claude Code finds ml when it opens this folder."))
+          el("span", {}, code(".mcp.json"), " (written by ", code("ml init"), ") already declares it, so Claude Code finds ml when it opens this folder."))
         : null),
     connectCard("Claude Code, over HTTP", "while ml dev runs", copyButton(http, "Copy the command for Claude Code over HTTP"),
       codeBox(http),

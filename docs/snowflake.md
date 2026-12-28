@@ -437,7 +437,7 @@ Nothing below has been run yet. Each step says what to expect.
 2. **Install** ml with the snowflake extra on Python 3.14 and on 3.12. Expect only the
    `secure-local-storage` warning.
 3. **Build** with the builder's variables (key pair from a file):
-   `ml setup demo && cd demo && ml build --target snowflake`. Expect the seeds, 8
+   `ml demo && cd demo && ml build --target snowflake`. Expect the seeds, 8
    models, the prediction and `3/3 check`. Then in Snowsight: `ANALYTICS.ML_DEV` and
    `ANALYTICS.ML_DEV_PREDICTIONS` exist, names are upper case, and
    `PREDICTED_SALES` and `PREDICTED_REVENUE` have 848 rows each (8 channels × 106 days).

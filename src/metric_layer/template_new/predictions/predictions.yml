@@ -1,0 +1,12 @@
+# Metrics that ml build predicts. Each entry becomes a metric like any other. Once you have a
+# metric called revenue, this one predicts it a month ahead:
+#
+# predictions:
+#   predicted_revenue:
+#     metric: revenue
+#     by: []                           # or dimensions, for one series each
+#     grain: day                       # day, week or month
+#     horizon: 30
+#     method: recent_weekday_average   # or weekday_average, recent_average, or a file here like my_forecast.py
+version: 1
+predictions: {}

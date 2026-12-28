@@ -1,6 +1,6 @@
 # __NAME__
 
-A data project made with [`ml setup --dbt-cloud`](https://github.com/metric-layer/metric-layer): its metrics
+A data project made with [`ml init --dbt-cloud`](https://github.com/metric-layer/metric-layer): its metrics
 come from a dbt Cloud environment's Semantic Layer. To run it, install `ml` once:
 
 ```bash

@@ -1,4 +1,6 @@
-"""`ml init [PATH]`: ml beside a dbt project people already have (docs/dbt.md).
+"""`ml init [NAME|PATH]`: a project of your own. In an empty folder, or with a new name, it starts
+one from nothing (scaffold.new). Otherwise it puts ml beside a dbt project people already have
+(docs/dbt.md), which is the rest of this file.
 
 It reads the project the way dbt does, says every file it will write, and writes only new
 ones: ml.yml, data/.gitignore and, with --dashboards, dashboards/overview.yml. Nothing in
@@ -30,6 +32,7 @@ from typing import Any, Mapping
 from . import dbtprofile, existing
 from .files import ProjectError, UsageError
 from .project import friendly_title
+from .scaffold import is_empty, new
 
 DOCS = "https://github.com/metric-layer/metric-layer/blob/main/docs/dbt.md"
 CONFIG = "ml.yml"
@@ -100,8 +103,11 @@ def find_dbt_project(root: Path, given: str | None) -> Path:
         folder = Path(os.path.abspath(root / Path(given).expanduser()))
         if folder.name == "dbt_project.yml":
             folder = folder.parent
+        if (folder / CONFIG).is_file():
+            raise ProjectError(f"{given} is an ml project already. Go there (cd {given}) and run ml build.")
         if not (folder / "dbt_project.yml").is_file():
-            raise ProjectError(f"There's no dbt_project.yml in {given}. Give the folder that has it: ml init PATH.")
+            raise ProjectError(f"There's no dbt_project.yml in {given}, and it isn't an empty folder. Give your dbt project's "
+                               "folder, or a new name to start a project from nothing.")
         return folder
     if (root / "dbt_project.yml").is_file():
         return root
@@ -116,8 +122,39 @@ def find_dbt_project(root: Path, given: str | None) -> Path:
     for parent in root.parents:
         if (parent / "dbt_project.yml").is_file():
             raise ProjectError(f"The dbt project is in {parent}. Go there first (cd {parent}), then run ml init.")
-    raise ProjectError("There's no dbt project here (no dbt_project.yml). Go to its folder, or name it: ml init PATH.\n"
-                       "To start with sample data instead, run ml setup NAME.")
+    raise ProjectError("This folder isn't empty, and there's no dbt project in it (no dbt_project.yml).\n"
+                       "To start a new project, name a folder for it: ml init NAME.\n"
+                       "To use ml with your dbt project, go to its folder, or name it: ml init PATH.")
+
+
+def new_folder(root: Path, given: str | None) -> Path | None:
+    """Where a new project goes: PATH when it isn't there yet or is empty, else here when this
+    folder is empty. None when there's a dbt project to use, or something in the way."""
+    if given is None:
+        around = any((folder / "dbt_project.yml").is_file() for folder in (root, *root.parents))
+        return root if not around and is_empty(root) else None
+    folder = Path(os.path.abspath(root / Path(given).expanduser()))
+    if folder.is_dir():
+        return folder if is_empty(folder) else None
+    if folder.exists():
+        return None
+    if not folder.parent.is_dir():
+        raise ProjectError(f"There's no folder {shown(folder.parent, root)}, so {given} can't go in it.")
+    return folder
+
+
+# ml init's flags that say how to read a dbt project.
+THEIR_FLAGS = {"dashboards": "--dashboards", "duckdb": "--duckdb", "profiles_dir": "--profiles-dir", "profile": "--profile",
+               "dbt_target": "--target", "vars": "--vars"}
+
+
+def _start(folder: Path, args: Any) -> None:
+    used = [flag for name, flag in THEIR_FLAGS.items() if getattr(args, name)]
+    if used:
+        where = args.path or "this folder"
+        raise UsageError(f"{used[0]} is for a dbt project you already have, and there's none in {where}. "
+                         "Go to its folder, or name it: ml init PATH.")
+    new(folder, git=args.git, dbt_cloud=args.dbt_cloud)
 
 
 def _taken(root: Path, theirs: list[Path]) -> list[str]:
@@ -975,13 +1012,20 @@ def _vars(plan: Plan, read: Read) -> list[str]:
 
 
 def run(args: Any) -> None:
-    """`ml init [PATH] [--dashboards] [--duckdb] [--profiles-dir DIR] [--profile NAME]
+    """`ml init [NAME|PATH] [--git] [--dbt-cloud] [--dashboards] [--duckdb] [--profiles-dir DIR] [--profile NAME]
     [--target NAME] [--vars YAML] [--yes]`."""
     from .project import computer_zone
 
     root = Path.cwd()
+    fresh = new_folder(root, args.path)
+    if fresh is not None:
+        _start(fresh, args)
+        return
     folder = find_dbt_project(root, args.path)
     check_new(root)
+    if args.git or args.dbt_cloud:
+        raise UsageError(f"{'--git' if args.git else '--dbt-cloud'} is for a new project, and there's a dbt project in "
+                         f"{shown(folder, root) if folder != root else 'this folder'}. To start a new one, name a folder: ml init NAME.")
     config = dbtprofile.dbt_project(folder)
     if args.duckdb and (args.profile or args.dbt_target or args.profiles_dir):
         raise UsageError("--duckdb doesn't read a profile, so leave out --profile, --target and --profiles-dir.")

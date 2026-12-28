@@ -860,15 +860,16 @@ def test_other_commands_point_to_ml_init(existing_dbt, capsys):
 
 
 def test_no_project_several_and_inside_one(tmp_path, existing_dbt, capsys):
-    empty = tmp_path / "empty"
-    empty.mkdir()
+    empty = tmp_path / "empty"  # of dbt projects: a really empty folder gets a new one (test_new_project.py)
+    write(empty, {"notes.txt": "ours"})
     code, said = ml(empty, "init", capsys=capsys)
-    assert code == 1 and "There's no dbt project here (no dbt_project.yml)." in said and "ml setup NAME" in said
+    assert code == 1 and "there's no dbt project in it (no dbt_project.yml)." in said and "ml init NAME" in said
     write(empty, {"a/dbt_project.yml": PROJECT, "b/dbt_project.yml": PROJECT})
     code, said = ml(empty, "init", capsys=capsys)
     assert code == 1 and "There are 2 dbt projects here: a and b. Name one: ml init a" in said
-    code, said = ml(empty, "init", "nowhere", capsys=capsys)
-    assert code == 1 and "There's no dbt_project.yml in nowhere." in said
+    write(empty, {"notes/a.txt": "ours"})
+    code, said = ml(empty, "init", "notes", capsys=capsys)
+    assert code == 1 and "There's no dbt_project.yml in notes, and it isn't an empty folder." in said
     code, said = ml(existing_dbt / "models", "init", capsys=capsys)
     assert code == 1 and "The dbt project is in" in said
 

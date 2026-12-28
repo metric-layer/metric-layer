@@ -100,12 +100,17 @@ function dayInput(label, value, onChange, empty = label) {
 export function presetMenu(presets, { range, onPick, signal, ...about }) {
   const words = (preset) => rangeWords(preset, about);
   const now = words(range);
-  return menuButton({
+  const control = menuButton({
     label: "Dates", value: range.phrase, signal, className: "control-dates",
-    text: [now.label, now.days].filter(Boolean).join(" · "),
+    // A range that looks ahead is two ranges long, so it leaves its days to the menu and the tooltip.
+    text: now.ahead ? `${now.back} + ${now.ahead}` : [now.label, now.days].filter(Boolean).join(" · "),
     options: presets.map((preset) => ({ value: preset.phrase, label: words(preset).label, note: words(preset).days })),
     onChange: (phrase) => onPick(presets.find((preset) => preset.phrase === phrase)),
   });
+  const button = control.querySelector(".trigger");
+  button.title = [now.label, now.days].filter(Boolean).join(" · ");
+  button.setAttribute("aria-label", `Dates: ${[now.label, now.days].filter(Boolean).join(", ")}`);
+  return control;
 }
 
 // dateControl(ctx, options) -> the .control element.

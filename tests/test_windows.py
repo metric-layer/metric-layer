@@ -30,22 +30,23 @@ def ml(*args: str, cwd: Path, timeout: float = 600) -> subprocess.CompletedProce
                           env=oscompat.child_env(os.environ))
 
 
-def test_ml_setup_git_makes_a_repository_with_git_for_windows(tmp_path):
-    done = ml("setup", "--git", "demo", cwd=tmp_path)
-    if "ml setup --git isn't built yet" in done.stderr:
-        pytest.skip("ml setup --git comes with P5-rest")
+def test_ml_demo_git_makes_a_repository_with_git_for_windows(tmp_path, monkeypatch):
+    for name in ("AUTHOR", "COMMITTER"):  # the first commit is the person's own, and GitHub's Windows has nobody
+        monkeypatch.setenv(f"GIT_{name}_NAME", "A")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "a@example.com")
+    done = ml("demo", "--git", cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     log = subprocess.run(["git", "-C", str(tmp_path / "demo"), "log", "--format=%s"], capture_output=True, text=True,
                          encoding="utf-8")
     assert log.returncode == 0 and len(log.stdout.splitlines()) == 1, log.stderr
     status = subprocess.run(["git", "-C", str(tmp_path / "demo"), "status", "--porcelain"], capture_output=True,
                             text=True, encoding="utf-8")
-    assert status.stdout == ""  # everything ml setup wrote is in the first commit, data/ ignored
+    assert status.stdout == ""  # everything ml demo wrote is in the first commit, data/ ignored
 
 
 @pytest.mark.timed
 def test_ctrl_break_stops_ml_dev_within_2_seconds(tmp_path, free_port):
-    assert ml("setup", "demo", cwd=tmp_path).returncode == 0
+    assert ml("demo", cwd=tmp_path).returncode == 0
     process = subprocess.Popen([sys.executable, "-m", "metric_layer", "dev", "--port", str(free_port)],
                                cwd=tmp_path / "demo", stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                encoding="utf-8", errors="replace", env=oscompat.child_env(os.environ),
@@ -80,7 +81,7 @@ def test_a_long_project_path_works_or_gives_the_docs_message(tmp_path):
     pad = 240 - len(str(tmp_path)) - len("\\demo") - 2
     project = tmp_path / ("d" * 120) / ("e" * max(1, pad - 120)) / "demo"
     assert len(str(project)) < 248 and len(str(project / "pipeline" / "target" / "manifest.json")) > 260
-    done = ml("setup", str(project), cwd=tmp_path)
+    done = ml("demo", str(project), cwd=tmp_path)
     if oscompat.long_paths_enabled():
         assert done.returncode == 0, done.stderr
         built = ml("build", cwd=project)

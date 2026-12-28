@@ -60,7 +60,7 @@ SNAPSHOT_UNTAKEN = "{name} hasn't been taken yet. Run ml snapshot first."
 SNAPSHOT_NEEDS_BUILD = ("{name} snapshots the model {model}, which needs a current build. Run ml build first; "
                         "snapshots of sources don't need one.")
 NO_SNAPSHOT_OUTPUT = ("pipeline/profiles.yml has no `snapshot` output, which ml snapshot writes the raw store "
-                      "through. Copy it from a new project's profiles.yml (ml setup), see docs/dbt-steps.md.")
+                      "through. Copy it from a new project's profiles.yml (ml init NAME), see docs/dbt-steps.md.")
 FRESHNESS_FILE = "freshness.json"
 NOT_LOADED_LINE = "hasn't been loaded yet"
 NOT_LOADED = "{names} {verb} been loaded yet. Run ml ingest."

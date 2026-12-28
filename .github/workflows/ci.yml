@@ -4,9 +4,9 @@
 #
 # Two sets, here and in portability.yml. The short one, about ten minutes, runs on every pull request and
 # on main: the whole suite once (Linux, the newest Python), the page's browser tests, and the quick
-# checks, install.sh on macOS and install.ps1 on Windows among them. The full one adds the suite on macOS,
-# on Windows and on the oldest Python, once each. It runs on a pull request that changes ml's version,
-# before it is merged and published (docs/releasing.md), and by hand.
+# checks, install.sh on macOS and install.ps1 on Windows among them. The full one adds the suite on Windows
+# and on the oldest Python, and on macOS the tests of what a system can change. It runs on a pull request
+# that changes ml's version, before it is merged and published (docs/releasing.md), and by hand.
 name: CI
 
 on:
@@ -64,16 +64,20 @@ jobs:
     # The whole suite, in two halves: the two slowest files, and every other one (so a new file is
     # always in the second).
     needs: plan
-    name: test (${{ matrix.where[0] }}, ${{ matrix.where[1] }}, ${{ matrix.part }})
+    name: test (${{ matrix.where[0] }}, ${{ matrix.where[1] }}, ${{ startsWith(matrix.where[0], 'macos') && 'what a Mac can change' || matrix.part }})
     runs-on: ${{ matrix.where[0] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # The short set: Linux and the newest Python. The full one: also the oldest Python, and macOS, on
-        # Intel: GitHub is often short of Apple silicon ones, and a job that gets no machine blocks a release.
+        # The short set: Linux and the newest Python. The full one: also the oldest Python, and macOS, where
+        # only what a system can change runs. On Intel: GitHub is often short of Apple silicon ones, and a
+        # job that gets no machine blocks a release; but they are slow, 27 minutes for the whole suite.
         where: ${{ fromJSON(needs.plan.outputs.full == 'true' && '[["ubuntu-latest", "3.14"], ["ubuntu-latest", "3.11"], ["macos-15-intel", "3.14"]]' || '[["ubuntu-latest", "3.14"]]') }}
         part: [init and dbt steps, the rest]
+        exclude:
+          - where: ["macos-15-intel", "3.14"]
+            part: init and dbt steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,7 +102,10 @@ jobs:
             strict=(-W error::EncodingWarning)
           fi
           slowest=(tests/test_init.py tests/test_dbtsteps.py)
-          if [ "$PART" = "the rest" ]; then
+          if [ "$RUNNER_OS" = macOS ]; then # files, processes, locks, the clock, installing
+            uv run pytest -q -n auto --dist worksteal tests/test_oscompat.py tests/test_files.py tests/test_build.py \
+              tests/test_ingest.py tests/test_scheduler.py tests/test_install.py tests/test_new_project.py
+          elif [ "$PART" = "the rest" ]; then
             uv run pytest -q -n auto --dist worksteal "${strict[@]}" "${slowest[@]/#/--ignore=}"
             uv run pytest -q -m timed "${strict[@]}"
           else
@@ -191,10 +198,10 @@ jobs:
       - name: ml --version
         shell: /tmp/ml-smoke/clean {0}
         run: ml --version
-      - name: ml setup demo
+      - name: ml demo
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke
-        run: ml setup demo
+        run: ml demo
       - name: ml build (the offline sample)
         shell: /tmp/ml-smoke/clean {0}
         working-directory: /tmp/ml-smoke/demo

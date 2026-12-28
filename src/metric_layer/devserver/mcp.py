@@ -221,7 +221,7 @@ def status(ctx: Context) -> dict:
 
 
 def _declares_ml(ctx: Context) -> bool | None:
-    """Whether the project's .mcp.json (ml setup writes it) declares the ml server,
+    """Whether the project's .mcp.json (ml demo and ml init write it) declares the ml server,
     so the Claude Code card can say no command is needed; None for a bundle."""
     if ctx.project is None:
         return None

@@ -10,8 +10,8 @@ is still missing for the MVP is listed under [Still to do](#still-to-do).
 
 ```bash
 uv tool install metric-layer   # once published; for now, from a clone: uv tool install .
-ml setup my-project
-cd my-project
+ml demo
+cd demo
 ml build
 ml dev
 ```
@@ -101,7 +101,7 @@ Settled before the build:
 6. **Sample data dates:** dates run up to today. Tests compare the engine with raw SQL
    rather than with fixed figures.
 7. **Where the code lives:** one package in this repo: CLI, engine, server, page and
-   project template. The template ships inside, so `ml setup` works offline.
+   project template. The template ships inside, so `ml demo` and `ml init` work offline.
 8. **Dashboard file format:** files start with `version: 1`. Filters are dimensions to
    pick values from, never free text, because MetricFlow evaluates template expressions
    inside filter text.

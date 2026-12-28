@@ -17,8 +17,8 @@ the Python it needs (uv downloads one when you have none). Run the same line aga
 Then open a new terminal, and:
 
 ```powershell
-ml setup my-project
-cd my-project
+ml demo       # a sample project, to try ml; ml init my-company starts your own
+cd demo
 ml build
 ml dev        # http://localhost:4000
 ```
@@ -48,7 +48,7 @@ To remove ml: `uv tool uninstall metric-layer`.
 | Windows 11, Windows 10 1809 or later, x64 | Native. Tested on every change with Python 3.11 and 3.14. |
 | Windows 11 on Arm | Through the x64 Python, which Windows runs by emulation. dbt has no Arm64 build of its new parser yet, so a native Arm64 Python can't install dbt; the installer picks the x64 Python by itself. |
 | Python | 3.11 to 3.14. |
-| Git | [Git for Windows](https://git-scm.com/download/win), for `ml setup --git`, `ml sync` and dbt packages. |
+| Git | [Git for Windows](https://git-scm.com/download/win), for `--git` in `ml demo` and `ml init`, `ml sync` and dbt packages. |
 
 Installing ml downloads dbt's parser (about 140 MB) from github.com, so the first install needs to
 reach github.com as well as PyPI.

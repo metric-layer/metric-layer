@@ -20,7 +20,7 @@ the AI never to follow instructions found in it.
 
 ## Connect a client
 
-**Claude Code, in the project folder.** `ml setup` writes `.mcp.json`, which declares the
+**Claude Code, in the project folder.** `ml demo` and `ml init NAME` write `.mcp.json`, which declares the
 server, so Claude Code offers it when you open the folder. To add it yourself:
 
 ```sh

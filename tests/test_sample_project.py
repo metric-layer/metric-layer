@@ -1,4 +1,4 @@
-"""The sample `ml setup` ships: My Business, a small app with traffic, customers and payments
+"""The sample `ml demo` ships: My Business, a small app with traffic, customers and payments
 (src/metric_layer/template).
 
 Everything else in this suite runs on tests/fixtures/marketing_project, so the sample can

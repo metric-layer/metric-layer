@@ -791,7 +791,7 @@ def test_ml_ingest_never_opens_the_warehouse(lake_project, http):
 
 
 def test_samples_make_the_first_build_offline(tmp_path):
-    """2.2's samples on a lake source (12.3.7): ml setup, a lake file and its sample, ml build before
+    """2.2's samples on a lake source (12.3.7): ml demo, a lake file and its sample, ml build before
     any ingest: the build uses the sample and names the table among the sources."""
     from metric_layer.build import build
     from metric_layer.project import load_project
@@ -813,7 +813,7 @@ def test_samples_make_the_first_build_offline(tmp_path):
 
 @needs_extra
 def test_setup_a_lake_folder_ingest_and_build(tmp_path, http, monkeypatch):
-    """The done-when list: ml setup, a lake folder as ingestion/events.yml, ml ingest, ml build: the
+    """The done-when list: ml demo, a lake folder as ingestion/events.yml, ml ingest, ml build: the
     tables are in the raw store's sources, and in catalog.json under the model that reads them."""
     from metric_layer.build import build
     from metric_layer.project import load_project

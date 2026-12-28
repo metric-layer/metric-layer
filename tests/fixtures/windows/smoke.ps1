@@ -38,7 +38,7 @@ if (Select-String -LiteralPath (Join-Path $env:ML_SOURCE 'pyproject.toml') -Patt
 
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 Set-Location -LiteralPath $Work
-Invoke-Step 'ml setup demo' { ml setup demo }
+Invoke-Step 'ml demo' { ml demo }
 Set-Location -LiteralPath (Join-Path $Work 'demo')
 Invoke-Step 'ml build' { ml build }
 Invoke-Step 'ml query revenue --by channel__name --last 30' { ml query revenue --by channel__name --last 30 }

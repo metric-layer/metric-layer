@@ -175,7 +175,7 @@ async function listPage(main, view) {
         : `${plural(whole, "metric")}${list.some((m) => m.predicted) ? `, ${list.filter((m) => m.predicted).length} predicted` : ""}.`;
     if (!more) drawFacets(found.facets);
     if (!list.length) {
-      body.replaceChildren(emptyState(narrowed ? `No metrics match${search ? ` “${search}”` : " these filters"}.` : "No metrics yet. Add one in pipeline/models/ (docs/metrics.md)."));
+      body.replaceChildren(emptyState(narrowed ? `No metrics match${search ? ` “${search}”` : " these filters"}.` : "No metrics yet. The project's README.md shows how to add the first one."));
       return;
     }
     const next = typeof found.nextCursor === "string" && found.nextCursor ? found.nextCursor : null;

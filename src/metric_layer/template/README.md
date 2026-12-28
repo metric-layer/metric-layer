@@ -1,6 +1,6 @@
 # __NAME__
 
-A data project made with [`ml setup`](https://github.com/metric-layer/metric-layer). It comes with a
+A data project made with [`ml demo`](https://github.com/metric-layer/metric-layer). It comes with a
 made-up business: a small app that people subscribe to, with its traffic, marketing cost, sales
 and payments. To run it, install `ml` once:
 

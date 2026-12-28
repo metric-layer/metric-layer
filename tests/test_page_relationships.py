@@ -482,13 +482,16 @@ def test_tables_not_in_the_semantic_layer_are_listed_and_add_a_table_writes_one(
     assert "  - name: dim_channel_groups\n    semantic_model: {enabled: true, name: channel_groups}\n" in written
     assert "entity: {type: primary, name: channel_group}" in written and "label: Owning team" in written
     dialog.get_by_role("button", name="Done").click()
+    # the table just added waits for the build: it isn't offered again
+    assert [squash(text) for text in waiting.all_inner_texts()] == ["odd_orders 3 columns Add"]
 
     # the page's own button asks which table; a table with odd column names offers only what ml can write
     page.get_by_role("button", name="Add a table").click()
     dialog = page.get_by_role("dialog", name="Add a table")
-    dialog.get_by_label("Table", exact=True).select_option("odd_orders")
+    assert dialog.get_by_label("Table", exact=True).locator("option").all_inner_texts() == ["odd_orders"]
     options = {option.inner_text(): option.is_disabled() for option in dialog.get_by_label("Its key (the primary entity)").locator("option").all()}
     assert options["Brand Name · not a plain column name"] is True and options["amount · integer"] is False
+    page.wait_for_timeout(400)  # its first check and diff are asked for by now
     assert opened.errors == []
 
 
@@ -797,10 +800,26 @@ def test_a_page_registered_under_relationships_is_a_tab_beside_the_map(site, ope
 # ---- a metric's page, a table's page and Overview, as shelves --------------------------------------
 
 
+AT_REST = f"""(node) => {ROOT}.querySelector(".skeleton, [aria-busy], .refreshing") ? null : node.getBoundingClientRect().top"""
+
+
 def held(control) -> bool:
-    """Presses a control that opens or closes something in the page: whether it stayed where it was on screen."""
-    control.scroll_into_view_if_needed()
-    before = control.evaluate("(node) => node.getBoundingClientRect().top")
+    """Presses a control that opens or closes something in the page: whether it stayed where it was on screen.
+
+    It is pressed once the page is at rest: nothing is loading, and the control is where it was a moment ago,
+    twice over. A page that is still drawing moves it too (a metric's chart arrives above its line of stops),
+    and on a slow machine that came between the two readings and looked as if the press had moved it."""
+    before, same = None, 0
+    for _ in range(60):  # nine seconds at most, then it is pressed as it is
+        control.scroll_into_view_if_needed()
+        now = control.evaluate(AT_REST)
+        same = same + 1 if now is not None and now == before else 0
+        before = now
+        if same == 2:
+            break
+        control.page.wait_for_timeout(150)
+    if before is None:
+        before = control.evaluate("(node) => node.getBoundingClientRect().top")
     control.click()
     return abs(control.evaluate("(node) => node.getBoundingClientRect().top") - before) <= 1
 
