@@ -30,7 +30,10 @@ def ml(*args: str, cwd: Path, timeout: float = 600) -> subprocess.CompletedProce
                           env=oscompat.child_env(os.environ))
 
 
-def test_ml_demo_git_makes_a_repository_with_git_for_windows(tmp_path):
+def test_ml_demo_git_makes_a_repository_with_git_for_windows(tmp_path, monkeypatch):
+    for name in ("AUTHOR", "COMMITTER"):  # the first commit is the person's own, and GitHub's Windows has nobody
+        monkeypatch.setenv(f"GIT_{name}_NAME", "A")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "a@example.com")
     done = ml("demo", "--git", cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     log = subprocess.run(["git", "-C", str(tmp_path / "demo"), "log", "--format=%s"], capture_output=True, text=True,
