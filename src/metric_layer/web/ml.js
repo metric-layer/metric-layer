@@ -149,6 +149,7 @@ export function mount(root, options = {}) {
   let stop = () => {}; // ends the shown page's timers
   let label = null; // the source chip, kept when /project can't be read
   let builtAt = null; // the build on screen: a newer one reloads everything
+  let code = null; // ml's own code on screen, which only make dev names: other code reloads the page
   let stopEvents = null; // ends ml dev's event stream
   let unmounted = false;
   let hooks = null; // what registerMount's and registerEvent's functions are given
@@ -456,6 +457,8 @@ export function mount(root, options = {}) {
     const again = () => { if (shown !== null) show(shown, { keep: true }); };
     stopEvents = listen(settings.apiBase, {
       hello: (data) => {
+        if (data.code && code && data.code !== code) return location.reload();
+        code = data.code || null;
         shell.banner("down", null);
         // Another build than the one on screen, the first one included: a page loaded before
         // the first build draws when ml dev comes back with it.
