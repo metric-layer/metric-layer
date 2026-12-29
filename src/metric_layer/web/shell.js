@@ -9,7 +9,8 @@
 // This computer opens a menu: the theme, Refresh the numbers, and where the data lives.
 // Collapsed, the sidebar is a 64 px rail of icons with tooltips; that choice and whether the
 // dashboards are listed are kept in this browser, for each project. On a phone a bar at the
-// top holds the menu button and the name, and the sidebar is a sheet from the left.
+// top holds the menu button and the name, and the sidebar is a sheet from the left. The mark
+// and the name open and close the sidebar too, in either form.
 //
 // A host's page (chrome "embedded") keeps the top bar: the host draws its own app bar and has
 // its own header and main landmarks, so the badge and name are left out and plain divs stand
@@ -302,7 +303,7 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
   } }, "Skip to the page");
   const menu = el("button", { type: "button", class: "bar-button", "aria-label": "Open menu", "aria-expanded": "false" }, icon("menu", 20));
   const close = el("button", { type: "button", class: "bar-button side-close", "aria-label": "Close menu", onclick: () => closeSheet({ focus: true }) }, icon("x", 20));
-  const home = link(`${basePath}/`, [mark(), names[0]], false, { class: "brand" });
+  const [brand, barBrand] = names.map((name) => el("button", { type: "button", class: "brand", "aria-label": "Open or close the sidebar", "aria-expanded": "false" }, mark(), name));
   const list = el("ul", { class: "nav-list" });
   const footList = el("ul", { class: "nav-list foot-nav" });
   const collapse = el("button", { type: "button", class: "quiet-row collapse-row", "data-key": "collapse" });
@@ -312,12 +313,12 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
     el("span", { class: "here-text" }, el("span", { class: "here-name" }, "This computer"), hereLine),
     el("span", { class: "here-chevron" }, icon("chevron", 14)));
   const side = el("aside", { class: "side" }, el("div", { class: "side-in" },
-    el("div", { class: "side-brand" }, home, close),
+    el("div", { class: "side-brand" }, brand, close),
     el("nav", { class: "side-nav", "aria-label": "Main" }, list),
     el("div", { class: "side-foot" }, footList, el("div", { class: "foot-quiet" }, collapse, el("div", { class: "here-holder" }, here)))));
   const scrim = el("div", { class: "side-scrim", onclick: () => closeSheet() });
   wrapper.replaceChildren(skip, el("div", { class: "frame" },
-    el("header", { class: "phone-bar" }, menu, el("div", { class: "brand" }, mark(), names[1])),
+    el("header", { class: "phone-bar" }, menu, barBrand),
     side, scrim, el("div", { class: "content" }, banners, el("div", { class: "status-slot" }), tabRow, main)));
 
   // A plain click on a link moves within the page; anything else (a new tab) is the browser's.
@@ -449,16 +450,20 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
   function drawCollapse() {
     collapse.replaceChildren(icon(rail ? "panel-open" : "panel-close", 18), el("span", { class: "nav-label" }, "Collapse sidebar"));
     collapse.setAttribute("aria-pressed", String(rail));
+    brand.setAttribute("aria-expanded", String(!inRail()));
   }
-  collapse.addEventListener("click", () => {
+  function toggleRail() {
     pop?.close({ focus: false });
     rail = !rail;
     wrapper.toggleAttribute("data-sidebar", rail);
     if (rail) wrapper.setAttribute("data-sidebar", "collapsed");
     writeStored(keys.rail, rail ? "collapsed" : null);
     drawCollapse();
-  });
+  }
+  collapse.addEventListener("click", toggleRail);
+  brand.addEventListener("click", () => (sheetOpen() ? closeSheet({ focus: true }) : toggleRail()));
   railTip(collapse, "Expand sidebar");
+  railTip(brand, "Expand sidebar");
   drawCollapse();
 
   // ---- the dashboards under Dashboards ----
@@ -558,7 +563,7 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
     pop?.close({ focus: false });
     wrapper.removeAttribute("data-sheet");
     for (const name of ["role", "aria-modal", "aria-label"]) side.removeAttribute(name);
-    menu.setAttribute("aria-expanded", "false");
+    for (const opener of [menu, barBrand]) opener.setAttribute("aria-expanded", "false");
     if (focus) menu.focus();
   }
   function openSheet() {
@@ -566,16 +571,19 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
     side.setAttribute("role", "dialog");
     side.setAttribute("aria-modal", "true");
     side.setAttribute("aria-label", "Menu");
-    menu.setAttribute("aria-expanded", "true");
+    for (const opener of [menu, barBrand]) opener.setAttribute("aria-expanded", "true");
     close.focus();
   }
-  menu.addEventListener("click", () => (sheetOpen() ? closeSheet({ focus: true }) : openSheet()));
+  for (const opener of [menu, barBrand]) opener.addEventListener("click", () => (sheetOpen() ? closeSheet({ focus: true }) : openSheet()));
   side.addEventListener("keydown", (event) => {
     if (!sheetOpen()) return;
     keepFocus(side, event); // it covers the page: Tab stays inside it
     if (event.key === "Escape") closeSheet({ focus: true });
   });
-  const widened = () => closeSheet();
+  const widened = () => {
+    closeSheet();
+    drawCollapse();
+  };
   phone.addEventListener("change", widened);
   signal?.addEventListener("abort", () => {
     closeSheet();
@@ -600,7 +608,7 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
       if (project) {
         const title = titleOf(project);
         for (const name of names) name.textContent = title;
-        home.setAttribute("aria-label", `${title}: the first dashboard`);
+        for (const each of [brand, barBrand]) each.setAttribute("aria-label", `${title}: open or close the sidebar`);
         const source = project.source || {};
         const at = source.at || project.builtAt;
         hereLine.textContent = at ? builtLabel(at, project.timezone, source.verb || "Built") : project.built === false ? "Not built yet" : "";

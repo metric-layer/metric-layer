@@ -26,7 +26,7 @@ export const DATA_TABS = [
   { path: "/models", label: "Tables" },
   { path: "/exports", label: "Exports" },
 ];
-const INTRO = "How the project is built, from raw data to dashboards: its tables and what you send out.";
+const INTRO = "How the project is built, from raw data to metrics & dashboards";
 
 // ml dev's own frame: it has Developers in its sidebar.
 export const ownFrame = (view) => view.settings.chrome === "full" && !view.settings.embed;
