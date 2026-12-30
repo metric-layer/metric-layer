@@ -187,8 +187,8 @@ def test_collapse_is_a_rail_that_is_remembered_and_charts_follow(site, opened): 
     metrics.hover()
     assert page.locator(".tip.dark").inner_text() == "Metrics"
     assert page.locator(".tip.dark").bounding_box()["x"] > 64
-    page.mouse.move(600, 400)
-    assert page.locator(".tip.dark").count() == 0
+    page.mouse.move(600, 400)  # onto the dashboard, which may have a tip of its own there
+    assert page.locator(".tip.dark", has_text=re.compile("^Metrics$")).count() == 0
     # Dashboards is a link here too
     page.get_by_role("navigation", name="Main").get_by_role("link", name="Dashboards").click()
     page.locator(".dash-card", has_text="Channels and brands").click()
@@ -284,13 +284,13 @@ def test_many_dashboards_have_folders_and_a_search(site, opened):  # noqa: F811
         for each in body["dashboards"][-6:]:
             each["file"] = f"dashboards/marketing/{each['name']}.yml"
         for each in body["dashboards"][-2:]:
-            each["file"] = f"dashboards/marketing/paid/{each['name']}.yml"
+            each["file"] = f"dashboards/marketing/paid_media/{each['name']}.yml"
     _edit(page, "**/api/dashboards", sorted_away)
     page.goto(f"{site}/dashboards")
     cards, folders = page.locator(".dash-card"), page.locator(".dash-folder")
     cards.first.wait_for()
     assert cards.count() == 34 and folders.count() == 1
-    assert folders.locator(".dash-folder-name").inner_text() == "marketing" and folders.locator(".dash-count > [aria-hidden]").inner_text() == "6"
+    assert folders.locator(".dash-folder-name").inner_text() == "Marketing" and folders.locator(".dash-count > [aria-hidden]").inner_text() == "6"
     # one whose file has a mistake is still a link, and says what it is
     broken = page.locator(".dash-card.bad")
     assert broken.count() == 1 and "No metric named nope." in broken.locator(".dash-error").inner_text()
@@ -300,7 +300,9 @@ def test_many_dashboards_have_folders_and_a_search(site, opened):  # noqa: F811
     box.fill("marketing")
     page.wait_for_function(f"() => {ROOT}.querySelectorAll('.dash-card').length === 6")
     assert page.locator(".dash-title").all_inner_texts() == [title for title, file in names if "/marketing/" in file]
-    assert page.locator(".dash-where").all_inner_texts()[-1] == "marketing/paid"
+    assert page.locator(".dash-where").all_inner_texts()[-1] == "Marketing / Paid Media"
+    box.fill("paid media")  # by the name the page shows, as by the one on disk
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.dash-card').length === 2")
     box.fill("zzz")
     page.locator(".dash-nothing").wait_for()
     assert page.locator(".dash-nothing").inner_text() == "No dashboard matches “zzz”."
@@ -308,10 +310,39 @@ def test_many_dashboards_have_folders_and_a_search(site, opened):  # noqa: F811
     # a folder is a page of its own, with the folders in it
     folders.click()
     page.wait_for_function("() => location.search === '?folder=dashboards/marketing'")
-    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'marketing'")
-    assert cards.count() == 4 and folders.locator(".dash-folder-name").all_inner_texts() == ["paid"]
-    page.locator(".dash .file").get_by_role("link", name="dashboards/").click()  # and its file line leads back
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Marketing'")
+    assert cards.count() == 4 and folders.locator(".dash-folder-name").all_inner_texts() == ["Paid Media"]
+    # its path as it is on disk, only text; over it, the way back
+    assert page.locator(".dash .file").inner_text() == "dashboards/marketing/" and page.locator(".dash .file a").count() == 0
+    assert page.locator(".dash .crumbs a").all_inner_texts() == ["Dashboards"]
+    page.locator(".dash .crumbs").get_by_role("link", name="Dashboards").click()
     page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Dashboards'")
+    assert o.errors == []
+
+
+def test_a_dashboard_says_where_it_is_and_then_its_file(site, opened):  # noqa: F811
+    o = opened()
+    page = o.page
+
+    def kept_away(body):
+        for each in body.get("dashboards", [body]):
+            if each["name"] == "growth":
+                each["file"] = "dashboards/marketing/paid_media/growth.yml"
+    _edit(page, "**/api/dashboards", kept_away)
+    _edit(page, "**/api/dashboards/growth", kept_away)
+    page.goto(f"{site}/dashboards/growth")
+    page.locator(".crumbs").wait_for()
+    # the links, by the folders' readable names, are a line of their own; the file under them is the path as it is
+    links = page.locator(".crumbs a")
+    hrefs = links.evaluate_all("(nodes) => nodes.map((node) => [node.textContent, node.getAttribute('href')])")
+    assert [name for name, _ in hrefs] == ["Dashboards", "Marketing", "Paid Media"]
+    assert [to for _, to in hrefs] == ["/dashboards", "/dashboards?folder=dashboards/marketing", "/dashboards?folder=dashboards/marketing/paid_media"]
+    file = page.locator(".head .file")
+    assert file.inner_text() == "dashboards/marketing/paid_media/growth.yml" and file.locator("a").count() == 0
+    assert file.get_attribute("aria-label") == "The file this dashboard is: dashboards/marketing/paid_media/growth.yml. Open the file"
+    links.last.click()
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Paid Media'")
+    assert page.locator(".dash .crumbs a").all_inner_texts() == ["Dashboards", "Marketing"]
     assert o.errors == []
 
 
@@ -556,7 +587,7 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_developers_under_its_own_b
         assert page.locator("h1 .metric-title").inner_text() == "fct_marketing" and page.locator("h1").count() == 1
         assert {"GET /models/fct_marketing"} <= set(asked) and "GET /relationships" not in asked
         # a file is not opened from a host's page: its link copies the path
-        file = page.locator(".thing-head .file-name")
+        file = page.locator(".thing-head .file")
         assert file.get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Copy the path"
         file.click()
         page.wait_for_function("() => navigator.clipboard.readText().then((text) => text === 'pipeline/models/fct_marketing.sql')")
@@ -583,7 +614,7 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_developers_under_its_own_b
         page.evaluate("window.handle.navigate('/relationships?focus=source.exchange_rates.rates'); window.handle.ready()")
         page.locator(".thing-page .about").wait_for()
         assert page.locator(".thing-head nav.crumbs a").all_inner_texts() == ["Developers", "Tables", "Raw tables"]
-        assert page.locator(".thing-head .file-name").get_attribute("aria-label").endswith("Copy the path")
+        assert page.locator(".thing-head .file").get_attribute("aria-label").endswith("Copy the path")
 
         # ---- a metric's page: where it comes from, as ml dev says it ----
         page.evaluate("window.handle.navigate('/metrics/cpa'); window.handle.ready()")

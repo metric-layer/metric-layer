@@ -213,13 +213,20 @@ def test_a_metric_of_ones_own_model_is_marked_as_predicted(sample):
 
 
 def test_every_block_of_every_dashboard_draws(sample):
-    listed = dashboard_api.list_dashboards(sample.ws)["dashboards"]
-    assert [(d["name"], d["title"]) for d in listed] == [("overview", "Company Overview"), ("transactions", "Transactions")]
-    for name in ("overview", "transactions"):
+    listed = {d["file"]: d for d in dashboard_api.list_dashboards(sample.ws)["dashboards"]}
+    # two at the top, and the rest in the folder of the team they are for
+    assert {file: d["title"] for file, d in listed.items()} == {
+        "dashboards/overview.yml": "Company Overview", "dashboards/transactions.yml": "Transactions",
+        "dashboards/finance/refunds.yml": "Refunds", "dashboards/finance/revenue_by_plan.yml": "Revenue by Plan",
+        "dashboards/finance/subscriptions.yml": "Subscriptions", "dashboards/marketing/channel_performance.yml": "Channel Performance",
+        "dashboards/marketing/website_traffic.yml": "Website Traffic", "dashboards/marketing/campaigns/click_through.yml": "Click-Through"}
+    assert all(d["description"] for d in listed.values())
+    for name in [d["name"] for d in listed.values()]:
         described = dashboard_api.describe(sample.ws, name)
-        assert described["grain"]["options"] == FIVE and described["grain"]["followed"]
+        grains = FIVE if name in ("overview", "transactions") else FIVE[:3]
+        assert described["grain"]["options"] == grains and described["grain"]["followed"]
         for index, block in enumerate(described["blocks"]):
-            for grain in FIVE[:4]:
+            for grain in grains[:4]:
                 answer = dashboard_api.block(sample.ws, name, index, {"grain": grain, "dates": "last_4_years"})
                 shown = answer.get("value") if block["type"] == "stat" else answer.get("rows")
                 assert answer["type"] == block["type"] and shown, (name, index, grain)
