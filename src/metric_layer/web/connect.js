@@ -6,8 +6,10 @@
 //     url      the server's address, over HTTP
 //     name     what the server is called in the tool ("ml")
 //     signIn   whose account a person signs in with ("My Business"); null where there is no sign-in
-//     signInFor  the ids of the tools the server lets sign in, below; the others use a service key.
-//              Left out: every tool may
+//     signInFor  who the server lets sign in: the ids of the tools below, and "codex" apart from
+//              "chatgpt"; the others use a service key. Left out: every tool may
+//     clientIds  {cursor, gemini}: the client ID a person puts in the tool's settings to sign in,
+//              for a tool that doesn't offer its own; from the server, when it wants one
 //     local    the address is this computer's: a tool that runs on its maker's servers can't reach it
 //     stdio    {command, args} that starts the server without ml dev, for a tool that runs commands
 //     status   a line under the address: {text, ok}
@@ -71,14 +73,14 @@ const KEY = "mlk_…"; // where a service key goes
 
 // A tool the server doesn't let sign in: with a service key in its settings, where it takes one.
 function keyed(tool, { url, name }) {
-  const says = ["It can't sign in here yet, so it uses a service key, which an admin makes on this page."];
+  const says = ["An admin can let it sign in, on this page. Until then it uses a service key, which an admin makes here too."];
   const headers = { Authorization: `Bearer ${KEY}` };
   const json = (path, value) => ({ says: [...says, " Put it in ", mono(path), "."], code: JSON.stringify(value, null, 2), label: "Copy the settings" });
   const ways = {
     chatgpt: [
       { title: "Codex", says: [...says, " Keep it in the variable ", mono("METRIC_LAYER_KEY"), ", and add this to ", mono("~/.codex/config.toml"), "."],
         code: `[mcp_servers.${name}]\nurl = "${url}"\nbearer_token_env_var = "METRIC_LAYER_KEY"`, label: "Copy the settings" },
-      { title: "ChatGPT app and web", note: "They connect by signing in, which works here with Claude only for now." },
+      { title: "ChatGPT app and web", note: "They connect by signing in, once an admin approves ChatGPT on this page." },
     ],
     cursor: [json("~/.cursor/mcp.json", { mcpServers: { [name]: { url, headers } } })],
     vscode: [json(".vscode/mcp.json", { servers: { [name]: { type: "http", url, headers } } })],
@@ -90,10 +92,19 @@ function keyed(tool, { url, name }) {
 
 function toolsFor(options) {
   const { signIn, signInFor = null } = options;
-  return everyTool(options).map((tool) => (signIn && signInFor && !signInFor.includes(tool.id) ? keyed(tool, options) : tool));
+  if (!signIn || !signInFor) return everyTool(options);
+  return everyTool(options).map((tool) => {
+    const other = keyed(tool, options);
+    if (tool.id !== "chatgpt") return signInFor.includes(tool.id) ? tool : other;
+    // Codex and ChatGPT are let in one by one. What signs in comes first: the first way is the open one.
+    const [codex, ...chatgpt] = tool.ways;
+    const ways = [[codex, signInFor.includes("codex")], ...chatgpt.map((way) => [way, signInFor.includes("chatgpt")])];
+    const left = [signInFor.includes("codex") ? null : other.ways[0], signInFor.includes("chatgpt") ? null : other.ways[1]];
+    return { ...tool, ways: [...ways.filter(([, may]) => may).map(([way]) => way), ...left.filter(Boolean)] };
+  });
 }
 
-function everyTool({ url, name, signIn, local, stdio }) {
+function everyTool({ url, name, signIn, local, stdio, clientIds = {} }) {
   const account = signIn ? `Sign in with your ${signIn} account and approve it.` : null;
   const command = (text) => ({ code: text, label: "Copy the command" });
   const file = (value) => ({ code: JSON.stringify(value, null, 2), label: "Copy the settings" });
@@ -109,19 +120,22 @@ function everyTool({ url, name, signIn, local, stdio }) {
     ] },
     { id: "chatgpt", label: "ChatGPT", ways: [
       { title: "Codex", says: "Run this in a terminal.", ...command(`codex mcp add ${name} --url ${url}`),
-        after: signIn ? ["Then sign in with ", mono(`codex mcp login ${name}`), "."] : null },
+        after: signIn ? ["If it doesn't open the sign-in by itself, run ", mono(`codex mcp login ${name}`), "."] : null },
       { title: "ChatGPT desktop app", ...steps(["Open ", say("Settings › MCP servers"), " and choose ", say("Add server"), "."], ["Pick ", say("Streamable HTTP"), " and paste the address above."], ["Save, then ", say("Restart"), "."], account) },
       local ? { title: "ChatGPT on the web", ...away("ChatGPT on the web") }
         : { title: "ChatGPT on the web", ...steps(["Open ", say("Plugins"), ", press +, and choose ", say("Add custom MCP server"), "."], "Paste the address above.", account), after: "It depends on your plan, and an admin of your workspace may have to add it." },
     ] },
     { id: "cursor", label: "Cursor", ways: [
-      { says: ["Add this to ", mono("~/.cursor/mcp.json"), "."], ...file({ mcpServers: { [name]: { url } } }), after: account },
+      { says: ["Add this to ", mono("~/.cursor/mcp.json"), "."], ...file({ mcpServers: { [name]: { url, ...(clientIds.cursor ? { auth: { CLIENT_ID: clientIds.cursor } } : {}) } } }), after: account },
     ] },
     { id: "vscode", label: "VS Code", ways: [
       { ...steps(["Open the Command Palette and run ", say("MCP: Add Server"), "."], ["Choose ", say("HTTP"), " and paste the address above."], ["Name it ", mono(name), "."], account) },
     ] },
     { id: "gemini", label: "Gemini", ways: [
-      { title: "Gemini CLI", says: "Run this in a terminal.", ...command(`gemini mcp add --transport http ${name} ${url}`), after: account },
+      clientIds.gemini
+        ? { title: "Gemini CLI", says: ["Add this to ", mono("~/.gemini/settings.json"), "."], ...file({ mcpServers: { [name]: { httpUrl: url, oauth: { enabled: true, clientId: clientIds.gemini } } } }),
+          after: ["Then type ", mono(`/mcp auth ${name}`), " in Gemini CLI, say yes to continue, and finish in the browser."] }
+        : { title: "Gemini CLI", says: "Run this in a terminal.", ...command(`gemini mcp add --transport http ${name} ${url}`), after: account },
     ] },
     { id: "other", label: "Other", ways: [
       { says: ["Any tool that speaks MCP over HTTP needs only the address above.", signIn ? ` ${account}` : ""] },
