@@ -28,7 +28,7 @@ import { el, keepFocus, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
-import { catalogStyles, num, pageLink } from "../metrics/tiles.js";
+import { catalogStyles, num, pageLink, predictedLabel } from "../metrics/tiles.js";
 import { toast } from "../toast.js";
 import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, forks, found as search, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, leans, metricWord, parents, soft, spine, stopOf, tableOf, tablesPath, what } from "./graph.js";
 
@@ -108,9 +108,9 @@ export function tile(of, size = null, filled = false) {
   return node;
 }
 
-// The pill of everything predicted, as the Metrics list and a metric's page wear it.
+// The label of everything predicted, as the Metrics list and a metric's page wear it.
 export const predictedMark = (node) => (node && node.predicted && groupOf(node) !== "predicted"
-  ? el("span", { class: "forecast-tag", title: "Made by a prediction" }, "Predicted") : null);
+  ? predictedLabel("Made by a prediction") : null);
 
 // A thing by name: its tile and its name, a link to its page.
 export function thing(view, node, { boxed = false, link = true, size = null, filled = false } = {}) {

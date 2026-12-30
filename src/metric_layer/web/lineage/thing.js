@@ -43,7 +43,7 @@ import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { sqlPart } from "../metrics/calculation.js";
-import { drawn, num, pageLink } from "../metrics/tiles.js";
+import { drawn, num, pageLink, predictedLabel } from "../metrics/tiles.js";
 import { dataCrumbs, dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
@@ -520,7 +520,7 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
       pageLink(view, tablesPath(view, { role: group }), GROUPS[group].many)),
     el("div", { class: "thing-hero" }, tile(node, 44, true), el("div", { class: "thing-hero-text" },
       el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: kindSays(node) }, kindWord(node)),
-        predicted ? el("span", { class: "forecast-tag", title: model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction" }, "Predicted") : null),
+        predicted ? predictedLabel(model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction") : null),
       lede, all)),
     about(view, graph, node, model));
 

@@ -37,7 +37,7 @@ export function grouped(metrics) {
 export function categoryHeading(name, count = null, { continued = false } = {}) {
   return el("div", { class: "category-heading" },
     el("h2", { class: "category-name" }, name),
-    count == null ? null : el("span", { class: "count-chip" }, num(count)),
+    count == null ? null : el("span", { class: "category-count" }, num(count)),
     continued ? el("span", { class: "category-continued" }, "continued") : null);
 }
 

@@ -46,6 +46,11 @@ export function scrollerOf(node) {
   return document.scrollingElement || document.documentElement;
 }
 
+// How much of the page is in view. Safari on a phone or a tablet folds its toolbar away as the
+// reader scrolls, and the window is then taller than clientHeight says: room worked out from that
+// alone is too short, and the page slides up a little more with every scroll it causes.
+const inView = (scroller) => (scroller === (document.scrollingElement || document.documentElement) ? Math.max(scroller.clientHeight, window.innerHeight) : scroller.clientHeight);
+
 const spare = new WeakMap(); // page -> what gives back the room it was lent
 
 // Draws a part of the page again without moving what the reader is looking at. A part that is
@@ -66,13 +71,13 @@ export function steadily(node, page, draw, anchor = null) {
   } finally {
     node.style.minHeight = "";
     if (held !== null) top = Math.max(0, top + anchor.getBoundingClientRect().top + scroller.scrollTop - held);
-    if (scroller.scrollTop !== top || top + scroller.clientHeight > scroller.scrollHeight) {
+    if (scroller.scrollTop !== top || top + inView(scroller) > scroller.scrollHeight) {
       // How far the page's end is from where the window's end has to be. (A page shorter than the
       // window says it is as high as the window, so scrollHeight alone can't tell.)
       const own = page.offsetHeight;
       const above = scroller === (document.scrollingElement || document.documentElement) ? 0 : scroller.getBoundingClientRect().top;
       const end = page.getBoundingClientRect().bottom - above + scroller.scrollTop;
-      const lack = Math.ceil(top + scroller.clientHeight - end);
+      const lack = Math.ceil(top + inView(scroller) - end);
       if (lack > 0) page.style.minHeight = `${own + lack}px`;
       scroller.scrollTop = top;
       if (lack > 0) lend(page, scroller, own, lack, top);
@@ -90,7 +95,7 @@ export function scrollBack(page, top) {
   const own = page.offsetHeight;
   const above = scroller === (document.scrollingElement || document.documentElement) ? 0 : scroller.getBoundingClientRect().top;
   const end = page.getBoundingClientRect().bottom - above + scroller.scrollTop;
-  const lack = Math.ceil(top + scroller.clientHeight - end);
+  const lack = Math.ceil(top + inView(scroller) - end);
   if (lack > 0) page.style.minHeight = `${own + lack}px`;
   scroller.scrollTop = top;
   if (lack > 0) lend(page, scroller, own, lack, top);

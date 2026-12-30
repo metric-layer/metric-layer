@@ -2,16 +2,16 @@
 // it with registerMetricsList, so /metrics draws this list in place of the page's own; a
 // metric's page stays metrics.js's.
 //
-// Every project gets the same rows: the metric (a bookmark when it is featured), its
+// Every project gets the same rows: the metric (with a bookmark when it is featured), its
 // description, how it's calculated, and what it can be grouped by: two dimensions, then `+60`,
 // which opens all of them with a box to search them. The rows sit under category headings.
 //
 // A small project (up to 20 metrics) gets the list and nothing else. A big one also gets a
 // search bar that leads (`Find any of 800 metrics`, the bar every list has: ../controls/findbar.js;
 // it always searches every metric, ranks as you type, marks the words it matched, `/` focuses
-// it and Escape empties it), a slim list down the side (Featured,
-// All metrics, then each category with its count; one click narrows) and one Filter button
-// (facets.js). In narrow space the side list is one `Showing: Featured` menu, and under that
+// it and Escape empties it), one Filter button (facets.js), and a row over the list (Featured,
+// All metrics, then each category with its count; one click narrows: ../controls/choices.js).
+// In narrow space the row is one `Showing: Featured` menu, and there
 // each metric is a short stack. The space is the page's own (a container query), not the
 // window's: a sidebar or a host's frame may hold part of the window. The arrows move a blue
 // outline over the rows and Enter opens that metric. Past 50 matches the list pages.
@@ -26,6 +26,7 @@
 // it says what is left out and how to see everything again.
 
 import { blockMenu } from "../blockmenu.js";
+import { choiceRow, listFromTop } from "../controls/choices.js";
 import { findBar, findWords } from "../controls/findbar.js";
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
@@ -118,19 +119,17 @@ export async function renderMetricsList(main, view) {
   const filterSlot = el("div", { class: "filter-slot" });
   const finder = el("div", { class: "finder", hidden: "" }, bar.node, filterSlot);
   const chosen = el("div", { class: "chosen" });
-  const pick = el("div", { class: "showing-slot" });
-  const rail = el("nav", { class: "rail", "aria-label": "Which metrics to list" });
+  const choices = choiceRow({ label: "Which metrics to list", signal: view.signal });
   const body = el("div", { class: "metrics-body" }, skeleton());
   const pages = el("div", { class: "pager-slot" });
-  const catalog = el("div", { class: "catalog" }, rail, el("div", { class: "catalog-main" }, body, pages));
-  const box = el("div", { class: "catalog-box" }, pick, catalog);
+  const box = el("div", { class: "catalog-box" }, choices.menu, choices.row, el("div", { class: "catalog-main" }, body, pages));
   const count = el("div", { class: "sr", role: "status", "aria-live": "polite" }); // what the list holds now
   const said = el("div", { class: "sr", role: "status", "aria-live": "polite" }); // the row the arrows are on
   let asked = 0;
   let timer = null;
   let rows = []; // the metric rows on screen, in order
   let active = -1; // the row with the outline
-  let beside = null; // the counts for the side list: {key, facets}
+  let beside = null; // the counts for the row: {key, facets}
   let empty = null; // what the empty list was told, while it is empty
   let fromFeatured = false; // the search was typed on Featured: clearing the box goes back there
 
@@ -153,7 +152,7 @@ export async function renderMetricsList(main, view) {
 
   // What the server is asked: the link's search and filters, Featured or not, and the page.
   //   filters    the Filter panel's choices, in place of the link's (the category stays the link's)
-  //   whole      true: every category and Featured or not, for the side list's counts
+  //   whole      true: every category and Featured or not, for the row's counts
   function asking({ filters = null, featured = false, limit = PAGE_SIZE, whole = false } = {}) {
     const params = new URLSearchParams();
     if (searched()) params.set("search", searched());
@@ -216,7 +215,7 @@ export async function renderMetricsList(main, view) {
     if (isBig(known) && (!beside || beside.key !== key)) counts(call, key, answer, featured, known);
   }
 
-  // The side list's counts: how many metrics the search and the filters leave in Featured, in
+  // The row's counts: how many metrics the search and the filters leave in Featured, in
   // all and in each category. Asked for apart when the list itself is narrowed to one of them.
   async function counts(call, key, answer, featured, known) {
     try {
@@ -224,9 +223,9 @@ export async function renderMetricsList(main, view) {
       if (call !== asked || view.stale()) return;
       beside = { key, facets: whole.facets };
     } catch (_) {
-      return; // the side list keeps the counts it had
+      return; // the row keeps the counts it had
     }
-    drawSide(answer, featured, known);
+    drawChoices(answer, featured, known);
     // Nothing in this category matched the search: say what every metric holds.
     if (empty && beside.key === key) body.replaceChildren(nothing({ ...empty, inCategory: query.get("category") && searched() ? featuredCounts(beside.facets).all : 0 }));
   }
@@ -274,7 +273,7 @@ export async function renderMetricsList(main, view) {
     }
     chosen.replaceChildren(...parts);
 
-    drawSide(answer, featured, known);
+    drawChoices(answer, featured, known);
     pages.replaceChildren(...[pager({ page, total, shown: metrics.length, onPage: (to) => turn(to) })].filter(Boolean));
     count.textContent = !big && !chips.length ? "" : search ? `${plural(total, "metric")} ${total === 1 ? "matches" : "match"} "${search}"` : plural(total, "metric");
 
@@ -297,7 +296,7 @@ export async function renderMetricsList(main, view) {
     const groups = headings
       ? grouped(metrics).map((group, index) => el("div", { class: "mgroup", role: "rowgroup" },
         el("div", { class: "mgroup-head", role: "row" }, el("div", { role: "cell", "aria-colspan": String(COLUMNS.length) },
-          categoryHeading(group.name, null, { continued: index === 0 && page > 1 && continues(group.name, inEach, page) }))),
+          categoryHeading(group.name, inEach.get(group.name) ?? null, { continued: index === 0 && page > 1 && continues(group.name, inEach, page) }))),
         group.metrics.map(row)))
       : [el("div", { class: "mgroup", role: "rowgroup" }, metrics.map(row))];
     body.replaceChildren(el("section", { class: "card mlist-card" },
@@ -307,94 +306,36 @@ export async function renderMetricsList(main, view) {
     if (search) mark(0, { quiet: true }); // Enter opens the best match
   }
 
-  // The side list (and, in narrow space, the same choices as one menu): Featured, All metrics,
-  // then the categories. A big project's only; nothing when there is only "All metrics" to pick.
-  // Until the counts for this search and these filters are in, it keeps the ones it had, so it
-  // doesn't jump while you type; what is picked is always right.
-  function drawSide(answer, featured, known) {
+  // The row over the list: Featured, All metrics, then the categories. A big project's only;
+  // nothing when there is only "All metrics" to pick. Until the counts for this search and these
+  // filters are in, it keeps the ones it had, so it doesn't jump while you type; what is picked
+  // is always right.
+  function drawChoices(answer, featured, known) {
     const names = hasCategories(answer) ? (Array.isArray(answer.categories) ? answer.categories : [...categoryCounts(answer.facets).keys()]) : [];
     if (!isBig(known) || (!known.featured && !names.length)) {
-      rail.replaceChildren();
-      pick.replaceChildren();
-      catalog.classList.remove("with-rail");
+      choices.draw([]);
       return;
     }
     const facets = beside ? beside.facets : null; // null: the first counts are still on their way
-    const sets = facets ? featuredCounts(facets) : null;
     const inEach = facets ? categoryCounts(facets) : null;
     const narrowed = Boolean(searched() || activeFilters(query).some((param) => param !== "category"));
+    const sets = facets ? featuredCounts(facets) : narrowed ? null : known;
     const category = query.get("category");
     const now = category || (featured ? "featured" : "all");
+    // A press on what is picked changes nothing: one of them always is.
+    const option = (value, label, count, patch, rest = {}) => ({ value, label, count, on: value === now, ...rest,
+      go: () => { if (value !== now) change(patch).then(fromTop); } });
     const options = [
-      known.featured > 0 ? { value: "featured", label: "Featured", count: sets ? sets.featured : null, lead: bookmark({ featured: true }, { size: 14 }), go: () => change({ set: "featured", category: null }) } : null,
-      { value: "all", label: "All metrics", count: sets ? sets.all : null, go: () => change({ set: "all", category: null }) },
+      known.featured > 0 ? option("featured", "Featured", sets ? sets.featured : null, { set: "featured", category: null }, { lead: () => bookmark({ featured: true }, { size: 14 }) }) : null,
+      option("all", "All metrics", sets ? sets.all : null, { set: "all", category: null }),
       // A search or a filter leaves some categories empty: those step aside, but never the one picked.
       ...names.filter((name) => name === category || !narrowed || !inEach || inEach.get(name) > 0)
-        .map((name, index) => ({ value: name, label: name, count: inEach ? inEach.get(name) || 0 : null, first: index === 0, go: () => change({ category: name, set: null }) })),
+        .map((name, index) => option(name, name, inEach ? inEach.get(name) || 0 : null, { category: name, set: null }, { gives: true, ...(index === 0 ? { heading: "Categories" } : {}) })),
     ].filter(Boolean);
-    const current = options.find((option) => option.value === now) || { label: now, count: null };
-
-    const item = (option) => {
-      const on = option.value === now;
-      const node = el("button", { type: "button", class: `rail-item${on ? " on" : ""}`, ...(on ? { "aria-current": "true" } : {}) },
-        el("span", { class: "rail-lead" }, option.lead || null, el("span", { class: "rail-text" }, option.label)),
-        option.count == null ? null : el("span", { class: "rail-count" }, num(option.count)));
-      node.dataset.value = option.value;
-      node.addEventListener("click", () => {
-        if (!on) option.go();
-      });
-      return node;
-    };
-    const kept = rail.getRootNode().activeElement;
-    const focus = kept && rail.contains(kept) ? kept.dataset.value : null;
-    rail.replaceChildren(...options.flatMap((option) => [option.first ? el("div", { class: "rail-label" }, "Categories") : null, item(option)]).filter(Boolean));
-    if (focus != null) [...rail.querySelectorAll(".rail-item")].find((each) => each.dataset.value === focus)?.focus({ preventScroll: true });
-    catalog.classList.add("with-rail");
-    // The side list scrolls on its own when it is taller than the window: keep what is picked in sight.
-    const picked = rail.querySelector(".rail-item.on");
-    if (picked && (picked.offsetTop < rail.scrollTop || picked.offsetTop + picked.offsetHeight > rail.scrollTop + rail.clientHeight)) {
-      rail.scrollTop = picked.offsetTop - rail.clientHeight / 2;
-    }
-
-    // The same choices as one menu, for narrow space (catalog.css shows one or the other).
-    const button = el("button", { type: "button", class: "trigger showing-pick", "aria-haspopup": "listbox", "aria-expanded": "false" },
-      el("span", { class: "trigger-text" }, el("span", { class: "showing-word" }, "Showing"), " ", current.label),
-      el("span", { class: "showing-end" }, current.count == null ? null : el("span", { class: "rail-count" }, num(current.count)), icon("chevron", 14)));
-    button.setAttribute("aria-label", `Showing: ${current.label}`);
-    let pop = null;
-    button.addEventListener("click", () => {
-      if (pop && pop.isOpen()) {
-        pop.close();
-        return;
-      }
-      pop = openPopover(button, { label: "Which metrics to list", className: "menu showing-pop", signal: view.signal });
-      const items = options.map((option) => {
-        const on = option.value === now;
-        const node = el("button", { type: "button", role: "option", "aria-selected": String(on), class: `menu-item${on ? " on" : ""}` },
-          el("span", { class: "rail-lead" }, option.lead || null, option.label),
-          option.count == null ? null : el("span", { class: "pick-count" }, num(option.count)));
-        node.addEventListener("click", () => {
-          pop.close();
-          if (!on) option.go();
-        });
-        return node;
-      });
-      const list = el("div", { class: "menu-list", role: "listbox", "aria-label": "Which metrics to list" },
-        items.flatMap((node, index) => [options[index].first ? el("div", { class: "pop-heading", role: "presentation" }, "Categories") : null, node]).filter(Boolean));
-      list.addEventListener("keydown", (event) => {
-        const at = items.indexOf(list.getRootNode().activeElement);
-        const to = event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : null;
-        if (to === null) return;
-        event.preventDefault();
-        items[(to + items.length) % items.length].focus();
-      });
-      pop.node.append(list);
-      pop.place(items.find((node) => node.classList.contains("on")) || items[0]);
-    });
-    const had = pick.contains(pick.getRootNode().activeElement);
-    pick.replaceChildren(el("div", { class: "control showing-control" }, button));
-    if (had) button.focus({ preventScroll: true });
+    const current = options.find((each) => each.on) || { label: now, count: null };
+    choices.draw(options, { showing: current.label, count: current.count });
   }
+  const fromTop = () => { if (!view.stale()) listFromTop(box); };
 
   // Does page `page` start in the middle of this category? It does when the categories before
   // it don't end on a page boundary; the heading then says "continued".
@@ -503,12 +444,11 @@ export async function renderMetricsList(main, view) {
     const about = marked(description, words, inDescription);
     const node = el("div", { class: "mrow", role: "row" },
       el("div", { class: "m-name", role: "rowheader" },
-        bookmark(metric, { size: 16, off: "space", view }),
         formatGlyph(metric.format),
         el("div", { class: "m-main" },
           el("div", { class: "m-title" },
             pageLink(view, metricPath(view, metric.name), el("span", {}, name), { class: "metric-link" }),
-            predictedTag(metric, view), certifiedBadge(metric), planBadge(metric)),
+            metric.featured ? bookmark(metric, { size: 14, view }) : null, predictedTag(metric, view), certifiedBadge(metric), planBadge(metric)),
           words.length ? whyMatched(metric, inLabel.any, inDescription.any) : null),
         menu),
       el("div", { class: "m-desc", role: "cell" }, description ? el("span", { class: "clamp", title: description }, about) : null),
@@ -535,9 +475,7 @@ export async function renderMetricsList(main, view) {
   }
 
   function turn(page) {
-    change({ page: page > 1 ? String(page) : null }).then(() => {
-      if (!view.stale() && box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: "start" });
-    });
+    change({ page: page > 1 ? String(page) : null }).then(fromTop);
   }
 
   // ---- the keyboard: the arrows move the outline, Enter opens (`/` is the search bar's own key) ----
@@ -560,7 +498,7 @@ export async function renderMetricsList(main, view) {
     const outer = document.activeElement;
     if (outer && outer !== document.body && outer !== host && !main.contains(outer)) return; // the focus is in the host's own page
     const focus = root.activeElement || null;
-    if (focus && focus !== input && !body.contains(focus)) return; // a menu, the side list, a popover: its own keys
+    if (focus && focus !== input && !body.contains(focus)) return; // a menu, the row, a popover: its own keys
     if (focus && focus.closest(".pop")) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (!rows.length) return;
