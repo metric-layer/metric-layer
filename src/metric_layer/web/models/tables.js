@@ -55,7 +55,7 @@ const nameOf = (role) => (KIND_SETS[role] ? KIND_SETS[role].label : GROUPS[role]
 
 export async function renderTables(main, view) {
   dataTitle(view, PATH);
-  if (!main.querySelector(".tlist")) main.replaceChildren(skeleton());
+  view.loading(() => [...dataHead(view, PATH), skeleton()]);
   let graph;
   try {
     [graph] = await Promise.all([loadGraph(view), lineageStyles(main)]);

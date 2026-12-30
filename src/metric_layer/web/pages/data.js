@@ -47,7 +47,7 @@ function tabsOf(view) {
 
 // How many tables and exports there are, beside the tabs' names. Asked once for each build
 // of each page, and left out when the server can't say.
-const COUNTS = new WeakMap(); // the page's wrapper -> {built, found: Promise<{path: count}>}
+const COUNTS = new WeakMap(); // the page's wrapper -> {built, found: Promise<{path: count}>, last: {path: count}}
 function counts(view, tabs) {
   const built = (view.project && view.project.builtAt) || null;
   const kept = COUNTS.get(view.root);
@@ -65,7 +65,10 @@ function counts(view, tabs) {
     counted(),
     ask("/exports", (answer) => (Array.isArray(answer.exports) ? answer.exports.length : null)),
   ]).then(([tables, exports]) => ({ "/models": tables, "/exports": exports }));
-  COUNTS.set(view.root, { built, found });
+  // `last` is there at once for the next tab, so its counts never push the tabs along as they come in.
+  const now = { built, found, last: kept ? kept.last : {} };
+  found.then((counted_) => { now.last = counted_; });
+  COUNTS.set(view.root, now);
   return found;
 }
 
@@ -92,11 +95,14 @@ export function dataHead(view, path) {
         event.preventDefault();
         view.go(to);
       },
-    }, tab.label, count);
+    }, el("span", { class: "line-tab-name", "data-name": tab.label }, tab.label), count, on ? el("span", { class: "line-tab-mark" }) : null);
   }));
-  counts(view, tabs).then((found) => {
+  const say = (found) => {
     for (const [tabPath, slot] of slots) if (typeof found[tabPath] === "number") slot.textContent = found[tabPath].toLocaleString("en-US");
-  });
+  };
+  const asked = counts(view, tabs);
+  say(COUNTS.get(view.root).last);
+  asked.then(say);
   return [
     el("div", { class: "head data-head" }, el("div", { class: "head-text" }, el("h1", {}, PLACE), el("p", { class: "description" }, INTRO))),
     row,

@@ -30,6 +30,7 @@ import { icon } from "./icons.js";
 import { href } from "./router.js";
 import { menuButton, openPopover } from "./controls/popover.js";
 import { textTip } from "./controls/switches.js";
+import { slide } from "./motion.js";
 import { THEME_LABELS, THEMES, readStored, storageKey, writeStored } from "./theme.js";
 import { attachTip } from "./tooltip.js";
 
@@ -220,7 +221,8 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
     // dashboards: /dashboards' list; current: the dashboard shown; pages: [{path, title, on}] from
     // other modules (registerPage with nav: true); section: the nav item a tab belongs to;
     // places: {data: {href, on} or null}, Developers where the host turned the feature `data` on.
-    draw({ project, label, dashboards, route, current, features, pages = [], section = null, places = {} }) {
+    // together(change): makes a change that would move the page when the next page is drawn.
+    draw({ project, label, dashboards, route, current, features, pages = [], section = null, places = {} }, together = (change) => change()) {
       for (const dispose of disposers.splice(0)) dispose();
       drawn = { project, label, dashboards, route, current, features, pages, section, places };
       closeDrawer();
@@ -239,15 +241,17 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
       nav.replaceChildren(...[menu || first, ...pageLinks(drawn)].filter(Boolean));
       // Up to 6 dashboards are a list: a row under the bar, on a dashboard's page.
       const listed = !menu && onDashboards && (dashboards.length > 1 || Boolean(dashboards[0] && dashboards[0].error));
-      dashboardRow.hidden = !listed;
-      dashboardRow.replaceChildren(...(listed ? dashboards.map((d) => {
-        const on = d.name === current;
-        const error = errorOf(d);
-        const item = link(href(basePath, { page: "dashboard", name: d.name }),
-          [d.title, ...(error ? [icon("warning", 13), el("span", { class: "sr" }, ` (${error})`)] : [])], on, { class: `page-tab${on ? " on" : ""}${error ? " broken" : ""}` });
-        if (error) disposers.push(attachTip(item, () => textTip(error)));
-        return item;
-      }) : []));
+      together(() => {
+        dashboardRow.hidden = !listed;
+        dashboardRow.replaceChildren(...(listed ? dashboards.map((d) => {
+          const on = d.name === current;
+          const error = errorOf(d);
+          const item = link(href(basePath, { page: "dashboard", name: d.name }),
+            [d.title, ...(error ? [icon("warning", 13), el("span", { class: "sr" }, ` (${error})`)] : [])], on, { class: `page-tab${on ? " on" : ""}${error ? " broken" : ""}` });
+          if (error) disposers.push(attachTip(item, () => textTip(error)));
+          return item;
+        }) : []));
+      });
       facts.replaceChildren(...factNodes(project, label));
     },
     // A page's tabs, under the banners: [{href, label, on}] (a page registered with
@@ -613,7 +617,13 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, refresh, theme, sig
         const at = source.at || project.builtAt;
         hereLine.textContent = at ? builtLabel(at, project.timezone, source.verb || "Built") : project.built === false ? "Not built yet" : "";
       }
+      // To another section, the pill slides to its item. (The foot's list is apart: no pill crosses to it.)
+      const part = (item) => item && item.closest(".side-nav, .side-foot");
+      const left = moved ? side.querySelector(".nav-item.on") : null;
+      const [was, from] = [part(left), left && left.getBoundingClientRect()];
       drawNav();
+      const now = from && side.querySelector(".nav-item.on");
+      if (now && part(now) === was) slide(now, from, "::before");
     },
     // A page's tabs, over the page: [{href, label, on}] (a page registered with
     // nav: {parent, label} is a tab of its parent); null takes the row away.

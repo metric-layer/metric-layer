@@ -166,7 +166,8 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border: none; border-radius: 8px; background: none; color: var(--ink-2); font-size: 14px; font-weight: 500; text-align: left; text-decoration: none; }
 .nav-item:hover { background: var(--sunken); color: var(--ink); }
-.nav-item.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+.nav-item.on { position: relative; z-index: 0; color: var(--accent-ink); font-weight: 600; }
+.nav-item.on::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--accent-bg); } /* the pill, which slides from item to item (motion.js) */
 .nav-item.open { color: var(--accent-ink); font-weight: 600; }
 .nav-item > svg { flex: none; }
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -247,9 +248,12 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 }
 /* The tabs of Developers (pages/data.js): Overview, Tables, Exports, on a line. */
 .line-tabs { display: flex; gap: 4px; margin: 0 0 20px; box-shadow: inset 0 -1px 0 var(--line); overflow-x: auto; }
-.line-tab { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.line-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .line-tab:hover { color: var(--ink); }
-.line-tab.on { color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.line-tab.on { color: var(--accent-ink); font-weight: 600; }
+/* A name keeps the room of its bold self, so the tabs stay where they are whichever is on. */
+.line-tab-name::after { content: attr(data-name); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.line-tab-mark { position: absolute; inset: auto 0 0; height: 2px; background: var(--accent); } /* slides from tab to tab (motion.js) */
 .ml .line-tab:focus-visible { outline-offset: -2px; }
 .line-tab-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .data-head { margin-bottom: 16px; }
@@ -321,11 +325,12 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .b-stat .empty { min-height: 36px; padding: 8px; }
 
 /* Loading: a quiet shimmer where the block will be. */
-.skeleton { border-radius: 8px; min-height: 120px; background: linear-gradient(90deg, var(--hair) 25%, var(--sunken) 50%, var(--hair) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.skeleton { border-radius: 8px; min-height: 120px; background: linear-gradient(90deg, var(--hair) 25%, var(--sunken) 50%, var(--hair) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite, skeleton-in 0.2s 0.15s backwards; }
 .b-stat .skeleton { min-height: 64px; }
 .b-line .skeleton, .b-area .skeleton, .b-column .skeleton { min-height: var(--chart-height); }
 .b-footnote .skeleton { min-height: 40px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes skeleton-in { from { opacity: 0; } } /* an answer that is in at once shows none */
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 
 /* A block that couldn't load: its message, its file and line when it has them. */

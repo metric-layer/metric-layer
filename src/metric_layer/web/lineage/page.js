@@ -40,7 +40,7 @@ import { drawThing } from "./thing.js";
 const PATH = "/relationships";
 
 export async function renderLineage(main, view) {
-  if (!main.querySelector(".lin")) main.replaceChildren(skeleton());
+  view.loading(() => [...dataHead(view, PATH), skeleton()]);
   let graph;
   try {
     [graph] = await Promise.all([loadGraph(view), lineageStyles(main)]);
