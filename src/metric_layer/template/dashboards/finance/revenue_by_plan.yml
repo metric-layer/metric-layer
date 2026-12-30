@@ -1,0 +1,21 @@
+version: 2
+title: Revenue by Plan
+description: Which plans the money comes from.
+
+dates:
+  default: last_90_days
+  presets: [last_30_days, last_90_days, last_12_months, all]
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - stat: revenue
+    sparkline: day
+  - stat: aov
+    sparkline: day
+
+  - bar: revenue
+    by: customer__plan
+    title: Revenue by Plan

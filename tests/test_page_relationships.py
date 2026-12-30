@@ -808,10 +808,12 @@ def held(control) -> bool:
 
     It is pressed once the page is at rest: nothing is loading, and the control is where it was a moment ago,
     twice over. A page that is still drawing moves it too (a metric's chart arrives above its line of stops),
-    and on a slow machine that came between the two readings and looked as if the press had moved it."""
+    and on a slow machine that came between the two readings and looked as if the press had moved it.
+    The mouse is over it from the start: a card lifts by 2px under the mouse, which is no move of the page."""
     before, same = None, 0
     for _ in range(60):  # nine seconds at most, then it is pressed as it is
         control.scroll_into_view_if_needed()
+        control.hover()
         now = control.evaluate(AT_REST)
         same = same + 1 if now is not None and now == before else 0
         before = now
@@ -1843,7 +1845,6 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
     assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
     assert facts_of(page) == [["Type: Python model"]]
     assert page.locator(".thing-head .file").inner_text() == "predictions/customer_ltv/model.py"
-    assert page.locator(".thing-head .file-name").inner_text() == "model.py"  # the file is what is pressed, at the end of its folders
     assert page.title() == "ltv_scores · Tables · Developers"
     # it is found by its table's name and by its file's
     box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
@@ -1897,10 +1898,10 @@ def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project
     cell("In the warehouse").get_by_role("button", name="Copy the name warehouse.main.fct_marketing").click()
     page.locator(".toast", has_text="Name copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == "warehouse.main.fct_marketing" and page.evaluate("Math.round(document.scrollingElement.scrollTop)") == top
-    # over its name, its folders, each the way to the tables in it, then its file
+    # over its name, its file: no folder in it is a link
     project = page.locator(".thing-head .file")
-    assert hrefs(project) == ["/models?folder=pipeline", "/models?folder=pipeline%2Fmodels"]
-    assert project.locator(".file-name").get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Open the file"
+    assert hrefs(project) == []
+    assert project.get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Open the file"
     # the file that describes it is kept in another folder: it is written as the way there from the first file's folder, so the
     # long path is on the page once. Its tooltip has all of it
     described = cell("Described in").locator(".thing-file")
@@ -1930,9 +1931,8 @@ def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project
         cells = boxes("is-what") + boxes("is-where")
         assert all(height <= 26 for *_, height in cells)
         assert all(after[0] - before[2] == 32 for before, after in zip(cells, cells[1:]) if after[1] == before[1])
-    # a folder opens the Tables list on that folder
-    project.get_by_role("link", name="models/", exact=True).click()
-    page.wait_for_function("() => location.pathname + location.search === '/models?folder=pipeline%2Fmodels'")
+    # the tables of its folder are the Tables list's to show
+    page.goto(f"{site}/models?folder=pipeline%2Fmodels")
     page.locator(".tlist-row").first.wait_for()
     assert squash(page.get_by_role("navigation", name="The folder that is listed").inner_text()) == "pipeline models"
     if opened.phone:

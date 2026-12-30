@@ -1,0 +1,23 @@
+version: 2
+title: Channel Performance
+description: What each channel costs, and what it brings.
+
+dates:
+  default: last_90_days
+  presets: [last_30_days, last_90_days, last_12_months, all]
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - stat: marketing_cost
+    sparkline: day
+  - stat: cpa
+    sparkline: day
+  - stat: visits
+    sparkline: day
+
+  - line: cpa
+    by: channel__name
+    title: CPA by Channel

@@ -3,17 +3,20 @@
 //   /dashboards                              the dashboards at the top of dashboards/, a card each,
 //                                            then a row for each folder, which opens its own page
 //   /dashboards?folder=dashboards/marketing  that folder's page: its dashboards, then its folders.
-//                                            The folders of a file line lead here too (folderPlace)
+//                                            The links over a dashboard's title lead here too (dashboardCrumbs)
 //
 // A card is a link to its dashboard. A dashboard whose file has a mistake says so on its card, and
 // is still a link: its page says the rest. A page of many dashboards has the lists' search bar,
 // which looks in the folders too and shows what it found as one list, each with the folder it is
 // in. Nothing here asks the server: the list is view.dashboards. dashboards.css holds its styles.
+//
+// A folder is named as a person would write it (paid_media is "Paid Media"); the file line over the
+// title has its path as it is.
 
 import { findBar, findWords } from "../controls/findbar.js";
 import { el, steadily } from "../dom.js";
 import { fileLine } from "../fileline.js";
-import { plural } from "../format.js";
+import { friendlyTitle, plural } from "../format.js";
 import { icon } from "../icons.js";
 import { catalogStyles, pageLink } from "../metrics/tiles.js";
 import { href } from "../router.js";
@@ -42,7 +45,10 @@ function styles(root) {
 
 // The folders of a file, without its name: "dashboards/marketing/reach.yml" -> ["dashboards", "marketing"].
 // A dashboard a host saved has only a name, and is in no folder.
-const foldersOf = (dashboard) => String(dashboard.file || "").split("/").slice(0, -1).filter(Boolean);
+export const foldersOf = (dashboard) => String(dashboard.file || "").split("/").slice(0, -1).filter(Boolean);
+
+// A folder's name, or the names of one in another: "marketing/paid_media" -> "Marketing / Paid Media".
+const named = (path) => path.split("/").map(friendlyTitle).join(" / ");
 
 // The folders all the files share, ["dashboards"]; [] where they share none.
 function sharedBy(dashboards) {
@@ -91,16 +97,19 @@ export function treeOf(dashboards, within = sharedBy(dashboards)) {
 const folderPath = (view, folder = "") =>
   `${href(view.settings.basePath, { page: "dashboards" })}${folder ? `?folder=${encodeURIComponent(folder).replaceAll("%2F", "/")}` : ""}`;
 
-// What makes the folders of a file line links (fileLine's `place`): each leads to the dashboards in
-// it, and the one they all share to the whole page. Null in a host's frame, which has no such page.
-export function folderPlace(view) {
-  if (view.settings.chrome !== "full") return null;
-  const root = sharedBy(view.dashboards || []).map((part) => `${part}/`).join("");
-  return (to, name) => pageLink(view, folderPath(view, root.startsWith(`${to}/`) ? "" : to), name, { title: `The dashboards in ${to}` });
+// The links over a title that say where the page is: "Dashboards > Marketing", as "Metrics > Sales"
+// is over a metric's. `folders` is where it is, a dashboard's or a folder's own parent; the folders
+// every dashboard shares are "Dashboards" itself. The file line under them is only the file.
+// Null in a host's frame, which has no such page, and in a report's picture.
+export function dashboardCrumbs(view, folders) {
+  if (view.settings.chrome !== "full" || view.settings.print) return null;
+  const shared = sharedBy(view.dashboards || []).length;
+  return el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, folderPath(view), "Dashboards"),
+    folders.slice(shared).flatMap((name, at) => [icon("right", 12), pageLink(view, folderPath(view, folders.slice(0, shared + at + 1).join("/")), friendlyTitle(name))]));
 }
 
-// What a search reads of a dashboard: its title, its name and its file, folders included.
-const wordsOf = (dashboard) => `${dashboard.title || ""} ${dashboard.name || ""} ${dashboard.file || ""} ${dashboard.description || ""}`.toLowerCase();
+// What a search reads of a dashboard: its title, its name and its file, and its folders by both their names.
+const wordsOf = (dashboard) => `${dashboard.title || ""} ${dashboard.name || ""} ${dashboard.file || ""} ${named(foldersOf(dashboard).join("/"))} ${dashboard.description || ""}`.toLowerCase();
 
 // ---- the page ----
 
@@ -113,7 +122,7 @@ export async function renderDashboardsPage(main, view) {
   const within = asked.some((part, i) => sharedBy(every)[i] !== part) ? asked : null;
   const dashboards = within ? every.filter((each) => within.every((part, i) => foldersOf(each)[i] === part)) : every;
   const { root, top } = treeOf(dashboards, within || undefined);
-  const title = within ? within[within.length - 1] : "Dashboards";
+  const title = within ? friendlyTitle(within[within.length - 1]) : "Dashboards";
   if (view.settings.chrome === "full") document.title = title;
 
   // One dashboard: a link to its page. `where` is its folder, said in a search's results.
@@ -147,7 +156,7 @@ export async function renderDashboardsPage(main, view) {
 
   // A folder: a row that opens its page.
   const row = (folder) => el("li", {}, pageLink(view, folderPath(view, root + folder.path), [
-    icon("folder", 16), el("span", { class: "dash-folder-name" }, folder.name),
+    icon("folder", 16), el("span", { class: "dash-folder-name" }, named(folder.name)),
     el("span", { class: "dash-count" }, el("span", { "aria-hidden": "true" }, folder.count.toLocaleString("en-US")), el("span", { class: "sr" }, plural(folder.count, "dashboard"))),
     icon("right", 14),
   ], { class: "dash-folder" }));
@@ -159,7 +168,7 @@ export async function renderDashboardsPage(main, view) {
   ].filter(Boolean);
 
   // What a search found: one list, each card with the folder it is in.
-  const folderOf = (dashboard) => foldersOf(dashboard).join("/").slice(root.length);
+  const folderOf = (dashboard) => named(foldersOf(dashboard).join("/").slice(root.length));
   function found(query) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const list = dashboards.filter((each) => words.every((word) => wordsOf(each).includes(word)));
@@ -177,10 +186,10 @@ export async function renderDashboardsPage(main, view) {
     });
   }
 
-  const line = fileLine(view, root || null, { says: "The folder the dashboards are in", place: within && folderPlace(view) });
+  const line = fileLine(view, root || null, { says: "The folder the dashboards are in" });
   const head = el("div", { class: "head" }, el("div", { class: "head-text" }, line, el("h1", {}, title),
     dashboards.length ? el("p", { class: "description" }, plural(dashboards.length, "dashboard")) : null));
   const none = within ? "There are no dashboards in this folder." : NO_DASHBOARDS;
   tree.replaceChildren(...(dashboards.length ? whole() : [el("p", { class: "muted dash-none" }, none)]));
-  main.replaceChildren(el("div", { class: "dash" }, head, bar && bar.node, tree));
+  main.replaceChildren(el("div", { class: "dash" }, within && dashboardCrumbs(view, within.slice(0, -1)), head, bar && bar.node, tree));
 }

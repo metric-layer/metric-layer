@@ -1202,16 +1202,16 @@ def test_a_tables_page_shows_what_it_is_its_columns_its_files_and_other_sections
     assert page.locator(".thing-page > section, .thing-page .shelf").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('aria-label'))") == [
         "Where it sits, from raw data to dashboards", "How it's made", "Metrics", "Group by", "Downstream models", "Shown on", "Columns", "More about fct_marketing"]
     assert page.get_by_role("heading", name="For developers").count() == 0 and page.get_by_role("heading", name="Relationships").count() == 0
-    # its file, over its name: the folders are links to what is kept in them
+    # its file, over its name: only the file, and what is pressed is all of it
     assert page.locator(".thing-head .file").inner_text() == "pipeline/models/fct_marketing.sql"
-    assert page.locator(".thing-head .file a").evaluate_all("(nodes) => nodes.map((node) => node.getAttribute('href'))") == ["/models?folder=pipeline", "/models?folder=pipeline%2Fmodels"]
+    assert page.locator(".thing-head .file a").count() == 0
     # a strip of facts under its name, a caption over each: what it is (its type, about how many rows), then where it is
     # (its name in the warehouse, and the file beside its own that describes it)
     about = page.locator(".thing-page .about")
     assert facts_of(page) == [["Type: Table", "Rows: About 32K"],
                               ["In the warehouse: warehouse.main.fct_marketing", "Described in: metrics.yml"]]
     assert about.locator(".about-type").get_attribute("title") == "Each run builds the whole table again"
-    file = page.locator(".thing-head .file-name")
+    file = page.locator(".thing-head .file")
     assert file.get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Open the file"
     assert about.locator(".thing-file").get_attribute("title").startswith("The file that describes it: pipeline/models/metrics.yml")
     # the metrics defined on it, each after its $, # or % and with its type in dbt's words; simple ones first

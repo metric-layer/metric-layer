@@ -3,6 +3,22 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## 0.6.1
+
+The sample has dashboards in folders, and every page says where it is in the same way.
+
+### Added
+
+- `ml demo` comes with six more dashboards, in folders: Marketing, with Campaigns in it, and Finance.
+
+### Changed
+
+- A dashboard and a folder of them have links over the title that say where they are (**Dashboards** > **Marketing**),
+  as a metric and a table do. The line under the links is only the file, everywhere: a press on any part of it opens
+  it. A table's folders are in the Folder menu on **Tables**.
+- A dashboard folder shows its name made readable: `paid_media` is Paid Media. Its path is shown as it is, and the
+  search finds it by either.
+
 ## 0.6.0
 
 Dashboards in folders, a page of its own for each run, and suggestions while you type. Install or upgrade with the

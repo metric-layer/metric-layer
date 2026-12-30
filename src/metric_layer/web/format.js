@@ -72,6 +72,15 @@ export const share = (fraction, digits = 1) => (fraction == null || Number.isNaN
 
 export const plural = (n, one, many = `${one}s`) => `${grouped(n, 0)} ${n === 1 ? one : many}`;
 
+// A name from code as a person would write it: paid_media, paid-media and paidMedia are "Paid Media".
+// A word that already has a capital stays as it is ("SEO"). The same rule as friendly_title in
+// project.py, which names categories and projects.
+export function friendlyTitle(name) {
+  const words = String(name).split(/[\s_-]+/).filter(Boolean)
+    .flatMap((word) => (/^[a-z][a-z0-9]+(?:[A-Z][a-z0-9]+)+$/.test(word) ? word.match(/[A-Z]?[a-z0-9]+/g) : [word]));
+  return words.map((word) => (word === word.toLowerCase() ? word.charAt(0).toUpperCase() + word.slice(1) : word)).join(" ") || String(name);
+}
+
 // ---- calendar days ----------------------------------------------------------------------
 
 // "2026-12-18" or "2026-12-18T14:00:00-08:00" -> {y, m, d, hour, minute}, read
