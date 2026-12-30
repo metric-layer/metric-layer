@@ -47,13 +47,14 @@ def _build_info(project: Project, target: Target, folder: Path, info: dict) -> d
     from."""
     from . import buildinfo
     from .bundle import CATALOG_FILE, DASHBOARDS, FORMATS, QUERIES
+    from .workspace import FileStore
 
     built = {key: value for key, value in info.items() if key not in ("format", "files", "bundled_at")}
     built["target"] = {"name": target.name, "type": target.type, "label": target.label}
-    dashboards = []
+    dashboards, packed = [], FileStore(folder / DASHBOARDS)
     for entry in info.get("dashboards") or []:
-        file = folder / DASHBOARDS / Path(str(entry.get("file"))).name
-        dashboards.append({**entry, "sha256": _sha256(file)} if file.is_file() else dict(entry))
+        file = packed.path(Path(str(entry.get("file"))).stem)
+        dashboards.append({**entry, "sha256": _sha256(file)} if file and file.is_file() else dict(entry))
     built["dashboards"] = dashboards
     checked = {}
     for name in info.get("files") or {}:

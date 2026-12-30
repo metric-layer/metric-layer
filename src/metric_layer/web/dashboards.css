@@ -1,0 +1,49 @@
+/* The Dashboards page (pages/dashboards.js): a card for each dashboard, as Runs has a card for each
+   job, and a row for each folder. The page adds this sheet to its root as it mounts.
+   Colours are ml.css's tokens: a dashboard's own colour on its tile, red where its file has a mistake. */
+
+.dash { container: dash / inline-size; }
+
+/* ---- the cards ---- */
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.dash-grid > li { display: flex; min-width: 0; }
+.dash-card { display: flex; align-items: flex-start; gap: 12px; flex: 1 1 auto; min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: var(--shadow); color: var(--ink); text-decoration: none; transition: border-color 0.2s, background 0.2s; }
+@media (hover: hover) { .dash-card:hover { border-color: var(--control-line); background: var(--raised); } }
+/* The tile a dashboard has wherever it is named, in its kind's colour. */
+.dash-tile { --k: var(--k-dashboard); display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in oklab, var(--k) var(--tile-mix), transparent); color: color-mix(in oklab, var(--k), var(--tile-ink-with) var(--tile-ink-mix)); }
+/* A title alone sits level with its tile; with a line under it, the two start at the tile's top. */
+.dash-lines { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; min-height: 32px; }
+.dash-title { font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.dash-description, .dash-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; }
+.dash-where { font: 12px/18px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+/* A mistake in its file: the card says what, and still opens the dashboard, which says the rest. */
+.dash-card.bad { border-color: var(--error-line); }
+.dash-card.bad > .dash-tile { --k: var(--bad); }
+.dash-error { -webkit-line-clamp: 4; color: var(--bad); }
+.dash-all { display: flex; align-items: center; min-height: 44px; margin: 6px 0 0 -10px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--accent-ink); font-size: 14px; font-weight: 500; cursor: pointer; touch-action: manipulation; }
+@media (hover: hover) { .dash-all:hover { background: var(--sunken); } }
+
+/* ---- the folders: a row each, which opens the folder's page ---- */
+.dash-folders { margin: 0; padding: 0; list-style: none; }
+.dash-list + .dash-folders { margin-top: 28px; }
+.dash-folders > li { border-top: 1px solid var(--line); }
+.dash-folders > li:last-child { border-bottom: 1px solid var(--line); }
+.dash-folder { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 4px; border-radius: 8px; font: 600 15px/22px var(--font); color: var(--ink); text-decoration: none; touch-action: manipulation; }
+.dash-folder > svg { flex: none; color: var(--muted); }
+.dash-folder > svg:last-child { margin-left: auto; color: var(--faint); }
+.dash-folder-name { min-width: 0; overflow-wrap: anywhere; }
+.dash-count { flex: none; font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .dash-folder:hover, .dash-folder:hover > svg { color: var(--accent-ink); } }
+.ml .dash-folder:focus-visible { outline-offset: -2px; }
+
+/* ---- nothing found, and no dashboards ---- */
+.dash-nothing { min-height: 96px; }
+.dash-none { margin: 0; }
+
+/* ---- narrow: a phone ---- */
+@container dash (max-width: 560px) {
+  .dash-grid { gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-card { transition: none; }
+}

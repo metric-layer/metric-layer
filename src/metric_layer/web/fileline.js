@@ -40,14 +40,14 @@ export function pressFile(button, view, path, open = null) {
 //   open   what POST /open is asked to open: {metric: "sales"}, {file: "jobs"}, or a function that
 //          asks something else. None: a press copies the path
 //   place  (folder's path, its name) -> a link to what is kept in that folder, or null. With it the
-//          folders are links and the file's own name is what is pressed (a table's page)
+//          folders are links and the file's own name is what is pressed (a table's page, a dashboard's)
 export function fileLine(view, path, { says = "Where this page comes from", open = null, place = null } = {}) {
   if (!path) return null;
   const text = String(path);
   const folder = text.endsWith("/");
   const ask = typeof open === "function" ? open : open ? () => view.client(view.signal).post("/open", open) : null;
-  const parts = text.split("/");
-  const last = parts.pop();
+  const parts = text.replace(/\/$/, "").split("/");
+  const last = `${parts.pop()}${folder ? "/" : ""}`;
   // It may break after a slash, so a long path on a phone wraps between its folders.
   const folders = parts.flatMap((part, i) => [(place && place(parts.slice(0, i + 1).join("/"), `${part}/`)) || `${part}/`, el("wbr")]);
   const mark = icon(folder ? "folder" : "file", 13);

@@ -34,6 +34,7 @@ import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el, scrollBack, scrollerOf } from "./dom.js";
 import { listen } from "./events.js";
+import { renderDashboardsPage } from "./pages/dashboards.js";
 import { DATA_TABS, hostData } from "./pages/data.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
@@ -237,8 +238,9 @@ export function mount(root, options = {}) {
   function pageOf(fullPath) {
     const path = pathOf(fullPath);
     const page = registeredPages().find((each) => path === `${settings.basePath}${each.path}`);
+    const names = path === href(settings.basePath, { page: "dashboards" }) ? ["folder"] : page ? page.names : [];
     const query = new URLSearchParams(String(fullPath).split("?")[1] || "");
-    return JSON.stringify([path, ...(page ? page.names : []).map((name) => query.get(name))]);
+    return JSON.stringify([path, ...names.map((name) => query.get(name))]);
   }
 
   function go(fullPath, { replace = false } = {}) {
@@ -360,8 +362,10 @@ export function mount(root, options = {}) {
     const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
     const dashboards = Array.isArray(list) ? list : [];
     const features = { ...PAGE, ...SERVED, ...HOSTED, ...((info && info.features) || {}), ...(settings.features || {}) };
+    // "/" is the first dashboard at the top of dashboards/, before any in a folder of its own.
+    const depth = (d) => Math.max(1, String(d.file || "").split("/").length - 1);
     const current = route.page === "dashboard" ? route.name
-      : route.page === "home" && dashboards.length ? dashboards[0].name : null;
+      : route.page === "home" && dashboards.length ? dashboards.reduce((a, b) => (depth(b) < depth(a) ? b : a)).name : null;
     // Pages other modules added: the ones this build and this role have.
     const can = { project: info, settings };
     const extra = registeredPages().filter((page) => (!page.feature || features[page.feature]) && allowed(can, page.action));
@@ -463,6 +467,8 @@ export function mount(root, options = {}) {
       if (route.page === "home") {
         untitled();
         main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/. The project's README.md shows how."));
+      } else if (route.page === "dashboards") {
+        await renderDashboardsPage(main, view);
       } else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
       else if (added && (route.page !== "explore" || features.explore)) {

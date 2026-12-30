@@ -25,6 +25,7 @@ import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
 import { fileLine } from "./fileline.js";
+import { folderPlace } from "./pages/dashboards.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
@@ -139,7 +140,7 @@ function renderBody(page) {
 
 const header = (page) => el("div", { class: "head" },
   el("div", { class: "head-text" },
-    fileLine(page, page.info.file, { says: "The file this dashboard is", open: { dashboard: page.info.name } }),
+    fileLine(page, page.info.file, { says: "The file this dashboard is", open: { dashboard: page.info.name }, place: folderPlace(page) }),
     el("h1", {}, page.info.title),
     page.info.description ? el("p", { class: "description" }, page.info.description) : null),
   actions(page));

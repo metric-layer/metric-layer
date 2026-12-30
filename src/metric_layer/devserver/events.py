@@ -6,7 +6,7 @@ dependency). It looks at the folders people edit, skips what ml and dbt write
 (GENERATED_FOLDERS) except the files named below, and turns each change into a
 line in the terminal and an event for the page:
 
-    dashboards/*.yml         dashboard-changed   reloads that dashboard and the list
+    dashboards/**.yml        dashboard-changed   reloads that dashboard and the list
     pipeline/**              needs-build         "pipeline/ changed. Run ml build to apply."
     predictions/**           needs-build         the same, for predictions/
     ingestion/**             needs-build         "ingestion/ changed. Run ml ingest, then ml build."
@@ -299,8 +299,8 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         if not all(_quiet(ctx, p) for p in build_paths + synced):
             say(ctx, "synced" if synced and not build_paths else "build finished", "reloaded")
     for path in plain:
-        if path.startswith("dashboards/") and path.endswith(".yml") and "/" not in path[len("dashboards/"):]:
-            hub.send("dashboard-changed", {"name": path[len("dashboards/"):-4], "file": path, "at": _now()})
+        if path.startswith("dashboards/") and path.endswith(".yml"):  # in a folder of its own too
+            hub.send("dashboard-changed", {"name": Path(path).stem, "file": path, "at": _now()})
             say(ctx, f"{path} changed", "reloaded")
     dbt = "your dbt project" if getattr(ctx.project, "adopted", False) else "pipeline/"
     groups = (("pipeline/", f"{dbt[0].upper() + dbt[1:] if dbt != 'pipeline/' else dbt} changed. Run ml build to apply.",

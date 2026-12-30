@@ -367,7 +367,7 @@ def list_dashboards(ws: Workspace) -> dict:
     found = []
     for name in ws.store.names():
         where = ws.store.where(name)
-        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": False,
+        entry = {"name": name, "title": name, "description": None, "file": where, "origin": "file", "editable": False,
                  "version": None, "kind": "blocks", "error": None}
         try:
             about = ws.store.info(name)
@@ -378,7 +378,7 @@ def list_dashboards(ws: Workspace) -> dict:
                          version=about.version.version if about.version else None)
         try:
             dashboard = _parse(ws.store.read(name) or "", name, where)
-            entry["title"], entry["kind"] = dashboard.title, dashboard.kind
+            entry["title"], entry["description"], entry["kind"] = dashboard.title, dashboard.description, dashboard.kind
             if engine is not None:
                 check_dashboard(dashboard, engine)
         except FileError as error:

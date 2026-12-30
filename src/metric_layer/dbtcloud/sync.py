@@ -390,7 +390,7 @@ def _check_dashboards(project: Project, engine, overview: str | None) -> tuple[l
     for path in FileStore(project.dashboards).paths(strict=True):
         file = buildinfo.relative(project, path)
         try:
-            raw = overview.encode("utf-8") if overview is not None and path.name == OVERVIEW else \
+            raw = overview.encode("utf-8") if overview is not None and path == project.dashboards / OVERVIEW else \
                 read_dashboard_file(path, file)
         except (ProjectError, OSError, ValueError) as error:  # not UTF-8, a link, a folder: said, not fatal
             problems.append(f"{file}: {error}")

@@ -105,7 +105,7 @@ def detect_kind(path: str, data: Any) -> str | None:
     parent = parts[-2] if len(parts) > 1 else ""
     if name in ML_FILES and len(parts) == 1:
         return ML_FILES[name]
-    if parent == "dashboards" and len(parts) == 2:
+    if parts[:1] == ("dashboards",) and len(parts) > 1:  # in its folders too
         return "dashboard"
     if parent == "ingestion" and len(parts) == 2:
         return "ingestion"
@@ -863,7 +863,7 @@ def _project_files(root: Path) -> list[tuple[Path, str | None]]:
     for key, kind in (("dashboards", "dashboard"), ("ingestion", "ingestion")):
         folder = settings[key]
         if folder is not None:
-            found += [(path, kind) for path in _yaml_in(folder, recursive=False)]
+            found += [(path, kind) for path in _yaml_in(folder, recursive=key == "dashboards")]
     seen, unique = set(), []
     for path, kind in found:
         key = path.absolute()

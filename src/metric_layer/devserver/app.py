@@ -294,10 +294,11 @@ def _file_for(ctx: Context, body: object) -> Path:
         name = body["dashboard"]
         if not isinstance(name, str) or name not in ws.store.names():
             raise dashboard_api.NotFound(f"No dashboard named {dashboard_api.clip(name)}.")
-        folder = getattr(ws.store, "folder", None)
-        if folder is None or getattr(ws.store, "read_only", False) or ws.store.info(name).origin != "file":
+        find = getattr(ws.store, "path", None)
+        path = find(name) if callable(find) else None
+        if path is None or getattr(ws.store, "read_only", False) or ws.store.info(name).origin != "file":
             raise ProjectError(f"{name} isn't a file here, so there's nothing to open.")
-        return Path(folder) / f"{name}.yml"
+        return path
     name = body["metric"]
     engine = dashboard_api._engine(ws)
     if not isinstance(name, str) or name not in engine.metrics:
@@ -344,7 +345,7 @@ def _modules(ctx: Context) -> list:
 
 def _page_routes(ctx: Context) -> list[BaseRoute]:
     """The page's own paths answer with index.html; ml.js reads the path."""
-    paths = ["/dashboards/{name}", "/metrics", "/metrics/{name}"]
+    paths = ["/dashboards", "/dashboards/{name}", "/metrics", "/metrics/{name}"]
     roots = [ctx.base, ctx.base + "/"] if ctx.base else ["/"]
     return [Route(path, _index, methods=["GET"]) for path in roots + [ctx.base + p for p in paths]]
 
