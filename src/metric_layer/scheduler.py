@@ -672,7 +672,7 @@ class Scheduler:
             found.append({
                 "name": job.name, "title": job.title, "steps": list(job.steps),
                 "triggers": {"schedules": list(job.schedules), "timezone": job.timezone, "push": job.on_push,
-                             "after": job.after},
+                             "pullRequest": job.on_pull_request, "after": job.after},
                 "nextRuns": [_iso(moment) for moment in next_runs(job, now, 2)] if job.schedules else [],
                 "lastRun": last_run,
                 "activeRun": active_run,

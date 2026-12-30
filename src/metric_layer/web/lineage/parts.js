@@ -25,11 +25,10 @@
 
 import { findBar, findWords } from "../controls/findbar.js";
 import { el, keepFocus, steadily } from "../dom.js";
+import { pressFile } from "../fileline.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
-import { copyText } from "../logs.js";
 import { catalogStyles, num, pageLink, predictedLabel } from "../metrics/tiles.js";
-import { toast } from "../toast.js";
 import { GROUPS, STOPS, areaOf, built, byBuilt, calcWords, carried, forks, found as search, groupOf, hops, hrefOf, joiners, joinsIn, kindWord, label, leans, metricWord, parents, soft, spine, stopOf, tableOf, tablesPath, what } from "./graph.js";
 
 const sheets = new WeakMap(); // the stylesheet's link -> a promise for it
@@ -769,23 +768,10 @@ export function more(view, { text, says, title, items, right = null, className =
 export function fileChip(view, path, says, open = null, { whole = false, shown = null } = {}) {
   // whole: where no folders are written beside it; shown: the way to it from another file ("../orders.yml")
   const name = shown || (whole ? String(path) : String(path).split("/").pop());
-  const can = Boolean(open && view.features.openFile);
-  const button = el("button", { type: "button", class: "thing-file", title: `${says}: ${path}${can ? "" : " (press to copy the path)"}` }, icon("file", 13), el("span", {}, soft(name)));
+  const button = el("button", { type: "button", class: "thing-file" }, icon("file", 13), el("span", {}, soft(name)));
+  const can = pressFile(button, view, path, open);
+  button.title = `${says}: ${path}${can ? "" : " (press to copy the path)"}`;
   button.setAttribute("aria-label", `${says}: ${path}. ${can ? "Open the file" : "Copy the path"}`);
-  button.addEventListener("click", async () => {
-    const root = button.closest(".ml");
-    if (!can) {
-      copyText(root, String(path), "Path copied.");
-      return;
-    }
-    try {
-      await open();
-    } catch (error) {
-      if (error.code === "aborted") return;
-      if (error.path) copyText(root, error.path, "No editor opened it. Path copied.");
-      else toast(root, error.message);
-    }
-  });
   return button;
 }
 

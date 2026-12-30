@@ -24,6 +24,7 @@ import { sampleNote } from "./samples.js";
 import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
+import { fileLine } from "./fileline.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
@@ -138,7 +139,7 @@ function renderBody(page) {
 
 const header = (page) => el("div", { class: "head" },
   el("div", { class: "head-text" },
-    el("div", { class: "file" }, icon("file", 13), page.info.file),
+    fileLine(page, page.info.file, { says: "The file this dashboard is", open: { dashboard: page.info.name } }),
     el("h1", {}, page.info.title),
     page.info.description ? el("p", { class: "description" }, page.info.description) : null),
   actions(page));
@@ -381,15 +382,14 @@ function watchTheme(page, cards) {
   }, { once: true });
 }
 
-// Open the file (ml dev), then the host's buttons for this dashboard, like
-// History or Add to repo in the cloud.
+// The host's buttons for this dashboard, like History or Add to repo in the cloud. (In ml dev the
+// file's name over the title opens the file.)
 function actions(page) {
   const listed = page.dashboards.find((d) => d.name === page.info.name) || {};
   const dashboard = { ...listed, ...page.info };
   if (page.settings.print) return null;
   const buttons = page.settings.actions ? (page.settings.actions(dashboard) || []).map((action) =>
     el("button", { type: "button", class: "plain", onclick: () => action.onClick(dashboard) }, action.label)) : [];
-  if (page.features.openFile) buttons.unshift(openFileButton(page, { dashboard: page.info.name }));
   return buttons.length ? el("div", { class: "actions" }, buttons) : null;
 }
 

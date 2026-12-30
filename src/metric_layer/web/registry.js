@@ -159,6 +159,8 @@ export const urlParams = () => all().urlParams;
 //   nav: {parent: "/metrics", label: "Models"}   a tab of its parent
 //   action: "view" | "explore" | "save_dashboard"   hidden from roles that can't
 //   feature: "jobs"               hidden unless features.jobs is on
+//   names: ["run"]                the parts of its address that name one thing: /jobs?run=1 is a page of its
+//                                 own, which begins at its top, and not /jobs with another pick
 export function registerPage(page) {
   need(page && page.path, "string", "registerPage's path");
   need(page.render, "function", "registerPage's render");
@@ -169,6 +171,7 @@ export function registerPage(page) {
     nav: page.nav ?? false,
     action: page.action || "view",
     feature: page.feature || null,
+    names: Array.isArray(page.names) ? page.names : [],
     render: page.render,
   });
 }

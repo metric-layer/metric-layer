@@ -32,6 +32,7 @@ import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
 import { openPopover } from "../controls/popover.js";
 import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
+import { fileLine, projectFile } from "../fileline.js";
 import { icon } from "../icons.js";
 import { allowed, metricActions } from "../registry.js";
 import { OTHER, categoryCounts, categoryHeading, grouped, hasCategories } from "./categories.js";
@@ -529,7 +530,8 @@ export async function renderMetricsList(main, view) {
   view.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 
   main.replaceChildren(
-    el("div", { class: "head" }, el("div", { class: "head-text" }, el("h1", {}, "Metrics"))),
+    el("div", { class: "head" }, el("div", { class: "head-text" }, fileLine(view, projectFile(view, "models"), { says: "The folder the metrics are defined in" }), el("h1", {}, "Metrics"),
+      el("p", { class: "description" }, "What the project measures, and how each number is calculated"))),
     finder, chosen, box, count, said);
   await load();
 }

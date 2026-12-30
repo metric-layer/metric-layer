@@ -52,6 +52,8 @@ the release steps.
   and is never a star.
 - A pick, a filter or a fold must never move the page. Safari moves where Chromium doesn't, so a
   part that is drawn again goes through `steadily()` in `web/dom.js`.
+- Every page says where it comes from at its top left, over the title: its file, or the folder its
+  files are in (`fileLine()` in `web/fileline.js`). A press opens it.
 - A name is a link to its page, and a count that stands for more (`+3`) opens what it stands for.
 - Dark first; light and a phone have to work too. It has to stay readable in a project with
   hundreds of tables, so nothing draws everything.

@@ -9,6 +9,8 @@ metric. GET /exports lists what the served build wrote, and GET
 
 from __future__ import annotations
 
+import functools
+import json
 import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -861,9 +863,33 @@ class Limits:
 
 def list_exports(ws) -> dict:
     """GET /exports (D30.3): the served build's exports as build.json (bundle.json)
-    recorded them, each with its download, and what one download may send."""
-    return {"exports": [{**entry, "download": f"/exports/{entry['name']}.csv"} for entry in _recorded(ws)],
+    recorded them, each with its download and the file its saved query is in (null when the
+    build doesn't say), and what one download may send."""
+    entries = _recorded(ws)
+    files = _query_files(ws) if entries else {}
+    return {"exports": [{**entry, "file": files.get(entry.get("saved_query")), "download": f"/exports/{entry['name']}.csv"}
+                        for entry in entries],
             "limits": Limits.from_env().payload()}
+
+
+def _query_files(ws) -> dict[str, str]:
+    """Each saved query's file, as the catalog names a metric's (pipeline/models/exports.yml), from
+    the dbt manifest beside the served build."""
+    from .catalog import _file
+
+    try:
+        path = Path(ws.manifest).parent / "dbt_manifest.json"
+        found = _manifest_files(path, path.stat().st_mtime_ns)
+    except (AttributeError, OSError, TypeError, ValueError):  # a build without one
+        return {}
+    return {name: file for name, original in found.items() if (file := _file(original))}
+
+
+@functools.lru_cache(maxsize=16)
+def _manifest_files(path: Path, stamp: int) -> dict[str, str]:
+    """The manifest is large and changes with a build only, so it is read once for each."""
+    nodes = _dbt_saved_queries(json.loads(path.read_text(encoding="utf-8")))
+    return {name: str(node["original_file_path"]) for name, node in nodes.items() if node.get("original_file_path")}
 
 
 def _recorded(ws) -> list[dict]:

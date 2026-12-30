@@ -338,8 +338,21 @@ MetricOverrides.EMPTY = MetricOverrides()
 
 
 def project_files(project: Project) -> dict[str, Path]:
-    """Where a bookmark and a forecast are set, wherever ml.yml puts the two files."""
-    return {"catalog": Path(project.catalog_file), "predictions": Path(project.predictions) / "predictions.yml"}
+    """The files the pages name, wherever ml.yml puts them: where a bookmark and a forecast are set,
+    ml.yml itself, and the jobs."""
+    return {"catalog": Path(project.catalog_file), "predictions": Path(project.predictions) / "predictions.yml",
+            "project": Path(project.root) / "ml.yml", "jobs": Path(project.root) / "jobs.yml"}
+
+
+def _project_folders(project: Project) -> dict[str, str]:
+    """The folders a page of many files names, each ending in /: the dbt project, and its models. One
+    that isn't there, or is the project's own folder, has no name to show."""
+    from .dbtprofile import first_path
+
+    pipeline = Path(project.pipeline)
+    models = pipeline / first_path(pipeline, "model-paths", "models")
+    named = {key: _inside(project.root, path) for key, path in (("pipeline", pipeline), ("models", models)) if path.is_dir()}
+    return {key: f"{name}/" for key, name in named.items() if name != "."}
 
 
 def _inside(root: Path, path: Path) -> str:
@@ -429,7 +442,7 @@ class Workspace:
         self._not_built: str | None = None
         self._state = _State()
         self._title = ""
-        # The files a metric's page names (GET /project's `files`), as paths in the project's folder.
+        # The files and folders the pages name (GET /project's `files`), as paths in the project's folder.
         self.files = {"catalog": "catalog.yml", "predictions": "predictions/predictions.yml"}
 
     @property
@@ -456,7 +469,8 @@ class Workspace:
                         locked=locked, timezone=zone, kind=target.type, credentials=credentials,
                         calendar=project.calendar)
         workspace._title = project.title
-        workspace.files = {key: _inside(project.root, path) for key, path in project_files(project).items()}
+        workspace.files = {**{key: _inside(project.root, path) for key, path in project_files(project).items()},
+                           **_project_folders(project)}
         workspace._build_info_file = target.folder / "sync.json" if target.type == "dbt_cloud" else target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."

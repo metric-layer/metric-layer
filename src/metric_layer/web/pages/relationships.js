@@ -26,7 +26,7 @@ import { inData } from "./data.js";
 
 export { relationshipTabs };
 
-registerPage({ path: "/relationships", title: "Relationships", nav: { parent: "/metrics", label: "Relationships" }, action: "explore",
+registerPage({ path: "/relationships", title: "Relationships", nav: { parent: "/metrics", label: "Relationships" }, action: "explore", names: ["focus", "table", "edit"],
   render: (main, view) => (inData(view) && !view.route.query.get("edit") ? renderLineage(main, view) : renderRelationships(main, view)) });
 registerMetricSection("joins", joinsMetricSection);
 registerModelSection("joins", joinsModelSection);

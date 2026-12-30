@@ -43,9 +43,10 @@ export function predictedTag(metric, view = null) {
   return predictedLabel(originText(forecastOrigin(metric, view)));
 }
 
-// The same as a line of a metric's page.
-export function originFact(origin, view) {
+// The same as a line of a metric's page. A file that is already written over the title isn't said twice.
+export function originFact(origin, view, over = null) {
   if (!origin) return null;
+  if (over && origin.file === over) return el("span", { class: "metric-fact" }, origin.before.replace(/,? in $/, ""));
   let file = null;
   if (origin.file && view.features.openFile) {
     file = openFileButton(view, origin.open);

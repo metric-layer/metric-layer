@@ -232,6 +232,15 @@ export function mount(root, options = {}) {
     });
   }
 
+  // Which page an address is: its path, and what it names there (registerPage's `names`). The rest of
+  // it is what is picked on that page.
+  function pageOf(fullPath) {
+    const path = pathOf(fullPath);
+    const page = registeredPages().find((each) => path === `${settings.basePath}${each.path}`);
+    const query = new URLSearchParams(String(fullPath).split("?")[1] || "");
+    return JSON.stringify([path, ...(page ? page.names : []).map((name) => query.get(name))]);
+  }
+
   function go(fullPath, { replace = false } = {}) {
     const again = fullPath === shown; // the link to the page on screen adds no history
     if (settings.onNavigate) {
@@ -274,7 +283,7 @@ export function mount(root, options = {}) {
     const back = owns && (moved || !started) ? entryOf() : null;
     open = { ...(entryOf().open || {}) };
     last = null;
-    keep = keep || (started && shown !== null && pathOf(shown) === pathOf(fullPath));
+    keep = keep || (started && shown !== null && pageOf(shown) === pageOf(fullPath));
     const first = !started; // nothing on screen yet
     started = true;
     stop();

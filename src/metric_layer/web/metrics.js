@@ -25,6 +25,7 @@ import { blockMenu } from "./blockmenu.js";
 import { el, steadily } from "./dom.js";
 import { theme as themeOf } from "./colors.js";
 import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
+import { fileLine } from "./fileline.js";
 import { icon } from "./icons.js";
 import { picked as legendPicks } from "./legend.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
@@ -45,7 +46,7 @@ import { filterControl } from "./controls/filters.js";
 import { grainLabel, grainSwitch } from "./controls/switches.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { loadGraph } from "./lineage/graph.js";
-import { fileChip, lineageStyles, lost, sqlLinks, strip, wayback } from "./lineage/parts.js";
+import { fileChip, lineageStyles, lost, sqlLinks, strip, tile, wayback } from "./lineage/parts.js";
 import { calculationCard } from "./metrics/calculation.js";
 import { moreCard } from "./metrics/more.js";
 import { bookmarkOrigin, forecastOrigin, originFact, predictedTag } from "./metrics/origin.js";
@@ -285,11 +286,12 @@ async function detailPage(main, view, name) {
   const explorer = el("div", { class: "explore-area" });
   const buttons = actionsFor(view).map((action) => el("button", { type: "button", class: "plain", onclick: () => runAction(action, metric, view) }, action.label));
   const synonyms = (Array.isArray(metric.synonyms) ? metric.synonyms : []).filter(Boolean);
+  const file = (metric.model && metric.model.file) || null;
   const facts = [
     synonyms.length ? el("span", { class: "metric-fact" }, "Also called ", el("strong", {}, joined(synonyms.map(String)))) : null,
     metric.owner ? el("span", { class: "metric-fact" }, "Owner ", el("strong", {}, String(metric.owner))) : null,
     // Where its bookmark and its forecast are set. In a host's frame the marks' tooltips say it.
-    ...(view.settings.chrome === "full" ? [bookmarkOrigin(metric, view), forecastOrigin(metric, view)] : []).map((origin) => originFact(origin, view)),
+    ...(view.settings.chrome === "full" ? [bookmarkOrigin(metric, view), forecastOrigin(metric, view)] : []).map((origin) => originFact(origin, view, file)),
   ].filter(Boolean);
   const category = metric.category
     ? link(view, `${href(basePath, { page: "metrics" })}?${new URLSearchParams({ category: metric.category })}`, metric.category) : null;
@@ -314,14 +316,17 @@ async function detailPage(main, view, name) {
   main.replaceChildren(...[
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, link(view, href(basePath, { page: "metrics" }), "Metrics"),
       category ? [icon("right", 12), category] : null),
-    el("div", { class: "head metric-head" },
-      el("div", { class: "head-text" },
+    fileLine(view, file, { says: "The file that defines this metric", open: { metric: metric.name } }),
+    el("div", { class: "head metric-head" }, el("div", { class: here ? "thing-hero" : "" },
+      // Its tile, as a table's page and the Metrics list have it: $, # or %, what the number is.
+      here ? tile(here, 44, true) : null,
+      el("div", { class: "head-text thing-hero-text" },
         el("h1", {}, el("span", { class: "metric-title" }, metric.label || metric.name),
           ...metricBadges().map((badge) => drawn(badge.render, metric, view)).filter(Boolean),
           predictedTag(metric, view)),
         metric.description ? el("p", { class: "description metric-lede" }, metric.description) : null,
         facts.length ? el("p", { class: "metric-facts" }, facts) : null,
-        sampleNote(metric.samples, view, "metric")),
+        sampleNote(metric.samples, view, "metric"))),
       buttons.length ? el("div", { class: "actions" }, buttons) : null),
     calculated,
     explorer,

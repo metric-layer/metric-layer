@@ -17,6 +17,7 @@
 // where the host can propose (view.writes). The window's title stays the host's.
 
 import { el } from "../dom.js";
+import { fileLine, projectFile, sharedFile } from "../fileline.js";
 import { isData, loadGraph } from "../lineage/graph.js";
 import { allowed, pages } from "../registry.js";
 
@@ -63,8 +64,9 @@ function counts(view, tabs) {
     : Promise.resolve(null));
   const found = Promise.all([
     counted(),
-    ask("/exports", (answer) => (Array.isArray(answer.exports) ? answer.exports.length : null)),
-  ]).then(([tables, exports]) => ({ "/models": tables, "/exports": exports }));
+    ask("/exports", (answer) => (Array.isArray(answer.exports) ? answer.exports : null)),
+  ]).then(([tables, exports]) => ({ "/models": tables, "/exports": exports && exports.length,
+    file: exports && sharedFile(exports.map((each) => each && each.file)), first: exports && exports[0] && exports[0].name }));
   // `last` is there at once for the next tab, so its counts never push the tabs along as they come in.
   const now = { built, found, last: kept ? kept.last : {} };
   found.then((counted_) => { now.last = counted_; });
@@ -76,6 +78,25 @@ function counts(view, tabs) {
 export function dataTitle(view, path, name = null) {
   const tab = DATA_TABS.find((each) => each.path === path);
   if (view.settings.chrome === "full") document.title = [name, tab && tab.label, PLACE].filter(Boolean).join(" · ");
+}
+
+// Where each tab comes from, over the title: Overview, ml.yml, which says what the project is made
+// of; Tables, the dbt project's folder; Exports, the file its saved queries are in. The line's room
+// is kept while that is asked, so the title is in one place on all three. A server that doesn't name
+// the project's files (a host's) gets no line on any.
+function fileSlot(view, path, found, asked) {
+  if (!projectFile(view, "project")) return null;
+  const folder = projectFile(view, "pipeline");
+  const slot = el("div", { class: "file-slot" });
+  const set = (line) => slot.replaceChildren(...[line].filter(Boolean));
+  if (path === "/relationships") set(fileLine(view, projectFile(view, "project"), { says: "The file that says what the project is made of", open: { file: "project" } }));
+  else if (path === "/models") set(fileLine(view, folder, { says: "The folder the tables are made in" }));
+  else {
+    const say = ({ file, first }) => set(fileLine(view, file || folder, { says: "Where the exports are defined", open: { export: first } }));
+    if (found.file) say(found);
+    else asked.then(say);
+  }
+  return slot;
 }
 
 // The place's title, its one line, and its tabs with `path`'s one lit: [head, tabs].
@@ -104,7 +125,7 @@ export function dataHead(view, path) {
   say(COUNTS.get(view.root).last);
   asked.then(say);
   return [
-    el("div", { class: "head data-head" }, el("div", { class: "head-text" }, el("h1", {}, PLACE), el("p", { class: "description" }, INTRO))),
+    el("div", { class: "head data-head" }, el("div", { class: "head-text" }, fileSlot(view, path, COUNTS.get(view.root).last, asked), el("h1", {}, PLACE), el("p", { class: "description" }, INTRO))),
     row,
   ];
 }
