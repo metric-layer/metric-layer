@@ -219,6 +219,11 @@ ON_THE_ROW = f"""() => [...{ROOT}.querySelectorAll('.rail .rail-item:not(.rail-r
   `${{item.querySelector('.rail-text').textContent}} ${{item.querySelector('.rail-count').textContent}}`)"""
 
 
+def counted(page) -> None:
+    """The categories' counts are asked for once the list is drawn: waits until they are in."""
+    page.wait_for_function(f"() => {{ const all = [...{ROOT}.querySelectorAll('.rail .rail-item:not(.rail-rest) .rail-count')]; return all.length > 0 && all.every((each) => each.textContent); }}")
+
+
 def showing(page) -> str:
     """What the row over the list (or the Showing menu) says is listed."""
     if page.locator(".rail").is_visible():  # a kind and a folder can both be picked: "Facts in core"
@@ -444,8 +449,7 @@ def test_a_big_project_opens_on_featured_and_the_row_over_the_list_narrows(big_s
     featured = api(big_site, "/metrics?featured=true")
     assert whole["all"] > 400 and 0 < featured["total"] < 20
     listed(page, featured["total"])
-    # the counts beside the list are asked for once it is drawn
-    page.wait_for_function(f"(n) => {ROOT}.querySelector('.rail-item')?.textContent.trim().endsWith(n)", arg=str(featured["total"]))
+    counted(page)
     assert names(page) == [metric["name"] for metric in featured["metrics"]]
     assert location(page) == "/metrics" and showing(page) == "Featured"
     assert page.locator(".mlist .bookmark.on").count() == featured["total"]
@@ -867,6 +871,7 @@ def test_a_metrics_page_shows_related_used_in_and_an_example(site, big_site, ope
     assert "predicted_gross_adds" in opened_row("used").inner_text()  # what predicts it
     opened_row("developers").locator(".dev-fact").filter(has_text="Counted from").get_by_role("link", name="fct_marketing").click()
     page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
+    page.locator("h1", has_text="fct_marketing").wait_for()  # both pages have a line of stops
     stop = page.get_by_role("region", name="Where it sits, from raw data to dashboards").get_by_role("button", name=re.compile("metrics downstream$"))
     stop.click()  # every metric built on the table, however far: CPA is made from two that are counted from it
     page.locator(".strip-panel").get_by_role("link", name=re.compile("CPA")).click()
