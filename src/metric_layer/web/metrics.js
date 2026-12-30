@@ -298,10 +298,9 @@ async function detailPage(main, view, name) {
 
   // The explorer and the folded rows talk to each other: a row splits the chart, the chart's
   // menu opens Recent explores, and the explorer's list of them is drawn inside a row.
-  const page = { split: () => {}, show: () => {}, recents: el("div", { class: "recent-list" }), more: null };
+  const page = { split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
   page.more = drawn(moreCard, metric, view, {
     onSplit: (dimension) => page.split(dimension),
-    onShow: () => page.show(),
     extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
     recents: page.recents,
   });
@@ -461,13 +460,12 @@ async function explore(area, view, metric, page = {}) {
     change({}, { again: !same, ...how });
   }
   // The folded "Group by" row groups the chart above it. The reader is down there, so the row stays
-  // where it is, however tall the chart gets; its own "Show the chart" goes up when they ask.
+  // where it is, however tall the chart gets.
   let below = null;
   page.split = (name) => {
     below = page.more ? page.more.node : null;
     split(name || "");
   };
-  page.show = () => card.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
   function drawControls() {
     if (page.more) page.more.setSplit(by);

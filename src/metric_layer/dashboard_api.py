@@ -1272,7 +1272,8 @@ def _filterable(engine, metric: str) -> set[str]:
     that name a thing (2.4.4)."""
     rows = engine.row_entities(metric)
     names = {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
-    return names | {e for e in engine.entities(metric) if e not in rows}
+    reached = engine.entity_paths(metric)
+    return names | {reached.get(e, e) for e in engine.entities(metric) if e not in rows}
 
 
 def _condition(run: BlockRun, metrics: Sequence[str], group_by: Sequence[str], **options) -> Any:

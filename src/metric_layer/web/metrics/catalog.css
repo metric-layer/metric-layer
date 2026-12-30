@@ -438,11 +438,19 @@
 .fold-name { font: 13px var(--mono); }
 .fold-why { font-size: 13px; color: var(--muted); }
 .split-search { align-self: flex-start; width: min(320px, 100%); min-height: 40px; }
-.split-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 24px; }
-.split-option { display: flex; align-items: baseline; gap: 12px; min-width: 0; min-height: 36px; margin: 0 -8px; padding: 4px 8px; border: none; border-radius: 6px; background: none; font: inherit; font-size: 14px; color: var(--ink); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+/* One part for each entity, side by side: the entity, then its dimensions under a hairline. */
+.split-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 20px 32px; align-items: start; }
+.split-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.split-group[hidden] { display: none; }
+.split-group.wide { grid-column: 1 / -1; }
+.split-grid { display: grid; gap: 2px 24px; padding-top: 4px; border-top: 1px solid var(--hair); }
+.split-group.wide .split-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.split-option { display: flex; align-items: baseline; gap: 12px; min-width: 0; min-height: 36px; margin: 0 -8px; padding: 8px; border: none; border-radius: 6px; background: none; font: inherit; font-size: 14px; line-height: 20px; color: var(--ink); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .split-option[hidden] { display: none; }
 .split-option:hover { background: var(--accent-bg); color: var(--accent-ink); }
 .split-option[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
+.split-entity { font-weight: 600; }
+div.split-entity { display: flex; align-items: baseline; min-height: 36px; padding: 8px 0; font-size: 14px; line-height: 20px; color: var(--ink); }
 .split-none { margin: 0; font-size: 13px; }
 /* The name a query uses, quietly beside the label people read. */
 .split-label { min-width: 0; }
@@ -489,7 +497,7 @@
 .dev-example .describe-sub:first-of-type { margin-top: 0; }
 .ml .dev-extra > .card { margin: 0; padding: 0; border: none; border-radius: 0; background: none; box-shadow: none; }
 .dev-recent .recent-list { margin: 0 -10px; }
-@media (pointer: coarse) { .split-option { min-height: 44px; } .dev-fact .plain.small { min-height: 44px; } }
+@media (pointer: coarse) { .split-option, div.split-entity { min-height: 44px; padding-block: 12px; } .dev-fact .plain.small { min-height: 44px; } }
 @media (prefers-reduced-motion: reduce) { .fold-head > svg { transition: none; } }
 @container metric (max-width: 600px) {
   .fold-head { flex-wrap: wrap; gap: 0 12px; min-height: 60px; padding: 10px 14px 10px 16px; }
@@ -497,10 +505,10 @@
   .fold-sum { order: 3; flex: 1 1 100%; font-size: 13px; }
   .fold-head[aria-expanded="true"] .fold-sum { display: none; }
   .fold-body { padding: 2px 16px 18px; }
-  .split-grid { grid-template-columns: minmax(0, 1fr); }
+  .split-groups, .split-group.wide .split-grid { grid-template-columns: minmax(0, 1fr); }
   .ask .example pre { padding: 12px 12px 50px; }
   .ask .example .plain { top: auto; bottom: 3px; right: 3px; min-height: 44px; }
-  .split-option { min-height: 44px; }
+  .split-option, div.split-entity { min-height: 44px; padding-block: 12px; }
   .dev-grid, .dev-dimensions { grid-template-columns: minmax(0, 1fr); }
   .dev-dimensions .dev-fact:nth-child(2) { border-top: 1px solid var(--hair); }
   .dev-fact { grid-template-columns: 112px minmax(0, 1fr); }

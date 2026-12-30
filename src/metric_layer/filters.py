@@ -477,7 +477,8 @@ def filter_names(ws: Workspace, metric: str) -> tuple[list[str], set[str]]:
     engine = ws.engine()
     rows = engine.row_entities(metric)
     names = [d for d in engine.dimensions(metric) if d not in engine.time_dimensions]
-    names += [e for e in engine.entities(metric) if e not in rows]
+    reached = engine.entity_paths(metric)  # channel__channel_group: a key two joins away
+    names += [reached.get(e, e) for e in engine.entities(metric) if e not in rows]
     return names, rows
 
 
