@@ -11,7 +11,7 @@ code asks for them, so the cloud can import metric_layer.jobs (and others) on it
 request paths.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 __all__ = ["model", "query", "__version__"]
 
 

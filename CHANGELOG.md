@@ -3,7 +3,7 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
-## Unreleased
+## 0.6.1
 
 The sample has dashboards in folders, and every page says where it is in the same way.
 
