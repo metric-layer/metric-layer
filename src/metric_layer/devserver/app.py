@@ -552,13 +552,24 @@ class _RequestId:
                     headers["X-Frame-Options"] = "SAMEORIGIN"
             await send(message)
 
-        try:
+        if not scope["path"].startswith("/api/"):
             await self.app(scope, receive, send_with_id)
+            return
+        # In a task of its own: when ml dev stops, this one ends at once, though a query in a worker
+        # thread holds its own request until it is done (anyio does so since 4.17).
+        work = asyncio.ensure_future(self.app(scope, receive, send_with_id))
+        try:
+            await asyncio.wait({work})
         except asyncio.CancelledError:
-            if not started and scope["path"].startswith("/api/") and scope["app"].state.stopping:
+            work.cancel()
+            if started or not scope["app"].state.stopping:
+                await asyncio.wait({work})
+            else:
+                work.add_done_callback(lambda done: done.cancelled() or done.exception())  # nobody asks for it now
                 response = _json_response(500, {"error": STOPPED, "code": "internal"}, scope)
                 await response(scope, receive, send_with_id)
             raise
+        work.result()
 
 
 class _LocalOnly:

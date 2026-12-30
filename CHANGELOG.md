@@ -51,6 +51,8 @@ its GitHub release has its section here as the notes.
 - The line that says a job is running no longer pushes every page down.
 - A job that pull requests start no longer says **By hand**.
 - Two or three numbers side by side on a dashboard fill their row.
+- With anyio 4.17, which a new install gets, Ctrl+C dropped a request whose query was still running. It gets ml's
+  answer again.
 - An app that mounts the page and takes it away again gets its element back empty: a page's styles used to stay in
   it, and were missing when the page was mounted there again.
 
