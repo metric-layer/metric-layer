@@ -172,6 +172,7 @@ export function registerPage(page) {
     action: page.action || "view",
     feature: page.feature || null,
     names: Array.isArray(page.names) ? page.names : [],
+    unbuilt: Boolean(page.unbuilt), // a host draws it before its first build too
     render: page.render,
   });
 }

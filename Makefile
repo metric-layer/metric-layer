@@ -31,7 +31,7 @@ dev:  ## start it, keeping the sample you have
 	mkdir -p scratch
 	test -f scratch/demo/ml.yml || (cd scratch && $(ML) demo)
 	test -f scratch/demo/data/warehouse.duckdb || (cd scratch/demo && $(ML) build)
-	cd scratch/demo && uv run --project $(CURDIR) python $(CURDIR)/scripts/live.py --no-mcp --port $(PORT)
+	cd scratch/demo && uv run --project $(CURDIR) python $(CURDIR)/scripts/live.py --port $(PORT)
 
 demo:  ## start it with a new sample (deletes scratch/demo)
 	rm -rf scratch/demo

@@ -14,6 +14,10 @@
 //                     run does. Beside them the job's other recent runs, this one lit: a press goes
 //                     from one to the next (in narrow space they are under the log)
 //
+// A host serves the same page for the jobs it runs itself (the cloud's Runs): GET /jobs then says
+// scheduler.hosted, and a run may carry the commit it was of, {sha, message, url}. Who may not run
+// jobs (settings.can.run_jobs) sees no Run now.
+//
 // It adds itself through registerPage (11.6.5), shown when the server says features.jobs;
 // plugins.js imports it. jobs.css holds its styles.
 //
@@ -38,6 +42,7 @@ import { kept } from "./lineage/parts.js";
 import { copyText } from "./logs.js";
 import { catalogStyles, pageLink } from "./metrics/tiles.js";
 import { registerEvent, registerMount, registerPage } from "./ml.js";
+import { allowed } from "./registry.js";
 import { toast } from "./toast.js";
 import { attachTip, tipNode } from "./tooltip.js";
 
@@ -56,6 +61,7 @@ const KEPT = 50; // the server keeps this many runs, and answers at most this ma
 const JOB_EVENTS = ["job-queued", "job-started", "job-step", "job-finished", "job-log"];
 const LOG_LINES = 2000; // the page keeps the newest lines of a long log; the file has them all
 const POLL_MS = 2000;
+const IDLE_POLLS = 8; // without the event stream, and with no run going: one look in this many
 
 // ---- small pieces ----
 
@@ -446,7 +452,7 @@ async function renderJobsPage(main, view) {
   };
   hub.seed(state.jobs, state.runs);
 
-  const place = view.settings.chrome === "full" ? "Runs" : "Jobs"; // ml dev's sidebar calls the page Runs, as the cloud's does
+  const place = view.settings.chrome === "embedded" ? "Jobs" : "Runs"; // ml dev's sidebar calls the page Runs, as the cloud's does
   const home = `${view.settings.basePath}/jobs`;
   const runHref = (id) => `${home}?run=${encodeURIComponent(id)}`;
   const jobNamed = (name) => state.jobs.find((job) => job.name === name) || null;
@@ -463,7 +469,7 @@ async function renderJobsPage(main, view) {
   };
   const startedBy = (run) => {
     const after = list((jobNamed(run.job) || { triggers: {} }).triggers.after);
-    return { manual: "By hand", schedule: "On schedule", commit: "On a commit", after: after.length ? `After ${after.map(titleOf).join(" or ")}` : "After another job" }[run.trigger] || words(run.trigger);
+    return { manual: "By hand", schedule: "On schedule", commit: "On a commit", push: "On a push", rerun: "Run again", setup: "When it was connected", after: after.length ? `After ${after.map(titleOf).join(" or ")}` : "After another job" }[run.trigger] || words(run.trigger);
   };
   // How it went, or where it is: "Succeeded", "Failed at step 2", "Running, step 1 of 2".
   const stepsOf = (run) => Math.max(list((jobNamed(run.job) || {}).steps).length, list(run.steps).length);
@@ -489,7 +495,7 @@ async function renderJobsPage(main, view) {
     if (at >= 0) state.runs[at] = run;
     else state.runs.unshift(run);
     const job = jobNamed(run.job);
-    if (job && (!job.lastRun || job.lastRun.id <= run.id)) job.lastRun = { id: run.id, status: run.status, finishedAt: run.finishedAt || null };
+    if (job && (!job.lastRun || job.lastRun.id.localeCompare(run.id, "en", { numeric: true }) <= 0)) job.lastRun = { id: run.id, status: run.status, finishedAt: run.finishedAt || null };
     if (job && ACTIVE.has(run.status)) job.activeRun = { id: run.id, status: run.status, startedAt: run.startedAt || null };
     else if (job && job.activeRun && job.activeRun.id === run.id) job.activeRun = null;
     hub.note(run);
@@ -525,10 +531,11 @@ async function renderJobsPage(main, view) {
   });
 
   // ---- the list: Schedules beside the title, the jobs, the runs ----
+  const may = allowed(view, "run_jobs");
   const hasSchedules = () => state.jobs.some((job) => list((job.triggers || {}).schedules).length);
   function schedulesSwitch() {
     const { on, paused } = state.scheduler;
-    if (!on || !hasSchedules()) return null;
+    if (!on || !allowed(view, "manage_environments") || !hasSchedules()) return null;
     return el("button", { type: "button", class: "jobs-switch", role: "switch", "aria-checked": String(!paused), "data-key": "pause", title: paused ? "Paused: no schedule starts a job" : "On: jobs start on their schedules", onclick: pause(!paused) },
       "Schedules", el("i", {}));
   }
@@ -577,7 +584,7 @@ async function renderJobsPage(main, view) {
   // What starts a job, in words, and when it next does.
   function starts(job) {
     const triggers = job.triggers || {};
-    const { on, paused, onCommit } = state.scheduler;
+    const { on, paused, onCommit, hosted } = state.scheduler;
     const zone = zoneOf(job);
     // The schedule's clock is named where it isn't this computer's.
     const ours = partsIn(new Date(), zone).time === partsIn(new Date(), null).time;
@@ -588,7 +595,7 @@ async function renderJobsPage(main, view) {
     });
     const scheduled = said.length > 0;
     if (list(triggers.after).length) said.push(el("span", {}, `After ${list(triggers.after).map(titleOf).join(" or ")}`));
-    if (triggers.push) said.push(el("span", {}, onCommit ? "On each commit" : "On push"));
+    if (triggers.push) said.push(el("span", {}, onCommit && !hosted ? "On each commit" : "On push"));
     if (triggers.pullRequest) said.push(el("span", {}, "On pull request"));
     if (!said.length) said.push(el("span", {}, "By hand"));
     const at = on && !paused && scheduled ? moment(list(job.nextRuns)[0]) : null;
@@ -596,7 +603,7 @@ async function renderJobsPage(main, view) {
       line: el("div", { class: "jobs-starts" }, startGlyph(job), el("div", { class: "jobs-starts-says" }, some(said, `starts:${job.name}`, 1))),
       next: on && paused && scheduled ? el("span", { class: "jobs-next" }, "Paused")
         : at ? el("span", { class: "jobs-next", title: at.title }, `Next ${at.text.replace(/^To/, "to")}${ours ? "" : " here"}`)
-          : triggers.pullRequest && said.length === 1 ? el("span", { class: "jobs-next" }, "Only in the cloud") : null,
+          : triggers.pullRequest && !hosted && said.length === 1 ? el("span", { class: "jobs-next" }, "Only in the cloud") : null,
     };
   }
   // A job's steps in order. While it runs, the ones that are done, and the one it is on.
@@ -634,7 +641,7 @@ async function renderJobsPage(main, view) {
     const under = !last ? null : running ? dotted([at && at.total > 1 ? `Step ${at.index} of ${at.total}` : null, length(last)])
       : last.status === "queued" ? "Starts after the run before it" : last.status === "waiting" ? "Another ml command is running"
         : dotted([time(last.startedAt || last.finishedAt), duration(last)]);
-    const button = going
+    const button = !may ? null : going
       ? el("button", { type: "button", class: "jobs-press stop", "data-key": `act:${job.name}`, "aria-label": `Cancel: ${title}`, onclick: cancel(last.id) }, glyph("stop", 14, 1.8), "Cancel")
       : el("button", { type: "button", class: "jobs-press", "data-key": `act:${job.name}`, "aria-label": `Run now: ${title}`, onclick: runNow(job.name) }, glyph("play", 14, 1.8), "Run now");
     return opens(el("section", { class: `jobs-job${running ? " running" : ""}`, "data-job": job.name, "aria-label": title },
@@ -804,6 +811,13 @@ async function renderJobsPage(main, view) {
       el("span", { class: "jobs-step-took" }, dotted([says ? el("span", { class: `jobs-result ${known(status)[1]}` }, says) : null, took(step.seconds)])),
       most ? track(step.seconds, most) : null);
   }
+  // The commit a host's run was of: its first line, and its short name, which opens it.
+  function commitOf(run) {
+    const { sha, message, url } = run.commit || {};
+    if (!sha) return null;
+    const short = el(url ? "a" : "span", { class: "mono", ...(url ? { href: url, target: "_blank", rel: "noreferrer", title: "Open this commit" } : {}) }, sha.slice(0, 7));
+    return el("p", { class: "jobs-commit" }, glyph("commit", 14, 1.6), short, message ? el("span", {}, message) : null);
+  }
   function drawRun() {
     const run = shown = state.runs.find((each) => each.id === id) || shown;
     const crumbs = el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, home, place, { "data-key": "home" }));
@@ -825,7 +839,7 @@ async function renderJobsPage(main, view) {
     // Why it ended, where the steps don't show it: canceled, skipped, waiting for another command, a log that can't be written.
     const told = run.status === "succeeded" || reached.some((step) => step.status === "failed") || !/[a-z]{3,}.*[:.] /i.test(run.summary || "");
     const why = told ? null : String(run.summary).replace(/^[a-z_ ]+[:.] +/i, "").replace(/^./, (c) => c.toUpperCase());
-    const button = going ? el("button", { type: "button", class: "plain jobs-cancel", "data-key": "act:run", onclick: cancel(run.id) }, glyph("stop"), "Cancel")
+    const button = !may ? null : going ? el("button", { type: "button", class: "plain jobs-cancel", "data-key": "act:run", onclick: cancel(run.id) }, glyph("stop"), "Cancel")
       : job ? el("button", { type: "button", class: "primary jobs-again", "data-key": "act:run", onclick: runNow(run.job, true) }, glyph("play"), "Run again") : null;
     const by = startedBy(run);
     runTop.replaceChildren(...[
@@ -833,6 +847,7 @@ async function renderJobsPage(main, view) {
       el("div", { class: "head jobs-run-head" }, tile(run.status),
         el("div", { class: "head-text" }, el("h1", {}, titleOf(run.job)),
           el("p", { class: "jobs-lead" }, dotted([result(run), length(run), time(run.startedAt), run.startedAt ? `Started ${by.charAt(0).toLowerCase()}${by.slice(1)}` : by])),
+          commitOf(run),
           why ? el("p", { class: "jobs-why" }, why) : null),
         button ? el("div", { class: "jobs-run-act" }, button) : null),
     ].filter(Boolean));
@@ -926,9 +941,14 @@ async function renderJobsPage(main, view) {
   }, 1000);
   // Without the event stream: ask again while a run is going, and once more when it ends.
   let wasGoing = false;
+  let idle = 0;
   const polling = hub.live ? null : setInterval(async () => {
     const going = state.runs.some((run) => ACTIVE.has(run.status));
-    if (!going && !wasGoing) return;
+    if (!going && !wasGoing) { // nothing is known to run: now and then, for a run a push or a schedule started
+      idle += 1;
+      if (idle % IDLE_POLLS === 0 && !document.hidden) await again();
+      return;
+    }
     await again({ jobs: !going });
     if (log && shown) log.reread({ ended: !ACTIVE.has(shown.status) });
     wasGoing = going;
@@ -943,7 +963,7 @@ async function renderJobsPage(main, view) {
   main.replaceChildren(page);
 }
 
-registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature: "jobs", names: ["run"], render: renderJobsPage });
+registerPage({ path: "/jobs", title: "Jobs", nav: true, action: "view", feature: "jobs", names: ["run"], unbuilt: true, render: renderJobsPage });
 // The frame's line starts with the page, whichever page that is (D24.3).
 registerMount((ctx) => {
   if (!ctx.features.jobs) return;

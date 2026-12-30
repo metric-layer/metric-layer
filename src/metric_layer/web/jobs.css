@@ -163,6 +163,11 @@
 .jobs-lead > .jobs-result { font-weight: 600; }
 .jobs-lead > .jobs-result.ok { color: var(--ok); }
 .jobs-lead > .jobs-result.idle { color: var(--ink-2); }
+/* The commit a host's run was of. */
+.jobs-commit { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; font-size: 13px; line-height: 20px; color: var(--muted); min-width: 0; }
+.jobs-commit > svg { flex: none; }
+.jobs-commit > .mono { flex: none; font-size: 12px; color: var(--accent-ink); text-decoration: none; }
+.jobs-commit > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jobs-why { margin: 6px 0 0; font-size: 14px; line-height: 21px; color: var(--ink-2); max-width: 78ch; overflow-wrap: anywhere; }
 /* The page's one action: Run again in the accent, and Cancel in its place and size, in red. */
 .jobs-run-act { flex: none; margin-top: 1px; }

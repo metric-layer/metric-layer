@@ -58,7 +58,7 @@
   --ok: #157f3b; --bad: #c81e1e;
   --chart-grid: #e9ebef; --chart-axis: #c2c7cf; --chart-today: #5b6270;
   --error: #9b1c1c; --error-bg: #fdf2f2; --error-line: #f5c2c2;
-  --font: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font: Inter, "ml-Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
   --chart-height: 280px;
   /* Custom properties inherit even past all: initial, and the host page's rules on the
@@ -112,6 +112,9 @@
 .ml [hidden] { display: none !important; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .muted { color: var(--muted); }
+/* What stands in while something is read: nothing for a moment first, so a quick answer has nothing before it to flash. */
+.late { animation: late 0.2s ease-out 0.3s both; }
+@keyframes late { from { opacity: 0; } }
 .mono { font-family: var(--mono); }
 
 /* ---- a host's frame (chrome "embedded"): the top bar; and the page, in every frame ---- */
@@ -525,26 +528,26 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
    + Filter) stay on one row: a little closer together on a laptop, and on a small one the
    dates' days give way (the button's tooltip, its label and its popover say them). */
 @media (min-width: 768px) { /* on a wide window too: the page stops growing at 1264px */
-  .ml[data-chrome="full"]:not([data-embed]) .controls { gap: 12px 10px; }
-  .ml[data-chrome="full"]:not([data-embed]) .controls .seg { padding: 0 12px; }
-  .ml[data-chrome="full"]:not([data-embed]) .controls :is(.control-compare, .control-filter[data-dimension]) .trigger { min-width: 104px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed]) .controls { gap: 12px 10px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed]) .controls .seg { padding: 0 12px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed]) .controls :is(.control-compare, .control-filter[data-dimension]) .trigger { min-width: 104px; }
   /* A range that looks ahead is two ranges long, and a third filter takes their room: the days give way sooner. */
-  .ml[data-chrome="full"]:not([data-embed]) .controls:has(> :nth-child(6)) .trigger-ahead ~ .trigger-range,
-  .ml[data-chrome="full"]:not([data-embed]) .controls:has(> :nth-child(7)) .trigger-range { display: none; }
+  .ml:not([data-chrome="embedded"]):not([data-embed]) .controls:has(> :nth-child(6)) .trigger-ahead ~ .trigger-range,
+  .ml:not([data-chrome="embedded"]):not([data-embed]) .controls:has(> :nth-child(7)) .trigger-range { display: none; }
 }
 @media (min-width: 768px) and (max-width: 1400px) {
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls { gap: 12px 8px; }
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls .seg { padding: 0 9px; }
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-range { display: none; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls { gap: 12px 8px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls .seg { padding: 0 9px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-range { display: none; }
   /* Two ranges on a small laptop: "Last 12 months + 2 months", no calendar, and the last letters
      give way before the row takes a second line. */
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-next,
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) > svg:first-child { display: none; }
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) { max-width: max(240px, calc(100vw - 1040px)); }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .trigger-next,
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) > svg:first-child { display: none; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(6)) .date-trigger:has(.trigger-ahead) { max-width: max(240px, calc(100vw - 1040px)); }
   /* A third filter (seven controls), or dates that look ahead: the calendar goes, and the grains and filters sit a little tighter. */
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(7)) .date-trigger > svg:first-child { display: none; }
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .seg { padding: 0 7px; }
-  .ml[data-chrome="full"]:not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .control-filter[data-dimension] .trigger { min-width: 88px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:has(> :nth-child(7)) .date-trigger > svg:first-child { display: none; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .seg { padding: 0 7px; }
+  .ml:not([data-chrome="embedded"]):not([data-embed], [data-sidebar="collapsed"]) .controls:is(:has(> :nth-child(7)), :has(> :nth-child(6)):has(.trigger-ahead)) .control-filter[data-dimension] .trigger { min-width: 88px; }
 }
 
 /* ---- popovers: under their button; a full-screen sheet on a phone ---- */

@@ -1,11 +1,14 @@
-// The MCP page: the status line, the connect cards, the tool playground and the
-// live log (contracts.md 2.6.3). ml dev draws the whole page with renderMcpPage;
+// The MCP page: the address and how each AI tool connects to it (connect.js), then,
+// folded, the tool playground and the live log (contracts.md 2.6.3). ml dev draws the whole page with renderMcpPage;
 // the cloud's "Try the tools" mounts only the playground, with mountPlayground,
 // from wherever it loads this file. Everything on screen is built as text nodes:
 // names, values and errors can come from AI or the warehouse, and never become markup.
 
 import { el } from "./dom.js";
 import { createApi } from "./api.js";
+import { connectPart } from "./connect.js";
+
+export { mountConnect } from "./connect.js"; // for the cloud, which loads this file
 // registry.js rather than ml.js, which re-exports it: a host that mounts only the playground
 // (the cloud's Try the tools) loads mcp.js, mcp.css, dom.js, api.js and registry.js, which
 // imports nothing, and not the whole page.
@@ -131,72 +134,10 @@ function badge(kind, ...children) {
 
 // ---- the page (ml dev) -----------------------------------------------------------------------
 
-const DESKTOP_FILE = {
-  macos: ["~/Library/Application Support/Claude/claude_desktop_config.json", "macOS"],
-  windows: ["%APPDATA%\\Claude\\claude_desktop_config.json", "Windows"],
-  linux: ["~/.config/Claude/claude_desktop_config.json", "Linux"],
-};
-
-function connectCard(title, chip, copy, ...body) {
-  return el("section", { class: "mcp-card mcp-connect" },
-    el("div", { class: "mcp-connect-head" },
-      el("div", { class: "mcp-connect-title" }, el("h3", {}, title), badge("plain", chip)),
-      copy),
-    body);
-}
-
-function connectCards(connect) {
-  const http = `claude mcp add --transport http ml ${connect.httpUrl || ""}`;
-  const stdio = "claude mcp add ml -- ml mcp";
-  const [file, system] = DESKTOP_FILE[connect.platform] || DESKTOP_FILE.linux;
-  const desktop = connect.desktopConfig ? JSON.stringify(connect.desktopConfig, null, 2) : null;
-  if (connect.bundle) { // ml mcp needs a project folder: a bundle is reached over HTTP while ml dev runs
-    const only = () => el("p", { class: "mcp-note" }, "ml dev is serving a bundle, which has no project folder for ",
-      code("ml mcp"), ". Connect over HTTP while ml dev runs.");
-    return el("div", { class: "mcp-connect-grid" },
-      connectCard("Claude Code, over HTTP", "while ml dev runs", copyButton(http, "Copy the command for Claude Code over HTTP"),
-        codeBox(http),
-        el("p", { class: "mcp-note" }, "Works only while ", code("ml dev"), " is running. No sign-in on this machine.")),
-      connectCard("Claude Code, in a folder", "stdio", null, only()),
-      connectCard("Claude Desktop", "stdio", null, only()),
-      connectCard("claude.ai", "not from here", null,
-        el("p", { class: "mcp-body" }, "It can't reach localhost; connect the project to Metric Layer Cloud and use its MCP address.")));
-  }
-  return el("div", { class: "mcp-connect-grid" },
-    connectCard("Claude Code, in this folder", "stdio", copyButton(stdio, "Copy the command for Claude Code in this folder"),
-      codeBox(stdio),
-      connect.projectPath ? el("p", { class: "mcp-note" }, "Run it in ", el("span", { class: "mcp-path" }, connect.projectPath), ".") : null,
-      connect.mcpJson
-        ? el("p", { class: "mcp-note mcp-tick" }, el("span", { class: "mcp-ok-ink" }, ICONS.check()),
-          el("span", {}, code(".mcp.json"), " (written by ", code("ml init"), ") already declares it, so Claude Code finds ml when it opens this folder."))
-        : null),
-    connectCard("Claude Code, over HTTP", "while ml dev runs", copyButton(http, "Copy the command for Claude Code over HTTP"),
-      codeBox(http),
-      el("p", { class: "mcp-note" }, "Works only while ", code("ml dev"), " is running. No sign-in on this machine.")),
-    desktop
-      ? connectCard("Claude Desktop", "stdio", copyButton(desktop, "Copy the configuration for Claude Desktop"),
-        codeBox(desktop),
-        el("p", { class: "mcp-note" }, "Add it to ", el("span", { class: "mcp-path" }, file), ` on ${system}. The paths are this machine's.`))
-      : connectCard("Claude Desktop", "stdio", null,
-        el("p", { class: "mcp-note mcp-warn" }, "ml wasn't found on PATH, so there's no configuration to copy. Install ml so that ", code("ml"),
-          " runs in a terminal, then reload this page."),
-        el("p", { class: "mcp-note" }, "The configuration goes in ", el("span", { class: "mcp-path" }, file), ` on ${system}.`)),
-    connectCard("claude.ai", "not from here", null,
-      el("p", { class: "mcp-body" }, "It can't reach localhost; connect the project to Metric Layer Cloud and use its MCP address."),
-      el("p", { class: "mcp-note" }, "In the cloud, each environment has its own address, on its MCP page.")));
-}
-
-function statusCard(status, connect) {
-  const built = Boolean(status && status.built);
-  const line = built
-    ? [`Built ${dayAndTime(status.builtAt)}`, plural(status.metrics ?? 0, "metric"), plural(status.dashboards ?? 0, "dashboard")].join(" · ")
-    : "Run ml build first; the tools need built metrics.";
-  return el("div", { class: "mcp-card mcp-status" },
-    el("div", { class: "mcp-status-line", title: built ? String(status.builtAt || "") : "" },
-      el("span", { class: `mcp-dot ${built ? "mcp-dot-ok" : "mcp-dot-wait"}`, "aria-hidden": "true" }), line),
-    el("div", { class: "mcp-status-how" },
-      el("span", {}, "stdio ", code("ml mcp")),
-      connect && connect.httpUrl ? el("span", {}, "HTTP ", code(connect.httpUrl)) : null));
+// What the address serves, in a line under it.
+function statusOf(status) {
+  if (!status || !status.built) return { ok: false, text: "Run ml build first: there is nothing to answer from yet." };
+  return { ok: true, text: `${plural(status.metrics ?? 0, "metric")} and ${plural(status.dashboards ?? 0, "dashboard")}, built ${dayAndTime(status.builtAt)}` };
 }
 
 // The live log follows the page's one event stream (ml.js's, Part 11 D24): this module opens none
@@ -211,16 +152,18 @@ export function renderMcpPage(root, ctx) {
   const apiBase = view.settings.apiBase || "/api";
   const top = el("div", { class: "mcp-top" }, el("p", { class: "mcp-sub" }, "Loading…"));
   const host = el("div", { class: "mcp-playground-host" });
-  const own = view.settings.chrome === "full"; // ml dev's own frame: the sidebar calls this page Connect AI
-  if (own) document.title = "Connect AI";
+  const fold = el("details", { class: "mcp-fold" }, el("summary", {}, ICONS.right(), "Try the tools, and see the calls so far"), host);
+  if (view.settings.chrome === "full") document.title = "MCP";
   const page = el("div", { class: "mcp-page" },
     el("div", { class: "mcp-head" },
-      el("h1", {}, own ? "Connect AI" : "MCP"),
-      el("p", { class: "mcp-sub" }, "Claude can read this project's metrics and dashboards, and save dashboards, through these tools.")),
-    top, host);
+      el("h1", {}, "MCP"),
+      el("p", { class: "mcp-sub" }, "Ask any AI tool about your metrics.")),
+    top, fold);
   root.replaceChildren(styled(page), page);
 
-  const playground = mountPlayground(host, {
+  // The tools themselves, and the calls made so far: for who wants to look, so it is read when it is opened.
+  let playground = null;
+  const open = () => mountPlayground(host, {
     apiBase,
     headers: view.settings.headers,
     credentials: view.settings.credentials,
@@ -229,12 +172,16 @@ export function renderMcpPage(root, ctx) {
     log: { url: `${apiBase}/mcp/log?limit=100`, clear: true },
     writeLabel: "writes a file",
   });
+  fold.addEventListener("toggle", () => { if (fold.open && !signal.aborted) playground ??= open(); });
 
   view.api.get("/mcp/tools").then((answer) => {
     const connect = answer.connect || {};
-    top.replaceChildren(
-      statusCard(answer.status, connect),
-      el("section", { class: "mcp-section" }, el("h2", {}, "Connect Claude"), connectCards(connect)));
+    const server = connect.desktopConfig && connect.desktopConfig.mcpServers && connect.desktopConfig.mcpServers.ml;
+    top.replaceChildren(connectPart({
+      url: connect.httpUrl || "", name: "ml", signIn: null, local: true,
+      stdio: connect.bundle ? null : server || null, // ml mcp needs a project folder, which a bundle hasn't
+      status: statusOf(answer.status),
+    }));
   }).catch((error) => {
     if (error.code === "aborted") return;
     top.replaceChildren(el("p", { class: "mcp-error", role: "alert" }, error.message));
@@ -246,18 +193,18 @@ export function renderMcpPage(root, ctx) {
   let stop;
   const live = Boolean(view.features && view.features.events) && view.settings.chrome === "full" && typeof EventSource === "function";
   if (live) {
-    const again = () => playground.refresh();
+    const again = () => playground?.refresh();
     SHOWN.set(view.root, again);
     stop = () => { if (SHOWN.get(view.root) === again) SHOWN.delete(view.root); }; // a newer MCP page may be shown already
   } else {
     const timer = setInterval(() => {
-      if (document.visibilityState !== "hidden") playground.refresh();
+      if (document.visibilityState !== "hidden") playground?.refresh();
     }, 2000);
     stop = () => clearInterval(timer);
   }
   const leave = () => {
     stop();
-    playground.destroy();
+    playground?.destroy();
   };
   if (signal.aborted) leave();
   else signal.addEventListener("abort", leave, { once: true });
@@ -655,7 +602,7 @@ export function mountPlayground(root, options = {}) {
       el("div", { class: "mcp-form-title" }, el("h3", { class: "mcp-mono" }, tool.name), reads(tool)),
       el("p", { class: "mcp-note" }, short, " The form comes from the tool's own schema."),
       about && about !== short
-        ? el("details", { class: "mcp-details" }, el("summary", {}, "The description Claude reads"), el("div", { class: "mcp-about" }, about))
+        ? el("details", { class: "mcp-details" }, el("summary", {}, "The description an AI tool reads"), el("div", { class: "mcp-about" }, about))
         : null),
     fieldset, confirm, actions);
     return node;
@@ -885,7 +832,7 @@ export function mountPlayground(root, options = {}) {
     logEmpty.hidden = Boolean(shown.length);
     logEmpty.textContent = calls.length
       ? `No calls to ${filter} in the list.`
-      : serverLog ? "No calls yet. A call from Claude, or from the playground above, shows up here." : "No calls yet. Call a tool above and it shows up here.";
+      : serverLog ? "No calls yet. A call from an AI tool, or from the playground above, shows up here." : "No calls yet. Call a tool above and it shows up here.";
     const oldest = calls.length ? calls[calls.length - 1].at : null;
     logFoot.hidden = !calls.length;
     logFoot.textContent = calls.length
@@ -984,7 +931,7 @@ export function mountPlayground(root, options = {}) {
     el("section", { class: "mcp-card mcp-play" },
       el("div", { class: "mcp-play-head" },
         el("h2", {}, "Tool playground"),
-        el("p", { class: "mcp-note" }, "Calls go to the same server Claude uses, so checks and errors are the same.")),
+        el("p", { class: "mcp-note" }, "Calls go to the same server an AI tool uses, so checks and errors are the same.")),
       el("div", { class: "mcp-play-cols" }, toolList, formBox, result)),
     logCard);
   drawLog(true);

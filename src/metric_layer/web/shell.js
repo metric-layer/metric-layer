@@ -4,7 +4,7 @@
 // ml dev's own page (chrome "full") has the sidebar Metric Layer Cloud has, down the left:
 // the ml mark and the project's name; Dashboards, whose page lists them all (pages/dashboards.js);
 // Metrics, Explore, Developers and Runs when the server serves them, then pages other modules add;
-// at the foot Connect AI, Collapse sidebar, and Theme, which opens the three to pick from. When the
+// then MCP; at the foot Collapse sidebar, and Theme, which opens the three to pick from. When the
 // data was built is on Runs, and a build that finishes draws the page again.
 // Collapsed, the sidebar is a 64 px rail of icons with tooltips; that choice is kept in this
 // browser, for each project. On a phone a bar at the
@@ -19,6 +19,9 @@
 // Refresh, and the theme. Up to 6 dashboards are a row under the bar on a dashboard's page;
 // past 6 the item is a menu. On a phone the bar keeps Refresh and a menu button, and the rest
 // moves into a drawer.
+//
+// A host that has a sidebar of its own, with these pages in it (chrome "pages"), gets no bar: the
+// banners, the tabs of a page that has some, and the page.
 //
 // With `embed` (ml.js) a web page shows some of a dashboard's blocks: only the banners and
 // the page are drawn.
@@ -65,7 +68,7 @@ export function createShell(wrapper, options) {
 }
 
 function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme, signal }) {
-  const embedded = chrome === "embedded";
+  const embedded = chrome !== "full"; // a host's: its own landmarks are around ours
   const name = el("span", { class: "brand-name" });
   const nav = el("nav", { "aria-label": "Pages" });
   const facts = el("div", { class: "top-facts" });
@@ -79,9 +82,9 @@ function barShell(wrapper, { chrome, embed = false, basePath, go, refresh, theme
   tabRow.hidden = true;
   const dashboardRow = el("nav", { class: "page-tabs dashboard-tabs", "aria-label": "Dashboards" });
   dashboardRow.hidden = true;
-  const main = el(embedded ? "div" : "main", { class: "page" }, el("p", { class: "muted" }, "Loading…"));
+  const main = el(embedded ? "div" : "main", { class: "page" }, el("p", { class: "muted late" }, "Loading…"));
   const top = el(embedded ? "div" : "header", { class: "top" }, brand, nav, el("div", { class: "top-right" }, facts, refreshButton, themeSlot, menu));
-  wrapper.replaceChildren(...(embed ? [banners, main] : [top, banners, dashboardRow, tabRow, main]));
+  wrapper.replaceChildren(...(embed ? [banners, main] : chrome === "pages" ? [banners, tabRow, main] : [top, banners, dashboardRow, tabRow, main]));
 
   let drawn = null; // what draw() was last given, for the drawer
   let disposers = [];
@@ -267,7 +270,7 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, theme, signal }) {
   const inRail = () => rail && !phone.matches;
 
   const names = [el("span", { class: "brand-name" }), el("span", { class: "brand-name" })];
-  const main = el("main", { class: "page", tabindex: "-1" }, el("p", { class: "muted" }, "Loading…"));
+  const main = el("main", { class: "page", tabindex: "-1" }, el("p", { class: "muted late" }, "Loading…"));
   const banners = el("div", { class: "banners" });
   const tabRow = el("nav", { class: "page-tabs", "aria-label": "Sections" });
   tabRow.hidden = true;
@@ -279,13 +282,12 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, theme, signal }) {
   const close = el("button", { type: "button", class: "bar-button side-close", "aria-label": "Close menu", onclick: () => closeSheet({ focus: true }) }, icon("x", 20));
   const [brand, barBrand] = names.map((name) => el("button", { type: "button", class: "brand", "aria-label": "Open or close the sidebar", "aria-expanded": "false" }, mark(), name));
   const list = el("ul", { class: "nav-list" });
-  const footList = el("ul", { class: "nav-list foot-nav" });
   const collapse = el("button", { type: "button", class: "quiet-row collapse-row", "data-key": "collapse" });
   const themeRow = el("button", { type: "button", class: "quiet-row theme-row", "aria-haspopup": "dialog", "aria-expanded": "false", "data-key": "theme" });
   const side = el("aside", { class: "side" }, el("div", { class: "side-in" },
     el("div", { class: "side-brand" }, brand, close),
     el("nav", { class: "side-nav", "aria-label": "Main" }, list),
-    el("div", { class: "side-foot" }, footList, el("div", { class: "foot-quiet" }, collapse, themeRow))));
+    el("div", { class: "side-foot" }, el("div", { class: "foot-quiet" }, collapse, themeRow))));
   const scrim = el("div", { class: "side-scrim", onclick: () => closeSheet() });
   wrapper.replaceChildren(skip, el("div", { class: "frame" },
     el("header", { class: "phone-bar" }, menu, barBrand),
@@ -421,9 +423,8 @@ function sidebarShell(wrapper, { basePath, apiBase = "", go, theme, signal }) {
       places.data ? item({ to: places.data.href, label: "Developers", glyph: "developers", key: "data", on: places.data.on }) : null,
       places.runs ? item({ to: places.runs.href, label: "Runs", glyph: "runs", key: "runs", on: places.runs.on }) : null,
       ...pages.map((page) => item({ to: `${basePath}${page.path}`, label: page.title, glyph: "page", key: `p:${page.path}`, on: Boolean(page.on) })),
+      features.mcp ? item({ to: href(basePath, { page: "mcp" }), label: "MCP", glyph: "plug", key: "mcp", on: route.page === "mcp" || section === "/mcp" }) : null,
     ].filter(Boolean));
-    footList.hidden = !features.mcp;
-    footList.replaceChildren(...(features.mcp ? [item({ to: href(basePath, { page: "mcp" }), label: "Connect AI", glyph: "plug", key: "mcp", on: route.page === "mcp" || section === "/mcp" })] : []));
     if (key) [...side.querySelectorAll("[data-key]")].find((node) => node.getAttribute("data-key") === key)?.focus({ preventScroll: true });
   }
 

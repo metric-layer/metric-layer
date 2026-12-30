@@ -32,7 +32,7 @@ const INTRO = "How the project is built, from raw data to metrics & dashboards";
 // ml dev's own frame: it has Developers in its sidebar.
 export const ownFrame = (view) => view.settings.chrome === "full" && !view.settings.embed;
 // A host's frame whose host turned the feature `data` on: {settings, features}, as a view has them.
-export const hostData = (view) => view.settings.chrome === "embedded" && !view.settings.embed && Boolean(view.features && view.features.data);
+export const hostData = (view) => view.settings.chrome !== "full" && !view.settings.embed && Boolean(view.features && view.features.data);
 // Whether the pages of Developers draw as ml dev draws them, under its title and tabs: always in
 // its own frame, and in a host's when the host asks for it.
 export const inData = (view) => ownFrame(view) || hostData(view);

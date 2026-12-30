@@ -100,9 +100,9 @@ const folderPath = (view, folder = "") =>
 // The links over a title that say where the page is: "Dashboards > Marketing", as "Metrics > Sales"
 // is over a metric's. `folders` is where it is, a dashboard's or a folder's own parent; the folders
 // every dashboard shares are "Dashboards" itself. The file line under them is only the file.
-// Null in a host's frame, which has no such page, and in a report's picture.
+// Null under a host's top bar, whose menu lists them all, and in a report's picture.
 export function dashboardCrumbs(view, folders) {
-  if (view.settings.chrome !== "full" || view.settings.print) return null;
+  if (view.settings.chrome === "embedded" || view.settings.embed || view.settings.print) return null;
   const shared = sharedBy(view.dashboards || []).length;
   return el("nav", { class: "crumbs", "aria-label": "Breadcrumb" }, pageLink(view, folderPath(view), "Dashboards"),
     folders.slice(shared).flatMap((name, at) => [icon("right", 12), pageLink(view, folderPath(view, folders.slice(0, shared + at + 1).join("/")), friendlyTitle(name))]));

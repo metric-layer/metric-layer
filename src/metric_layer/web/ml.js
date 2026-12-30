@@ -53,7 +53,9 @@ export {
 const DEFAULTS = {
   apiBase: "/api", // the cloud: "/api/t/acme/production"
   basePath: "", // the cloud: "/acme/production"; the page's paths live under it
-  chrome: "full", // "full": ml's own sidebar; "embedded": the host draws the app bar, and the page a top bar under it
+  // "full": ml's own sidebar; "embedded": the host draws the app bar, and the page a top bar under it;
+  // "pages": the host has the sidebar, with these pages in it, so only the pages are drawn, as in ml's own frame
+  chrome: "full",
   features: {}, // openFile, mcp, events, metrics, sql, logs, explore, data: what the host sets wins over /project's
   theme: "system", // "system" | "light" | "dark": follows the system until the person picks one, which is saved
   refresh: null, // the person's freshness window for results ("6h"), over the file's refresh: (Part 12, 12.4.8)
@@ -85,7 +87,7 @@ const HOSTED = { data: false };
 const SECTIONS = { "/metrics": "Metrics", "/explore": "Explore", "/mcp": "MCP" };
 // ml dev's own frame (chrome "full") names its places as Metric Layer Cloud's sidebar does:
 // the overview, the tables and the exports are the tabs of Developers (pages/data.js draws them),
-// the Jobs page is Runs, and MCP is Connect AI. Every address stays as it was.
+// and the Jobs page is Runs. Every address stays as it was.
 const RUNS = "/jobs";
 const FULL_TITLES = { [RUNS]: "Runs" };
 // Before the first build, or after an older ml's (contracts.md 2.1): the server's own
@@ -99,9 +101,10 @@ const notBuiltText = (project, said) => {
 const pathOf = (fullPath) => String(fullPath).split("?")[0];
 const GONE = { blocks: 0, errors: 0, unmounted: true }; // what ready() says once the page is unmounted
 
-// The page's own fonts, once it ships some: {family: "ml-Inter", file: "fonts/inter.woff2", weight: "400 700"}.
-// @font-face inside a shadow root is ignored by some browsers, so they go in the host's head.
-const FONTS = [];
+// The page's own font: Inter 4.001, its Latin letters (fonts/LICENSE-inter). ml.css asks for the host's
+// Inter first, so a host that has one, as Metric Layer Cloud does, never loads this file.
+// @font-face inside a shadow root is ignored by some browsers, so it goes in the host's head.
+const FONTS = [{ family: "ml-Inter", file: "fonts/inter.woff2", weight: "100 900" }];
 
 const MOUNTS = new WeakMap(); // element -> its handle: one page per element
 
@@ -128,10 +131,10 @@ export function mount(root, options = {}) {
     else if (typeof host[name] !== "function") host[name] = null;
   }
   const stylesheet = el("link", { rel: "stylesheet", href: new URL("./ml.css", import.meta.url).href });
-  const styled = new Promise((resolve) => {
+  const styled = Promise.all([new Promise((resolve) => {
     stylesheet.addEventListener("load", resolve);
     stylesheet.addEventListener("error", resolve);
-  });
+  }), fontsIn()]);
   shadow.replaceChildren(stylesheet); // the page goes in once its styles have loaded, never unstyled
 
   const unreachable = settings.chrome === "full"
@@ -344,7 +347,7 @@ export function mount(root, options = {}) {
     const untitled = () => { if (settings.chrome === "full") document.title = "ml"; };
     if (keep) main.classList.add("refreshing");
     else if (first || settings.print) {
-      main.replaceChildren(el("p", { class: "muted" }, "Loading…"));
+      main.replaceChildren(el("p", { class: "muted late" }, "Loading…"));
       untitled();
     } else turns.begin({ returns: moved }); // the page being left stays until this one draws
     shell.busy(true);
@@ -381,7 +384,7 @@ export function mount(root, options = {}) {
     let dataTab = null;
     for (let page = added; page && dataTabs.length && !dataTab; page = parentOf(page)) dataTab = dataTabs.find((tab) => tab.path === page.path) || null;
     const section = dataTab ? "/data" : added ? (added.nav && typeof added.nav === "object" && added.nav.parent) || added.path : builtIn;
-    const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (sidebar && page.path === RUNS); // has a place of its own in the sidebar, or is a tab of Developers
+    const named = (page) => dataTabs.some((tab) => tab.path === page.path) || (settings.chrome !== "embedded" && page.path === RUNS); // has a place of its own in the sidebar, or is a tab of Developers
     const tabs = section === null ? [] : extra.filter((page) => page.nav && typeof page.nav === "object" && page.nav.parent === section && !named(page));
     const top = extra.filter((page) => page.nav === true && !(page.path in SECTIONS) && !named(page))
       .map((page) => ({ path: page.path, title: page.title, on: section === page.path }));
@@ -395,7 +398,7 @@ export function mount(root, options = {}) {
     const dataRow = dataTab && added.path !== dataTab.path
       ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
     turns.together(() => shell.tabs(dataRow || (tabs.length ? [
-      { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
+      { href: `${settings.basePath}${section}`, label: parent ? parent.title : SECTIONS[section] || section, on: !tabs.includes(added) },
       ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
     ] : null)));
     shell.busy(false);
@@ -448,6 +451,15 @@ export function mount(root, options = {}) {
     const done = () => view.drawn({ blocks: 0, errors: 0 });
 
     try {
+      // Before a host's first build only a page that needs none is drawn: Runs, where that build is watched.
+      if (project.status === "rejected" && project.reason.code === "not_built" && added && added.unbuilt) {
+        await added.render(main, { ...view, entry: added, rest: rest.slice(added.path.length) });
+        if (stale()) return;
+        main.classList.remove("refreshing");
+        done();
+        settle();
+        return;
+      }
       if (project.status === "rejected") throw project.reason;
       if (info.built === false) {
         untitled();
@@ -478,7 +490,7 @@ export function mount(root, options = {}) {
       } else {
         untitled();
         main.replaceChildren(el("p", { class: "muted" }, route.page === "explore" && features.explore ? "Explore isn't built yet in this version of ml."
-          : sidebar ? "Nothing here. Pick a page from the menu." : "Nothing here. Pick a dashboard above."));
+          : settings.chrome !== "embedded" ? "Nothing here. Pick a page from the menu." : "Nothing here. Pick a dashboard above."));
       }
       if (stale()) return;
       main.classList.remove("refreshing");
@@ -620,6 +632,17 @@ export function mount(root, options = {}) {
   };
   MOUNTS.set(root, handle);
   return handle;
+}
+
+// Resolves once the page's font is in, so the first text, and the charts, which are drawn once, are
+// in it. A slow or refused file holds nothing up for more than a moment: the system's font stands in.
+function fontsIn() {
+  if (!document.fonts) return null;
+  const host = [...document.fonts].some((face) => face.family.replace(/["']/g, "") === "Inter");
+  return Promise.race([
+    document.fonts.load(host ? "14px Inter" : '14px "ml-Inter"').catch(() => null),
+    new Promise((resolve) => setTimeout(resolve, 400)),
+  ]);
 }
 
 function addFonts() {
