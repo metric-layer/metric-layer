@@ -178,7 +178,7 @@ export async function renderRelationships(main, view) {
           row.dataset.models = `${link.from.model} ${link.to.model}`;
           return row;
         }))))
-      : el("p", { class: "rel-none" }, "No links yet. Link two tables to group one table's metrics by another's columns."),
+      : el("p", { class: "rel-none" }, `No links yet. ${can ? "Link two tables to group" : "A link between two tables groups"} one table's metrics by another's columns.`),
     data.dangling.length
       ? el("div", { class: "rel-dangling" }, data.dangling.map((each) => el("p", {}, icon("warning", 14),
         el("span", {}, mono(columnName(each)), " points to ", mono(each.entity), ", which no table has as its key yet."))))
@@ -300,7 +300,8 @@ export async function renderRelationships(main, view) {
         can ? el("div", { class: "actions rel-actions" }, linkTables, addTable) : null),
     ]),
     tabs,
-    can ? null : el("p", { class: "rel-readonly-note" }, icon("info", 14), "Read only here: this page can't write the project's files or open a pull request, so links can't be changed."),
+    // Said where a person could expect to change them: in ml dev, not in a host that only shows them.
+    can || view.settings.chrome === "pages" ? null : el("p", { class: "rel-readonly-note" }, icon("info", 14), "Read only here: this page can't write the project's files or open a pull request, so links can't be changed."),
     pendingSlot,
     layout));
   drawPending();
