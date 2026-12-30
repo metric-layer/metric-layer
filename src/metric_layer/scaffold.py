@@ -134,7 +134,7 @@ def demo(args) -> None:
     print("    ml.yml        the warehouse, and where each part lives")
     print("    pipeline/     dbt: the data, and metrics such as sales, revenue, CPA, churn and lifetime value")
     print("    predictions/  forecasts of sales and revenue, 92 days ahead")
-    print("    dashboards/   Company Overview, and Transactions: every payment")
+    print("    dashboards/   Company Overview, Transactions, and a folder each for marketing and finance")
     if args.git:
         print(f"\n  {start_git(root)}")
     if args.open:

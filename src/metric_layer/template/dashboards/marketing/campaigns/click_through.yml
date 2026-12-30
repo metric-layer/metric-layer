@@ -1,0 +1,23 @@
+version: 2
+title: Click-Through
+description: How often an ad that is seen is pressed.
+
+dates:
+  default: last_90_days
+  presets: [last_30_days, last_90_days, last_12_months, all]
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - stat: impressions
+    sparkline: day
+  - stat: clicks
+    sparkline: day
+  - stat: click_through_rate
+    sparkline: day
+
+  - line: click_through_rate
+    by: channel__name
+    title: Click-Through Rate by Channel

@@ -1,0 +1,20 @@
+version: 2
+title: Website Traffic
+description: Visits, and how many become customers.
+
+dates:
+  default: last_90_days
+  presets: [last_30_days, last_90_days, last_12_months, all]
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - stat: visits
+    sparkline: day
+  - stat: conversion_rate
+    sparkline: day
+
+  - line: visits
+    title: Visits

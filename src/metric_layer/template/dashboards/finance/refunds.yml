@@ -1,0 +1,20 @@
+version: 2
+title: Refunds
+description: How much is paid back, and what share of revenue that is.
+
+dates:
+  default: last_90_days
+  presets: [last_30_days, last_90_days, last_12_months, all]
+grain:
+  default: week
+  options: [day, week, month]
+compare: previous_period
+
+blocks:
+  - stat: refunds
+    sparkline: day
+  - stat: refund_rate
+    sparkline: day
+
+  - line: refund_rate
+    title: Refund Rate
