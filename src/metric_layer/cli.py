@@ -230,6 +230,9 @@ def parser() -> argparse.ArgumentParser:
     preview.add_argument("--format", choices=["table", "csv", "json"], default="table")
     target(preview)
 
+    completion = command("completion", "completion:run", "show commands, metrics and dates while you type")
+    completion.add_argument("shell", choices=["zsh"], help="the shell you use")
+
     generate = command("generate", "generate:run", "write staging models, semantic models and marts")
     kinds = generate.add_subparsers(dest="generate", required=True, metavar="what")
     models = kinds.add_parser("models", help="staging and semantic models from ingested tables")
@@ -304,6 +307,10 @@ def main(argv: list[str] | None = None) -> int:
 
     oscompat.configure_console()  # first: ✓ and · must never fail in a pipe (D19.3)
     argv = _order_values(list(sys.argv[1:] if argv is None else argv))
+    if argv[:2] == ["completion", "--words"]:  # completion.zsh asks this while a person types
+        from .completion import words
+
+        return words(argv[2:])
     if argv[:1] == ["setup"]:  # until 0.4.2; not in --help
         from .scaffold import RETIRED
 

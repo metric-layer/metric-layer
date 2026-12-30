@@ -25,6 +25,7 @@ from datetime import date
 from pathlib import Path
 
 from .files import ProjectError, UsageError, suggestion
+from .terminal import paint
 
 SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}
 
@@ -244,10 +245,10 @@ def _heading(metrics: list[str], grain: str | None, by: list[str], found, worksp
     """`gross_adds by brand__name · Last 30 days (19 Nov – 18 Dec)`."""
     from . import ranges
 
-    text = ", ".join(metrics)
+    text = paint(", ".join(metrics), "metric")
     split = ([grain] if grain else []) + by
     if split:
-        text += " by " + ", ".join(split)
+        text += paint(" by ", "quiet") + ", ".join(split)
     if found is not None:
         start, end = found.start, found.end
         info = workspace.build_info() or {}
@@ -260,14 +261,15 @@ def _heading(metrics: list[str], grain: str | None, by: list[str], found, worksp
                 pass
         label = found.label
         if found.phrase.startswith(("between_", "on_")) or start is None or end is None or start > end:
-            text += f" · {label}"
+            text += paint(f" · {label}", "quiet")
         else:
-            text += f" · {label} ({ranges.span(start, end, found.today)})"
+            text += paint(f" · {label} ({ranges.span(start, end, found.today)})", "quiet")
     return text
 
 
 def _table(engine, columns: list[str], rows: list[list], metrics: list[str]) -> str:
-    """Two-space indent, text left, numbers right."""
+    """Two-space indent, text left, numbers right. In a terminal the column names are
+    quiet and the numbers strong."""
     shown = []
     for row in rows:
         cells = []
@@ -278,10 +280,14 @@ def _table(engine, columns: list[str], rows: list[list], metrics: list[str]) -> 
     widths = [max(len(str(c)), *(len(r[i]) for r in shown)) for i, c in enumerate(columns)]
     right = [column in metrics for column in columns]
 
-    def line(cells: list[str]) -> str:
-        return "  " + "   ".join(c.rjust(w) if r else c.ljust(w) for c, w, r in zip(cells, widths, right)).rstrip()
+    def line(cells: list[str], heading: bool = False) -> str:
+        padded = [c.rjust(w) if r else c.ljust(w) for c, w, r in zip(cells, widths, right)]
+        padded[-1] = padded[-1].rstrip()
+        if heading:
+            return "  " + paint("   ".join(padded), "quiet")
+        return "  " + "   ".join(paint(c, "strong") if r else c for c, r in zip(padded, right)).rstrip()
 
-    return "\n".join([line([str(c) for c in columns]), *(line(cells) for cells in shown)])
+    return "\n".join([line([str(c) for c in columns], heading=True), *(line(cells) for cells in shown)])
 
 
 def _emit(text: str, output: str | None, count: int) -> None:
