@@ -17,6 +17,7 @@ import duckdb
 import pytest
 
 from metric_layer import tools
+from metric_layer.build import build
 from metric_layer.bundle import FILE, read_bundle, write_bundle
 from metric_layer.cli import main
 from metric_layer.engine import Engine
@@ -367,6 +368,20 @@ def test_bundle_holds_what_a_server_needs(project, tmp_path):
     (folder / "dashboards" / "growth.yml").unlink()
     write_bundle(project, folder)  # an earlier bundle is replaced whole
     assert (folder / "dashboards" / "growth.yml").exists()
+
+
+def test_a_bundle_keeps_the_folders_dashboards_are_in(tmp_path):
+    root = create_project(tmp_path / "fresh")
+    (root / "dashboards" / "marketing").mkdir()
+    (root / "dashboards" / "growth.yml").rename(root / "dashboards" / "marketing" / "growth.yml")
+    project = load_project(root)
+    build(project, say=lambda line: None)
+    folder = tmp_path / "bundle"
+    for _ in range(2):  # and an earlier one with folders is replaced whole
+        info = write_bundle(project, folder)
+    assert "dashboards/marketing/growth.yml" in [each["file"] for each in info["dashboards"]]
+    assert (folder / "dashboards" / "marketing" / "growth.yml").exists() and read_bundle(folder) == info
+    assert tools.get_dashboard(Workspace.for_bundle(folder), "growth")["title"] == "Growth overview"
 
 
 def test_bundle_refuses_folders_it_did_not_make(project, tmp_path):

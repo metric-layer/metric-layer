@@ -224,15 +224,16 @@ def test_an_input_opens_in_place_and_its_links_stay_in_the_app(site, opened):
     assert table.get_attribute("href") == "/models/fct_marketing"
     table.click()
     page.wait_for_function("location.pathname === '/models/fct_marketing'")
+    page.locator("h1", has_text="fct_marketing").wait_for()  # the page before it stays until this one has drawn
     page.go_back()
+    page.locator("h1", has_text="CPA").wait_for()
     card = page.locator(".calc-card")
-    card.wait_for(state="visible")
     card.get_by_role("button", name="Spend").click()
     link = card.get_by_role("link", name="Open Spend")
     assert link.get_attribute("href") == "/metrics/spend"
     link.click()
     page.wait_for_function("location.pathname === '/metrics/spend'")
-    page.locator(".calc-card").wait_for(state="visible")
+    page.locator("h1", has_text="Spend").wait_for()
     assert sentence(page.locator(".calc-formula").first) == "Spend = Sum of ad_spend"
     assert page.evaluate("window.sameDocument") is True
     assert fits(o)

@@ -94,18 +94,18 @@ export function limitsText(limits) {
 
 // ---- the styles, once per page ----
 
-const STYLED = new WeakMap(); // the shadow root -> a promise of its stylesheet
+const STYLED = new WeakMap(); // the shadow root -> its stylesheet, and a promise of it
 function styles(root) {
   const home = root.getRootNode();
-  if (!STYLED.has(home)) {
+  if (!STYLED.get(home)?.sheet.parentNode) { // none yet, or one a page unmounted from here took away
     const sheet = el("link", { rel: "stylesheet", href: new URL("./exports.css", import.meta.url).href });
-    STYLED.set(home, new Promise((resolve) => {
+    STYLED.set(home, { sheet, ready: new Promise((resolve) => {
       sheet.addEventListener("load", resolve);
       sheet.addEventListener("error", resolve);
-    }));
+    }) });
     (home instanceof Document ? home.head : home).append(sheet);
   }
-  return STYLED.get(home);
+  return STYLED.get(home).ready;
 }
 
 // ---- the page ----

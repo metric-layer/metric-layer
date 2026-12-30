@@ -229,10 +229,11 @@ def test_the_projects_title(tmp_path):
     assert load_project(made).name == "golf-shop" and load_project(made).title == "Golf Shop"
 
 
-def test_the_api_gives_the_title_and_the_two_files(project, project_copy):
+def test_the_api_gives_the_title_and_the_files_the_pages_name(project, project_copy):
     info = dashboard_api.project_info(Workspace.for_project(project))
     assert (info["name"], info["title"]) == ("demo", "Demo")
-    assert info["files"] == {"catalog": "catalog.yml", "predictions": "predictions/predictions.yml"}
+    assert info["files"] == {"catalog": "catalog.yml", "predictions": "predictions/predictions.yml", "project": "ml.yml",
+                             "jobs": "jobs.yml", "pipeline": "pipeline/", "models": "pipeline/models/"}
     ml = project_copy.root / "ml.yml"
     ml.write_text(ml.read_text(encoding="utf-8") + "\ntitle: Growth team\ncatalog: settings/metrics.yml\n", encoding="utf-8")
     info = dashboard_api.project_info(Workspace.for_project(load_project(project_copy.root)))

@@ -574,7 +574,8 @@ def test_the_routes_ml_dev_serves(project):
     app = create_app(Workspace.for_project(project), project=project, port=4000)
     with TestClient(app, base_url="http://127.0.0.1:4000") as client:
         listed = client.get("/api/exports").json()
-        assert listed == {"exports": [{**_served(project)["exports"][0], "download": "/exports/kpis_weekly.csv"}],
+        assert listed == {"exports": [{**_served(project)["exports"][0], "file": "pipeline/models/exports.yml",
+                                       "download": "/exports/kpis_weekly.csv"}],
                           "limits": {"rows": 1_000_000, "bytes": 104_857_600, "seconds": 300}}
         got = client.get("/api/exports/kpis_weekly.csv")
         assert got.status_code == 200 and got.headers["content-type"] == "text/csv; charset=utf-8"

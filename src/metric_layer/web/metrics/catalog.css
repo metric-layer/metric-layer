@@ -190,7 +190,7 @@
 .split-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .split-more { position: relative; display: inline-block; white-space: nowrap; }
 .split-count { position: relative; display: inline-flex; align-items: center; min-height: 20px; margin: 0 -2px; padding: 0 5px; border: none; border-radius: 6px; background: none; font-size: 13px; font-weight: 500; color: var(--muted); }
-.split-count::after { content: ""; position: absolute; inset: -11px -6px; }
+.split-count::after { content: ""; position: absolute; inset: -12px -6px; }
 .split-count:hover, .split-count[aria-expanded="true"] { background: var(--accent-bg); color: var(--accent-ink); }
 .mrow:hover .split-count:not(:hover):not([aria-expanded="true"]) { color: var(--ink-2); }
 .ml .split-pop { left: auto; right: -8px; width: 340px; max-width: min(340px, calc(100vw - 16px)); gap: 8px; padding: 10px; cursor: default; white-space: normal; }

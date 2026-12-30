@@ -49,6 +49,12 @@ ml query sales predicted_sales --grain week --dates last_90_days_and_next_30_day
 ml query aov --by customer__plan --sql      # show the SQL instead
 ```
 
+In zsh, ml can suggest as you type: its commands, your metrics, the dimensions that work for them and the dates. Add this line to `~/.zshrc` and open a new terminal:
+
+```bash
+source <(ml completion zsh)
+```
+
 ## A project
 
 ```

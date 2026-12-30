@@ -4,7 +4,7 @@ Run with:  uv run --with playwright pytest -m browser tests/test_page_jobs.py
 
 `ml dev` serves a copy of the built template whose jobs.yml has one job with one step, started
 without --schedule. Chromium opens the Jobs view, presses Run now and watches the run pass: the
-row, the list of recent runs, the run's steps and its log, and the line in the top bar.
+job's card, the list of recent runs, the run's own page with its steps and its log, and the line at the top of the page.
 """
 
 from __future__ import annotations
@@ -60,8 +60,8 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
     o = opened()
     page = o.page
     page.goto(f"{jobs_site}/jobs")
-    row = page.locator('.jobs-row[data-job="refresh"]')
-    row.wait_for(timeout=30_000)
+    card = page.locator('.jobs-job[data-job="refresh"]')
+    card.wait_for(timeout=30_000)
 
     # the sidebar: the page is Runs there, as in the cloud's, and lit; Connect AI, when it is served, is at the foot
     links = page.locator(".side-nav > ul > li > a, .side-nav .nav-row > a").all_inner_texts()
@@ -70,36 +70,40 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
     assert page.locator(".side-nav").get_by_role("link", name="Runs").get_attribute("href") == "/jobs"
     assert page.locator("h1").inner_text() == "Runs" and page.title() == "Runs"
 
-    # started without --schedule: the page says so, and Run now is still there
-    assert "Schedules off" in page.locator(".jobs-notice").inner_text()
-    assert "ml dev --schedule" in page.locator(".jobs-notice").inner_text()
-    # the title from jobs.yml is text, never markup
-    assert row.locator(".jobs-title").inner_text() == HTML_TITLE
-    assert page.locator(".jobs b, .jobs img").count() == 0
-    assert row.locator(".jobs-id").inner_text() == "refresh"
-    assert row.locator(".jobs-step").inner_text().split() == ["1", "ml", "build"]
-    assert "Not run yet" in row.locator(".jobs-last").inner_text()
+    assert page.locator(".jobs-head .file").inner_text() == "jobs.yml"  # where the jobs are written
 
-    row.get_by_role("button", name="Run now").click()
-    # the run shows with its log, the row offers Cancel, and the top bar says what is running
-    run = page.locator(".jobs-run")
-    run.wait_for(timeout=30_000)
-    row.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
+    # the title from jobs.yml is text, never markup
+    assert card.locator(".jobs-title").inner_text() == HTML_TITLE
+    assert page.locator(".jobs b, .jobs img").count() == 0
+    # nothing starts this job by itself, so nothing is said of schedules; before its first run there is no list of runs
+    assert card.locator(".jobs-starts").inner_text() == "By hand" and page.locator(".jobs-note").count() == 0
+    assert card.locator(".jobs-flow-step").all_inner_texts() == ["build"]
+    assert card.locator(".jobs-big").inner_text() == "Not run yet" and page.locator(".jobs-recent").is_hidden()
+
+    card.get_by_role("button", name="Run now").click()
+    # the card is about the run now, and offers Cancel; the line over the page says what is running
+    card.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
     page.wait_for_function(
         """() => /^Job refresh running( · step 1 of 1 \\(ml build\\))?$/.test(
             document.getElementById("ml").shadowRoot.querySelector(".jobs-status")?.textContent || "")""", timeout=60_000)
 
     # it passes
-    row.locator(".jobs-pill.ok").wait_for(timeout=RUN_TIMEOUT)
-    assert row.locator(".jobs-pill").inner_text() == "Succeeded"
-    row.get_by_role("button", name="Run now").wait_for()
-    run.locator(".jobs-run-title .jobs-pill.ok").wait_for(timeout=30_000)
-    assert re.fullmatch(r"run \d{8}-\d{6}-refresh", run.locator(".jobs-id").inner_text())
-    step = run.locator(".jobs-step-row")
-    assert step.count() == 1 and "ml build" in step.inner_text() and "Succeeded" in step.inner_text()
-    first = page.locator(".jobs-recent tbody tr").first
-    assert first.locator("a").inner_text() == "refresh" and "Run now" in first.inner_text() and "Succeeded" in first.inner_text()
-    # the log is the run's own, read whole once it ended
+    card.locator(".jobs-big.ok").wait_for(timeout=RUN_TIMEOUT)
+    assert card.locator(".jobs-big").inner_text() == "Succeeded" and card.locator(".jobs-bar.ok").count() == 1
+    card.get_by_role("button", name="Run now").wait_for()
+    first = page.locator(".jobs-recent .jobs-row").first
+    assert first.locator(".jobs-name a").inner_text() == HTML_TITLE
+    assert first.locator(".jobs-how").inner_text() == "Succeeded" and first.locator(".jobs-by").inner_text() == "By hand"
+    page.wait_for_function('() => document.getElementById("ml").shadowRoot.querySelector(".jobs-status")?.hidden === true', timeout=30_000)
+
+    # a run is a page of its own: its steps, and its log, read whole once it ended
+    first.locator(".jobs-name a").click()
+    page.wait_for_function("() => /^\\?run=\\d{8}-\\d{6}-refresh$/.test(location.search)")
+    step = page.locator(".jobs-step-row")
+    step.wait_for(timeout=30_000)
+    assert step.count() == 1 and step.locator(".jobs-step-command").inner_text() == "ml build"
+    assert page.locator(".jobs-lead").inner_text().startswith("Succeeded · ")
+    assert page.locator(".jobs-side").is_hidden()  # the job's only run: no other to go to
     page.wait_for_function(
         """() => {
           const root = document.getElementById("ml").shadowRoot;
@@ -108,14 +112,19 @@ def test_run_now_on_a_one_step_job_passes(jobs_site, opened):
         }""", timeout=30_000)
     log = page.locator(".jobs-log-lines").inner_text()
     assert "ml build" in log, log
-    assert run.locator(".jobs-log-file").get_attribute("href").endswith("/log")
-    page.wait_for_function('() => document.getElementById("ml").shadowRoot.querySelector(".jobs-status")?.hidden === true', timeout=30_000)
+    assert page.locator(".jobs-log-file").get_attribute("href").endswith("/log")
+    # and back to all of them
+    page.locator(".crumbs").get_by_role("link", name="Runs").click()
+    card.wait_for()
+    assert page.evaluate("location.pathname + location.search") == "/jobs"
     assert o.dialogs == [] and o.errors == [], (o.dialogs, o.errors)
 
     # a phone: the same page, and nothing scrolls sideways
     phone = opened(width=390, height=844)
     phone.page.goto(f"{jobs_site}/jobs")
-    phone.page.locator('.jobs-row[data-job="refresh"] .jobs-pill.ok').wait_for(timeout=30_000)
+    phone.page.locator('.jobs-job[data-job="refresh"] .jobs-big.ok').wait_for(timeout=30_000)
+    assert phone.page.evaluate("document.documentElement.scrollWidth") <= 390
+    phone.page.locator(".jobs-recent .jobs-row .jobs-name a").first.click()
     phone.page.locator(".jobs-lg").first.wait_for(timeout=30_000)
     assert phone.page.evaluate("document.documentElement.scrollWidth") <= 390
     assert phone.errors == [], phone.errors
@@ -131,9 +140,9 @@ def test_a_run_that_ends_while_the_page_asks_shows_as_ended(project, tmp_path, o
     try:
         page = opened().page
         page.goto(f"{base}/jobs")
-        row = page.locator('.jobs-row[data-job="refresh"]')
-        row.get_by_role("button", name="Run now").click()
-        row.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
+        card = page.locator('.jobs-job[data-job="refresh"]')
+        card.get_by_role("button", name="Run now").click()
+        card.get_by_role("button", name="Cancel").wait_for(timeout=30_000)
         late = []
 
         def status():
@@ -150,13 +159,13 @@ def test_a_run_that_ends_while_the_page_asks_shows_as_ended(project, tmp_path, o
             late.append(status())
             route.fulfill(response=answer)
 
-        page.route("**/api/jobs/runs?limit=20", answer_late, times=1)
+        page.route("**/api/jobs/runs?limit=50", answer_late, times=1)
         deadline = time.monotonic() + RUN_TIMEOUT / 1000
         while len(late) < 2 and time.monotonic() < deadline:
             page.wait_for_timeout(100)
         assert late == ["running", "succeeded"], late
-        row.locator(".jobs-pill.ok").wait_for(timeout=15_000)
-        assert row.get_by_role("button", name="Run now").is_enabled()
+        card.locator(".jobs-big.ok").wait_for(timeout=15_000)
+        assert card.get_by_role("button", name="Run now").is_enabled()
     finally:
         _stop(process)
 
@@ -172,7 +181,7 @@ def test_three_tabs_on_jobs_leave_ml_dev_answering(jobs_site, browser):
             page = context.new_page()
             page.on("request", lambda request: streams.append(request.url) if request.url.endswith("/api/events") else None)
             page.goto(f"{jobs_site}/jobs")
-            page.locator('.jobs-row[data-job="refresh"]').wait_for(timeout=30_000)
+            page.locator('.jobs-job[data-job="refresh"]').wait_for(timeout=30_000)
             tabs.append(page)
         tabs[0].wait_for_timeout(500)
         assert len(streams) == 3, streams  # one stream a tab
@@ -182,6 +191,6 @@ def test_three_tabs_on_jobs_leave_ml_dev_answering(jobs_site, browser):
         assert said == "answered 200"
         fourth = context.new_page()
         fourth.goto(f"{jobs_site}/jobs", timeout=15_000)
-        fourth.locator('.jobs-row[data-job="refresh"]').wait_for(timeout=15_000)
+        fourth.locator('.jobs-job[data-job="refresh"]').wait_for(timeout=15_000)
     finally:
         context.close()

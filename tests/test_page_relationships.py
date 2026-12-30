@@ -926,7 +926,8 @@ def test_a_tables_page_says_where_it_sits_how_it_is_made_and_what_is_built_on_it
     assert squash(page.locator("h1").inner_text()) == "dim_brands Dimension"
     # the project says nothing of it: the page says that, and then what a dimension is. It never makes a description up
     assert page.locator(".thing-what").inner_text() == "No description yet · What you group by: one row for each customer, product or day"
-    assert facts_of(page) == [["Type: Table", "Rows: About 5"], ["In the warehouse: warehouse.main.dim_brands", "In the project: pipeline models dim_brands.sql", "Described in: metrics.yml"]]
+    assert facts_of(page) == [["Type: Table", "Rows: About 5"], ["In the warehouse: warehouse.main.dim_brands", "Described in: metrics.yml"]]
+    assert page.locator(".thing-head .file").inner_text() == "pipeline/models/dim_brands.sql"  # its file, over its name
     # the line of stops, with this table on it; a stop opens its list where it is, nearest first
     assert [squash(text) for text in flow.locator(".stop").all_inner_texts()] == ["1 Raw data", "dim_brands Dimension", "5 Tables", "1 Model", "8 Metrics", "4 Dashboards"]
     # the first stop is raw tables and seeds alike, so it is "Raw data" and says which it holds: here a seed
@@ -1155,6 +1156,7 @@ def test_lineage_finds_anything_by_keyboard_and_a_long_shelf_opens_in_place(site
     assert rows.first.get_by_role("link").get_attribute("href") == "/metrics/cpa"
     page.keyboard.press("Enter")
     page.wait_for_function("() => location.pathname === '/metrics/cpa'")
+    page.locator(".more-card").wait_for()  # Overview stays until the metric's page has drawn
     page.go_back()
     page.get_by_role("region", name="How the data flows").wait_for()
     assert box.input_value() == "cpa"  # Back returns to what was typed
@@ -1263,22 +1265,26 @@ def test_back_returns_to_the_place_that_was_left_with_the_same_things_open(site,
     # a link starts a page at its top, with nothing open: only Back and Forward return to a place
     page.get_by_role("region", name="Joins", exact=True).get_by_role("link", name=re.compile("dim_channels")).click()
     page.wait_for_function("() => location.pathname === '/models/dim_channels'")
+    page.locator("h1", has_text="dim_channels").wait_for()  # the page before it stays until this one has drawn
     page.get_by_role("link", name=re.compile("fct_marketing")).first.click()
     page.wait_for_function("() => location.pathname === '/models/fct_marketing'")
-    flow.wait_for()
+    page.locator("h1", has_text="fct_marketing").wait_for()
     assert top() == 0 and sql.get_attribute("aria-expanded") == "false" and column.get_attribute("aria-expanded") == "false"
 
-    # the Tables list: as far down, and a folder the reader closed stays closed
+    # the Tables list: as far down, and a folder the reader closed in the Folder menu stays closed
     page.goto(f"{site}/models")
     page.locator(".tlist-row").first.wait_for()
-    twist = page.locator(".rail .rail-twist[data-value='twist pipeline']")
+    twist = page.locator(".folder-pop button.folder-twist[data-value='twist pipeline']")
     if page.locator(".rail").is_visible():
+        page.locator(".folder-pick").click()
         twist.click()
         assert twist.get_attribute("aria-expanded") == "false"
+        page.keyboard.press("Escape")
     was = leave_by(page.locator(".tlist-row[data-name=sample_channels] a.tlist-link"))
     assert was > 0
     back(was, "/models")
     if page.locator(".rail").is_visible():
+        page.locator(".folder-pick").click()
         assert twist.get_attribute("aria-expanded") == "false"
     # the Metrics list, and every other page of the app: as far down
     page.goto(f"{site}/metrics")
@@ -1835,8 +1841,9 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
     page.get_by_role("region", name="Where it sits, from raw data to dashboards").wait_for()
     assert squash(page.locator("h1").inner_text()) == "ltv_scores Model Predicted" and page.locator(".thing-what").inner_text() == "No description yet · A prediction written in Python"
     assert page.locator(".stop.is-here .stop-name").inner_text() == "ltv_scores"
-    assert facts_of(page) == [["Type: Python model"], ["In the project: predictions customer_ltv model.py"]]
-    assert page.locator(".about .thing-file").inner_text() == "model.py"  # the file is the link at the end of its folders
+    assert facts_of(page) == [["Type: Python model"]]
+    assert page.locator(".thing-head .file").inner_text() == "predictions/customer_ltv/model.py"
+    assert page.locator(".thing-head .file-name").inner_text() == "model.py"  # the file is what is pressed, at the end of its folders
     assert page.title() == "ltv_scores · Tables · Developers"
     # it is found by its table's name and by its file's
     box = page.get_by_role("combobox", name="Find a table, metric or dashboard")
@@ -1850,9 +1857,9 @@ def test_a_python_model_is_named_for_the_table_it_writes(site, opened):
 
 
 def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project(site, opened):
-    """Under a table's description, a strip of facts between two hairlines, a small caption over each. One line says what
-    it is: its type, each setting the project set for it, its rows. The next says where it is: its full name in the
-    warehouse, its file under its folders, and the file that describes it."""
+    """Its file is over its name. Under a table's description, a strip of facts between two hairlines, a small caption over
+    each. One line says what it is: its type, each setting the project set for it, its rows. The next says where it is:
+    its full name in the warehouse, and the file that describes it."""
     page = opened.page
     predicate = "DBT_INTERNAL_DEST.date >= dateadd(day, -7, current_date)"
 
@@ -1885,15 +1892,15 @@ def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project
     assert about.locator("dt").first.evaluate("(node) => { const style = getComputedStyle(node); return [style.fontSize, style.textTransform, style.marginBottom, style.letterSpacing !== 'normal']; }") == ["11px", "uppercase", "6px", True]
     assert about.evaluate("(node) => { const style = getComputedStyle(node); return [style.borderTopWidth, style.borderBottomWidth, style.paddingTop, style.paddingBottom, style.borderTopColor === style.borderBottomColor]; }") == ["1px", "1px", "14px", "14px", True]
     # where it is: its full name in the warehouse, with a button that copies it
-    assert where == ["In the warehouse: warehouse.main.fct_marketing", "In the project: pipeline models fct_marketing.sql", "Described in: ../described/marketing.yml", "Predicted by: predictions customer_ltv model.py"]
+    assert where == ["In the warehouse: warehouse.main.fct_marketing", "Described in: ../described/marketing.yml", "Predicted by: predictions customer_ltv model.py"]
     top = page.evaluate("Math.round(document.scrollingElement.scrollTop)")
     cell("In the warehouse").get_by_role("button", name="Copy the name warehouse.main.fct_marketing").click()
     page.locator(".toast", has_text="Name copied.").wait_for()
     assert page.evaluate("navigator.clipboard.readText()") == "warehouse.main.fct_marketing" and page.evaluate("Math.round(document.scrollingElement.scrollTop)") == top
-    # its folders, each the way to the tables in it, then its file
-    project = cell("In the project")
+    # over its name, its folders, each the way to the tables in it, then its file
+    project = page.locator(".thing-head .file")
     assert hrefs(project) == ["/models?folder=pipeline", "/models?folder=pipeline%2Fmodels"]
-    assert project.locator(".thing-file").get_attribute("title") == "The file that makes it: pipeline/models/fct_marketing.sql"
+    assert project.locator(".file-name").get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Open the file"
     # the file that describes it is kept in another folder: it is written as the way there from the first file's folder, so the
     # long path is on the page once. Its tooltip has all of it
     described = cell("Described in").locator(".thing-file")
@@ -1924,22 +1931,23 @@ def test_a_table_says_what_it_is_in_the_warehouse_and_where_it_is_in_the_project
         assert all(height <= 26 for *_, height in cells)
         assert all(after[0] - before[2] == 32 for before, after in zip(cells, cells[1:]) if after[1] == before[1])
     # a folder opens the Tables list on that folder
-    project.get_by_role("link", name="models", exact=True).click()
+    project.get_by_role("link", name="models/", exact=True).click()
     page.wait_for_function("() => location.pathname + location.search === '/models?folder=pipeline%2Fmodels'")
     page.locator(".tlist-row").first.wait_for()
     assert squash(page.get_by_role("navigation", name="The folder that is listed").inner_text()) == "pipeline models"
     if opened.phone:
         assert page.evaluate(SHORT) == []
-    # a plain table says its type and its rows, and no setting; every kind of thing has the facts that apply to it. A raw
-    # table is not in the project: it is named in a file of it
+    # a plain table says its type and its rows, and no setting; every kind of thing has the facts that apply to it, and
+    # its file over its name. A raw table's is the file of the project that names it
     page.unroute("**/api/models/fct_marketing")
-    for path, said in [("/models/fct_marketing", [["Type: Table", "Rows: About 32K"], ["In the warehouse: warehouse.main.fct_marketing", "In the project: pipeline models fct_marketing.sql", "Described in: metrics.yml"]]),
-                       ("/models/sample_brands", [["Type: Seed", "Rows: About 5"], ["In the warehouse: warehouse.main.sample_brands", "In the project: pipeline seeds sample_brands.csv"]]),
-                       ("/relationships?focus=forecast.predicted_gross_adds", [["Type: Forecast"], ["In the project: predictions predictions.yml"]]),
-                       ("/relationships?focus=source.exchange_rates.rates", [["Type: Raw table"], ["In the warehouse: raw.exchange_rates.rates", "Named in: pipeline models ingestion _sources.yml"]])]:
+    for path, file, said in [
+            ("/models/fct_marketing", "pipeline/models/fct_marketing.sql", [["Type: Table", "Rows: About 32K"], ["In the warehouse: warehouse.main.fct_marketing", "Described in: metrics.yml"]]),
+            ("/models/sample_brands", "pipeline/seeds/sample_brands.csv", [["Type: Seed", "Rows: About 5"], ["In the warehouse: warehouse.main.sample_brands"]]),
+            ("/relationships?focus=forecast.predicted_gross_adds", "predictions/predictions.yml", [["Type: Forecast"]]),
+            ("/relationships?focus=source.exchange_rates.rates", "pipeline/models/ingestion/_sources.yml", [["Type: Raw table"], ["In the warehouse: raw.exchange_rates.rates"]])]:
         page.goto(f"{site}{path}")
         page.locator(".thing-page .about").wait_for()
-        assert facts_of(page) == said, path
+        assert page.locator(".thing-head .file").inner_text() == file and facts_of(page) == said, path
         assert opened.fits(), path
     # where a raw table comes in from is the way to the raw data from there
     system = page.get_by_role("region", name="How it's made").get_by_role("link", name="exchange_rates", exact=True)

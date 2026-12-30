@@ -3,12 +3,10 @@
 Run with: uv run --with playwright pytest -m browser tests/test_page_sidebar.py
 
 What is here:
-- the sidebar's places (Dashboards with the dashboards under it, Metrics, Developers, Runs, Connect AI),
-  what is lit, and the skip link;
+- the sidebar's places (Dashboards, Metrics, Developers, Runs, Connect AI), what is lit, and the skip link;
+- the Dashboards page: a card for each, a row for each folder, its search, a broken one;
 - the three tabs of Developers at their old addresses, a table's page, and the names Runs and Connect AI;
-- Collapse sidebar (a rail with tooltips, remembered, no jump on load, charts drawn again),
-  the arrow that folds the dashboards, and This computer's menu;
-- more than 8 dashboards: the first six, "All 40 dashboards", its search, a broken one;
+- Collapse sidebar (a rail with tooltips, remembered, no jump on load, charts drawn again), and Theme's menu;
 - a phone: the bar at the top and the sheet, which keeps the focus;
 - the grid stacks by the space it has; banners sit over the page's column;
 - a host's page (chrome "embedded") keeps its top bar and its names, and print mode has no sidebar.
@@ -51,29 +49,20 @@ def test_the_sidebar_holds_the_places_and_the_dashboards(site, opened):  # noqa:
     o = opened()
     page = o.dashboard(site, "growth")
     features = _features(page)
-    listed = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => d.title))")
-    assert 1 < len(listed) <= 8
     # no top bar: the sidebar is 240 px down the left, with the mark and the project's name
     assert page.locator(".top").count() == 0 and _side_width(page) == 240
     assert page.locator(".side .brand").inner_text().split("\n") == ["Demo"]
     main = page.get_by_role("navigation", name="Main")
-    expected = (["Dashboards", *listed, "Metrics"] + (["Explore"] if features.get("explore") else [])
+    expected = (["Dashboards", "Metrics"] + (["Explore"] if features.get("explore") else [])
                 + ["Developers"] + (["Runs"] if features.get("jobs") else []))
     assert [text for text in main.inner_text().split("\n") if text.strip()] == expected
-    assert page.locator(".side-foot").inner_text().split("\n")[:3] == (["Connect AI"] if features.get("mcp") else []) + ["Collapse sidebar", "This computer"][: 3 - int(bool(features.get("mcp")))]
-    # the dashboard on screen has the pill; Dashboards is only blue while its list is in view
+    assert page.locator(".side-foot").inner_text().split("\n")[:3] == (["Connect AI"] if features.get("mcp") else []) + ["Collapse sidebar", "Theme"][: 3 - int(bool(features.get("mcp")))]
+    # on a dashboard's page Dashboards has the pill, and leads to all of them
     current = main.locator("[aria-current=page]")
-    assert current.count() == 1 and current.inner_text() == "Growth overview"
-    assert "open" in main.get_by_role("link", name="Dashboards", exact=True).get_attribute("class").split()
-    # items are 44 px tall, a dashboard's row is indented 40 px
-    box = main.get_by_role("link", name="Metrics").bounding_box()
-    assert box["height"] == 44
-    assert current.evaluate("(node) => getComputedStyle(node).paddingLeft") == "40px"
-    # another dashboard, then Metrics: one item lit at a time, and the title follows
-    main.get_by_role("link", name="Channels and brands").click()
-    settle(page)
-    assert page.url.endswith("/dashboards/channels")
-    assert main.locator("[aria-current=page]").inner_text() == "Channels and brands"
+    assert current.count() == 1 and current.inner_text() == "Dashboards" and current.get_attribute("href") == "/dashboards"
+    # items are 44 px tall
+    assert main.get_by_role("link", name="Metrics").bounding_box()["height"] == 44
+    # another place: one item lit at a time
     main.get_by_role("link", name="Metrics").click()
     page.wait_for_function("() => location.pathname === '/metrics'")
     page.wait_for_function(f"() => {ROOT}.querySelector('.side-nav [aria-current=page]')?.textContent === 'Metrics'")
@@ -200,15 +189,10 @@ def test_collapse_is_a_rail_that_is_remembered_and_charts_follow(site, opened): 
     assert page.locator(".tip.dark").bounding_box()["x"] > 64
     page.mouse.move(600, 400)
     assert page.locator(".tip.dark").count() == 0
-    # Dashboards opens the list of them, and a pick goes there
+    # Dashboards is a link here too
     page.get_by_role("navigation", name="Main").get_by_role("link", name="Dashboards").click()
-    menu = page.get_by_role("dialog", name="Dashboards")
-    assert menu.locator("[aria-current=page]").inner_text() == "Growth overview"
-    page.keyboard.press("ArrowDown")
-    page.keyboard.press("Escape")
-    assert menu.count() == 0 and _focused(page) == "Dashboards"
-    page.get_by_role("navigation", name="Main").get_by_role("link", name="Dashboards").click()
-    menu.get_by_role("button", name="Channels and brands").click()
+    page.locator(".dash-card", has_text="Channels and brands").click()
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Channels and brands'")
     settle(page)
     assert page.url.endswith("/dashboards/channels")
     # a reload opens on the rail: the attribute is there before the page is first shown
@@ -234,43 +218,29 @@ def test_collapse_is_a_rail_that_is_remembered_and_charts_follow(site, opened): 
     assert o.errors == []
 
 
-def test_the_arrow_folds_the_dashboards_and_is_remembered(site, opened):  # noqa: F811
+def test_the_mark_and_the_name_fold_and_open_the_sidebar(site, opened):  # noqa: F811
     o = opened()
     page = o.dashboard(site, "growth")
-    main = page.get_by_role("navigation", name="Main")
-    fold = main.get_by_role("button", name="Dashboards list")
-    assert fold.get_attribute("aria-expanded") == "true" and fold.bounding_box()["height"] >= 28
-    fold.click()
-    fold = main.get_by_role("button", name="Dashboards list")
-    assert fold.get_attribute("aria-expanded") == "false" and main.get_by_role("link", name="Growth overview").count() == 0
-    assert _focused(page) == "Dashboards list"  # the keyboard stays on the arrow
-    # with the list away, Dashboards itself carries the pill
-    assert main.locator("[aria-current=page]:visible").inner_text() == "Dashboards"
-    page.reload()
-    page.wait_for_function(DRAWN, timeout=30_000)
-    assert main.get_by_role("link", name="Growth overview").count() == 0
-    main.get_by_role("button", name="Dashboards list").click()
-    assert main.get_by_role("link", name="Growth overview").is_visible()
-    assert page.evaluate("localStorage.getItem('ml:/api:dashboards')") is None
+    brand = page.locator(".side").get_by_role("button", name="Demo: open or close the sidebar")
+    assert brand.get_attribute("aria-expanded") == "true"
+    brand.click()
+    assert _side_width(page) == 64 and brand.get_attribute("aria-expanded") == "false"
+    brand.click()
+    assert _side_width(page) == 240 and brand.get_attribute("aria-expanded") == "true"
     assert o.errors == []
 
 
-def test_this_computer_says_when_and_where_and_holds_the_theme_and_refresh(site, opened):  # noqa: F811
+def test_theme_opens_the_three_to_pick_from(site, opened):  # noqa: F811
     o = opened()
     page = o.dashboard(site, "growth")
-    project = page.evaluate("fetch('/api/project').then((r) => r.json())")
-    here = page.get_by_role("button", name="This computer")
-    line = here.locator(".here-line").inner_text()
-    assert line.startswith(f"{project['source']['verb']} ") and line[-5:-3].isdigit() and line[-3] == ":"
-    here.click()
-    menu = page.get_by_role("dialog", name="This computer")
-    box, anchor = menu.bounding_box(), here.bounding_box()
+    row = page.locator(".side").get_by_role("button", name="Theme")
+    row.click()
+    menu = page.get_by_role("dialog", name="Theme")
+    box, anchor = menu.bounding_box(), row.bounding_box()
     assert box["y"] + box["height"] <= anchor["y"] and box["y"] >= 0  # over the button, inside the window
     theme = menu.get_by_role("group", name="Theme")
     assert theme.get_by_role("button").all_inner_texts() == ["System", "Light", "Dark"]
     assert _focused(page) == "System" and theme.get_by_role("button", name="System").get_attribute("aria-pressed") == "true"
-    facts = menu.locator(".side-facts").inner_text()
-    assert line in facts and "Data: a DuckDB file on this computer." in facts
     # the theme changes at once, the menu stays, and the pick is kept
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowDown")
@@ -279,75 +249,69 @@ def test_this_computer_says_when_and_where_and_holds_the_theme_and_refresh(site,
     assert page.evaluate(f"{ROOT}.querySelector('.ml').dataset.theme") == "dark"
     assert theme.get_by_role("button", name="Dark").get_attribute("aria-pressed") == "true" and menu.is_visible()
     assert page.evaluate("localStorage.getItem('ml:/api:theme')") == "dark"
-    # Refresh the numbers runs every block again
-    o.requests.clear()
-    menu.get_by_role("button", name="Refresh the numbers").click()
-    assert menu.count() == 0
-    cards = page.locator(".card").count()
-    asked = lambda: len([url for url in o.requests if "/blocks/" in url])  # noqa: E731
-    until(page, lambda: asked() >= cards)  # until then the old cards are still on screen, and look settled
-    settle(page)
-    assert asked() == cards == page.locator(".card").count()
     # Escape closes the menu and the keyboard goes back to the button
-    here.click()
     page.keyboard.press("Escape")
-    assert menu.count() == 0 and page.evaluate(f"{ROOT}.activeElement.className") == "here"
+    assert menu.count() == 0 and _focused(page) == "Theme"
     assert o.errors == []
 
 
-def test_another_warehouse_is_named_as_it_is(site, opened):  # noqa: F811
+def test_the_dashboards_page_has_a_card_for_each(site, opened):  # noqa: F811
     o = opened()
     page = o.page
-
-    def snowflake(body):
-        body["target"] = {"name": "prod", "type": "snowflake", "label": "prod · snowflake"}
-        body["source"]["label"] = "prod · snowflake"
-    _edit(page, "**/api/project", snowflake)
-    o.dashboard(site, "growth")
-    page.get_by_role("button", name="This computer").click()
-    assert "Data: Snowflake, the prod target." in page.locator(".side-facts").inner_text()
-    assert "DuckDB" not in page.locator(".side-facts").inner_text()
+    page.goto(f"{site}/dashboards")
+    page.locator(".dash-card").first.wait_for()
+    every = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards)")
+    assert page.title() == "Dashboards" and page.locator("h1").inner_text() == "Dashboards"
+    assert page.locator(".dash .file").inner_text() == "dashboards/"  # where they are kept
+    assert page.locator(".dash-title").all_inner_texts() == [each["title"] for each in every]
+    card = page.locator(".dash-card", has_text="Growth overview")
+    described = next(each["description"] for each in every if each["name"] == "growth")
+    assert card.get_attribute("href") == "/dashboards/growth" and card.locator(".dash-description").inner_text() == described
+    assert page.get_by_role("searchbox", name="Search dashboards").count() == 0 and page.locator(".dash-folder").count() == 0  # a few need neither
+    assert page.locator(".side-nav [aria-current=page]").inner_text() == "Dashboards"
+    card.click()
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Growth overview'")
+    assert page.url.endswith("/dashboards/growth")
     assert o.errors == []
 
 
-def test_past_eight_dashboards_the_first_six_and_a_way_to_all(site, opened):  # noqa: F811
+def test_many_dashboards_have_folders_and_a_search(site, opened):  # noqa: F811
     o = opened()
     page = o.page
-    _edit(page, "**/api/dashboards", _many(40, broken=2))
-    o.dashboard(site, "growth")
-    names = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => [d.name, d.title]))")
-    main = page.get_by_role("navigation", name="Main")
-    rows = main.locator(".nav-boards a")
-    place = [name for name, _ in names].index("growth")
-    assert rows.count() == (6 if place < 6 else 7)  # the first six, and the one on screen
-    more = main.get_by_role("button", name="All 40 dashboards")
-    assert more.get_attribute("aria-expanded") == "false"
-    # a broken one keeps its warning, and says why
-    broken = main.locator(".nav-boards a.broken")
-    assert broken.count() == 1 and broken.locator("svg").count() == 1
-    assert broken.locator(".sr").inner_text().strip() == "(dashboards/x.yml, line 3: · No metric named nope.)"
-    broken.hover()
-    assert page.locator(".tip.dark").inner_text() == "dashboards/x.yml, line 3: · No metric named nope."
-    # all of them, in a list that scrolls by itself, with a search
-    more.click()
-    assert rows.count() == 40 and _focused(page) == "Find a dashboard"
-    scroller = main.locator(".nav-boards")
-    assert scroller.evaluate("(node) => node.scrollHeight > node.clientHeight")
-    assert main.get_by_role("link", name="Metrics").is_visible()  # the places under it stay in reach
-    page.keyboard.type("extra 3")
-    assert rows.all_inner_texts() == [title for _, title in names if "extra 3" in title.lower()] and rows.count() > 1
-    page.keyboard.type("zzz")
-    assert rows.count() == 0 and main.locator(".nav-none").inner_text() == "No dashboard matches."
-    main.get_by_role("searchbox", name="Find a dashboard").fill("channels")
-    assert rows.all_inner_texts() == ["Channels and brands"]
-    rows.first.click()
-    settle(page)
-    assert page.url.endswith("/dashboards/channels")
-    assert main.locator("[aria-current=page]").inner_text() == "Channels and brands"
-    assert rows.count() == 1 and main.get_by_role("searchbox", name="Find a dashboard").input_value() == "channels"  # the list stays as it was
-    main.get_by_role("button", name="Show fewer").click()
-    place = [name for name, _ in names].index("channels")
-    assert rows.count() == (6 if place < 6 else 7) and "Channels and brands" in rows.all_inner_texts()  # the one on screen stays listed
+
+    def sorted_away(body):
+        _many(40, broken=2)(body)
+        for each in body["dashboards"][-6:]:
+            each["file"] = f"dashboards/marketing/{each['name']}.yml"
+        for each in body["dashboards"][-2:]:
+            each["file"] = f"dashboards/marketing/paid/{each['name']}.yml"
+    _edit(page, "**/api/dashboards", sorted_away)
+    page.goto(f"{site}/dashboards")
+    cards, folders = page.locator(".dash-card"), page.locator(".dash-folder")
+    cards.first.wait_for()
+    assert cards.count() == 34 and folders.count() == 1
+    assert folders.locator(".dash-folder-name").inner_text() == "marketing" and folders.locator(".dash-count > [aria-hidden]").inner_text() == "6"
+    # one whose file has a mistake is still a link, and says what it is
+    broken = page.locator(".dash-card.bad")
+    assert broken.count() == 1 and "No metric named nope." in broken.locator(".dash-error").inner_text()
+    # the search looks in the folders too, and says which one each is in
+    box = page.get_by_role("searchbox", name="Search dashboards")
+    names = page.evaluate("fetch('/api/dashboards').then((r) => r.json()).then((b) => b.dashboards.map((d) => [d.title, d.file]))")
+    box.fill("marketing")
+    page.wait_for_function(f"() => {ROOT}.querySelectorAll('.dash-card').length === 6")
+    assert page.locator(".dash-title").all_inner_texts() == [title for title, file in names if "/marketing/" in file]
+    assert page.locator(".dash-where").all_inner_texts()[-1] == "marketing/paid"
+    box.fill("zzz")
+    page.locator(".dash-nothing").wait_for()
+    assert page.locator(".dash-nothing").inner_text() == "No dashboard matches “zzz”."
+    box.fill("")
+    # a folder is a page of its own, with the folders in it
+    folders.click()
+    page.wait_for_function("() => location.search === '?folder=dashboards/marketing'")
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'marketing'")
+    assert cards.count() == 4 and folders.locator(".dash-folder-name").all_inner_texts() == ["paid"]
+    page.locator(".dash .file").get_by_role("link", name="dashboards/").click()  # and its file line leads back
+    page.wait_for_function(f"() => {ROOT}.querySelector('h1')?.textContent === 'Dashboards'")
     assert o.errors == []
 
 
@@ -367,20 +331,20 @@ def test_a_phone_has_a_bar_and_the_sidebar_is_a_sheet(site, opened):  # noqa: F8
     assert sheet.is_visible() and sheet.bounding_box()["x"] == 0 and sheet.bounding_box()["width"] == 300
     assert _focused(page) == "Close menu" and opener.get_attribute("aria-expanded") == "true"
     assert sheet.get_by_role("button", name="Collapse sidebar").count() == 0  # nothing to collapse on a phone
-    assert sheet.locator("[aria-current=page]").inner_text() == "Growth overview"
+    assert sheet.locator("[aria-current=page]").inner_text() == "Dashboards"
     seen = set()
     for _ in range(30):
         page.keyboard.press("Tab")
         assert inside(".side"), _focused(page)
         seen.add(_focused(page).split("\n")[0])
-    assert {"Close menu", "Metrics", "Developers", "Dashboards list"} <= seen  # it went round
+    assert {"Close menu", "Metrics", "Developers", "Dashboards", "Theme"} <= seen  # it went round
     page.keyboard.press("Shift+Tab")
     assert inside(".side")
-    # This computer's menu opens inside the sheet; Escape closes the menu first, then the sheet
-    sheet.get_by_role("button", name="This computer").click()
-    assert page.get_by_role("dialog", name="This computer").is_visible()
+    # Theme's menu opens inside the sheet; Escape closes the menu first, then the sheet
+    sheet.get_by_role("button", name="Theme").click()
+    assert page.get_by_role("dialog", name="Theme").is_visible()
     page.keyboard.press("Escape")
-    assert page.get_by_role("dialog", name="This computer").count() == 0 and sheet.is_visible()
+    assert page.get_by_role("dialog", name="Theme").count() == 0 and sheet.is_visible()
     page.keyboard.press("Escape")
     assert page.locator(".side").is_hidden() and _focused(page) == "Open menu"
     # the scrim closes it; a link closes it and goes there
@@ -592,7 +556,7 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_developers_under_its_own_b
         assert page.locator("h1 .metric-title").inner_text() == "fct_marketing" and page.locator("h1").count() == 1
         assert {"GET /models/fct_marketing"} <= set(asked) and "GET /relationships" not in asked
         # a file is not opened from a host's page: its link copies the path
-        file = page.locator(".about .thing-file").first
+        file = page.locator(".thing-head .file-name")
         assert file.get_attribute("aria-label") == "The file that makes it: pipeline/models/fct_marketing.sql. Copy the path"
         file.click()
         page.wait_for_function("() => navigator.clipboard.readText().then((text) => text === 'pipeline/models/fct_marketing.sql')")
@@ -619,7 +583,7 @@ def test_a_host_that_turns_data_on_draws_the_pages_of_developers_under_its_own_b
         page.evaluate("window.handle.navigate('/relationships?focus=source.exchange_rates.rates'); window.handle.ready()")
         page.locator(".thing-page .about").wait_for()
         assert page.locator(".thing-head nav.crumbs a").all_inner_texts() == ["Developers", "Tables", "Raw tables"]
-        assert page.locator(".about .thing-file").first.get_attribute("aria-label").endswith("Copy the path")
+        assert page.locator(".thing-head .file-name").get_attribute("aria-label").endswith("Copy the path")
 
         # ---- a metric's page: where it comes from, as ml dev says it ----
         page.evaluate("window.handle.navigate('/metrics/cpa'); window.handle.ready()")

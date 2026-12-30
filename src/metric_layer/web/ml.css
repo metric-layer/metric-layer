@@ -135,14 +135,14 @@
 .head-text { min-width: 0; }
 /* Where the page comes from, over its title (fileline.js): the same small line in the same place on every page. */
 .file { position: relative; display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; font: 12px/18px var(--mono); color: var(--muted); text-align: left; cursor: pointer; touch-action: manipulation; }
-.file::after { content: ""; position: absolute; inset: -10px -6px; }
+.file::after { content: ""; position: absolute; inset: -10px -6px -16px; }
 .file > svg { flex: none; }
 .file > span { min-width: 0; overflow-wrap: anywhere; }
 /* A table's page, and a dashboard's: the folders are links to what is kept in them, and the file's name is what opens it. */
 .file.is-path { cursor: default; }
 .file.is-path::after { content: none; }
 .file-name, .file.is-path a { position: relative; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; text-align: left; text-decoration: none; cursor: pointer; }
-.file-name::after, .file.is-path a::after { content: ""; position: absolute; inset: -10px -1px; }
+.file-name::after, .file.is-path a::after { content: ""; position: absolute; inset: -12px -1px -18px; }
 .file-slot { min-height: 18px; }
 .file + .head, .file + .thing-hero { margin-top: 8px; } /* a page of one thing: its tile and name follow */
 /* Crumbs over the line: they lead to it, so it follows close. */

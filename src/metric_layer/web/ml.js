@@ -613,8 +613,7 @@ export function mount(root, options = {}) {
       window.removeEventListener("pagehide", write);
       forget();
       theme.dispose();
-      stylesheet.remove();
-      wrapper.remove();
+      shadow.replaceChildren(); // the page, its styles and those its parts added
       for (const done of waiting.splice(0)) done({ ...GONE });
       if (MOUNTS.get(root) === handle) MOUNTS.delete(root);
     },

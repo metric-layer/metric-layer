@@ -125,7 +125,7 @@ The file is parsed, never run: no anchors, aliases or YAML tags.
 ## The Metrics page
 
 The list is one table, the same for every project. Each row is a metric: its name (with a
-bookmark when it is featured, and the **Certified**, **Plan** and dashed **Predicted** tags), its
+bookmark when it is featured, and the **Certified**, **Plan** and **Predicted** tags), its
 description, how it's calculated (`Revenue ÷ Orders`, `Sum of amount`) and what it can be grouped by.
 **Group by** names the first two dimensions and then `+60`, which opens all of them with a box to
 search them; keys and time aren't counted. A long name wraps, a long description takes two lines
@@ -143,9 +143,10 @@ headings, the featured metrics first in each, and a click anywhere on a row open
     doesn't show it: `Matches synonym: new signups`, `Matches tag: finance`. `/` jumps to the
     search bar (unless you are typing in another field) and Escape empties it; the arrows move through
     the results and Enter opens one. Results come 50 at a time.
-  - **A list down the side** has Featured, All metrics and every category with its count; one
-    click narrows the list, and the counts follow the search and the filters. In narrow space it
-    is one menu, `Showing: Featured`. The page opens on Featured when the project features
+  - **One row over the list** has Featured, All metrics and every category with its count; one
+    click narrows the list, and the counts follow the search and the filters. The row stays in view
+    while the list scrolls. What it has no room for is behind `+3`, which opens it, and in narrow space
+    the whole row is one menu, `Showing: Featured`. The page opens on Featured when the project features
     anything, and on every metric otherwise.
   - **Filter**, one button, narrows by what the project's metrics have, in plain words: **Shown
     as** (the format: money, counts, percentages, numbers), **How it's made** (the metric type:
@@ -180,7 +181,9 @@ metric's own definition, so there is nothing to write twice.
 
 **A metric's page** (`/metrics/<name>`) reads top to bottom, plainest first:
 
-- **What it is.** Its category (a link to the list narrowed to it), its name, a bookmark when it is
+- **What it is.** The file that defines it, over everything (a press opens it in `ml dev`, and copies its
+  path elsewhere; every page starts with such a line). Its category (a link to the list narrowed to it), its
+  name, a bookmark when it is
   featured, a **Certified** badge, the description, and, when it has them, what else it is called
   and who owns it. A predicted metric is tagged **Predicted**: a forecast, and a metric counted
   from a table that a Python file of your own makes (`@model`). ml sees that by itself; a metric on
@@ -205,8 +208,10 @@ metric's own definition, so there is nothing to write twice.
   two words head the same two ideas on every page. A count opens its list where it is, nearest first. The
   first stop is **Raw data**, raw tables and seeds alike: its list is headed by how many of each (`Raw data:
   1 raw table and 2 seeds upstream of fct_orders`).
-- **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it;
-  a click groups the chart, and past a dozen there is a search box), each with its name in queries beside it), **Used in** (dashboards, plans, forecasts), **Related
+- **The rest, folded**, each row with a one-line summary: **Group by** (every way to group it, under the
+  entity it belongs to, each with its name in queries beside it: a click groups the chart, a click on the entity
+  itself groups it by its key, and past a dozen there is a search box; the entity of the metric's own rows is only a
+  heading, since grouping by it would be a line for every row), **Used in** (dashboards, plans, forecasts), **Related
   metrics** (each with why: part of its calculation, calculated from it, shares a part with it, from
   the same table), **Ask for it** (its name in queries, a command for a terminal and the arguments for
   an AI tool, each with Copy), **Where it's defined** (its table, the file that defines it, its tags;
@@ -217,8 +222,8 @@ metric's own definition, so there is nothing to write twice.
 
 In `ml dev`, **Developers** in the sidebar has three tabs: **Overview** (where it opens, see
 [relationships](relationships.md#overview)), **Tables** and **Exports**. Tables (`/models`) is laid out like
-the Metrics list: the search bar (`Find any of 22 tables`; `/` jumps to it), the kinds of table down the
-side, and the tables under a heading for each kind. The kinds are
+the Metrics list: the search bar (`Find any of 22 tables`; `/` jumps to it), the kinds of table in one row
+over the list, and the tables under a heading for each kind. The kinds are
 **Facts** (what you count, one row for each thing that happened), **Dimensions** (what you group by, one row
 for each customer, channel or day), **Models** (a forecast, or a Python file of your own), **Other tables**,
 **Steps** (tables only other tables are built from), **Seeds** (CSV files kept in the project) and **Raw
@@ -232,7 +237,7 @@ table is summed up); a table nothing is built from that other tables join says s
 tables`): their numbers can be grouped by it. Where the warehouse counted them, a narrow last column,
 **Rows**, says about how many rows the table holds (its own estimate, no scan; views have none); it is the
 first to go when the list is narrow, and on a phone each table is a short stack with Upstream and Downstream
-on a line each. What is predicted wears the **Predicted** pill. Search by name or description, or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
+on a line each. What is predicted wears the **Predicted** label. Search by name or description, or pick a kind. The search box and **All tables** count the project's own tables; raw tables are a kind beside
 them, and a search finds them too. A long kind shows its first hundred and **Show all**, which folds back with
 **Show fewer**.
 
@@ -240,13 +245,13 @@ Two stops of Overview's line are several kinds together, and open the list under
 number: **Tables** (`/models?role=tables`: facts, dimensions and other tables) and **Raw data**
 (`/models?role=raw`: raw tables and seeds).
 
-Under the kinds are the project's **Folders**, as a tree with their own names and how many tables each
-holds (`pipeline › models › marts`). The first two levels are open, and further down where one folder holds
-most of the project; the mark before a folder opens what is in it. A pick lists that folder and everything
+At the end of that row is **Folder**, a menu of the project's folders as a tree, with their own names and how
+many tables each holds (`pipeline › models › marts`). The first two levels are open, and further down where one
+folder holds most of the project; the mark before a folder opens what is in it. A pick lists that folder and everything
 under it, with its path over the list, and is kept in the address (`/models?folder=pipeline/models/marts`).
 A kind and a folder are picked together (`/models?folder=pipeline/models/marts&role=fact` is the facts in that
 folder): each kind then says how many it has in the folder, each folder how many of the kind, and a press on
-what is picked unpicks it. A long folder name wraps to a second line. With **Raw tables** picked, the folders
+what is picked unpicks it. With **Raw tables** picked, the folders
 are the ones whose files name the raw tables. In narrow space the folders are entries of the **Showing** menu,
 each indented under the one it is in.
 
@@ -258,6 +263,8 @@ named …` or `No metric named …`, with the closest names and the way to the l
 
 A table's own page (Developers › Tables › its kind) reads top to bottom:
 
+- the file that makes it, with its folders: a folder is a link to the Tables list on it, and a press on the
+  file opens it in your editor, or copies its path;
 - its name, its kind and the first paragraph of what the project says of it, on two lines at most;
   **Show all of it** opens the whole of it over the page, with its headings and lists as they were
   written. Where the project says nothing the page says **No description yet**, and what its kind means.
@@ -267,11 +274,10 @@ A table's own page (Developers › Tables › its kind) reads top to bottom:
     `merge`, **Unique key** `id`, **On schema change**, **Incremental predicates**, **Target lag**,
     **Cluster by**, its group and **Tags**), and **Rows** (`About 325K`). A setting nobody set is left out, and
     a list shows its first two with a `+3` that opens the rest;
-  - where it is: **In the warehouse** (its full name, with a button that copies it), **In the project** (its
-    folders, each a link to the Tables list on that folder, then its file: a press opens it in your editor, or
-    copies its path) and **Described in** (the file that describes it: its name when it is beside the first
-    file, else the way there, `../orders.yml`, with the whole path on hover). A raw table has **Named in**,
-    the file of the project that names it, and a table a Python file predicts has **Predicted by**.
+  - where it is: **In the warehouse** (its full name, with a button that copies it) and **Described in** (the file
+    that describes it: its name when it is beside the table's own file, else the way there, `../orders.yml`, with
+    the whole path on hover). A table a Python file predicts has **Predicted by**. A raw table's file, over its
+    name, is the file of the project that names it.
 
   On a phone the facts are two to a line and the places one under another;
 - **where it sits**: the same line of stops a metric's page has, from raw data to dashboards, under the
