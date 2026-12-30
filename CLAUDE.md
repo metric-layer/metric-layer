@@ -50,6 +50,9 @@ the release steps.
 - Metrics is for everyone and Developers (Overview, Tables, Exports) is for developers.
 - One colour for each kind of thing. Violet is the accent. No yellow or gold. A bookmark is berry
   and is never a star.
+- Use the parts that exist and make no second one. A button is `.primary` (what a page or a card is
+  for, and whatever makes something new), `.plain` (any other) or either with `.danger`, and `.small`
+  in a tight place (`web/ml.css`). The hosted service's `Button.tsx` is the same: change both.
 - A pick, a filter or a fold must never move the page. Safari moves where Chromium doesn't, so a
   part that is drawn again goes through `steadily()` in `web/dom.js`.
 - Every page says where it comes from at its top left, over the title: its file, or the folder its

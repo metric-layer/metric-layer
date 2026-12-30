@@ -642,8 +642,8 @@ async function renderJobsPage(main, view) {
       : last.status === "queued" ? "Starts after the run before it" : last.status === "waiting" ? "Another ml command is running"
         : dotted([time(last.startedAt || last.finishedAt), duration(last)]);
     const button = !may ? null : going
-      ? el("button", { type: "button", class: "jobs-press stop", "data-key": `act:${job.name}`, "aria-label": `Cancel: ${title}`, onclick: cancel(last.id) }, glyph("stop", 14, 1.8), "Cancel")
-      : el("button", { type: "button", class: "jobs-press", "data-key": `act:${job.name}`, "aria-label": `Run now: ${title}`, onclick: runNow(job.name) }, glyph("play", 14, 1.8), "Run now");
+      ? el("button", { type: "button", class: "plain small danger", "data-key": `act:${job.name}`, "aria-label": `Cancel: ${title}`, onclick: cancel(last.id) }, glyph("stop", 14, 1.8), "Cancel")
+      : el("button", { type: "button", class: "primary small", "data-key": `act:${job.name}`, "aria-label": `Run now: ${title}`, onclick: runNow(job.name) }, glyph("play", 14, 1.8), "Run now");
     return opens(el("section", { class: `jobs-job${running ? " running" : ""}`, "data-job": job.name, "aria-label": title },
       el("div", { class: "jobs-job-top" }, el("div", { class: "jobs-lines" },
         to ? pageLink(view, to, title, { class: "jobs-title", title: going ? "Open this run" : "Open its last run", "data-key": `job:${job.name}` }) : el("span", { class: "jobs-title" }, title), line), button),
@@ -839,8 +839,8 @@ async function renderJobsPage(main, view) {
     // Why it ended, where the steps don't show it: canceled, skipped, waiting for another command, a log that can't be written.
     const told = run.status === "succeeded" || reached.some((step) => step.status === "failed") || !/[a-z]{3,}.*[:.] /i.test(run.summary || "");
     const why = told ? null : String(run.summary).replace(/^[a-z_ ]+[:.] +/i, "").replace(/^./, (c) => c.toUpperCase());
-    const button = !may ? null : going ? el("button", { type: "button", class: "plain jobs-cancel", "data-key": "act:run", onclick: cancel(run.id) }, glyph("stop"), "Cancel")
-      : job ? el("button", { type: "button", class: "primary jobs-again", "data-key": "act:run", onclick: runNow(run.job, true) }, glyph("play"), "Run again") : null;
+    const button = !may ? null : going ? el("button", { type: "button", class: "plain danger", "data-key": "act:run", onclick: cancel(run.id) }, glyph("stop"), "Cancel")
+      : job ? el("button", { type: "button", class: "primary", "data-key": "act:run", onclick: runNow(run.job, true) }, glyph("play"), "Run again") : null;
     const by = startedBy(run);
     runTop.replaceChildren(...[
       crumbs, sourceLine(),

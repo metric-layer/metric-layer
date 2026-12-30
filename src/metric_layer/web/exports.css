@@ -45,8 +45,6 @@
 .exports-relation { font: 13px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .exports-description { font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; }
 .exports-act { display: flex; align-items: center; gap: 8px; }
-.exports-download { gap: 8px; text-decoration: none; cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
-@media (hover: hover) { .exports-download:hover { background: color-mix(in oklab, var(--accent), var(--ink) 14%); border-color: transparent; } }
 .exports-download[aria-busy] { opacity: 0.6; }
 .exports-download[hidden] { display: none; }
 .exports-act:has(> [hidden]:only-child) { display: none; }

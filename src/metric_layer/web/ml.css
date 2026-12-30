@@ -36,7 +36,7 @@
   --ink: #14161a; --ink-2: #3a404c; --muted: #5b6270; --faint: #7c8494;
   --line: #e2e5ea; --hair: #eef0f3; --control-line: #d5d9e0;
   --bg: #f4f5f7; --card: #ffffff; --raised: #ffffff; --sunken: #f7f8fa; --chip: #f4f5f7;
-  --accent: var(--accent-light); --on-accent: #ffffff;
+  --accent: var(--accent-light); --accent-hover: #6323e0; --on-accent: #ffffff;
   --accent-ink: oklch(from var(--accent-light) 0.4 0.2 h); --accent-bg: oklch(from var(--accent-light) 0.962 0.022 h);
   --on-ink: #ffffff; --mark-bg: #0a0c11; --mark-ink: #f4f6fa;
   --second: var(--second-base);
@@ -72,7 +72,7 @@
   --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
   --line: #272c35; --hair: #20242c; --control-line: #3a414d;
   --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
-  --accent: var(--accent-dark); --on-accent: #0f1115;
+  --accent: var(--accent-dark); --accent-hover: #ab95ff; --on-accent: #0f1115;
   --accent-ink: oklch(from var(--accent-dark) 0.87 0.075 h); --accent-bg: oklch(from var(--accent-dark) 0.3 0.085 h);
   --on-ink: #14161a; --mark-bg: #f4f6fa; --mark-ink: #0a0c11;
   --second: oklch(from var(--second-base) 0.74 c h);
@@ -92,7 +92,7 @@
     --ink: #f2f4f7; --ink-2: #c9ced8; --muted: #9ba3b2; --faint: #8a93a3;
     --line: #272c35; --hair: #20242c; --control-line: #3a414d;
     --bg: #0f1115; --card: #171a20; --raised: #1c2027; --sunken: #1c2027; --chip: #232830;
-    --accent: var(--accent-dark); --on-accent: #0f1115;
+    --accent: var(--accent-dark); --accent-hover: #ab95ff; --on-accent: #0f1115;
     --accent-ink: oklch(from var(--accent-dark) 0.87 0.075 h); --accent-bg: oklch(from var(--accent-dark) 0.3 0.085 h);
     --on-ink: #14161a; --mark-bg: #f4f6fa; --mark-ink: #0a0c11;
     --second: oklch(from var(--second-base) 0.74 c h);
@@ -476,15 +476,22 @@ th .key { display: inline-block; vertical-align: middle; }
 .footnote-text p + p { margin-top: 6px; }
 .provenance { font: 12px/1.6 var(--mono); }
 
-/* ---- buttons and fields: every one at least 44 px tall ---- */
+/* ---- buttons and fields: every one at least 44 px tall ----
+   A button has one shape: .primary is what a page or a card is for, .plain is any other, .danger on
+   either stops or removes something, and .small is 36 px tall and pressed as 44. Metric Layer Cloud's
+   Button.tsx is the same, so a change to one goes into both. A page makes none of its own. */
 :where(.ml button, .ml input, .ml select) { font: inherit; color: inherit; margin: 0; }
 :where(.ml button) { cursor: pointer; }
 .ml button:disabled { cursor: default; opacity: 0.5; }
-.plain { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 14px; font-size: 14px; font-weight: 500; color: var(--ink); border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); white-space: nowrap; }
+.plain, .primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 16px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); font-size: 14px; font-weight: 500; color: var(--ink); text-decoration: none; white-space: nowrap; transition: background 0.15s; }
 .plain:hover:not(:disabled) { background: var(--sunken); }
-.plain.small { min-height: 36px; padding: 0 10px; font-size: 13px; position: relative; }
-.plain.small::after { content: ""; position: absolute; inset: -4px 0; }
-.primary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; font-size: 14px; font-weight: 600; color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent); border-radius: 8px; }
+.plain.danger { font-weight: 600; color: var(--bad); }
+.plain.danger:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 12%, var(--card)); }
+.primary { border-color: transparent; background: var(--accent); font-weight: 600; color: var(--on-accent); }
+.primary:hover:not(:disabled) { background: var(--accent-hover); }
+.primary.danger, .primary.danger:hover:not(:disabled) { background: var(--bad); }
+:is(.plain, .primary).small { position: relative; gap: 6px; min-height: 36px; padding: 0 12px; font-size: 13px; }
+:is(.plain, .primary).small::after { content: ""; position: absolute; inset: -4px 0; }
 .icon-button { display: inline-grid; place-items: center; width: 44px; height: 44px; flex: none; border: 1px solid var(--control-line); border-radius: 8px; background: var(--card); color: var(--ink-2); }
 .icon-button:hover { background: var(--sunken); }
 .link { min-height: 44px; padding: 0 4px; border: none; background: none; color: var(--accent-ink); font-size: 13px; font-weight: 500; border-radius: 6px; }
@@ -894,6 +901,16 @@ thead.plain-head th { padding-bottom: 10px; }
 /* ---- a page's tabs: pages other modules add under a parent (registerPage's nav.parent) ---- */
 .page-tabs { display: flex; flex-wrap: wrap; gap: 4px; max-width: 1264px; margin: 0 auto; padding: 16px 32px 0; }
 .page-tabs + .page { padding-top: 16px; }
+/* A host may keep the top right corner for a control of its own (chrome "pages"): it says how wide
+   in --host-corner, and what a page starts with stays clear of it. */
+@media (min-width: 768px) {
+  .ml[data-chrome="pages"] > .page-tabs { padding-right: calc(32px + var(--host-corner, 0px)); }
+  .ml[data-chrome="pages"] > .banners > .banner { padding-right: calc(32px + var(--host-corner, 0px)); }
+  .ml[data-chrome="pages"] > .page-tabs[hidden] + .page > :is(.crumbs, .head, .error, .muted, .banner):first-child,
+  .ml[data-chrome="pages"] > .page-tabs[hidden] + .page > .file:first-child + .head,
+  .ml[data-chrome="pages"] > .page-tabs[hidden] + .page > :first-child > :is(.crumbs, .head:not(.jobs-head)):first-child { margin-right: var(--host-corner, 0px); }
+  .ml[data-chrome="pages"] > .page-tabs[hidden] + .page > .file:first-child { max-width: calc(100% - var(--host-corner, 0px)); }
+}
 .page-tab { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 8px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; }
 .page-tab:hover { background: var(--card); }
 .page-tab.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }

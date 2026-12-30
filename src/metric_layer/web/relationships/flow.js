@@ -36,7 +36,7 @@ export function changeFlow(view, dialog, { slot, change, blocked = () => false, 
   const proposing = view.writes === "propose";
   const note = el("span", { class: "rel-foot-note" });
   const cancel = el("button", { type: "button", class: "plain", onclick: () => dialog.close() }, "Cancel");
-  const save = el("button", { type: "button", class: `primary${danger ? " rel-danger" : ""}` }, proposing ? "Propose as pull request" : verb);
+  const save = el("button", { type: "button", class: `primary${danger ? " danger" : ""}` }, proposing ? "Propose as pull request" : verb);
   const status = el("div", { class: "rel-status", "aria-live": "polite" });
   dialog.foot.replaceChildren(note, cancel, save);
   save.disabled = true;

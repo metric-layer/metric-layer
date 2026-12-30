@@ -102,7 +102,7 @@
 .mcp-pre-tall { max-height: 460px; }
 .mcp-pre-card { background: var(--card, #fff); max-height: 320px; }
 
-/* Badges and buttons */
+/* Badges, and buttons as ml.css has them: this sheet is also used without it */
 .mcp-badge {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
   background: var(--hair, #eef0f3); color: var(--ink, #14161a);
@@ -111,14 +111,14 @@
 .mcp-badge-ok { background: color-mix(in srgb, var(--ok, #1a7f37) 12%, transparent); color: var(--ok, #1a7f37); }
 .mcp-badge-error { background: var(--error-bg, #fdf2f2); color: var(--error, #9b1c1c); box-shadow: inset 0 0 0 1px var(--error-line, #f5c2c2); }
 .mcp-btn {
-  font: inherit; font-size: 14px; font-weight: 500; padding: 0 14px; min-height: 44px; border-radius: 8px; cursor: pointer;
+  font: inherit; font-size: 14px; font-weight: 500; padding: 0 16px; min-height: 44px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--control-line, #d5d9e0); background: var(--card, #fff); color: var(--ink, #14161a);
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
 }
-.mcp-btn:hover { background: var(--bg, #f4f5f7); }
+.mcp-btn:hover { background: var(--sunken, #f7f8fa); }
 .mcp-btn:disabled { opacity: 0.55; cursor: default; }
-.mcp-btn-primary { font-weight: 600; padding: 0 16px; border-color: var(--accent, var(--blue, #2f6fde)); background: var(--accent, var(--blue, #2f6fde)); color: var(--on-ink, #fff); }
-.mcp-btn-primary:hover { background: var(--accent, var(--blue, #2f6fde)); filter: brightness(0.93); }
+.mcp-btn-primary { font-weight: 600; border-color: transparent; background: var(--accent, var(--blue, #2f6fde)); color: var(--on-accent, #fff); }
+.mcp-btn-primary:hover { background: var(--accent-hover, #2459b8); }
 .mcp-btn-quiet { align-self: flex-start; }
 .mcp-btn-square { width: 44px; padding: 0; flex: none; }
 

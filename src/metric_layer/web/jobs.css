@@ -43,8 +43,11 @@
 @media (hover: hover) { .jobs-more:hover { background: var(--accent-bg); color: var(--accent-ink); } }
 
 /* ---- the title, with the one switch ---- */
-.jobs-head { align-items: flex-end; }
-.jobs-switch { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 2px; border: 0; border-radius: 8px; background: none; font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer; }
+.jobs-head { flex-wrap: nowrap; align-items: flex-end; }
+.jobs-head > .head-text { flex: 1 1 auto; }
+/* The switch is under a host's corner (ml.css), on the description's line: only the path over the title stays clear of it. */
+@media (min-width: 768px) { .jobs-head > .head-text > .file { max-width: calc(100% - var(--host-corner, 0px)); } }
+.jobs-switch { position: relative; display: inline-flex; flex: none; margin-bottom: -8px; align-items: center; gap: 8px; min-height: 36px; padding: 0 2px; border: 0; border-radius: 8px; background: none; font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer; }
 @media (hover: hover) { .jobs-switch:hover { color: var(--ink); } }
 .jobs-switch::after { content: ""; position: absolute; inset: -4px; }
 /* The one switch of the app: Start at zero, on a metric's page, looks the same (catalog.css). */
@@ -68,14 +71,8 @@
 .jobs-starts { display: flex; align-items: flex-start; gap: 6px; min-width: 0; margin-top: 2px; font-size: 13px; line-height: 20px; color: var(--muted); }
 .jobs-starts > svg { flex: none; margin-top: 3px; }
 .jobs-starts-says { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; overflow-wrap: anywhere; }
-/* Run now: the violet button of the app. Cancel takes its place and its size, in red. */
-.jobs-press { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; min-width: 96px; min-height: 34px; padding: 0 13px 0 10px; border: 0; border-radius: 999px; background: var(--accent); font-size: 13px; font-weight: 600; color: var(--on-accent); white-space: nowrap; cursor: pointer; transition: background 0.15s; }
-.jobs-press::after { content: ""; position: absolute; inset: -6px; }
-.jobs-press.stop { background: color-mix(in oklab, var(--bad) 15%, transparent); color: var(--bad); }
-@media (hover: hover) {
-  .jobs-press:hover:not(:disabled) { background: color-mix(in oklab, var(--accent), var(--ink) 14%); }
-  .jobs-press.stop:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 24%, transparent); }
-}
+/* Run now, and Cancel in its place and its size. */
+.jobs-job-top > button { flex: none; min-width: 104px; }
 /* How it went, in large type, where a dashboard's card has its number. */
 .jobs-job-now { margin: 16px 0 12px; }
 .jobs-big { display: flex; align-items: center; gap: 7px; min-height: 28px; font-size: 21px; line-height: 28px; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
@@ -169,14 +166,9 @@
 .jobs-commit > .mono { flex: none; font-size: 12px; color: var(--accent-ink); text-decoration: none; }
 .jobs-commit > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jobs-why { margin: 6px 0 0; font-size: 14px; line-height: 21px; color: var(--ink-2); max-width: 78ch; overflow-wrap: anywhere; }
-/* The page's one action: Run again in the accent, and Cancel in its place and size, in red. */
+/* The page's one action: Run again, and Cancel in its place and its size. */
 .jobs-run-act { flex: none; margin-top: 1px; }
-.jobs-run-act > button { gap: 8px; min-width: 132px; white-space: nowrap; }
-.ml .jobs-cancel { border-color: transparent; background: color-mix(in oklab, var(--bad) 15%, transparent); font-weight: 600; color: var(--bad); }
-@media (hover: hover) {
-  .jobs-again:hover:not(:disabled) { background: color-mix(in oklab, var(--accent), var(--on-accent) 12%); }
-  .ml .jobs-cancel:hover:not(:disabled) { background: color-mix(in oklab, var(--bad) 24%, transparent); }
-}
+.jobs-run-act > button { min-width: 132px; }
 /* Its steps and log, and beside them the job's other runs: one column in narrow space. */
 .jobs-run-body { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 16px; align-items: start; }
 .jobs-run-body:has(> .jobs-side[hidden]) { grid-template-columns: minmax(0, 1fr); }
@@ -257,7 +249,6 @@
   .jobs-lg { gap: 10px; padding: 0 14px; }
   .jobs-log-lines:empty::before { padding: 0 16px; }
 }
-@media (pointer: coarse) { .jobs-press { min-height: 38px; } }
 @media (prefers-reduced-motion: reduce) {
   .jobs-dot, .jobs-spin, .jobs-bar > i { animation: none; }
   .jobs-switch > i, .jobs-switch > i::before { transition: none; }
