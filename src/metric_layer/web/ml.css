@@ -463,10 +463,13 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 /* Beside the sidebar on a small laptop, a table with many columns sits closer. */
 @container (min-width: 837px) and (max-width: 1000px) { .ml:not([data-print]) .b-table :is(th, td):not(:first-child) { padding-left: 8px; padding-right: 8px; } }
 /* A long table: it scrolls inside its card, between its header and its Total (table.js). */
-.ml:not([data-print]) .table-wrap.tall { max-height: min(640px, 75vh); overflow-y: auto; }
-/* The shadow is the card's own colour: zoomed, Chromium leaves a pixel past the edge where the rows show. */
-.ml:not([data-print]) .table-wrap.tall thead th { position: sticky; top: 0; z-index: 1; background: var(--card); box-shadow: 0 -2px var(--card); }
-.ml:not([data-print]) .table-wrap.tall :is(tfoot th, tfoot td) { position: sticky; bottom: 0; z-index: 1; background: var(--card); box-shadow: 0 2px var(--card); }
+/* Zoomed, and most of all pinched in Safari, the rows show a little past the edge the header stops at. Nothing
+   inside can cover them there, so the wrap itself is cut 2 px in, where the header and the Total are empty.
+   The cut would take the keyboard's focus ring with it, so it is off while that shows. */
+.ml:not([data-print]) .table-wrap.tall { max-height: min(640px, 75vh); overflow-y: auto; clip-path: inset(2px 0); }
+.ml:not([data-print]) .table-wrap.tall:focus-visible { clip-path: none; }
+.ml:not([data-print]) .table-wrap.tall thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.ml:not([data-print]) .table-wrap.tall :is(tfoot th, tfoot td) { position: sticky; bottom: 0; z-index: 1; background: var(--card); }
 /* Many columns: the numbers set their width, not the names above them. */
 .table-wrap.many thead th:not(.text) button { max-width: 92px; white-space: normal; text-align: right; line-height: 1.3; }
 .table-wrap.many :is(th, td):not(:first-child) { padding-left: 9px; padding-right: 9px; }
