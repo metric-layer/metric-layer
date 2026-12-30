@@ -242,9 +242,10 @@ class OpenFailed(ProjectError):
 
 
 def _open(ctx: Context):
-    """POST /open {"dashboard": "growth"}, {"metric": "gross_adds"}, {"file": "catalog"} or
-    {"made": "predicted_ltv"} (the Python file that predicts that metric): names go through the
-    store, the metrics or the files a metric's page names, so no path from the browser is ever opened."""
+    """POST /open {"dashboard": "growth"}, {"metric": "gross_adds"}, {"file": "catalog"},
+    {"export": "kpis_weekly"} (the file its saved query is in) or {"made": "predicted_ltv"} (the
+    Python file that predicts that metric): names go through the store, the metrics, the exports or
+    the files the pages name, so no path from the browser is ever opened."""
 
     async def open_file(request: Request) -> Response:
         from starlette.concurrency import run_in_threadpool
@@ -263,7 +264,7 @@ def _open(ctx: Context):
 
 
 def _file_for(ctx: Context, body: object) -> Path:
-    if not isinstance(body, dict) or len(body) != 1 or set(body) - {"dashboard", "metric", "file", "made"}:
+    if not isinstance(body, dict) or len(body) != 1 or set(body) - {"dashboard", "metric", "file", "made", "export"}:
         raise dashboard_api.BadRequest('Send {"dashboard": "growth"}, {"metric": "gross_adds"} or {"file": "catalog"}.')
     ws = ctx.workspace
     if "file" in body:
@@ -271,6 +272,14 @@ def _file_for(ctx: Context, body: object) -> Path:
         path = files.get(body["file"]) if isinstance(body["file"], str) else None
         if path is None or not path.is_file():
             raise dashboard_api.NotFound(f"There is no {dashboard_api.clip(body['file'])} file here to open.")
+        return path
+    if "export" in body:
+        from .. import exports
+
+        found = next((each["file"] for each in exports.list_exports(ws)["exports"] if each["name"] == body["export"]), None)
+        path = _on_disk(ctx.project, found) if found and ctx.project is not None else None
+        if path is None or not path.is_file():
+            raise dashboard_api.NotFound(f"There is no file here for the export {dashboard_api.clip(body['export'])}.")
         return path
     if "made" in body:
         from .. import catalog
@@ -285,10 +294,11 @@ def _file_for(ctx: Context, body: object) -> Path:
         name = body["dashboard"]
         if not isinstance(name, str) or name not in ws.store.names():
             raise dashboard_api.NotFound(f"No dashboard named {dashboard_api.clip(name)}.")
-        folder = getattr(ws.store, "folder", None)
-        if folder is None or getattr(ws.store, "read_only", False) or ws.store.info(name).origin != "file":
+        find = getattr(ws.store, "path", None)
+        path = find(name) if callable(find) else None
+        if path is None or getattr(ws.store, "read_only", False) or ws.store.info(name).origin != "file":
             raise ProjectError(f"{name} isn't a file here, so there's nothing to open.")
-        return Path(folder) / f"{name}.yml"
+        return path
     name = body["metric"]
     engine = dashboard_api._engine(ws)
     if not isinstance(name, str) or name not in engine.metrics:
@@ -335,7 +345,7 @@ def _modules(ctx: Context) -> list:
 
 def _page_routes(ctx: Context) -> list[BaseRoute]:
     """The page's own paths answer with index.html; ml.js reads the path."""
-    paths = ["/dashboards/{name}", "/metrics", "/metrics/{name}"]
+    paths = ["/dashboards", "/dashboards/{name}", "/metrics", "/metrics/{name}"]
     roots = [ctx.base, ctx.base + "/"] if ctx.base else ["/"]
     return [Route(path, _index, methods=["GET"]) for path in roots + [ctx.base + p for p in paths]]
 
@@ -542,13 +552,24 @@ class _RequestId:
                     headers["X-Frame-Options"] = "SAMEORIGIN"
             await send(message)
 
-        try:
+        if not scope["path"].startswith("/api/"):
             await self.app(scope, receive, send_with_id)
+            return
+        # In a task of its own: when ml dev stops, this one ends at once, though a query in a worker
+        # thread holds its own request until it is done (anyio does so since 4.17).
+        work = asyncio.ensure_future(self.app(scope, receive, send_with_id))
+        try:
+            await asyncio.wait({work})
         except asyncio.CancelledError:
-            if not started and scope["path"].startswith("/api/") and scope["app"].state.stopping:
+            work.cancel()
+            if started or not scope["app"].state.stopping:
+                await asyncio.wait({work})
+            else:
+                work.add_done_callback(lambda done: done.cancelled() or done.exception())  # nobody asks for it now
                 response = _json_response(500, {"error": STOPPED, "code": "internal"}, scope)
                 await response(scope, receive, send_with_id)
             raise
+        work.result()
 
 
 class _LocalOnly:

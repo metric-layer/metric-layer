@@ -1,6 +1,6 @@
 // Developers > Tables, in ml dev's own frame (the address is still /models): every table of the project,
-// laid out like the Metrics list. The lists' search bar, a side list of the kinds of table and the project's
-// folders, and one row for each table: its tile and name, what the project says of it ("No
+// laid out like the Metrics list. The lists' search bar, a row of the kinds of table with the project's
+// folders at its end (../controls/choices.js), and one row for each table: its tile and name, what the project says of it ("No
 // description yet" where it says nothing), then, the way the data flows, Upstream (the tables it
 // is made from) and Downstream (the metrics defined on it and the tables built straight from it,
 // with a small bar, so the tables that matter most are seen first), and its rows where the
@@ -15,15 +15,15 @@
 //                            the stop's own name and number: `tables` (facts, dimensions and other
 //                            tables) and `raw` (raw tables and seeds)
 //   /models?folder=pipeline/models/marts
-//                            one folder of the project and what is under it. The side list has
+//                            one folder of the project and what is under it. The Folder menu has
 //                            the project's own folders as a tree, with their real names and how
 //                            many tables each holds: two levels to begin with (and further down
 //                            where one folder holds most of the project), the rest on request.
 //                            In narrow space they are entries of the "Showing" menu, indented
 //   /models?folder=…&role=fact
-//                            a kind and a folder together: the facts in that folder. The side
-//                            list then counts each kind in the folder and each folder's tables of
-//                            the kind; a press on what is picked unpicks it
+//                            a kind and a folder together: the facts in that folder. The row
+//                            then counts each kind in the folder, and the menu each folder's tables
+//                            of the kind; a press on what is picked unpicks it
 //   /models?search=orders    by name or description, in what is picked
 //
 // It is drawn from the lineage graph (GET /lineage), which holds every table with what is built
@@ -33,9 +33,10 @@
 // kind, /models?area=Marketing that area's folder. A host's frame keeps the Models list (list.js).
 
 import { emptyState, errorCard, skeleton } from "../blocks/frame.js";
+import { arrows, choiceRow, listFromTop } from "../controls/choices.js";
 import { findBar, findWords } from "../controls/findbar.js";
 import { openPopover } from "../controls/popover.js";
-import { el, scrollerOf, steadily } from "../dom.js";
+import { el, steadily } from "../dom.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { GROUPS, KIND_SETS, areaFolder, folderTree, groupOf, hrefOf, inFolder, isData, joiners, label, leans, loadGraph, madeOf, soft } from "../lineage/graph.js";
@@ -47,7 +48,6 @@ const PATH = "/models";
 const ORDER = ["fact", "dimension", "predicted", "other", "step", "seed", "source"];
 const FEW = 8; // a long kind of All tables shows this many, then a link to all of them
 const MANY = 100; // a kind on its own shows this many, then the rest on request
-const STUCK = 16; // how far under the window's top the side list sticks (catalog.css's .rail)
 export const KINDS_SAID = "Facts hold what you count. Dimensions hold what you group by. Steps are tables only other tables are built from. Seeds are CSV files kept in the project.";
 // What is picked: one kind, or the kinds a stop of Overview's line stands for.
 const kindsOf = (role) => (KIND_SETS[role] ? KIND_SETS[role].kinds : role ? [role] : null);
@@ -55,7 +55,7 @@ const nameOf = (role) => (KIND_SETS[role] ? KIND_SETS[role].label : GROUPS[role]
 
 export async function renderTables(main, view) {
   dataTitle(view, PATH);
-  if (!main.querySelector(".tlist")) main.replaceChildren(skeleton());
+  view.loading(() => [...dataHead(view, PATH), skeleton()]);
   let graph;
   try {
     [graph] = await Promise.all([loadGraph(view), lineageStyles(main)]);
@@ -113,11 +113,8 @@ export async function renderTables(main, view) {
   const { input } = bar;
   input.value = query.get("search") || "";
   const list = el("div", { class: "metrics-body" });
-  const pick = el("div", { class: "showing-slot" });
-  const rail = el("nav", { class: "rail", "aria-label": "Which tables to list" });
-  const column = el("div", { class: "catalog-main" }, list);
-  const catalog = el("div", { class: "catalog with-rail" }, rail, column);
-  const box = el("div", { class: "catalog-box" }, pick, catalog);
+  const choices = choiceRow({ label: "Which tables to list", signal: view.signal });
+  const box = el("div", { class: "catalog-box" }, choices.menu, choices.row, el("div", { class: "catalog-main" }, list));
   const said = el("div", { class: "sr", role: "status", "aria-live": "polite" });
   const buttons = new Map(); // a kind -> its "Show all" and "Show fewer", the same button all along
   let timer = null;
@@ -126,106 +123,15 @@ export async function renderTables(main, view) {
     const text = query.toString();
     return `${basePath}${PATH}${text ? `?${text}` : ""}`;
   };
-  // Draws again without moving the side list. steadily() keeps the page where it is; the side
-  // list needs more than that. It sticks to the top of the window inside the box it shares with
-  // the list, and a pick that leaves a short list makes that box short: the side list would be
-  // carried up with the box's end, out from under the pointer. So the box keeps the height the
-  // side list needs to stay where it was, and the side list keeps its own scroll place the same
-  // way (room under its last row when the tree gets shorter). Both give the room back as the
-  // reader scrolls up.
-  // The list beside it: a reader far down a long list who picks a folder with three tables in it
-  // would be left looking at nothing, the three rows a long way above the window. So a list that
-  // would end above the window's end starts where the side list starts, by sticking there as the
-  // side list does. Nothing is scrolled: the page is where it was, and so is the side list.
-  let lent = null; // gives back the room the box and the side list were lent
-  function steady(redraw, anchor = null, relist = !anchor) {
-    if (!box.isConnected || !rail.offsetParent) return steadily(box, main, redraw, anchor);
-    const scroller = scrollerOf(box);
-    const top = scroller.scrollTop;
-    const was = { at: rail.getBoundingClientRect().top + top, inner: rail.scrollTop, tall: rail.clientHeight };
-    return steadily(box, main, () => {
-      lent?.(); // inside steadily, which holds the page's height meanwhile
-      redraw();
-      if (!rail.offsetParent) return; // the menu took the side list's place
-      // The side list's own scroll place: room under its last row, when what is left is shorter.
-      const under = was.inner > 0 ? Math.ceil(was.inner + was.tall - rail.scrollHeight) : 0;
-      if (under > 0) rail.style.paddingBottom = `${under}px`;
-      rail.scrollTop = was.inner;
-      // The box, as high as the side list needs to stay where it was on screen.
-      const target = scroller === (document.scrollingElement || document.documentElement) ? window : scroller;
-      const own = catalog.offsetHeight;
-      // While it is drawn the page may be somewhere else (Safari lets go of its place for a moment,
-      // and steadily() puts it back): everything here is said for the page where it was.
-      const start = catalog.getBoundingClientRect().top + scroller.scrollTop - top;
-      let need = Math.ceil(was.at + rail.offsetHeight - (start + top));
-      // The list, where it would end above the window's end: it starts where the side list does,
-      // and the box is as high as that takes, so the rest of a long list is a scroll down.
-      const frame = target === window ? { top: 0, bottom: window.innerHeight } : scroller.getBoundingClientRect();
-      const rows = { top: start, height: column.offsetHeight }; // the list begins where the box does
-      const pinned = relist && rows.top < frame.top + STUCK && rows.top + rows.height < frame.bottom - STUCK;
-      if (pinned) {
-        column.style.position = "sticky";
-        column.style.top = `${STUCK}px`;
-        need = Math.max(need, Math.ceil(frame.top + STUCK + rows.height - start));
-      }
-      const lack = need - own;
-      if (lack > 0) catalog.style.minHeight = `${need}px`;
-      // The other way round: at the page's end the box's end had carried the side list part of the
-      // way up, and a longer list would let it drop back under the window's top. It sticks where
-      // it was, and comes down as the reader scrolls up.
-      const edge = target === window ? 0 : frame.top;
-      const shown = was.at - top - edge;
-      const will = Math.max(start, Math.min(frame.top + STUCK, start + Math.max(own, need) - rail.offsetHeight)) - edge; // where it sticks by itself
-      const dropped = shown < STUCK && will - shown > 0.5;
-      if (dropped) rail.style.top = `${shown}px`;
-      if (lack <= 0 && under <= 0 && !pinned && !dropped) return;
-      // Given back as the reader scrolls up, and never lent again on the way down.
-      let room = lack;
-      let below = under;
-      let gain = 0;
-      const lower = () => {
-        gain = Math.max(gain, top - scroller.scrollTop);
-        rail.style.top = shown + gain < STUCK ? `${shown + gain}px` : "";
-      };
-      const loose = () => {
-        column.style.position = "";
-        column.style.top = "";
-      };
-      const trim = () => {
-        room = Math.min(room, lack - Math.max(0, top - scroller.scrollTop));
-        catalog.style.minHeight = room > 0 ? `${own + room}px` : "";
-        if (room <= 0) loose(); // back where the list starts by itself
-      };
-      const inner = () => {
-        below = Math.min(below, under - Math.max(0, was.inner - rail.scrollTop));
-        rail.style.paddingBottom = below > 0 ? `${below}px` : "";
-      };
-      if (lack > 0) target.addEventListener("scroll", trim, { passive: true });
-      else loose();
-      if (under > 0) rail.addEventListener("scroll", inner, { passive: true });
-      if (dropped) target.addEventListener("scroll", lower, { passive: true });
-      lent = () => {
-        target.removeEventListener("scroll", trim);
-        target.removeEventListener("scroll", lower);
-        rail.removeEventListener("scroll", inner);
-        rail.style.top = "";
-        catalog.style.minHeight = "";
-        rail.style.paddingBottom = "";
-        loose();
-        lent = null;
-      };
-    }, anchor);
-  }
-  view.signal.addEventListener("abort", () => lent?.(), { once: true });
-
-  // A pick: the address changes, the list is drawn again where it is.
+  // A pick: the address changes, and the list is drawn again under the row it was picked on.
   function change(patch, { replace = false } = {}) {
     for (const [param, value] of Object.entries(patch)) {
       if (value == null || value === "") query.delete(param);
       else query.set(param, value);
     }
     view.setUrl(pathFor(), { replace });
-    steady(draw);
+    steadily(box, main, draw);
+    if (!replace) listFromTop(box);
   }
   const plainClick = (event) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
@@ -292,7 +198,7 @@ export async function renderTables(main, view) {
             if (all) opened.add(key);
             else opened.delete(key);
             remember();
-            steady(draw, all ? null : button.node);
+            steadily(box, main, draw, all ? null : button.node);
             if (all) list.querySelectorAll(`[data-role="${key}"] a`)[MANY]?.focus({ preventScroll: true });
           });
           buttons.set(key, button);
@@ -313,8 +219,8 @@ export async function renderTables(main, view) {
       }
       parts.push(group);
     }
-    // What is listed, over the list: the kind (or the stop's kinds) with how many, and the folder
-    // from the top, each of its folders a way back up.
+    // What is listed, over the list, where the row alone doesn't say it: a stop's kinds, and the
+    // folder from the top, each of its folders a way back up.
     const names = folder ? folder.split("/") : [];
     const up = (at) => {
       const to = names.slice(0, at + 1).join("/");
@@ -333,7 +239,7 @@ export async function renderTables(main, view) {
       input.value = "";
       change({ role: null, folder: null, search: null });
     });
-    const now = role || folder ? el("div", { class: "tlist-now" },
+    const now = folder || KIND_SETS[role] ? el("div", { class: "tlist-now" },
       el("h2", { class: "tlist-now-title" }, role ? nameOf(role) : "Tables", el("small", {}, num(shown.length))),
       KIND_SETS[role] ? el("span", { class: "tlist-now-says" }, KIND_SETS[role].says) : null,
       crumbs, clear) : null;
@@ -350,14 +256,13 @@ export async function renderTables(main, view) {
       list.replaceChildren(...[now, el("section", { class: "card catalog-card tlist-card", "aria-label": "Tables" }, el("div", { class: `tlist${anyRows ? " has-rows" : ""}`, role: "table", "aria-label": "Tables" }, parts))].filter(Boolean));
     }
     said.textContent = want || role || folder ? `${plural(shown.length, "table")} listed` : "";
-    drawSide(role, folder);
+    drawChoices(role, folder);
   }
 
-  // The side list (and, in narrow space, the same choices as one menu): All tables, the kinds
-  // this project has, then its folders. A kind and a folder are picked together: each kind says
-  // how many it has in the folder that is picked, each folder how many of the kinds that are
-  // picked. A press on what is picked unpicks it.
-  function drawSide(role, folder) {
+  // The row over the list: All tables, the kinds this project has, and at its end the folders. A
+  // kind and a folder are picked together: each kind says how many it has in the folder that is
+  // picked, each folder how many of the kinds that are picked. A press on what is picked unpicks it.
+  function drawChoices(role, folder) {
     const kinds = kindsOf(role);
     const counts = (nodes) => nodes.filter((node) => (kinds ? kinds.includes(groupOf(node)) : node.kind !== "source")).length;
     const inPicked = folder ? all.filter((node) => inFolder(node, folder)) : all;
@@ -368,98 +273,77 @@ export async function renderTables(main, view) {
     const isOpen = (each) => (turned.has(each.path) ? turned.get(each.path)
       : each.depth < 2 || counts(each.nodes) >= counts(tree.root.nodes) * 0.6 || onWay(each));
     const seen = (from = tree.root) => from.list.filter(there).flatMap((each) => [each, ...(each.list.some(there) && isOpen(each) ? seen(each) : [])]);
+    const folders = { list: seen, count: (each) => counts(each.nodes), more: (each) => each.list.filter(there), isOpen };
     const options = [
-      { value: "all", label: "All tables", count: inProject.length, on: !role && !folder, go: () => change({ role: null, folder: null }) },
-      ...ORDER.filter((key) => inKind.get(key).length).map((key) => {
+      { value: "all", label: "All tables", count: inProject.length, on: !role && !folder, go: () => { if (role || folder) change({ role: null, folder: null }); } },
+      ...ORDER.filter((key) => inKind.get(key).length).map((key, at) => {
         const held = inPicked.filter((node) => groupOf(node) === key).length;
         const on = Boolean(kinds && kinds.includes(key));
-        return { value: key, label: GROUPS[key].many, count: held, on, none: !held && !on, lead: () => tile(key, 18), go: () => change({ role: role === key ? null : key }) };
+        return { value: key, label: GROUPS[key].many, count: held, on, gives: true, none: !held && !on ? `No ${GROUPS[key].many.toLowerCase()} in this folder` : null,
+          ...(at === 0 ? { heading: "Kinds" } : {}), lead: () => tile(key, 18), go: () => change({ role: role === key ? null : key }) };
       }),
-      ...seen().map((each, at) => ({ value: `folder ${each.path}`, label: each.name, count: counts(each.nodes), on: folder === each.path, folder: each, first: at === 0,
-        go: () => change({ folder: folder === each.path ? null : each.path }) })),
+      ...seen().map((each, at) => ({ value: `folder ${each.path}`, label: each.name, title: each.path, count: counts(each.nodes), on: folder === each.path, depth: each.depth - 1,
+        ...(at === 0 ? { heading: "Folders" } : {}), go: () => change({ folder: folder === each.path ? null : each.path }) })),
     ];
-    const again = (value) => [...rail.querySelectorAll("[data-value]")].find((each) => each.dataset.value === value)?.focus({ preventScroll: true });
-    const item = (option) => {
-      const node = el("button", { type: "button", class: `rail-item${option.on ? " on" : ""}`, ...(option.on ? { "aria-current": "true" } : {}) },
-        el("span", { class: "rail-lead" }, option.lead ? option.lead() : null, el("span", { class: "rail-text" }, option.label)),
-        el("span", { class: "rail-count" }, num(option.count)));
-      node.dataset.value = option.value;
-      if (option.none) { // none of that kind in the folder that is picked
-        node.disabled = true;
-        node.title = `No ${option.label.toLowerCase()} in this folder`;
-      }
-      node.addEventListener("click", () => {
-        if (!(option.value === "all" && option.on)) option.go();
-      });
-      if (!option.folder) return node;
-      // A folder: indented under the one it is in, with a twist that opens it when it holds more.
-      const each = option.folder;
-      node.title = each.path;
-      const more = each.list.filter(there);
-      const open = more.length > 0 && isOpen(each);
-      const twist = more.length ? el("button", { type: "button", class: "rail-twist", "aria-expanded": String(open) }, icon(open ? "chevron" : "right", 12)) : el("span", { class: "rail-twist", "aria-hidden": "true" });
-      if (more.length) {
-        twist.dataset.value = `twist ${each.path}`;
-        twist.setAttribute("aria-label", `${open ? "Close" : "Open"} the folder ${each.name}: ${plural(more.length, "folder")} in it`);
-        twist.addEventListener("click", () => {
-          turned.set(each.path, !open);
-          remember();
-          steady(() => drawSide(role, folder), null, false); // the list is as it was
-          again(`twist ${each.path}`);
-        });
-      }
-      const line = el("div", { class: "rail-row" }, twist, node);
-      line.style.setProperty("--depth", String(each.depth - 1));
-      return line;
-    };
-    const held = rail.getRootNode().activeElement;
-    const focus = held && rail.contains(held) ? held.dataset.value : null;
-    rail.replaceChildren(...options.flatMap((option) => [option.first ? el("div", { class: "rail-label" }, "Folders") : null, item(option)]).filter(Boolean));
-    if (focus != null) again(focus);
+    choices.draw(options, {
+      showing: [role ? nameOf(role) : null, folder ? `${role ? "in " : ""}${folder.split("/").pop()}` : null].filter(Boolean).join(" ") || "All tables",
+      count: role || folder ? count : inProject.length,
+      end: tree.root.list.some(there) || folder ? folderMenu(folder, folders) : null,
+    });
+  }
 
-    // The same choices as one menu, for narrow space (catalog.css shows one or the other).
-    const showing = [role ? nameOf(role) : null, folder ? `${role ? "in " : ""}${folder.split("/").pop()}` : null].filter(Boolean).join(" ") || "All tables";
-    const button = el("button", { type: "button", class: "trigger showing-pick", "aria-haspopup": "listbox", "aria-expanded": "false" },
-      el("span", { class: "trigger-text" }, el("span", { class: "showing-word" }, "Showing"), " ", showing),
-      el("span", { class: "showing-end" }, el("span", { class: "rail-count" }, num(role || folder ? count : inProject.length)), icon("chevron", 14)));
-    button.setAttribute("aria-label", `Showing: ${showing}`);
+  // Folder: a menu of the project's folders as a tree, with their real names and how many tables
+  // each holds. The arrow before a folder opens it in place; its name picks it.
+  function folderMenu(folder, { list, count: held, more, isOpen }) {
+    const button = el("button", { type: "button", class: `folder-pick${folder ? " picked" : ""}`, "aria-haspopup": "dialog", "aria-expanded": "false" },
+      icon("folder", 15), el("span", { class: "folder-name" }, folder ? folder.split("/").pop() : "Folder"), icon("chevron", 14));
+    if (folder) {
+      button.title = folder;
+      button.setAttribute("aria-label", `Folder: ${folder}`);
+    }
     let pop = null;
     button.addEventListener("click", () => {
       if (pop && pop.isOpen()) {
         pop.close();
         return;
       }
-      pop = openPopover(button, { label: "Which tables to list", className: "menu showing-pop", signal: view.signal });
-      const items = options.map((option) => {
-        const node = el("button", { type: "button", role: "option", "aria-selected": String(option.on), class: `menu-item${option.on ? " on" : ""}` },
-          el("span", { class: "rail-lead" }, option.lead ? option.lead() : null, option.label), el("span", { class: "pick-count" }, num(option.count)));
-        if (option.none) node.disabled = true;
-        if (option.folder) { // a folder sits under the one it is in
-          node.style.paddingLeft = `${10 + (option.folder.depth - 1) * 16}px`;
-          node.title = option.folder.path;
-        }
-        node.addEventListener("click", () => {
-          pop.close();
-          if (!(option.value === "all" && option.on)) option.go();
+      pop = openPopover(button, { label: "Which folder to list", className: "menu folder-pop", signal: view.signal });
+      const box_ = el("div", { class: "menu-list" });
+      const pickTo = (path) => {
+        pop.close();
+        change({ folder: path });
+      };
+      const fill = () => box_.replaceChildren(...list().map((each) => {
+        const inside = more(each);
+        const open = inside.length > 0 && isOpen(each);
+        const twist = inside.length ? el("button", { type: "button", class: "folder-twist", "aria-expanded": String(open), "aria-label": `${open ? "Close" : "Open"} the folder ${each.name}: ${plural(inside.length, "folder")} in it` }, icon(open ? "chevron" : "right", 12))
+          : el("span", { class: "folder-twist", "aria-hidden": "true" });
+        twist.dataset.value = `twist ${each.path}`;
+        if (inside.length) twist.addEventListener("click", () => {
+          turned.set(each.path, !open);
+          remember();
+          const at = box_.scrollTop;
+          fill();
+          box_.scrollTop = at;
+          [...box_.querySelectorAll(".folder-twist")].find((node) => node.dataset.value === `twist ${each.path}`)?.focus({ preventScroll: true });
         });
-        return node;
-      });
-      const menu = el("div", { class: "menu-list", role: "listbox", "aria-label": "Which tables to list" },
-        items.flatMap((node, at) => [options[at].first ? el("div", { class: "pop-heading", role: "presentation" }, "Folders") : null, node]).filter(Boolean));
-      menu.addEventListener("keydown", (event) => {
-        const live = items.filter((node) => !node.disabled);
-        const at = live.indexOf(menu.getRootNode().activeElement);
-        const to = event.key === "ArrowDown" ? at + 1 : event.key === "ArrowUp" ? at - 1 : event.key === "Home" ? 0 : event.key === "End" ? live.length - 1 : null;
-        if (to === null) return;
-        event.preventDefault();
-        live[(to + live.length) % live.length].focus();
-      });
-      pop.node.append(menu);
-      pop.place(items.find((node) => node.classList.contains("on")) || items[0]);
+        const on = folder === each.path;
+        const name = el("button", { type: "button", class: `menu-item${on ? " on" : ""}`, "aria-pressed": String(on), title: each.path },
+          el("span", { class: "folder-text" }, soft(each.name)), el("span", { class: "pick-count" }, num(held(each))));
+        name.dataset.value = `folder ${each.path}`;
+        name.addEventListener("click", () => pickTo(on ? null : each.path));
+        const line = el("div", { class: "folder-row" }, twist, name);
+        line.style.setProperty("--depth", String(each.depth - 1));
+        return line;
+      }));
+      fill();
+      arrows(box_, () => [...box_.querySelectorAll(".menu-item")]);
+      pop.node.append(box_);
+      const now = box_.querySelector(".menu-item.on");
+      pop.place(now || box_.querySelector(".menu-item"));
+      now?.scrollIntoView({ block: "nearest" });
     });
-    const had = pick.contains(pick.getRootNode().activeElement);
-    pick.replaceChildren(el("div", { class: "control showing-control" }, button));
-    if (had) button.focus({ preventScroll: true });
+    return el("div", { class: "control" }, button);
   }
 
   input.addEventListener("input", () => {

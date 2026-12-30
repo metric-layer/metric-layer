@@ -189,6 +189,7 @@ class EngineAPI(Protocol):
     def dimensions(self, metric: str) -> list[str]: ...
     def entities(self, metric: str) -> list[str]: ...
     def row_entities(self, metric: str) -> set[str]: ...
+    def entity_paths(self, metric: str) -> dict[str, str]: ...
     def dimension_label(self, name: str) -> str: ...
     def check_dimension(self, name: str, metrics: Sequence[str]) -> None: ...
     def time_dimensions_of(self, metric: str) -> dict[str, str]: ...
@@ -220,8 +221,10 @@ def listed_dimensions(engine: EngineAPI, metric: str) -> list[dict]:
     own model's too, like order__amount) and the entities that name a thing (brand:
     group by its key, or filter by keys). Left out: metric_time (a grain stands for
     it), the dates of the entity that identifies the metric's rows (metric_time
-    covers them) and that entity itself (2.4.4). Any engine: only EngineAPI's calls."""
+    covers them) and that entity itself (2.4.4). An entity has the name a group-by
+    takes: channel__channel_group for one two joins away. Any engine: only EngineAPI's calls."""
     rows = engine.row_entities(metric)
+    reached = engine.entity_paths(metric)
     found = []
     for name in engine.dimensions(metric):
         time = name in engine.time_dimensions
@@ -230,7 +233,7 @@ def listed_dimensions(engine: EngineAPI, metric: str) -> list[dict]:
         found.append({"name": name, "label": engine.dimension_label(name), "kind": "time" if time else "category"})
     for name in engine.entities(metric):
         if name not in rows:
-            found.append({"name": name, "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
+            found.append({"name": reached.get(name, name), "label": f"{engine.dimension_label(name)} key", "kind": "entity"})
     return found
 
 
@@ -861,17 +864,20 @@ class Engine:
         """Each entity a metric reaches through others, by name, with the name a
         group-by gives it: {"channel_group": "channel__channel_group"} (12.2.7).
         MetricFlow lists such an entity by its own name only; the path comes from
-        the dimensions that join through it."""
+        the dimensions that join through it. One the metric's own table has too
+        keeps its own name."""
         self.check_metric(metric)
         cache = self.__dict__.setdefault("_entity_paths", {})
         if metric not in cache:
             with self._compiling:
                 items = self._mf.simple_dimensions_for_metrics([metric])
+            joins = [[link.element_name for link in item.entity_links or ()] for item in items]
+            direct = {links[0] for links in joins if links}
             found: dict[str, str] = {}
-            for item in items:
-                links = [link.element_name for link in item.entity_links or ()]
+            for links in joins:
                 for i in range(1, len(links)):
-                    found.setdefault(links[i], "__".join(links[: i + 1]))
+                    if links[i] not in direct:
+                        found.setdefault(links[i], "__".join(links[: i + 1]))
             cache[metric] = found
         return dict(cache[metric])
 

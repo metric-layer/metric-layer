@@ -1,5 +1,5 @@
 // The page's paths, under basePath (contracts.md 2.5.5): / (the first dashboard),
-// /dashboards/{name}, /metrics, /metrics/{name}, /explore and /mcp. A full path is basePath +
+// /dashboards (all of them, in their folders), /dashboards/{name}, /metrics, /metrics/{name}, /explore and /mcp. A full path is basePath +
 // page path + "?query", the form the host's router and onNavigate use.
 
 export function parse(fullPath, basePath = "") {
@@ -21,6 +21,7 @@ export function parse(fullPath, basePath = "") {
     return old ? { page: "dashboard", name: old, old: true, query } : { page: "home", query };
   }
   const [first, name] = parts;
+  if (first === "dashboards" && parts.length === 1) return { page: "dashboards", query };
   if (first === "dashboards" && parts.length === 2) return { page: "dashboard", name, query };
   if (first === "metrics" && parts.length === 1) return { page: "metrics", query };
   if (first === "metrics" && parts.length === 2) return { page: "metric", name, query };
@@ -31,6 +32,7 @@ export function parse(fullPath, basePath = "") {
 
 export function href(basePath, route) {
   const page = {
+    dashboards: () => "/dashboards",
     dashboard: () => `/dashboards/${encodeURIComponent(route.name)}`,
     metrics: () => "/metrics",
     metric: () => `/metrics/${encodeURIComponent(route.name)}`,

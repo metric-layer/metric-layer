@@ -34,9 +34,11 @@ import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el, scrollBack, scrollerOf } from "./dom.js";
 import { listen } from "./events.js";
+import { renderDashboardsPage } from "./pages/dashboards.js";
 import { DATA_TABS, hostData } from "./pages/data.js";
 import { renderMcpPage } from "./mcp.js";
 import { renderMetricsPage } from "./metrics.js";
+import { pageTurns } from "./motion.js";
 import { allowed, events as registeredEvents, mounts as registeredMounts, pages as registeredPages } from "./registry.js";
 import { href, parse } from "./router.js";
 import { createShell } from "./shell.js";
@@ -142,6 +144,19 @@ export function mount(root, options = {}) {
     refresh: () => { if (shown !== null) show(shown, { keep: true, fresh: true }); },
   });
 
+  // The page that comes in starts at its top. A host's page may hold more than ours: it goes up only
+  // as far as it would have, had our part been empty for a moment.
+  const turns = pageTurns(shell.main, () => {
+    const scroller = scrollerOf(shell.main);
+    if (sidebar) {
+      scroller.scrollTop = 0;
+      return;
+    }
+    shell.main.hidden = true;
+    void scroller.scrollTop; // the browser measures the page without it
+    shell.main.hidden = false;
+  });
+
   let shown = null; // the full path on screen
   let showing = 0; // counts calls to show(), so an older one stops drawing
   let started = false;
@@ -149,6 +164,7 @@ export function mount(root, options = {}) {
   let stop = () => {}; // ends the shown page's timers
   let label = null; // the source chip, kept when /project can't be read
   let builtAt = null; // the build on screen: a newer one reloads everything
+  let code = null; // ml's own code on screen, which only make dev names: other code reloads the page
   let stopEvents = null; // ends ml dev's event stream
   let unmounted = false;
   let hooks = null; // what registerMount's and registerEvent's functions are given
@@ -217,6 +233,16 @@ export function mount(root, options = {}) {
     });
   }
 
+  // Which page an address is: its path, and what it names there (registerPage's `names`). The rest of
+  // it is what is picked on that page.
+  function pageOf(fullPath) {
+    const path = pathOf(fullPath);
+    const page = registeredPages().find((each) => path === `${settings.basePath}${each.path}`);
+    const names = path === href(settings.basePath, { page: "dashboards" }) ? ["folder"] : page ? page.names : [];
+    const query = new URLSearchParams(String(fullPath).split("?")[1] || "");
+    return JSON.stringify([path, ...names.map((name) => query.get(name))]);
+  }
+
   function go(fullPath, { replace = false } = {}) {
     const again = fullPath === shown; // the link to the page on screen adds no history
     if (settings.onNavigate) {
@@ -259,7 +285,8 @@ export function mount(root, options = {}) {
     const back = owns && (moved || !started) ? entryOf() : null;
     open = { ...(entryOf().open || {}) };
     last = null;
-    keep = keep || (started && shown !== null && pathOf(shown) === pathOf(fullPath));
+    keep = keep || (started && shown !== null && pageOf(shown) === pageOf(fullPath));
+    const first = !started; // nothing on screen yet
     started = true;
     stop();
     stop = () => {};
@@ -314,12 +341,12 @@ export function mount(root, options = {}) {
     await styled;
     if (stale()) return;
     const main = shell.main;
-    if (!keep) {
+    const untitled = () => { if (settings.chrome === "full") document.title = "ml"; };
+    if (keep) main.classList.add("refreshing");
+    else if (first || settings.print) {
       main.replaceChildren(el("p", { class: "muted" }, "Loading…"));
-      if (settings.chrome === "full") document.title = "ml";
-    } else {
-      main.classList.add("refreshing");
-    }
+      untitled();
+    } else turns.begin({ returns: moved }); // the page being left stays until this one draws
     shell.busy(true);
     const route = parse(fullPath, settings.basePath);
     if (route.page === "dashboard" && route.old) {
@@ -335,8 +362,10 @@ export function mount(root, options = {}) {
     const list = listing.status === "fulfilled" ? listing.value.dashboards : null;
     const dashboards = Array.isArray(list) ? list : [];
     const features = { ...PAGE, ...SERVED, ...HOSTED, ...((info && info.features) || {}), ...(settings.features || {}) };
+    // "/" is the first dashboard at the top of dashboards/, before any in a folder of its own.
+    const depth = (d) => Math.max(1, String(d.file || "").split("/").length - 1);
     const current = route.page === "dashboard" ? route.name
-      : route.page === "home" && dashboards.length ? dashboards[0].name : null;
+      : route.page === "home" && dashboards.length ? dashboards.reduce((a, b) => (depth(b) < depth(a) ? b : a)).name : null;
     // Pages other modules added: the ones this build and this role have.
     const can = { project: info, settings };
     const extra = registeredPages().filter((page) => (!page.feature || features[page.feature]) && allowed(can, page.action));
@@ -360,15 +389,15 @@ export function mount(root, options = {}) {
       data: dataTabs.length ? { href: `${settings.basePath}${dataTabs[0].path}`, on: section === "/data" } : null,
       runs: sidebar && extra.some((page) => page.path === RUNS) ? { href: `${settings.basePath}${RUNS}`, on: section === RUNS } : null,
     };
-    shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section, places });
+    shell.draw({ project: info, label, dashboards, route, current, features, pages: top, section, places }, turns.together);
     const parent = extra.find((page) => page.path === section);
     // A tab of Developers draws the place's title and tabs itself; a page under one gets them as the shell's row.
     const dataRow = dataTab && added.path !== dataTab.path
       ? dataTabs.map((tab) => ({ href: `${settings.basePath}${tab.path}`, label: tab.label, on: tab === dataTab })) : null;
-    shell.tabs(dataRow || (tabs.length ? [
+    turns.together(() => shell.tabs(dataRow || (tabs.length ? [
       { href: `${settings.basePath}${section}`, label: parent ? parent.title : (sidebar && section === "/mcp" ? "Connect AI" : SECTIONS[section]) || section, on: !tabs.includes(added) },
       ...tabs.map((page) => ({ href: `${settings.basePath}${page.path}`, label: page.nav.label || page.title, on: page === added })),
-    ] : null));
+    ] : null)));
     shell.busy(false);
     if (!hooks) { // registerMount: once, now that the server has said what it serves
       hooks = { root: wrapper, settings, features, client, signal: mounted.signal };
@@ -402,7 +431,18 @@ export function mount(root, options = {}) {
       propose: host.propose,
       writes: host.propose ? "propose" : features.openFile ? "file" : null,
       intercept: (follow) => { if (!stale()) intercept = follow; },
-      drawing: () => { if (!stale()) result = null; },
+      // What the page shows while it asks for what it draws, when that takes a while; on a first
+      // visit at once. The same page drawn again keeps what is on screen.
+      loading: (make) => {
+        if (stale()) return;
+        if (turns.going()) turns.loading(make);
+        else if (!keep) main.replaceChildren(...make());
+      },
+      drawing: () => {
+        if (stale()) return;
+        result = null;
+        turns.drawing();
+      },
       drawn: (found) => { if (!stale()) drawn(call, found); },
     };
     const done = () => view.drawn({ blocks: 0, errors: 0 });
@@ -410,6 +450,7 @@ export function mount(root, options = {}) {
     try {
       if (project.status === "rejected") throw project.reason;
       if (info.built === false) {
+        untitled();
         notBuilt(view, listing.status === "rejected" && listing.reason.code === "not_built" ? listing.reason.message : null);
         done();
         settle();
@@ -423,22 +464,29 @@ export function mount(root, options = {}) {
         if (!stale()) settle();
         return;
       }
-      if (route.page === "home") main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/. The project's README.md shows how."));
-      else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
+      if (route.page === "home") {
+        untitled();
+        main.replaceChildren(el("p", { class: "muted" }, "No dashboards yet. Add a .yml file to dashboards/. The project's README.md shows how."));
+      } else if (route.page === "dashboards") {
+        await renderDashboardsPage(main, view);
+      } else if (route.page === "mcp" && features.mcp) renderMcpPage(main, view);
       else if ((route.page === "metrics" || route.page === "metric") && features.metrics) await renderMetricsPage(main, view, route.name);
       else if (added && (route.page !== "explore" || features.explore)) {
         if (settings.chrome === "full") document.title = (sidebar && FULL_TITLES[added.path]) || added.title;
-        if (!keep) main.replaceChildren();
+        if (!keep && !turns.going()) main.replaceChildren();
         await added.render(main, { ...view, entry: added, rest: rest.slice(added.path.length) });
-      } else if (route.page === "explore" && features.explore) main.replaceChildren(el("p", { class: "muted" }, "Explore isn't built yet in this version of ml."));
-      else main.replaceChildren(el("p", { class: "muted" }, sidebar ? "Nothing here. Pick a page from the menu." : "Nothing here. Pick a dashboard above."));
+      } else {
+        untitled();
+        main.replaceChildren(el("p", { class: "muted" }, route.page === "explore" && features.explore ? "Explore isn't built yet in this version of ml."
+          : sidebar ? "Nothing here. Pick a page from the menu." : "Nothing here. Pick a dashboard above."));
+      }
       if (stale()) return;
       main.classList.remove("refreshing");
       done();
       settle();
     } catch (error) {
       if (stale() || error.code === "aborted") return;
-      if (settings.chrome === "full") document.title = "ml";
+      untitled();
       const state = error.code === "not_built" ? el("p", { class: "muted" }, error.message) : el("div", { class: "error", role: "alert" }, error.message);
       main.classList.remove("refreshing");
       main.replaceChildren(state);
@@ -456,6 +504,8 @@ export function mount(root, options = {}) {
     const again = () => { if (shown !== null) show(shown, { keep: true }); };
     stopEvents = listen(settings.apiBase, {
       hello: (data) => {
+        if (data.code && code && data.code !== code) return location.reload();
+        code = data.code || null;
         shell.banner("down", null);
         // Another build than the one on screen, the first one included: a page loaded before
         // the first build draws when ml dev comes back with it.
@@ -552,6 +602,7 @@ export function mount(root, options = {}) {
       if (unmounted) return;
       unmounted = true;
       stop();
+      turns.stop();
       stopEvents?.();
       controller?.abort();
       mounted.abort();
@@ -562,8 +613,7 @@ export function mount(root, options = {}) {
       window.removeEventListener("pagehide", write);
       forget();
       theme.dispose();
-      stylesheet.remove();
-      wrapper.remove();
+      shadow.replaceChildren(); // the page, its styles and those its parts added
       for (const done of waiting.splice(0)) done({ ...GONE });
       if (MOUNTS.get(root) === handle) MOUNTS.delete(root);
     },

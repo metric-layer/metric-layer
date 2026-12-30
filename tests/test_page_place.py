@@ -119,10 +119,7 @@ def test_the_group_by_row_under_the_chart(site, page):
         quiet(page)
         assert option.get_attribute("aria-pressed") == str(grouped).lower() and abs(top_of(option) - before) < 3, grouped
         assert page.locator(".split-note").inner_text() == (
-            "The chart is grouped by Brand. Show the chart" if grouped else "Pick one to group the chart by it. Show the chart")
-    page.get_by_role("button", name="Show the chart").evaluate("(node) => node.click()")
-    page.wait_for_timeout(900)
-    assert -5 < top_of(page.locator(".doing-card")) < 60
+            "The chart is grouped by Brand." if grouped else "Pick one to group the chart by it.")
 
 
 def test_room_lent_below_is_given_back(site, page):

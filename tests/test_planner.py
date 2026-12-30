@@ -384,6 +384,9 @@ class ProtocolOnly:
     def row_entities(self, metric):
         return set()
 
+    def entity_paths(self, metric):
+        return {}
+
     def dimension_label(self, name):
         return name
 

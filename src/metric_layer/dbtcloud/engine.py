@@ -298,12 +298,14 @@ class DbtCloudEngine:
     def entity_paths(self, metric: str) -> dict[str, str]:
         """Each entity a metric reaches through others, with the name a group-by
         gives it ({"channel_group": "channel__channel_group"}), from its dimensions'
-        names (12.2.7)."""
+        names (12.2.7). One the metric's own table has too keeps its own name."""
+        joins = [name.split("__")[:-1] for name in self.dimensions(metric)]
+        direct = {links[0] for links in joins if links}
         found: dict[str, str] = {}
-        for name in self.dimensions(metric):
-            links = name.split("__")[:-1]
+        for links in joins:
             for i in range(1, len(links)):
-                found.setdefault(links[i], "__".join(links[: i + 1]))
+                if links[i] not in direct:
+                    found.setdefault(links[i], "__".join(links[: i + 1]))
         return found
 
     # ---- writing filters (NEW-1.5) -----------------------------------------------------

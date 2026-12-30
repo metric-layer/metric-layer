@@ -4,7 +4,7 @@
 // own; while it can't, the page says so.
 //
 // listen(apiBase, handlers) -> stop().  handlers, each optional:
-//   hello({builtAt}), dashboardChanged({name, file}), needsBuild({message}),
+//   hello({builtAt, code}), dashboardChanged({name, file}), needsBuild({message}),
 //   needsRestart({message}), built({builtAt}), catalogChanged(), mcpCall(line),
 //   down(isDown)
 // more: [{name, call}], the events other modules registered (registerEvent): call(data).

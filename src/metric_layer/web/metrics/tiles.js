@@ -8,6 +8,7 @@
 
 import { el } from "../dom.js";
 import { plural } from "../format.js";
+import { icon } from "../icons.js";
 
 // 4,800: a count as the page writes it.
 export const num = (n) => Number(n || 0).toLocaleString("en-US");
@@ -130,6 +131,9 @@ export function pageOf(query) {
 const FORMAT_GLYPHS = { count: ["#", "A count"], currency: ["$", "Money"], percent: ["%", "A percentage"], number: ["1.2", "A number"] };
 
 // "#", "$", "%": what a metric's number is, as the lists and the picker mark it.
+// What everything predicted wears beside its name: a small word in orange, never a frame.
+export const predictedLabel = (title = null) => el("span", { class: "forecast-tag", ...(title ? { title } : {}) }, icon("trend", 13), "Predicted");
+
 export function formatGlyph(format) {
   const [glyph, says] = FORMAT_GLYPHS[String(format || "count")] || [];
   return glyph ? el("span", { class: "format-glyph", "aria-hidden": "true", title: says }, glyph) : null;

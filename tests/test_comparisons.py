@@ -596,6 +596,9 @@ class StandInEngine:
     def row_entities(self, metric: str) -> set:
         return set()
 
+    def entity_paths(self, metric: str) -> dict:
+        return {}
+
     def dimensions(self, metric: str) -> list:
         return []
 

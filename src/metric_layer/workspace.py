@@ -185,7 +185,9 @@ def read_dashboard_file(path: Path, where: str) -> bytes:
 
 
 class FileStore(DashboardStore):
-    """dashboards/*.yml: one file per dashboard, named after the dashboard."""
+    """dashboards/, with any folders inside it: one .yml file per dashboard, named after
+    the dashboard. A folder only sorts them: the name is the file's own, so a dashboard
+    keeps its address when its file moves, and no two may share one."""
 
     def __init__(self, folder: Path, label: str | None = None, read_only: bool = False, origin: str = "file"):
         self.folder = Path(folder)
@@ -196,31 +198,57 @@ class FileStore(DashboardStore):
 
     def paths(self, strict: bool = False) -> list[Path]:
         """The dashboards as every reader sees them (ml dev, ml build, ml bundle):
-        the *.yml entries, no hidden ones (editor locks, macOS ._ files), named by
-        the one file-name rule. A folder or link named like a dashboard is listed,
-        so its problem shows (reading it says what it is). `strict` refuses a name
-        no bundle can carry instead of leaving it out (ml build)."""
-        if not self.folder.is_dir():
-            return []
+        the *.yml entries of the folder and of the folders in it, no hidden ones
+        (editor locks, macOS ._ files), named by the one file-name rule. A folder or
+        link named like a dashboard is listed, so its problem shows (reading it says
+        what it is); a link to a folder isn't followed. `strict` refuses what no
+        bundle can carry instead of leaving it out, and two files of one name (ml build)."""
         found = []
-        for path in sorted(self.folder.glob("*.yml"), key=lambda path: path.name):  # Windows sorts paths without case
-            if path.name.startswith("."):
-                continue
-            if not safe_segment(path.name):
-                if strict:
-                    raise ProjectError(f"{self.label}/{path.name!r} can't be a dashboard's file name: {NAME_RULE}")
-                continue
-            found.append(path)
+        for current, folders, files in os.walk(self.folder):
+            here = Path(current)
+            listed = [name for name in (*files, *folders) if name.endswith(".yml") and not name.startswith(".")]
+            inside = [name for name in folders if not name.endswith(".yml") and not name.startswith(".")]
+            for name in (*listed, *inside):
+                if strict and not safe_segment(name):
+                    raise ProjectError(f"{self._shown(here)}/{name!r} can't be a dashboard's file name: {NAME_RULE}")
+            found += [here / name for name in listed if safe_segment(name)]
+            folders[:] = [name for name in inside if safe_segment(name)]  # where the walk goes on
+        # By name, then the one nearest the top. (Windows sorts paths without case.)
+        found.sort(key=lambda path: (path.name, len(path.parts), path.as_posix()))
+        if strict:
+            for first, second in zip(found, found[1:], strict=False):
+                if first.name == second.name:
+                    raise ProjectError(self._twice([first, second]))
         return found
 
+    def _shown(self, path: Path) -> str:
+        """A path as messages name it, from the project's folder."""
+        inside = path.relative_to(self.folder).as_posix()
+        return self.label if inside == "." else f"{self.label}/{inside}"
+
+    def _twice(self, paths: list[Path]) -> str:
+        return (f"{' and '.join(self._shown(path) for path in paths)} have the same name, and a dashboard is known by "
+                "its file's name. Rename one of them.")
+
+    def _named(self, name: str) -> list[Path]:
+        # Only files already in the folder, so a name can never reach another path.
+        return [path for path in self.paths() if path.stem == name]
+
+    def path(self, name: str) -> Path | None:
+        """The file of a dashboard, in whichever folder it is."""
+        return next(iter(self._named(name)), None)
+
     def names(self) -> list[str]:
-        return [path.stem for path in self.paths()]
+        return list(dict.fromkeys(path.stem for path in self.paths()))
 
     def read(self, name: str, version: int | None = None) -> str | None:
-        # Only names already in the folder, so a name can never reach another path.
-        if name not in self.names():
+        found = self._named(name)
+        if not found:
             return None
-        return read_dashboard_file(self.folder / f"{name}.yml", self.where(name)).decode("utf-8")
+        where = self._shown(found[0])
+        if len(found) > 1:
+            raise FileError(where, 1, self._twice(found))
+        return read_dashboard_file(found[0], where).decode("utf-8")
 
     def write(self, name: str, text: str, context: SaveContext | None = None) -> None:
         self.check_writable(name)
@@ -228,9 +256,9 @@ class FileStore(DashboardStore):
             raise ProjectError(f"{name!r} can't be a dashboard file name.")
         with self._lock:
             self.folder.mkdir(parents=True, exist_ok=True)
-            path = self.folder / f"{name}.yml"
+            path = self.path(name) or self.folder / f"{name}.yml"  # saved over where it is; a new one at the top
             # A new file of our own (O_EXCL), never a path someone planted a link at.
-            handle, partial = tempfile.mkstemp(dir=self.folder, prefix=f".{name}.yml.", suffix=".saving")
+            handle, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{name}.yml.", suffix=".saving")
             try:
                 with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
                     out.write(text)  # the text's own line endings
@@ -245,7 +273,8 @@ class FileStore(DashboardStore):
         return None
 
     def where(self, name: str) -> str:
-        return f"{self.label}/{name}.yml"
+        path = self.path(name)
+        return self._shown(path) if path else f"{self.label}/{name}.yml"
 
     def info(self, name: str) -> DashboardInfo:
         return DashboardInfo(name=name, origin=self.origin, editable=not self.read_only, version=None)
@@ -253,6 +282,9 @@ class FileStore(DashboardStore):
     def check_writable(self, name: str) -> None:
         if self.read_only:
             raise ProjectError(f"{self.where(name)} is read-only here. Change the file in the repo instead.")
+        found = self._named(name)
+        if len(found) > 1:
+            raise ProjectError(self._twice(found))
 
 
 class LayeredStore(DashboardStore):
@@ -338,8 +370,21 @@ MetricOverrides.EMPTY = MetricOverrides()
 
 
 def project_files(project: Project) -> dict[str, Path]:
-    """Where a bookmark and a forecast are set, wherever ml.yml puts the two files."""
-    return {"catalog": Path(project.catalog_file), "predictions": Path(project.predictions) / "predictions.yml"}
+    """The files the pages name, wherever ml.yml puts them: where a bookmark and a forecast are set,
+    ml.yml itself, and the jobs."""
+    return {"catalog": Path(project.catalog_file), "predictions": Path(project.predictions) / "predictions.yml",
+            "project": Path(project.root) / "ml.yml", "jobs": Path(project.root) / "jobs.yml"}
+
+
+def _project_folders(project: Project) -> dict[str, str]:
+    """The folders a page of many files names, each ending in /: the dbt project, and its models. One
+    that isn't there, or is the project's own folder, has no name to show."""
+    from .dbtprofile import first_path
+
+    pipeline = Path(project.pipeline)
+    models = pipeline / first_path(pipeline, "model-paths", "models")
+    named = {key: _inside(project.root, path) for key, path in (("pipeline", pipeline), ("models", models)) if path.is_dir()}
+    return {key: f"{name}/" for key, name in named.items() if name != "."}
 
 
 def _inside(root: Path, path: Path) -> str:
@@ -429,7 +474,7 @@ class Workspace:
         self._not_built: str | None = None
         self._state = _State()
         self._title = ""
-        # The files a metric's page names (GET /project's `files`), as paths in the project's folder.
+        # The files and folders the pages name (GET /project's `files`), as paths in the project's folder.
         self.files = {"catalog": "catalog.yml", "predictions": "predictions/predictions.yml"}
 
     @property
@@ -456,7 +501,8 @@ class Workspace:
                         locked=locked, timezone=zone, kind=target.type, credentials=credentials,
                         calendar=project.calendar)
         workspace._title = project.title
-        workspace.files = {key: _inside(project.root, path) for key, path in project_files(project).items()}
+        workspace.files = {**{key: _inside(project.root, path) for key, path in project_files(project).items()},
+                           **_project_folders(project)}
         workspace._build_info_file = target.folder / "sync.json" if target.type == "dbt_cloud" else target.build_info
         if target.path is not None and target.path.exists() and not target.manifest.exists():
             workspace._not_built = "Built with an older ml. Run ml build once."

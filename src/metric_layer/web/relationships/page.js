@@ -84,7 +84,7 @@ function role(model, column) {
 }
 
 export async function renderRelationships(main, view) {
-  if (!main.querySelector(".rel-page")) main.replaceChildren(skeleton());
+  view.loading(() => [skeleton()]);
   const [data, listed] = await Promise.all([
     view.api.get("/relationships"),
     // The metrics' labels, for "Gross adds and Spend can be grouped by …" (names stand in without

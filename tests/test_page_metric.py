@@ -153,6 +153,18 @@ def changed(page, name: str, change) -> None:
 # ---- what it is ---------------------------------------------------------------------------------
 
 
+def worn(page, name: str) -> str:
+    """One of the page's own colours, as a node that wears it has it."""
+    return page.evaluate(f"""(name) => {{
+        const node = document.createElement("i");
+        node.style.color = `var(${{name}})`;
+        {ROOT}.querySelector(".ml").append(node);
+        const colour = getComputedStyle(node).color;
+        node.remove();
+        return colour;
+    }}""", name)
+
+
 def test_the_top_says_what_it_is_in_everyday_words(site, opened):
     o, page = opened, opened.page
     go(page, site, "cpa")
@@ -162,16 +174,18 @@ def test_the_top_says_what_it_is_in_everyday_words(site, opened):
     description = page.locator(".metric-head .metric-lede")
     assert description.inner_text() == api(site, "/metrics/cpa")["description"]
     assert description.evaluate("(node) => getComputedStyle(node).fontSize") == "16px"
-    # no file path, no code name, no Open the file above the cards
+    # the file that defines it is over everything; no code name and no button beside the title
+    assert page.locator(".file").first.inner_text() == "pipeline/models/metrics.yml"
     assert page.locator(".metric-head .file, .metric-head .name-chip, .metric-head .actions").count() == 0
     # the cards, in order; the line of stops (where it sits, from raw data to dashboards) is under How it's doing
     assert page.evaluate(f"""() => [...{ROOT}.querySelector('.metric-head').parentElement.children].filter((each) => !each.hidden)
-        .map((each) => each.classList[each.classList.length - 1])""") == ["crumbs", "metric-head", "calc-card", "explore-area", "metric-flow", "more-card"]
+        .map((each) => each.classList[each.classList.length - 1])""") == ["crumbs", "file", "metric-head", "calc-card", "explore-area", "metric-flow", "more-card"]
     assert page.locator(".card h2").all_inner_texts()[:2] == ["How it's calculated", "How it's doing"]
-    # outside the rows about queries and files the page uses no modelling words
+    # outside the file's name and the rows about queries and files the page uses no modelling words
     outside = page.evaluate(f"""() => {{
         const copy = {ROOT}.querySelector('.metric-head').parentElement.cloneNode(true);
         for (const key of ['ask', 'developers']) copy.querySelector(`[data-fold=${{key}}]`)?.remove();
+        copy.querySelector('.file')?.remove();
         return copy.textContent;
     }}""")
     assert DEVELOPER_WORDS.findall(outside) == []
@@ -187,12 +201,13 @@ def test_a_predicted_metric_is_tagged_forecast_and_a_plain_one_has_no_bookmark(s
     o, page = opened, opened.page
     card = go(page, site, "predicted_gross_adds")
     assert page.locator("h1 .forecast-tag").inner_text() == "Predicted"
-    assert page.locator("h1 .forecast-tag").evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
+    assert page.locator("h1 .forecast-tag").evaluate("(node) => getComputedStyle(node).color") == worn(page, "--predicted")
     assert page.locator(".metric-head .predicted-badge").count() == 0  # the calculation says it in words
     assert card.locator(".doing-number .predicted-key").inner_text() == "Predicted"
     outside = page.evaluate(f"""() => {{
         const copy = {ROOT}.querySelector('.metric-head').parentElement.cloneNode(true);
         for (const key of ['ask', 'developers']) copy.querySelector(`[data-fold=${{key}}]`)?.remove();
+        copy.querySelector('.file')?.remove();
         return copy.textContent;
     }}""")
     assert DEVELOPER_WORDS.findall(outside) == []
@@ -205,8 +220,8 @@ def test_a_predicted_metric_is_tagged_forecast_and_a_plain_one_has_no_bookmark(s
     assert fits(o)
 
 
-def test_a_metric_the_projects_own_python_predicts_wears_the_same_pill(site, opened):
-    """`madeBy` is the project's own Python file that predicts a metric. It gets the pill of everything
+def test_a_metric_the_projects_own_python_predicts_wears_the_same_label(site, opened):
+    """`madeBy` is the project's own Python file that predicts a metric. It gets the label of everything
     predicted and says where it comes from, but it is no line into the future: its chart and dates stay."""
     o, page = opened, opened.page
     file = "predictions/customer_ltv/model.py"
@@ -225,14 +240,14 @@ def test_a_metric_the_projects_own_python_predicts_wears_the_same_pill(site, ope
     page.route("**/api/metrics/channel_count", made)
     opens: list[dict] = []
     page.route("**/api/open", lambda route: (opens.append(route.request.post_data_json), route.fulfill(json={"opened": True}))[1])
-    # the list: the same small dashed pill as a forecast's, and its tooltip names the file
+    # the list: the same small label as a forecast's, and its tooltip names the file
     page.goto(f"{site}/metrics")
     page.locator(".mrow").first.wait_for()
     tag = page.locator(".mrow[data-name='channel_count'] .forecast-tag")
     assert tag.inner_text() == "Predicted" and tag.get_attribute("title") == f"Predicted by {file}"
-    assert tag.evaluate("(node) => getComputedStyle(node).borderTopStyle") == "dashed"
+    assert tag.evaluate("(node) => getComputedStyle(node).color") == worn(page, "--predicted")
     assert page.locator(".mlist .forecast-tag").all_inner_texts() == ["Predicted", "Predicted"]  # the forecast, and this one
-    # its page: the pill, and where it comes from; the file's name opens it
+    # its page: the label, and where it comes from; the file's name opens it
     card = go(page, site, "channel_count")
     assert page.locator("h1 .forecast-tag").inner_text() == "Predicted"
     facts = page.locator(".metric-facts")
@@ -484,24 +499,30 @@ def test_the_rest_is_folded_with_a_summary_and_split_it_by_splits_the_chart(site
     body = page.locator(f".more-card #{head.get_attribute('aria-controls')}")
     assert head.get_attribute("aria-expanded") == "true" and body.is_visible()
     options = body.get_by_role("group", name="Group the chart by").get_by_role("button")
-    assert options.locator(".split-label").all_inner_texts() == ["Brand", "Channel group", "Channel"]
-    # each says the name a query uses, quietly; the keys and dates are named once, under them
-    assert options.locator(".split-name").all_inner_texts() == [each["name"] for each in api(site, "/metrics/cpa")["dimensions"] if each["kind"] not in ("time", "entity")]
-    assert body.locator(".split-also .split-name").all_inner_texts() == [each["name"] for each in api(site, "/metrics/cpa")["dimensions"] if each["kind"] in ("time", "entity")]
+    # each dimension is under the entity it belongs to, and the entity itself groups by its key
+    groups = body.locator(".split-groups > .split-group")
+    assert groups.evaluate_all("(nodes) => nodes.map((node) => [node.getAttribute('aria-label'), [...node.querySelectorAll('.split-option')].map((each) => each.dataset.dimension)])") == [
+        ["Brand", ["brand", "brand__name"]], ["Channel", ["channel", "channel__group_name", "channel__name"]]]
+    dimensions = api(site, "/metrics/cpa")["dimensions"]
+    assert sorted(options.locator(".split-name").all_inner_texts()) == sorted(each["name"] for each in dimensions if each["kind"] != "time")
+    # the dates are named once, under them
+    assert body.locator(".split-also .split-name").all_inner_texts() == [each["name"] for each in dimensions if each["kind"] == "time"]
+    pressed = lambda: [option.get_attribute("data-dimension") for option in options.all() if option.get_attribute("aria-pressed") == "true"]  # noqa: E731
+    pick = lambda name: body.locator(f".split-option[data-dimension={name}]")  # noqa: E731
     assert body.get_by_role("searchbox").count() == 0
-    options.nth(0).click()
+    pick("brand__name").click()
     page.wait_for_function("() => location.search === '?by=brand__name'")
     settled(page)
     assert card.get_by_role("button", name="Group by: Brand").count() == 1 and o.explores[-1]["by"] == ["brand__name"]
-    assert [option.get_attribute("aria-pressed") for option in options.all()] == ["true", "false", "false"]
+    assert pressed() == ["brand__name"]
     # picked in the control above, the row follows
     card.get_by_role("button", name="Group by: Brand").click()
     page.get_by_role("dialog", name="Pick a dimension").locator(".dim-option[data-name=channel__name]").click()
     page.wait_for_function("() => location.search === '?by=channel__name'")
-    assert [option.get_attribute("aria-pressed") for option in options.all()] == ["false", "false", "true"]
-    options.nth(2).click()
+    assert pressed() == ["channel__name"]
+    pick("channel__name").click()
     page.wait_for_function("() => location.search === ''")
-    assert [option.get_attribute("aria-pressed") for option in options.all()] == ["false"] * 3
+    assert pressed() == []
 
     # Used in and Related metrics: links, with why in plain words
     assert [squash(text) for text in row(page, "used").locator("li").all_inner_texts()] == ["Channels and brands dashboard", "Growth overview dashboard"]
@@ -537,12 +558,12 @@ def test_rows_with_nothing_to_say_are_left_out_and_a_long_list_can_be_searched(s
     assert page.locator(".more-card .fold-title").all_inner_texts() == ["Group by", "Ask for it", "Where it's defined", "Recent explores"]
     assert squash(row(page, "split", open_=False).locator(".fold-sum").inner_text()) == "Way 00, Way 01, Way 02 and 12 more"
     body = row(page, "split")
-    search = body.get_by_role("searchbox", name="Search 15 ways to group")
-    assert body.locator(".split-option:visible").count() == 15
+    search = body.get_by_role("searchbox", name="Search 16 ways to group")
+    assert body.locator(".split-option:visible").count() == 16  # and the entity they belong to
     search.fill("way 1")
-    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Way 10", "Way 11", "Way 12", "Way 13", "Way 14"]
+    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Order", "Way 10", "Way 11", "Way 12", "Way 13", "Way 14"]
     search.fill("way_07")  # the name finds it too
-    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Way 07"]
+    assert body.locator(".split-option:visible .split-label").all_inner_texts() == ["Order", "Way 07"]
     search.fill("zzz")
     assert body.locator(".split-option:visible").count() == 0 and body.locator(".split-none").inner_text() == "Nothing matches “zzz”."
     assert fits(o)
@@ -674,7 +695,7 @@ def test_names_that_are_markup_stay_text(site, opened):
     assert page.locator("h1 .metric-title").inner_text() == EVIL
     assert page.locator(".crumbs a").nth(1).inner_text() == EVIL
     assert page.locator(".crumbs a").nth(1).get_attribute("href") == "/metrics?category=%3Cimg+src%3Dx+onerror%3Dalert%281%29%3E"
-    assert page.locator(".split-option .split-label").first.inner_text() == EVIL
+    assert page.locator(".split-option[data-dimension=brand__name] .split-label").inner_text() == EVIL
     assert squash(row(page, "related").locator("li").inner_text()) == f"{EVIL} {EVIL}"
     assert page.locator(".doing-card .block-menu-button").get_attribute("aria-label") == f"More: {EVIL}"
     text = page.evaluate(f"{ROOT}.querySelector('.metric-head').parentElement.textContent")
@@ -723,7 +744,7 @@ def test_a_host_mounts_the_page_in_its_own_frame(site, opened):
         assert card.locator(".control-dates").bounding_box()["width"] > 400
     assert page.evaluate(f"{ROOT}.querySelector('.metric-head').parentElement.scrollWidth") <= 560
     # a pick goes to the host's router, under its base path
-    row(page, "split").get_by_role("button", name="Brand").click()
+    row(page, "split").locator(".split-option[data-dimension=brand__name]").click()
     page.wait_for_function("() => window.went.length > 0")
     assert page.evaluate("window.went.at(-1)") == "/acme/production/metrics/cpa?by=brand__name"
 

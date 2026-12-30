@@ -16,9 +16,9 @@ run also installs what ml needs and makes the sample.
 
 | You changed | To see it |
 |---|---|
-| The pages, `src/metric_layer/web/` | Reload the browser |
-| Python, `src/metric_layer/` | Stop `make dev` with Ctrl+C and run it again |
-| The sample, `src/metric_layer/template/` | `make demo`, which deletes `scratch/demo` and makes it again |
+| The pages, `src/metric_layer/web/` | Nothing: the browser reloads by itself |
+| Python, `src/metric_layer/` | Nothing: the server restarts, then the browser reloads |
+| The sample, `src/metric_layer/template/` | Stop `make dev` with Ctrl+C, then `make demo`, which deletes `scratch/demo` and makes it again |
 
 For another port: `make dev PORT=4032`.
 

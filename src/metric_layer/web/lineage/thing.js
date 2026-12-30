@@ -6,6 +6,8 @@
 //
 // Top to bottom, the same for every kind:
 //
+//   its file        over its name, as on every page (../fileline.js): its folders, each a link to
+//                   the Tables list on that folder, and its file: a press opens it, or copies its path
 //   what it is      its tile in its kind's colour, its name, its kind, Predicted when it is, and
 //                   the first paragraph of what the project says of it (two lines; "Show all of it"
 //                   opens the whole of it in a sheet over the page). Where the project says
@@ -14,9 +16,7 @@
 //                     what it is     Type (Table, View, Incremental table…), each setting the
 //                                    project set for it under its own caption, and its rows
 //                     where it is    In the warehouse (its full name, with a button that copies
-//                                    it), In the project (its folders, each a link to the Tables
-//                                    list on that folder, and its file: a press opens it, or
-//                                    copies its path), Described in (the file that describes it)
+//                                    it), Described in (the file that describes it)
 //   where it sits   the line of stops with this thing in the middle: how much is Upstream of it and
 //                   how much Downstream; each number opens the list, nearest first (parts.js's
 //                   strip). A thing with nothing around it says so in a sentence
@@ -39,11 +39,12 @@
 // history entry, so Back returns to the page as it was left.
 
 import { el, steadily } from "../dom.js";
+import { fileLine } from "../fileline.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
 import { sqlPart } from "../metrics/calculation.js";
-import { drawn, num, pageLink } from "../metrics/tiles.js";
+import { drawn, num, pageLink, predictedLabel } from "../metrics/tiles.js";
 import { dataCrumbs, dataTitle } from "../pages/data.js";
 import { metricsUsing } from "../models/columns.js";
 import { kindOf } from "../models/types.js";
@@ -129,25 +130,42 @@ function nearPath(path, beside) {
   return (way.length <= to.length ? way : to).join("/");
 }
 
-function about(view, graph, node, model) {
+// The file a thing is made in (a table's SQL, a seed's CSV, the file that names a raw table).
+const fileOf = (node, model) => (model ? model.file || model.sqlFile : node.file) || null;
+
+// Where a folder of the project leads: the tables of the project kept in it, or for a raw table the
+// raw tables named in it. Null for a folder that holds no table of any kind: it has nothing to open.
+function folderLink(view, graph, node) {
+  const tree = folderTree(graph);
+  return (to, name, attrs = {}) => {
+    const held = tree.byPath.get(to);
+    if (!held) return null;
+    const raw = groupOf(node) === "source" || !held.count;
+    return pageLink(view, tablesPath(view, raw ? { role: "source", folder: to } : { folder: to }), soft(name), { title: `The ${raw ? "raw tables named" : "tables"} in ${to}`, ...attrs });
+  };
+}
+
+// Its file, over its name, as on every page: the folders are links to what is kept in them.
+function whereLine(view, graph, node, model) {
   const group = groupOf(node);
+  return fileLine(view, fileOf(node, model), {
+    says: group === "seed" ? "The CSV file it is loaded from" : group === "source" ? "The file that names it" : group === "predicted" ? "The file that predicts it" : "The file that makes it",
+    open: model ? () => view.client(view.signal).post(`/models/${encodeURIComponent(model.name)}/open`, {}) : null,
+    place: folderLink(view, graph, node),
+  });
+}
+
+function about(view, graph, node, model) {
   const type = typeOf(node, model);
   const relation = (model && model.relation) || node.relation || null;
   const rowsAbout = model && typeof model.rowsAbout === "number" ? model.rowsAbout : typeof node.rows === "number" ? node.rows : null;
-  const file = model ? model.file || model.sqlFile : node.file;
   const api = () => view.client(view.signal);
-  const tree = folderTree(graph);
-  // A file where it is in the project: its folders, each a link to what is kept in it (the tables
-  // of the project in it; for a raw table, the raw tables named in it), then the file. Only a
-  // folder that holds no table of any kind has nothing to open.
+  const linked = folderLink(view, graph, node);
+  // A file kept elsewhere in the project: its folders, each a link to what is kept in it, then the file.
   const place = (path, chip) => el("span", { class: "about-path" },
     String(path).split("/").slice(0, -1).flatMap((name, at, all) => {
       const to = all.slice(0, at + 1).join("/");
-      const held = tree.byPath.get(to);
-      const raw = held && (group === "source" || !held.count);
-      const link = !held ? el("span", { class: "about-crumb" }, soft(name))
-        : pageLink(view, tablesPath(view, raw ? { role: "source", folder: to } : { folder: to }), soft(name), { class: "about-crumb", title: `The ${raw ? "raw tables named" : "tables"} in ${to}` });
-      return [link, icon("right", 11)];
+      return [linked(to, name, { class: "about-crumb" }) || el("span", { class: "about-crumb" }, soft(name)), icon("right", 11)];
     }), chip);
   const copy = relation ? el("button", { type: "button", class: "about-copy", title: "Copy the name" }, icon("copy", 13)) : null;
   if (copy) {
@@ -164,15 +182,12 @@ function about(view, graph, node, model) {
     tags.length ? fact("Tags", typed(view, "tags", tags)) : null,
     rowsAbout !== null ? fact("Rows", `About ${short(rowsAbout)}`) : null,
   ].filter(Boolean);
-  // Where it is: its name in the warehouse, its file under its folders, and the file that
-  // describes it, written from the first one's folder so the long path is there once.
+  // Where it is: its name in the warehouse, and the file that describes it, written from the folder
+  // of the file over the title so the long path is there once.
   const where = [
     relation ? fact("In the warehouse", el("span", { class: "about-name" }, el("span", { class: "mono" }, soft(said(relation))), copy)) : null,
-    file ? fact(group === "source" ? "Named in" : "In the project", place(file, fileChip(view, file,
-      group === "seed" ? "The CSV file it is loaded from" : group === "source" ? "The file that names it" : group === "predicted" ? "The file that predicts it" : "The file that makes it",
-      model ? () => api().post(`/models/${encodeURIComponent(model.name)}/open`, {}) : null))) : null,
     model && model.yamlFile ? fact("Described in", fileChip(view, model.yamlFile, "The file that describes it",
-      () => api().post(`/models/${encodeURIComponent(model.name)}/open`, { file: "yaml" }), { shown: nearPath(model.yamlFile, file) })) : null,
+      () => api().post(`/models/${encodeURIComponent(model.name)}/open`, { file: "yaml" }), { shown: nearPath(model.yamlFile, fileOf(node, model)) })) : null,
     // The Python file that predicts it is kept elsewhere in the project: under its own folders.
     model && model.madeBy ? fact("Predicted by", place(model.madeBy, fileChip(view, model.madeBy, "The Python file that predicts it",
       defined[0] ? () => api().post("/open", { made: defined[0].name }) : null))) : null,
@@ -518,9 +533,10 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
       dataCrumbs(view, tablesPath(view)).flatMap(([name, to]) => [pageLink(view, to, name), icon("right", 12)]),
       pageLink(view, tablesPath(view, { role: group }), GROUPS[group].many)),
+    whereLine(view, graph, node, model),
     el("div", { class: "thing-hero" }, tile(node, 44, true), el("div", { class: "thing-hero-text" },
       el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: kindSays(node) }, kindWord(node)),
-        predicted ? el("span", { class: "forecast-tag", title: model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction" }, "Predicted") : null),
+        predicted ? predictedLabel(model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction") : null),
       lede, all)),
     about(view, graph, node, model));
 

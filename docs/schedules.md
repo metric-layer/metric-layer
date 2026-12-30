@@ -38,8 +38,10 @@ says how many jobs have schedules:
   Schedules   off · 2 jobs have schedules. Turn them on with ml dev --schedule.
 ```
 
-The page's **Runs** view (`/jobs`) works either way: each job with its triggers, its next runs, its last
-result, **Run now** and **Cancel**, and a live log of the running job.
+The page's **Runs** view (`/jobs`) works either way: a card for each job with what starts it, how its last run
+went, its runs so far as bars, its steps, which light up while it runs, and **Run now** or **Cancel**. The recent
+runs are listed under the cards: all of them, the failed ones or one job's. A run has a page of its own, with its
+steps, its log, which grows while it runs, and the job's other runs beside them.
 
 `ml dev --bundle` serves a finished build, so it has no scheduler and no Runs view:
 

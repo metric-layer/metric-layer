@@ -480,8 +480,10 @@ def _dashboard_entry(project: Project, dashboard, digest: str) -> dict:
     entry = {"name": dashboard.name, "title": dashboard.title, "file": dashboard.file, "sha256": digest, "kind": "blocks"}
     if "dashboards" in project.parts:
         from . import parts
+        from .workspace import FileStore
 
-        entry.update(part="dashboards", file=parts.repo_file(project, "dashboards", project.dashboards / f"{dashboard.name}.yml"))
+        path = FileStore(project.dashboards).path(dashboard.name) or project.dashboards / f"{dashboard.name}.yml"
+        entry.update(part="dashboards", file=parts.repo_file(project, "dashboards", path))
     return entry
 
 

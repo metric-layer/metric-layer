@@ -133,7 +133,21 @@
 .page { max-width: 1264px; margin: 0 auto; padding: 28px 32px 48px; }
 .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .head-text { min-width: 0; }
-.file { display: flex; align-items: center; gap: 6px; font: 12px var(--mono); color: var(--muted); }
+/* Where the page comes from, over its title (fileline.js): the same small line in the same place on every page. */
+.file { position: relative; display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; font: 12px/18px var(--mono); color: var(--muted); text-align: left; cursor: pointer; touch-action: manipulation; }
+.file::after { content: ""; position: absolute; inset: -10px -6px -16px; }
+.file > svg { flex: none; }
+.file > span { min-width: 0; overflow-wrap: anywhere; }
+/* A table's page, and a dashboard's: the folders are links to what is kept in them, and the file's name is what opens it. */
+.file.is-path { cursor: default; }
+.file.is-path::after { content: none; }
+.file-name, .file.is-path a { position: relative; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.file-name::after, .file.is-path a::after { content: ""; position: absolute; inset: -12px -1px -18px; }
+.file-slot { min-height: 18px; }
+.file + .head, .file + .thing-hero { margin-top: 8px; } /* a page of one thing: its tile and name follow */
+/* Crumbs over the line: they lead to it, so it follows close. */
+.crumbs:has(+ .file), .crumbs:has(+ .head > .head-text > .file) { margin-bottom: 0; }
+@media (hover: hover) { button.file:hover, .file-name:hover, .file.is-path a:hover { color: var(--accent-ink); } }
 h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; letter-spacing: -0.02em; }
 .description { margin: 8px 0 0; font-size: 14px; color: var(--muted); max-width: 72ch; }
 .controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 14px; margin-bottom: 20px; }
@@ -146,7 +160,7 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 
 /* ---- ml dev's own frame (chrome "full"): the sidebar Metric Layer Cloud has ----
    240 px down the left, or a 64 px rail of icons (data-sidebar="collapsed", from shell.js);
-   44 px items with 18 px icons, the page's own in soft blue, a dashboard's row indented 40 px.
+   44 px items with 18 px icons, the page's own in soft violet.
    Under 768 px a bar at the top holds the menu button, and the sidebar is a sheet from the left. */
 .skip-link { position: absolute; z-index: 70; top: 8px; left: 8px; display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-size: 14px; font-weight: 600; text-decoration: none; transform: translateY(-64px); }
 .skip-link:focus { transform: none; }
@@ -157,7 +171,7 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .side { position: relative; z-index: 30; min-width: 0; background: var(--card); border-right: 1px solid var(--line); }
 .side-in { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
 .side-brand { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px 20px 4px; min-width: 0; }
-.side .brand, .phone-bar .brand { min-width: 0; min-height: 44px; color: var(--ink); text-decoration: none; border-radius: 8px; }
+.side .brand, .phone-bar .brand { min-width: 0; min-height: 44px; padding: 0; border: none; background: none; color: var(--ink); text-align: left; border-radius: 8px; }
 .side .brand-name, .phone-bar .brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-button { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border: none; border-radius: 8px; background: none; color: var(--ink); }
 .bar-button:hover { background: var(--sunken); }
@@ -166,27 +180,10 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .nav-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px; border: none; border-radius: 8px; background: none; color: var(--ink-2); font-size: 14px; font-weight: 500; text-align: left; text-decoration: none; }
 .nav-item:hover { background: var(--sunken); color: var(--ink); }
-.nav-item.on { background: var(--accent-bg); color: var(--accent-ink); font-weight: 600; }
-.nav-item.open { color: var(--accent-ink); font-weight: 600; }
+.nav-item.on { position: relative; z-index: 0; color: var(--accent-ink); font-weight: 600; }
+.nav-item.on::before { content: ""; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--accent-bg); } /* the pill, which slides from item to item (motion.js) */
 .nav-item > svg { flex: none; }
 .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-row { position: relative; display: flex; align-items: center; }
-.nav-row > .nav-item { padding-right: 40px; }
-.nav-fold { position: absolute; right: 5px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: none; color: var(--muted); }
-/* The arrow is small to look at, and 44 px tall to press. */
-.nav-fold::after { content: ""; position: absolute; inset: -8px -5px; }
-.nav-fold:hover { background: var(--line); color: var(--ink); }
-.nav-fold svg { transition: transform 0.15s; }
-.nav-fold.folded svg { transform: rotate(-90deg); }
-.nav-sub { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
-.nav-sub .nav-item { padding-left: 40px; }
-.nav-sub .nav-label { padding: 6px 0; white-space: normal; overflow-wrap: anywhere; }
-.nav-sub .nav-item.broken svg { color: var(--bad); }
-.nav-find { width: 100%; margin: 2px 0 4px; font-size: 13px; }
-/* The whole list, past eight dashboards: it scrolls by itself, so Metrics and Data stay in reach. */
-.nav-boards.whole { max-height: 322px; overflow-y: auto; overscroll-behavior: contain; }
-.nav-more { color: var(--muted); font-size: 13px; }
-.nav-none { padding: 10px 12px 10px 40px; font-size: 13px; color: var(--muted); }
 .side-foot { flex: none; padding: 8px 12px 14px; }
 .foot-nav { padding-bottom: 8px; }
 .foot-quiet { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--hair); }
@@ -194,15 +191,9 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .quiet-row::after { content: ""; position: absolute; inset: -4px 0; }
 .quiet-row:hover { background: var(--sunken); color: var(--ink); }
 .quiet-row > svg { flex: none; }
-.here-holder { position: relative; }
-.here { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 4px 8px; border: none; border-radius: 8px; background: none; text-align: left; }
-.here:hover, .here[aria-expanded="true"] { background: var(--sunken); }
-.here-dot { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent-bg); color: var(--accent-ink); }
-.here-text { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; line-height: 1.3; }
-.here-name { font-size: 13px; font-weight: 600; color: var(--ink); }
-.here-line { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.here-chevron { display: grid; flex: none; color: var(--muted); }
-/* A menu beside a sidebar button (This computer's, the rail's dashboards): shell.js places it. */
+.quiet-row[aria-expanded="true"] { background: var(--sunken); color: var(--ink); }
+.theme-row path { stroke-width: 1; } /* drawn on a smaller grid than the icon over it: the same line */
+/* A menu beside a sidebar button (Theme's): shell.js places it. */
 .pop.side-pop { position: fixed; top: 0; left: 0; min-width: 232px; }
 .side-pop .menu-item { flex: none; } /* a long list scrolls; its rows keep their height */
 .menu-item.side-row { justify-content: flex-start; flex-wrap: nowrap; gap: 8px; width: 100%; min-height: 40px; font-weight: 400; }
@@ -210,21 +201,16 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .side-tick { display: grid; place-items: center; flex: none; width: 18px; color: var(--muted); }
 .side-row[aria-pressed] .side-tick { color: var(--accent); }
 .side-row[aria-pressed="false"] .side-tick svg { visibility: hidden; }
-.ml[data-busy] .side-row.refresh svg { animation: spin 0.9s linear infinite; }
-.side-facts { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 8px; max-width: 240px; font-size: 12px; line-height: 1.5; color: var(--muted); }
-.side-facts p { margin: 0; white-space: normal; }
 .phone-bar, .side-scrim { display: none; }
 /* While a job runs, jobs.js says so here, on every page. */
 .status-slot { display: flex; padding: 10px 32px 0; max-width: 1264px; margin: 0 auto; }
 .status-slot:not(:has(> :not([hidden]))) { display: none; }
 @media (min-width: 768px) {
   .ml[data-sidebar="collapsed"] .frame { grid-template-columns: 64px minmax(0, 1fr); }
-  .ml[data-sidebar="collapsed"] .side :is(.nav-label, .brand-name, .here-text) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .ml[data-sidebar="collapsed"] .side :is(.nav-fold, .nav-sub, .here-chevron) { display: none; }
+  .ml[data-sidebar="collapsed"] .side :is(.nav-label, .brand-name) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ml[data-sidebar="collapsed"] .side-brand { justify-content: center; padding-left: 0; padding-right: 0; }
   .ml[data-sidebar="collapsed"] :is(.side-nav, .side-foot) { padding-left: 8px; padding-right: 8px; }
-  .ml[data-sidebar="collapsed"] .side :is(.nav-item, .quiet-row, .here) { justify-content: center; padding-left: 0; padding-right: 0; }
-  .ml[data-sidebar="collapsed"] .nav-item.open { background: var(--accent-bg); }
+  .ml[data-sidebar="collapsed"] .side :is(.nav-item, .quiet-row) { justify-content: center; padding-left: 0; padding-right: 0; }
 }
 @media (max-width: 767px) {
   .frame { display: block; }
@@ -242,14 +228,15 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 @keyframes sheet-in { from { transform: translateX(-100%); } }
 @media (prefers-reduced-motion: reduce) {
   .ml[data-sheet] .side { animation: none; }
-  .nav-fold svg { transition: none; }
-  .ml[data-busy] .side-row.refresh svg { animation: none; }
 }
 /* The tabs of Developers (pages/data.js): Overview, Tables, Exports, on a line. */
 .line-tabs { display: flex; gap: 4px; margin: 0 0 20px; box-shadow: inset 0 -1px 0 var(--line); overflow-x: auto; }
-.line-tab { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
+.line-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .line-tab:hover { color: var(--ink); }
-.line-tab.on { color: var(--accent-ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.line-tab.on { color: var(--accent-ink); font-weight: 600; }
+/* A name keeps the room of its bold self, so the tabs stay where they are whichever is on. */
+.line-tab-name::after { content: attr(data-name); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+.line-tab-mark { position: absolute; inset: auto 0 0; height: 2px; background: var(--accent); } /* slides from tab to tab (motion.js) */
 .ml .line-tab:focus-visible { outline-offset: -2px; }
 .line-tab-count { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .data-head { margin-bottom: 16px; }
@@ -263,7 +250,7 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .ml .data-table td::before { font-family: var(--font); } /* a phone's label beside the file's name */
 
 /* ---- the grid of blocks ----
-   Narrow, cards stack: stats two to a row, everything else full width. The grid
+   Narrow, cards stack: stats two to a row (three, when there are three), everything else full width. The grid
    follows the space it has, not the window: ml dev's page has the sidebar beside
    it, and a host gives the page what it likes. The grid is a container, and 836 px
    of grid is a 900 px page less its padding. Wide, a card is as wide as the file's
@@ -272,6 +259,14 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; container-type: inline-size; }
 .card { grid-column: span var(--ml-span, var(--ml-type-span, 12)); position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 24px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
 .b-stat { --ml-type-span: 3; padding: 18px 20px 14px; gap: 10px; }
+/* Two numbers side by side share the row, and so do three; four or more take a quarter each. */
+.b-stat:not(.b-stat + .b-stat):has(+ .b-stat):not(:has(+ .b-stat + .b-stat)),
+.b-stat:not(.b-stat + .b-stat) + .b-stat:not(:has(+ .b-stat)) { --ml-type-span: 6; }
+.b-stat:not(.b-stat + .b-stat):has(+ .b-stat + .b-stat):not(:has(+ .b-stat + .b-stat + .b-stat)),
+.b-stat:not(.b-stat + .b-stat) + .b-stat:has(+ .b-stat):not(:has(+ .b-stat + .b-stat)),
+.b-stat:not(.b-stat + .b-stat) + .b-stat + .b-stat:not(:has(+ .b-stat)) { --ml-type-span: 4; --ml-narrow-span: 4; --ml-narrow-dates: none; }
+/* Too narrow for three, the third has the next row. */
+.b-stat:not(.b-stat + .b-stat) + .b-stat + .b-stat:not(:has(+ .b-stat)) { --ml-tight-span: 12; }
 .b-table { --ml-type-span: 8; }
 .b-bar { --ml-type-span: 4; }
 /* A table leaves room for one bar beside it; with none, or under a row of bars, it takes the row. */
@@ -284,7 +279,10 @@ h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; lett
 /* Print mode has its own fixed layout (below), whatever the width. */
 @container (max-width: 836px) {
   .ml:not([data-print]) .card { grid-column: span 12; }
-  .ml:not([data-print]) .b-stat { grid-column: span 6; }
+  .ml:not([data-print]) .b-stat { grid-column: span var(--ml-narrow-span, 6); }
+}
+@container (max-width: 620px) {
+  .ml:not([data-print]) .b-stat { grid-column: span var(--ml-tight-span, 6); }
 }
 @container (max-width: 520px) {
   .card { padding: 16px 16px 12px; }
@@ -321,11 +319,12 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .b-stat .empty { min-height: 36px; padding: 8px; }
 
 /* Loading: a quiet shimmer where the block will be. */
-.skeleton { border-radius: 8px; min-height: 120px; background: linear-gradient(90deg, var(--hair) 25%, var(--sunken) 50%, var(--hair) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.skeleton { border-radius: 8px; min-height: 120px; background: linear-gradient(90deg, var(--hair) 25%, var(--sunken) 50%, var(--hair) 75%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite, skeleton-in 0.2s 0.15s backwards; }
 .b-stat .skeleton { min-height: 64px; }
 .b-line .skeleton, .b-area .skeleton, .b-column .skeleton { min-height: var(--chart-height); }
 .b-footnote .skeleton { min-height: 40px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+@keyframes skeleton-in { from { opacity: 0; } } /* an answer that is in at once shows none */
 @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
 
 /* A block that couldn't load: its message, its file and line when it has them. */
@@ -381,9 +380,10 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 .b-stat.predicted { border: 1px dashed var(--predicted-line); box-shadow: none; }
 .stat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .stat-note { font-size: 12px; font-weight: 400; text-align: right; }
-/* Four cards in a row have no room for a long name and the dates. The page's own dates are in
+/* Three or four cards in a row have no room for a long name and the dates. The page's own dates are in
    the control above, so they give way to the name; dates of the card's own always show. */
 @container (min-width: 837px) and (max-width: 1400px) { .stat-note.page-dates { display: none; } }
+@container (min-width: 621px) and (max-width: 836px) { .stat-note.page-dates { display: var(--ml-narrow-dates, block); } } /* three cards */
 .stat-main { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 6px 12px; min-height: 36px; }
 .stat-value { font-size: 32px; line-height: 36px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spark { display: block; flex: none; overflow: visible; }
@@ -444,7 +444,11 @@ h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 600; }
 /* Beside the sidebar on a small laptop, a table with many columns sits closer. */
 @container (min-width: 837px) and (max-width: 1000px) { .ml:not([data-print]) .b-table :is(th, td):not(:first-child) { padding-left: 8px; padding-right: 8px; } }
 /* A long table: it scrolls inside its card, between its header and its Total (table.js). */
-.ml:not([data-print]) .table-wrap.tall { max-height: min(640px, 75vh); overflow-y: auto; }
+/* Zoomed, and most of all pinched in Safari, the rows show a little past the edge the header stops at. Nothing
+   inside can cover them there, so the wrap itself is cut 2 px in, where the header and the Total are empty.
+   The cut would take the keyboard's focus ring with it, so it is off while that shows. */
+.ml:not([data-print]) .table-wrap.tall { max-height: min(640px, 75vh); overflow-y: auto; clip-path: inset(2px 0); }
+.ml:not([data-print]) .table-wrap.tall:focus-visible { clip-path: none; }
 .ml:not([data-print]) .table-wrap.tall thead th { position: sticky; top: 0; z-index: 1; background: var(--card); }
 .ml:not([data-print]) .table-wrap.tall :is(tfoot th, tfoot td) { position: sticky; bottom: 0; z-index: 1; background: var(--card); }
 /* Many columns: the numbers set their width, not the names above them. */
@@ -945,7 +949,7 @@ thead.plain-head th { padding-bottom: 10px; }
 }
 /* On a phone, four numbers are a square, not a column, and a table keeps its numbers in view. */
 @container (max-width: 520px) {
-  .ml[data-embed] .card.b-stat { grid-column: span 6; }
+  .ml[data-embed] .card.b-stat { grid-column: span var(--ml-tight-span, 6); }
   .ml[data-embed] .spark-cell { display: none; }
   .ml[data-embed] th, .ml[data-embed] td { padding-left: 3px; padding-right: 3px; font-size: 12px; }
   .ml[data-embed] th:first-child, .ml[data-embed] td:first-child { padding-left: 0; }

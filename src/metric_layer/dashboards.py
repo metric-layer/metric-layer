@@ -273,7 +273,9 @@ def min_version(dashboard: Dashboard) -> int:
 
 
 def load_all(project: Project) -> list[Dashboard]:
-    return [load_dashboard(project, path) for path in sorted(project.dashboards.glob("*.yml"))]
+    from .workspace import FileStore
+
+    return [load_dashboard(project, path) for path in FileStore(project.dashboards).paths(strict=True)]
 
 
 def load_dashboard(project: Project, path: Path) -> Dashboard:

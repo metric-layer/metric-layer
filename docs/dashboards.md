@@ -10,6 +10,11 @@ dashboards/overview.yml, line 14
 No metric named revenu. Did you mean revenue?
 ```
 
+**Dashboards** in the sidebar has a card for each of them. With many, keep them in folders inside
+`dashboards/` (`dashboards/marketing/reach.yml`): the page has a row for each folder, and past a dozen
+dashboards a search bar that looks in the folders too. A dashboard's address is its file's name, so it stays
+the same when the file moves to another folder, and two files can't have the same name.
+
 ## Versions
 
 Start the file with `version: 2`. Files that say `version: 1` (the first format: a title,

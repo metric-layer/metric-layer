@@ -2,12 +2,12 @@
 //
 // The bookmark: filled, in the second colour, means featured. It is an indicator here, not a
 // button: changing the set is CC2's flow (NEW-6), which will make it one. Its title says where
-// it is set (origin.js): catalog.yml, or the metric's own definition. The Metrics list and the
-// picker leave the place empty for a metric that isn't featured.
+// it is set (origin.js): catalog.yml, or the metric's own definition. The Metrics list has it
+// after the name of a featured metric; the picker leaves its place empty for the others.
 //
 // The switch (`All metrics 8 · Featured 4`, two buttons with aria-pressed) is the shared
 // picker's: it opens on Featured, and has no switch when the project features nothing. The
-// Metrics list has Featured in its side list instead (search.js).
+// Metrics list has Featured in the row over it instead (search.js).
 
 import { el } from "../dom.js";
 import { bookmarkOrigin, originText } from "./origin.js";

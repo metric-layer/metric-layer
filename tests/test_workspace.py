@@ -52,6 +52,34 @@ def test_every_dashboard_file_is_listed(tmp_path):
         store.write("Q4 Report", "version: 1\n")
 
 
+def test_dashboards_in_folders_keep_the_name_of_their_file(tmp_path):
+    folder = tmp_path / "dashboards"
+    (folder / "marketing" / "paid").mkdir(parents=True)
+    (folder / ".drafts").mkdir()
+    for name in ("growth.yml", "marketing/reach.yml", "marketing/paid/ads.yml", ".drafts/mine.yml"):
+        (folder / name).write_text("version: 1\n", encoding="utf-8", newline="\n")
+    store = FileStore(folder)
+    assert store.names() == ["ads", "growth", "reach"]
+    assert store.where("ads") == "dashboards/marketing/paid/ads.yml"
+    store.write("reach", "version: 2\n")  # saved where it is; a new one goes to the top
+    store.write("sales", "version: 2\n")
+    assert store.read("reach") == "version: 2\n" and not (folder / "reach.yml").exists()
+    assert (folder / "sales.yml").exists()
+
+
+def test_two_dashboards_of_one_name_are_refused(tmp_path):
+    folder = tmp_path / "dashboards"
+    (folder / "marketing").mkdir(parents=True)
+    for name in ("reach.yml", "marketing/reach.yml"):
+        (folder / name).write_text("version: 1\n", encoding="utf-8", newline="\n")
+    store = FileStore(folder)
+    said = r"dashboards/reach\.yml and dashboards/marketing/reach\.yml have the same name"
+    assert store.names() == ["reach"]
+    for refused in (lambda: store.paths(strict=True), lambda: store.read("reach"), lambda: store.write("reach", "version: 2\n")):
+        with pytest.raises(ProjectError, match=said):
+            refused()
+
+
 def test_values_are_searched_in_the_warehouse(workspace):
     assert workspace.values("brand__name") == ["Aurora", "Bolt", "Comet", "Delta", "Ember"]
     assert workspace.values("brand__name", search="o") == ["Aurora", "Bolt", "Comet"]  # case-insensitive

@@ -11,7 +11,7 @@ Format 1 (every file is listed in bundle.json with its size and sha256):
     bundle/
       bundle.json              what is in it; dashboards[] say their kind, "blocks" or "react"
       semantic_manifest.json   the built metrics (a dbt Cloud bundle has sl_snapshot.json instead)
-      dashboards/*.yml
+      dashboards/*.yml         in the folders they are in in the project
       queries/*.sql            named SQL queries, when the project has them
       formats.yml              number format rules, when the project has them
       catalog.yml              featured metrics and categories, when the project has them (Part 12)
@@ -99,7 +99,7 @@ def bundle_file(name: str, warehouse_file: str | None, kind: str = "duckdb") -> 
         return True
     if warehouse_file is not None and name == warehouse_file:
         return True
-    if len(path.parts) == 2 and path.parts[0] == DASHBOARDS and path.suffix == ".yml":
+    if len(path.parts) >= 2 and path.parts[0] == DASHBOARDS and path.suffix == ".yml":  # in folders too
         return True
     if len(path.parts) == 2 and path.parts[0] == REACT and path.suffix == ".js":
         return True
@@ -125,7 +125,7 @@ def _made_by_ml(folder: Path) -> str | None:
         listed = {info["warehouse"], MANIFEST} | {f"{DASHBOARDS}/{p.name}" for p in (folder / DASHBOARDS).glob("*.yml")}
     else:
         return FILE
-    allowed = {FILE, DASHBOARDS} | listed | {str(PurePosixPath(name).parent) for name in listed}
+    allowed = {FILE, DASHBOARDS} | listed | {str(parent) for name in listed for parent in PurePosixPath(name).parents}
     for name, info_ in _entries(folder):
         if stat.S_ISLNK(info_.st_mode) or name not in allowed:
             return name
@@ -206,7 +206,7 @@ def _write(project: Project, folder: Path, target: Target, notes: list[str]) -> 
         copies.append((target.manifest, MANIFEST))
     if target.type == "duckdb":
         copies.append((target.path, target.path.name))
-    copies += [(_dashboard_path(project, d), f"{DASHBOARDS}/{Path(d['file']).name}") for d in dashboards]
+    copies += [(_dashboard_path(project, d), _bundled_dashboard(project, d)) for d in dashboards]
     for dashboard in dashboards:  # React dashboards: their compiled code (D18.4)
         compiled = dashboard.get("compiled")
         if dashboard.get("kind") == "react" and isinstance(compiled, str) and _plain(compiled) and compiled.startswith(f"{REACT}/"):
@@ -228,7 +228,7 @@ def _write(project: Project, folder: Path, target: Target, notes: list[str]) -> 
         else:
             notes.append(f"dbt's manifest.json is {size / 1024 / 1024:.0f} MB, over the 50 MB a bundle carries, so it was left out. "
                          "Builds that start from this one build everything.")
-    checked = {f"{DASHBOARDS}/{Path(d['file']).name}": d.get("sha256") for d in dashboards}
+    checked = {_bundled_dashboard(project, d): d.get("sha256") for d in dashboards}
     checked.update({name: (built.get("checked") or {}).get(buildinfo.relative(project, source))
                     for source, name in copies if _checked_name(name)})
     try:
@@ -334,9 +334,10 @@ def _built_dashboards(project: Project, built: dict) -> list[dict]:
 
     word, command = _redo(built)
     listed = built.get("dashboards") or []
-    names = {Path(str(d.get("file"))).name for d in listed}
+    files = {Path(str(d.get("file"))).name: f"/{d.get('file')}" for d in listed}
     for path in FileStore(project.dashboards).paths(strict=True):  # what the build listed, the same way
-        if path.name not in names:
+        inside = path.relative_to(project.dashboards).as_posix()  # another folder is another file
+        if not files.get(path.name, "").endswith(f"/{inside}"):
             raise ProjectError(f"{buildinfo.relative(project, path)} isn't in the last {word}. Run {command}, then "
                                "ml bundle.")
     for dashboard in listed:
@@ -350,7 +351,15 @@ def _built_dashboards(project: Project, built: dict) -> list[dict]:
 def _dashboard_path(project: Project, dashboard: dict) -> Path:
     """Where a build.json dashboard is here: in the project's dashboards folder,
     which may be a part's (D21.5: its file is then named inside that repository)."""
-    return project.dashboards / Path(str(dashboard["file"])).name
+    from .workspace import FileStore
+
+    file = Path(str(dashboard["file"]))
+    return FileStore(project.dashboards).path(file.stem) or project.dashboards / file.name
+
+
+def _bundled_dashboard(project: Project, dashboard: dict) -> str:
+    """Its file in the bundle: in the same folder as in the project's dashboards."""
+    return f"{DASHBOARDS}/{_dashboard_path(project, dashboard).relative_to(project.dashboards).as_posix()}"
 
 
 def _plain(name: object) -> bool:

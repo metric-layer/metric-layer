@@ -126,8 +126,10 @@ def test_health_and_project(client, project):
 def test_dashboards_describe_and_every_block(client):
     listing = client.get("/api/dashboards").json()["dashboards"]
     assert {"channels", "growth"} <= {d["name"] for d in listing} and all(d["error"] is None for d in listing)
-    assert {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "origin": "file",
-            "editable": True, "version": None, "kind": "blocks", "error": None} in listing
+    growth = next(d for d in listing if d["name"] == "growth")
+    assert growth.pop("description")  # a card of the Dashboards page says it
+    assert growth == {"name": "growth", "title": "Growth overview", "file": "dashboards/growth.yml", "origin": "file",
+                      "editable": True, "version": None, "kind": "blocks", "error": None}
 
     described = client.get("/api/dashboards/growth").json()
     assert described["title"] == "Growth overview" and described["file"] == "dashboards/growth.yml"

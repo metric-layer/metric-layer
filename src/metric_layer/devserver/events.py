@@ -6,7 +6,7 @@ dependency). It looks at the folders people edit, skips what ml and dbt write
 (GENERATED_FOLDERS) except the files named below, and turns each change into a
 line in the terminal and an event for the page:
 
-    dashboards/*.yml         dashboard-changed   reloads that dashboard and the list
+    dashboards/**.yml        dashboard-changed   reloads that dashboard and the list
     pipeline/**              needs-build         "pipeline/ changed. Run ml build to apply."
     predictions/**           needs-build         the same, for predictions/
     ingestion/**             needs-build         "ingestion/ changed. Run ml ingest, then ml build."
@@ -25,6 +25,10 @@ ml.yml's `formats:` and `catalog:` keys can move formats.yml and catalog.yml: th
 the files they name are watched in their place, by the same rules, and never count
 as a dashboard or a pipeline/ change (MOVABLE).
 
+With ML_LIVE_CODE=1, which `make dev` sets for people working on ml itself, `hello`
+also carries `code`, a mark of the pages ml serves (web/) and of this process. It is
+sent again when a page changes, and the browser reloads when the mark is a new one.
+
 Serves nothing unless ctx.watch is on (app.py only collects this module then).
 """
 
@@ -37,6 +41,7 @@ import os
 import re
 import threading
 import time
+import zlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -52,6 +57,8 @@ if TYPE_CHECKING:
 
 INTERVAL = 1.0  # seconds between checks
 HEARTBEAT = 15.0  # seconds between keep-alive comments on an idle stream
+LIVE_CODE = os.environ.get("ML_LIVE_CODE") == "1"  # scripts/live.py: ml's own code is being worked on
+WEB = Path(__file__).resolve().parents[1] / "web"
 # What ml and dbt write: never a reason to reload, except the files named in FILES.
 GENERATED_FOLDERS = ("pipeline/target", "pipeline/logs", "pipeline/dbt_packages", "pipeline/models/predictions",
                      "pipeline/models/ingestion", "pipeline/models/plans", "pipeline/macros/ml", "data")
@@ -292,8 +299,8 @@ def handle(ctx: "Context", hub: Hub, paths: list[str]) -> None:
         if not all(_quiet(ctx, p) for p in build_paths + synced):
             say(ctx, "synced" if synced and not build_paths else "build finished", "reloaded")
     for path in plain:
-        if path.startswith("dashboards/") and path.endswith(".yml") and "/" not in path[len("dashboards/"):]:
-            hub.send("dashboard-changed", {"name": path[len("dashboards/"):-4], "file": path, "at": _now()})
+        if path.startswith("dashboards/") and path.endswith(".yml"):  # in a folder of its own too
+            hub.send("dashboard-changed", {"name": Path(path).stem, "file": path, "at": _now()})
             say(ctx, f"{path} changed", "reloaded")
     dbt = "your dbt project" if getattr(ctx.project, "adopted", False) else "pipeline/"
     groups = (("pipeline/", f"{dbt[0].upper() + dbt[1:] if dbt != 'pipeline/' else dbt} changed. Run ml build to apply.",
@@ -357,7 +364,12 @@ class Watcher(threading.Thread):
 
     def run(self) -> None:
         last = snapshot(self.root, self.also, self.pipeline)
+        code = _code() if LIVE_CODE else None
         while not self.stopped.wait(INTERVAL):
+            if LIVE_CODE and _code() != code:
+                code = _code()
+                say(self.ctx, "ml's pages changed", "reloaded")
+                self.hub.send("hello", _hello(self.ctx))
             try:
                 now = snapshot(self.root, self.also, self.pipeline)
             except OSError:
@@ -378,6 +390,21 @@ def _event(name: str, data: dict) -> str:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _hello(ctx: "Context") -> dict:
+    data = {"builtAt": _built_at(ctx) if _is_built(ctx) else None}
+    return {**data, "code": _code()} if LIVE_CODE else data
+
+
+def _code() -> str:
+    """A mark that changes with any file in web/, and with each start of ml dev."""
+    files: dict[str, tuple[int, int]] = {}
+    for current, _, names in os.walk(WEB):
+        for name in names:
+            if not name.startswith(".") and not name.endswith(".pyc"):
+                _stat_file(Path(current) / name, os.path.join(current, name), files)
+    return f"{os.getpid()}-{zlib.crc32(repr(sorted(files.items())).encode()):08x}"
+
+
 def routes(ctx: "Context") -> list[BaseRoute]:
     if not ctx.watch or ctx.project is None:
         return []
@@ -390,7 +417,9 @@ def routes(ctx: "Context") -> list[BaseRoute]:
 
         async def body():
             try:
-                yield _event("hello", {"builtAt": _built_at(ctx) if _is_built(ctx) else None})
+                if LIVE_CODE:
+                    yield "retry: 300\n\n"  # come back soon after a restart (milliseconds)
+                yield _event("hello", _hello(ctx))
                 if hub.pending:
                     yield _event("needs-build", hub.pending)
                 while True:

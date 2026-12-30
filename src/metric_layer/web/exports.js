@@ -16,6 +16,7 @@
 // Everything from the saved queries and the warehouse is drawn as text. The module first
 // came as a stub from F0-seams-11, which is why it still ends with an empty export.
 
+import { skeleton } from "./blocks/frame.js";
 import { el } from "./dom.js";
 import { plural, rangeLabel } from "./format.js";
 import { registerPage } from "./ml.js";
@@ -48,6 +49,8 @@ saved_queries:
 // The board's 18 px drawings, which icons.js doesn't have.
 const GLYPHS = {
   table: "M3 4 H15 V14 H3 Z M3 7.5 H15 M7.5 7.5 V14",
+  build: "M14.6 9 A5.6 5.6 0 1 1 12.8 4.9 M13 2.2 V5.2 H10",
+  read: "M7.5 4 H4 V14 H14 V10.5 M10 3.5 H14.5 V8 M14.2 3.8 L8.5 9.5",
   download: "M9 3 V11.5 M5.5 8 L9 11.5 L12.5 8 M4 14.5 H14",
   warning: "M9 3 L16 15 H2 Z M9 7.5 V11 M9 13 V13.2",
 };
@@ -60,10 +63,15 @@ const label = (text) => el("span", { class: "exports-label" }, text);
 const list = (value) => (Array.isArray(value) ? value : []);
 const count = (n) => n.toLocaleString("en-US");
 const fact = (name, ...value) => el("div", { class: "exports-fact" }, label(name), el("span", { class: "exports-value" }, value.flat()));
-const sideCard = (title, ...children) => el("section", { class: "exports-card exports-note" }, el("h2", {}, title), children);
+const sideNote = (drawing, title, ...children) => el("section", { class: "exports-note" },
+  el("h2", {}, el("span", { class: "exports-note-mark" }, glyph(drawing, 15, 1.6)), title), children);
 const command = (text) => el("pre", { class: "exports-pre" }, text);
 const notice = (tone, ...children) => el("div", { class: `exports-notice ${tone}`, ...(tone === "bad" ? { role: "alert" } : {}) },
   glyph("warning"), el("div", { class: "exports-notice-text" }, children));
+
+// What a column holds has its kind's colour, as everywhere: a metric's name never has two underscores
+// (dbt refuses one), and a dimension's column always has, or is the metrics' own time.
+const holds = (column) => (/__|^metric_time$/.test(column) ? ["dimension", "Dimension"] : ["metric", "Metric"]);
 
 // "last_13_weeks" -> "Last 13 weeks".
 const phraseLabel = (phrase) => String(phrase).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
@@ -86,23 +94,28 @@ export function limitsText(limits) {
 
 // ---- the styles, once per page ----
 
-const STYLED = new WeakMap(); // the shadow root -> a promise of its stylesheet
+const STYLED = new WeakMap(); // the shadow root -> its stylesheet, and a promise of it
 function styles(root) {
   const home = root.getRootNode();
-  if (!STYLED.has(home)) {
+  if (!STYLED.get(home)?.sheet.parentNode) { // none yet, or one a page unmounted from here took away
     const sheet = el("link", { rel: "stylesheet", href: new URL("./exports.css", import.meta.url).href });
-    STYLED.set(home, new Promise((resolve) => {
+    STYLED.set(home, { sheet, ready: new Promise((resolve) => {
       sheet.addEventListener("load", resolve);
       sheet.addEventListener("error", resolve);
-    }));
+    }) });
     (home instanceof Document ? home.head : home).append(sheet);
   }
-  return STYLED.get(home);
+  return STYLED.get(home).ready;
 }
 
 // ---- the page ----
 
 async function renderExportsPage(main, view) {
+  const plain = inData(view);
+  if (plain) {
+    dataTitle(view, "/exports");
+    view.loading(() => [...dataHead(view, "/exports"), skeleton()]);
+  }
   await styles(view.root);
   if (view.stale()) return;
   const answer = await view.api.get("/exports");
@@ -158,7 +171,7 @@ async function renderExportsPage(main, view) {
     const range = dates && (dates.start || dates.end) ? rangeLabel(dates.start, dates.end, project.today || null) : "";
     const slot = el("div", { class: "exports-slot" });
     const link = typeof item.download === "string" && item.download ? el("a", {
-      class: "plain exports-download", href: `${view.settings.apiBase}${item.download}`, download: "",
+      class: "primary exports-download", href: `${view.settings.apiBase}${item.download}`, download: "",
       "aria-label": `Download CSV: ${title}`,
     }, glyph("download"), "Download CSV") : null;
     if (link) link.addEventListener("click", download(item, link, slot));
@@ -167,6 +180,7 @@ async function renderExportsPage(main, view) {
       : null;
     return el("section", { class: "exports-card exports-item", "data-export": item.name, "aria-label": title },
       el("div", { class: "exports-top" },
+        el("span", { class: "exports-tile" }, glyph("table", 22, 1.4)),
         el("div", { class: "exports-titles" },
           el("div", { class: "exports-title" }, el("h2", {}, title),
             el("span", { class: "exports-kind" }, glyph("table", 13, 1.4), item.as === "view" ? "view" : String(item.as || "table"))),
@@ -182,36 +196,37 @@ async function renderExportsPage(main, view) {
           ? [phraseLabel(dates.phrase), range ? el("span", { class: "exports-quiet" }, ` · ${range}`) : null] : range || "All dates"),
         when ? fact("Written", `With the ${synced ? "sync" : "build"} of ${when}`) : null),
       columns.length ? el("div", { class: "exports-columns" }, label("Columns"),
-        el("div", { class: "exports-chips" }, columns.map((column) => el("span", { class: "exports-chip" }, String(column))))) : null);
+        el("div", { class: "exports-chips" }, columns.map((column) => {
+          const [kind, said] = holds(String(column));
+          return el("span", { class: `exports-chip is-${kind}`, title: said }, String(column));
+        }))) : null);
   }
 
-  // The cards beside the list (the board's callouts 6 to 8). ml's own commands are for ml dev;
+  // The notes beside the list (the board's callouts 6 to 8), one card for the three. ml's own commands are for ml dev;
   // in a host's page nobody has a terminal on the build.
   function side() {
-    const cards = [];
+    const notes = [];
     const phrase = (items.find((item) => item.dates && item.dates.phrase) || { dates: {} }).dates.phrase;
     if (view.settings.chrome === "full") {
-      cards.push(sideCard("Written at every build",
+      notes.push(sideNote("build", "Written at every build",
         el("p", {}, "Exports are the last step of ml build, so a failed export changes nothing."),
         el("p", {}, phrase
           ? `To write them again on the current build, for example daily so that ${phraseLabel(phrase)} moves with today:`
           : "To write them again on the current build:"),
         command("ml export")));
     }
-    cards.push(sideCard("Read them anywhere",
+    notes.push(sideNote("read", "Read them anywhere",
       el("p", {}, "They are ordinary warehouse tables, so spreadsheets, BI tools and SQL blocks can read them."),
       command(`select * from ${String(items[0].relation || items[0].name)}`)));
     const most = limitsText(limits);
-    cards.push(sideCard("Downloads", el("p", {},
+    notes.push(sideNote("download", "Downloads", el("p", {},
       `UTF-8 CSV with a header row.${most ? ` A download stops at ${most}, and then its last line says it was cut.` : ""}`)));
-    return cards;
+    return el("div", { class: "exports-card exports-notes" }, notes);
   }
 
   const counted = items.length ? el("span", { class: "exports-count" }, `${plural(items.length, "export")}${when ? ` · ${synced ? "synced" : "built"} ${when}` : ""}`) : null;
   // Where Developers is drawn (ml dev's own frame, a host's that turned `data` on) this is its
   // Exports tab: the place's title and tabs, then the page's line.
-  const plain = inData(view);
-  if (plain) dataTitle(view, "/exports");
   const head = plain
     ? el("div", { class: "data-top" }, ...dataHead(view, "/exports"), el("div", { class: "data-bar" }, el("p", { class: "description" }, INTRO), counted))
     : el("div", { class: "head exports-head" },

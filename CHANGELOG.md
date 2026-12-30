@@ -3,6 +3,59 @@
 What changed in each release of ml (the `metric-layer` package). Each release is a tag `v<version>`;
 its GitHub release has its section here as the notes.
 
+## Unreleased
+
+### Added
+
+- **Dashboards** in the sidebar opens a page with a card for each dashboard, in place of the list that was there.
+  Dashboards can be kept in folders inside `dashboards/`: the page has a row for each folder, and past a dozen
+  dashboards it has a search bar. A dashboard keeps its address when its file moves, so two files can't have the
+  same name, and `ml build` says so when they do.
+- **Suggestions while you type**, in zsh: with `source <(ml completion zsh)` in `~/.zshrc`, a list opens under the
+  line with ml's commands, then your metrics, the dimensions that work for the ones picked, and the date ranges
+  with the days they mean today. Tab goes into the list, and nothing is typed for you. It reads the last build,
+  never the warehouse.
+- `ml query` has color in a terminal: metric names in violet, dates and column names quiet, numbers bold. A pipe,
+  `--format csv` and `json`, and `NO_COLOR=1` stay plain.
+- Every page says where it comes from, at its top left over the title: its file, or the folder its files are in. A
+  press opens the file in your editor. It takes the place of **Open the file** on a dashboard and of **In the
+  project** on a table's page.
+- For work on ml itself: `make dev` picks up a change to ml's own code by itself. Saving a page reloads the
+  browser, and saving Python restarts the server first.
+
+### Changed
+
+- **Runs** is a card for each job: how its last run went, its runs so far as bars, its steps, which light up while
+  it runs, and **Run now**. The recent runs are listed under the cards, all of them, the failed ones or one job's.
+  A run is a page of its own with its steps, its log and the job's other runs beside them.
+- The Metrics and Tables lists use the page's whole width. What was down their side is one row over the list, which
+  stays in view while the list scrolls; what it has no room for is behind `+3`. The project's folders are a menu at
+  the end of the Tables row.
+- On a metric's page, **Group by** lists its dimensions under the entity each belongs to (Channel, Customer,
+  Transaction), and a press on the entity groups the chart by its key.
+- A press on a link keeps the page you are on until the next one is drawn, and that one fades in. In Developers the
+  title and the tabs stay still.
+- **Exports** has **Download CSV** beside the title and its columns in the color of what they hold.
+- The mark and the name at the top of the sidebar fold it and open it again. **This computer** at its foot is now
+  **Theme**: System, Light and Dark. When the project was built is on Runs.
+- **Predicted** is a small orange label everywhere it appears.
+
+### Fixed
+
+- A dimension two joins away was listed by a name queries refuse (`channel_group`, not `channel__channel_group`),
+  so it could not be grouped or filtered by.
+- A long table's rows no longer show past its header or its Total when the page is zoomed in Safari.
+- A run or a raw table opened from far down a list began as far down its own page.
+- A press on Runs could be lost when news of a run drew the page again under it, the Schedules switch could turn
+  itself back, and a live log said its first lines twice.
+- The line that says a job is running no longer pushes every page down.
+- A job that pull requests start no longer says **By hand**.
+- Two or three numbers side by side on a dashboard fill their row.
+- With anyio 4.17, which a new install gets, Ctrl+C dropped a request whose query was still running. It gets ml's
+  answer again.
+- An app that mounts the page and takes it away again gets its element back empty: a page's styles used to stay in
+  it, and were missing when the page was mounted there again.
+
 ## 0.5.0
 
 Two ways to start: `ml demo` to try ml, and `ml init` for a project of your own.

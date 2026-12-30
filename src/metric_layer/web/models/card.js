@@ -11,6 +11,7 @@
 // how it is made, what it connects to, and what is in it. A host's frame keeps the page above.
 
 import { el } from "../dom.js";
+import { fileLine } from "../fileline.js";
 import { plural } from "../format.js";
 import { icon } from "../icons.js";
 import { copyText } from "../logs.js";
@@ -191,6 +192,7 @@ export async function renderModel(main, view, name, sections = []) {
       pageLink(view, `${basePath}/models`, "Models"), icon("right", 12), el("span", { class: "crumb-now" }, model.name)),
     el("div", { class: "head" },
       el("div", { class: "head-text" },
+        fileLine(view, model.file || model.sqlFile, { says: "The file that makes it" }),
         el("h1", {}, model.name, " ", typeChip(model.tableType)),
         model.description ? el("p", { class: "description" }, model.description) : kind ? el("p", { class: "description" }, `A dbt ${kind}.`) : null),
       buttons.length ? el("div", { class: "actions" }, buttons) : null),

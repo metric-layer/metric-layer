@@ -836,7 +836,7 @@ def test_every_route(proj, monkeypatch):
             daily = next(job for job in body["jobs"] if job["name"] == "daily")
             assert daily["title"] == "Daily refresh" and daily["steps"] == ["ml ingest", "ml build"]
             assert daily["triggers"] == {"schedules": ["30 15 * * 1-5"], "timezone": "UTC", "push": False,
-                                         "after": None}
+                                         "pullRequest": False, "after": None}
             assert len(daily["nextRuns"]) == 2 and daily["lastRun"] is None
             assert next(job for job in body["jobs"] if job["name"] == "slow_models")["triggers"]["after"] == "daily"
 

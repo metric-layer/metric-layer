@@ -151,13 +151,9 @@ def test_the_nav_and_a_card_for_each_export(exports_site, opened):
     assert page.locator("h1").inner_text() == "Developers"
     assert page.title() == "Exports · Developers"
 
-    # "Written" is the build's time, the one This computer's menu shows
-    page.get_by_role("button", name="This computer").click()
-    built = page.locator(".side-facts .built").inner_text().split(" · ")[0]
-    page.keyboard.press("Escape")
-    assert re.fullmatch(r"Built (today|\d{1,2} \w{3}), \d\d:\d\d", built), built
+    # when they were written: the build's time
     stamp = page.locator(".exports-count").inner_text().split(" · built ")[1]
-    assert re.fullmatch(r"\d{1,2} \w{3}, \d\d:\d\d", stamp) and stamp.endswith(built[-5:]), (stamp, built)
+    assert re.fullmatch(r"\d{1,2} \w{3}, \d\d:\d\d", stamp), stamp
     assert page.locator(".exports-count").inner_text() == f"4 exports · built {stamp}"
 
     cards = page.locator(".exports-item")
@@ -361,7 +357,7 @@ def test_a_phone_has_the_same_cards_and_nothing_scrolls_sideways(exports_site, o
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     # one column: every card is as wide as the page allows, the side cards after the exports
     boxes = [card.bounding_box() for card in page.locator(".exports-card").all()]
-    assert len(boxes) == len(EXPORTS) + 3
+    assert len(boxes) == len(EXPORTS) + 1  # and one with the notes
     assert all(box["x"] == boxes[0]["x"] and box["width"] == boxes[0]["width"] for box in boxes), boxes
     assert [box["y"] for box in boxes] == sorted(box["y"] for box in boxes)
     assert all(box["x"] >= 0 and box["x"] + box["width"] <= 390 for box in boxes)

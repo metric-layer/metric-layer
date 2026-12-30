@@ -367,7 +367,7 @@ def list_dashboards(ws: Workspace) -> dict:
     found = []
     for name in ws.store.names():
         where = ws.store.where(name)
-        entry = {"name": name, "title": name, "file": where, "origin": "file", "editable": False,
+        entry = {"name": name, "title": name, "description": None, "file": where, "origin": "file", "editable": False,
                  "version": None, "kind": "blocks", "error": None}
         try:
             about = ws.store.info(name)
@@ -378,7 +378,7 @@ def list_dashboards(ws: Workspace) -> dict:
                          version=about.version.version if about.version else None)
         try:
             dashboard = _parse(ws.store.read(name) or "", name, where)
-            entry["title"], entry["kind"] = dashboard.title, dashboard.kind
+            entry["title"], entry["description"], entry["kind"] = dashboard.title, dashboard.description, dashboard.kind
             if engine is not None:
                 check_dashboard(dashboard, engine)
         except FileError as error:
@@ -1272,7 +1272,8 @@ def _filterable(engine, metric: str) -> set[str]:
     that name a thing (2.4.4)."""
     rows = engine.row_entities(metric)
     names = {d for d in engine.dimensions(metric) if d not in engine.time_dimensions}
-    return names | {e for e in engine.entities(metric) if e not in rows}
+    reached = engine.entity_paths(metric)
+    return names | {reached.get(e, e) for e in engine.entities(metric) if e not in rows}
 
 
 def _condition(run: BlockRun, metrics: Sequence[str], group_by: Sequence[str], **options) -> Any:
