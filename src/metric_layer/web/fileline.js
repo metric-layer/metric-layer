@@ -7,7 +7,8 @@
 //   Runs, and one run      jobs.yml
 //
 // A press opens the file where ml dev can (features.openFile), else copies its path. A folder's is
-// copied. It is small and quiet everywhere, in the font of code; its look is ml.css's .file.
+// copied. It is small and quiet everywhere, in the font of code; its look is ml.css's .file. Its folders
+// are never links: the links that say where a page is (.crumbs) are a line of their own, over this one.
 
 import { el } from "./dom.js";
 import { icon } from "./icons.js";
@@ -39,9 +40,7 @@ export function pressFile(button, view, path, open = null) {
 //   says   what the file is to this page: "The file that defines this metric"
 //   open   what POST /open is asked to open: {metric: "sales"}, {file: "jobs"}, or a function that
 //          asks something else. None: a press copies the path
-//   place  (folder's path, its name) -> a link to what is kept in that folder, or null. With it the
-//          folders are links and the file's own name is what is pressed (a table's page, a dashboard's)
-export function fileLine(view, path, { says = "Where this page comes from", open = null, place = null } = {}) {
+export function fileLine(view, path, { says = "Where this page comes from", open = null } = {}) {
   if (!path) return null;
   const text = String(path);
   const folder = text.endsWith("/");
@@ -49,14 +48,12 @@ export function fileLine(view, path, { says = "Where this page comes from", open
   const parts = text.replace(/\/$/, "").split("/");
   const last = `${parts.pop()}${folder ? "/" : ""}`;
   // It may break after a slash, so a long path on a phone wraps between its folders.
-  const folders = parts.flatMap((part, i) => [(place && place(parts.slice(0, i + 1).join("/"), `${part}/`)) || `${part}/`, el("wbr")]);
-  const mark = icon(folder ? "folder" : "file", 13);
-  const button = place ? el("button", { type: "button", class: "file-name" }, last)
-    : el("button", { type: "button", class: "file" }, mark, el("span", {}, folders, last));
+  const folders = parts.flatMap((part) => [`${part}/`, el("wbr")]);
+  const button = el("button", { type: "button", class: "file" }, icon(folder ? "folder" : "file", 13), el("span", {}, folders, last));
   const can = pressFile(button, view, text, folder ? null : ask);
   button.title = `${says}. ${can ? "Press to open it" : "Press to copy the path"}`;
   button.setAttribute("aria-label", `${says}: ${text}. ${can ? "Open the file" : "Copy the path"}`);
-  return place ? el("div", { class: "file is-path" }, mark, el("span", {}, folders, button)) : button;
+  return button;
 }
 
 // The one file that all of `files` are, else the folder they share ("pipeline/models/"), else null.

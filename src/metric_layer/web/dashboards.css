@@ -15,7 +15,7 @@
 .dash-lines { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0; min-height: 32px; }
 .dash-title { font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .dash-description, .dash-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 13px; line-height: 19px; color: var(--muted); overflow-wrap: anywhere; }
-.dash-where { font: 12px/18px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.dash-where { font: 12px/18px var(--font); color: var(--muted); overflow-wrap: anywhere; }
 /* A mistake in its file: the card says what, and still opens the dashboard, which says the rest. */
 .dash-card.bad { border-color: var(--error-line); }
 .dash-card.bad > .dash-tile { --k: var(--bad); }

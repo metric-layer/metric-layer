@@ -145,13 +145,12 @@ function folderLink(view, graph, node) {
   };
 }
 
-// Its file, over its name, as on every page: the folders are links to what is kept in them.
-function whereLine(view, graph, node, model) {
+// Its file, over its name, as on every page.
+function whereLine(view, node, model) {
   const group = groupOf(node);
   return fileLine(view, fileOf(node, model), {
     says: group === "seed" ? "The CSV file it is loaded from" : group === "source" ? "The file that names it" : group === "predicted" ? "The file that predicts it" : "The file that makes it",
     open: model ? () => view.client(view.signal).post(`/models/${encodeURIComponent(model.name)}/open`, {}) : null,
-    place: folderLink(view, graph, node),
   });
 }
 
@@ -533,7 +532,7 @@ export function drawThing(main, view, graph, node, { model = null, sections = []
     el("nav", { class: "crumbs", "aria-label": "Breadcrumb" },
       dataCrumbs(view, tablesPath(view)).flatMap(([name, to]) => [pageLink(view, to, name), icon("right", 12)]),
       pageLink(view, tablesPath(view, { role: group }), GROUPS[group].many)),
-    whereLine(view, graph, node, model),
+    whereLine(view, node, model),
     el("div", { class: "thing-hero" }, tile(node, 44, true), el("div", { class: "thing-hero-text" },
       el("h1", {}, el("span", { class: "metric-title" }, soft(label(node))), el("span", { class: "kind-pill", title: kindSays(node) }, kindWord(node)),
         predicted ? predictedLabel(model && model.madeBy ? `Predicted by ${model.madeBy}` : "Made by a prediction") : null),

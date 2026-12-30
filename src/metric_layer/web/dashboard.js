@@ -25,7 +25,7 @@ import { sqlPanel } from "./sql.js";
 import { toast } from "./toast.js";
 import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
 import { fileLine } from "./fileline.js";
-import { folderPlace } from "./pages/dashboards.js";
+import { dashboardCrumbs, foldersOf } from "./pages/dashboards.js";
 import { downloadCsv, fileName } from "./export/csv.js";
 import { downloadPng } from "./export/png.js";
 import { blockType } from "./blocks/index.js";
@@ -123,7 +123,7 @@ function renderBody(page) {
   const { info } = page;
   const body = el("div", { class: "dashboard-body", "data-kind": info.kind });
   page.main.classList.remove("refreshing");
-  page.main.replaceChildren(...[header(page), sampleNote(info.samples, page, "dashboard"), body].filter(Boolean));
+  page.main.replaceChildren(...[...header(page), sampleNote(info.samples, page, "dashboard"), body].filter(Boolean));
   const draw = dashboardBodies().get(info.kind);
   if (!draw) {
     body.append(el("p", { class: "muted" }, `This version of the page can't draw ${info.kind} dashboards.`));
@@ -138,12 +138,12 @@ function renderBody(page) {
   });
 }
 
-const header = (page) => el("div", { class: "head" },
+const header = (page) => [dashboardCrumbs(page, foldersOf(page.info)), el("div", { class: "head" },
   el("div", { class: "head-text" },
-    fileLine(page, page.info.file, { says: "The file this dashboard is", open: { dashboard: page.info.name }, place: folderPlace(page) }),
+    fileLine(page, page.info.file, { says: "The file this dashboard is", open: { dashboard: page.info.name } }),
     el("h1", {}, page.info.title),
     page.info.description ? el("p", { class: "description" }, page.info.description) : null),
-  actions(page));
+  actions(page))];
 
 // What a block's request carries: only what was picked; the rest is the file's.
 function request(page) {
@@ -331,7 +331,7 @@ function render(page) {
 
   page.main.classList.remove("refreshing");
   steadily(page.main, page.main, () => page.main.replaceChildren(...[
-    page.settings.embed ? null : header(page), // the web page says what it shows
+    ...(page.settings.embed ? [] : header(page)), // the web page says what it shows
     sampleNote(info.samples, page, "dashboard"),
     controlsRow(page),
     failures,

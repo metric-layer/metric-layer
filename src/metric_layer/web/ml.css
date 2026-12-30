@@ -138,16 +138,11 @@
 .file::after { content: ""; position: absolute; inset: -10px -6px -16px; }
 .file > svg { flex: none; }
 .file > span { min-width: 0; overflow-wrap: anywhere; }
-/* A table's page, and a dashboard's: the folders are links to what is kept in them, and the file's name is what opens it. */
-.file.is-path { cursor: default; }
-.file.is-path::after { content: none; }
-.file-name, .file.is-path a { position: relative; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; color: inherit; text-align: left; text-decoration: none; cursor: pointer; }
-.file-name::after, .file.is-path a::after { content: ""; position: absolute; inset: -12px -1px -18px; }
 .file-slot { min-height: 18px; }
 .file + .head, .file + .thing-hero { margin-top: 8px; } /* a page of one thing: its tile and name follow */
 /* Crumbs over the line: they lead to it, so it follows close. */
 .crumbs:has(+ .file), .crumbs:has(+ .head > .head-text > .file) { margin-bottom: 0; }
-@media (hover: hover) { button.file:hover, .file-name:hover, .file.is-path a:hover { color: var(--accent-ink); } }
+@media (hover: hover) { button.file:hover { color: var(--accent-ink); } }
 h1 { margin: 6px 0 0; font-size: 28px; line-height: 34px; font-weight: 700; letter-spacing: -0.02em; }
 .description { margin: 8px 0 0; font-size: 14px; color: var(--muted); max-width: 72ch; }
 .controls { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 14px; margin-bottom: 20px; }
@@ -737,7 +732,7 @@ tr.clickable:hover td.predicted { background: var(--tint); }
 .mono-link { font: 13px var(--mono); color: var(--accent-ink); }
 .predicted-row > * { background: var(--tint); }
 .predicted-badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; padding: 3px 10px; border: 1px dashed var(--predicted-line); border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--ink-2); }
-.crumbs { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 14px; color: var(--ink-2); }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-bottom: 12px; font-size: 14px; color: var(--ink-2); }
 .crumbs a { color: var(--accent-ink); font-weight: 500; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
 h1 .name-chip { margin-left: 8px; vertical-align: middle; }
 .facts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 16px; margin-bottom: 16px; }

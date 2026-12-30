@@ -53,7 +53,9 @@ the release steps.
 - A pick, a filter or a fold must never move the page. Safari moves where Chromium doesn't, so a
   part that is drawn again goes through `steadily()` in `web/dom.js`.
 - Every page says where it comes from at its top left, over the title: its file, or the folder its
-  files are in (`fileLine()` in `web/fileline.js`). A press opens it.
+  files are in (`fileLine()` in `web/fileline.js`). A press opens it, and nothing in it is a link. The
+  links that say where the page is ("Dashboards > Marketing", "Metrics > Sales") are a line over it.
+- A dashboard folder shows a friendly name (`paid_media` is "Paid Media"); a path is shown as it is.
 - A name is a link to its page, and a count that stands for more (`+3`) opens what it stands for.
 - Dark first; light and a phone have to work too. It has to stay readable in a project with
   hundreds of tables, so nothing draws everything.
@@ -80,8 +82,9 @@ replaces.
 
 - Plain and familiar on purpose: a small app's traffic, marketing cost, sales and payments, by
   channel. No theme and no brand names: they distract from the product.
-- Two dashboards: Company Overview, and Transactions with one row per payment. Sales is the most
-  important metric and the first chart.
+- Two dashboards at the top: Company Overview, and Transactions with one row per payment. Six smaller
+  ones are in the folders `finance`, `marketing` and `marketing/campaigns`, to show folders. Sales is
+  the most important metric and the first chart.
 - Metrics and dimensions are named in Title Case. Dates look both ways (the last 12 months and the
   next 2); with no look ahead, no forecast shows.
 - The data has shapes and stories: weeks have a rhythm, and one channel struggles while others do
