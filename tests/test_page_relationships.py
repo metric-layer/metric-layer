@@ -808,10 +808,12 @@ def held(control) -> bool:
 
     It is pressed once the page is at rest: nothing is loading, and the control is where it was a moment ago,
     twice over. A page that is still drawing moves it too (a metric's chart arrives above its line of stops),
-    and on a slow machine that came between the two readings and looked as if the press had moved it."""
+    and on a slow machine that came between the two readings and looked as if the press had moved it.
+    The mouse is over it from the start: a card lifts by 2px under the mouse, which is no move of the page."""
     before, same = None, 0
     for _ in range(60):  # nine seconds at most, then it is pressed as it is
         control.scroll_into_view_if_needed()
+        control.hover()
         now = control.evaluate(AT_REST)
         same = same + 1 if now is not None and now == before else 0
         before = now
