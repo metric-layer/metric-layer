@@ -492,3 +492,53 @@ button.folder-twist { cursor: pointer; }
 /* As tall as its line and no taller: two names on lines one under the other must each take their own press. */
 .sql-link::after { content: ""; position: absolute; inset: -3px -2px; }
 @media (hover: hover) { .ml .sql-link:hover { text-decoration-color: currentColor; } }
+
+/* ---- Developers > Warehouse (../pages/warehouse.js): the warehouse and what is in it ---- */
+.wh { display: grid; gap: 16px; container: wh / inline-size; }
+.wh-card { min-width: 0; padding: 20px 24px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); }
+.wh h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.012em; color: var(--ink); }
+.wh .thing-hero { align-items: center; }
+.wh .thing-hero > .kind-tile { margin-top: 0; }
+.wh .thing-hero p { margin: 2px 0 0; font-size: 14px; line-height: 20px; color: var(--ink-2); text-wrap: balance; }
+/* All on one line, or four of them two and two: never three and one. They get smaller with the card
+   and never wrap, and the last, the longest ("35 minutes ago"), takes the room it needs. */
+.wh-figures { display: grid; grid-template-columns: repeat(var(--before), minmax(0, 1fr)) minmax(max-content, 1fr); gap: 18px 24px; margin: 26px 0 0; }
+.wh-figure { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wh-figure dd { margin: 0; font-size: clamp(17px, 3.6cqi, 34px); white-space: nowrap; line-height: 1.08; font-weight: 700; letter-spacing: -0.03em; color: var(--ink); font-variant-numeric: tabular-nums; }
+.wh-figure dt { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--ink-2); }
+@container wh (max-width: 600px) {
+  .wh-figures.is-four { grid-template-columns: minmax(0, 1fr) minmax(max-content, 1fr); }
+  .is-four > .wh-figure dd { font-size: clamp(17px, 5.8cqi, 28px); }
+}
+.wh-kinds { margin-top: 26px; }
+.wh-bar { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; }
+.wh-bar > i { flex: 0 1 0; min-width: 4px; background: var(--k); }
+.wh-legend { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 12px 0 0; padding: 0; list-style: none; }
+.wh-kind { position: relative; display: inline-flex; align-items: center; gap: 7px; min-height: 28px; color: var(--ink); font-size: 13px; font-weight: 500; text-decoration: none; }
+.wh-kind::after { content: ""; position: absolute; inset: -6px -8px; }
+.wh-kind > i { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--k); }
+.wh-kind > span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+@media (hover: hover) { .wh-kind:hover { color: var(--accent-ink); } }
+.wh-below { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@container wh (min-width: 780px) { .wh-below:has(> .wh-largest) { grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); } }
+.wh-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.wh .shelf-see { text-decoration: none; }
+@media (hover: hover) { .wh .shelf-see:hover { text-decoration: underline; } }
+.wh-rows { margin: 0; padding: 0; list-style: none; }
+.wh-rows > li { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 48px; align-items: center; gap: 16px; min-height: 42px; border-top: 1px solid var(--hair); }
+.wh-rows > li:first-child, .wh-place:first-child { border-top: 0; }
+.wh-track { height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+.wh-track > i { display: block; height: 6px; border-radius: 3px; background: var(--k); }
+.wh-count { text-align: right; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.wh-places { margin: 0; }
+.wh-place { padding: 11px 0; border-top: 1px solid var(--hair); }
+.wh-place dt { font-size: 12.5px; line-height: 18px; color: var(--muted); }
+.wh-place dd { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; margin: 1px 0 0; font-size: 14px; line-height: 24px; color: var(--ink); }
+.wh-place dd > .mono { font-size: 13px; }
+.wh-from { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .wh-card { padding: 16px; }
+  /* the bar goes under its table, so the name has the whole line */
+  .wh-rows > li { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 12px; padding: 10px 0; }
+  .wh-track { grid-row: 2; grid-column: 1 / -1; }
+}

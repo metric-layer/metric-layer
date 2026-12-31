@@ -1,12 +1,13 @@
 // Developers, in ml dev's own frame (chrome "full"): one place for how the project is built, from
 // the raw data to the dashboards, the tables the metrics are counted from, and what is sent out.
 // (The module, its helpers and the feature are still named for what the place was first called,
-// Data.) Its tabs are three pages that keep their addresses:
+// Data.) Its tabs are pages that keep their addresses:
 //
 //   Overview  /relationships   the project from raw data to dashboards, on shelves (../lineage/page.js);
 //                              the place opens here
 //   Tables    /models          every table of the project, by its kind (../models/tables.js)
 //   Exports   /exports         the tables written for other tools (../exports.js), when the server has them
+//   Warehouse /warehouse       where all of it is built, as ml.yml says (./warehouse.js)
 //
 // Each of those pages draws dataHead() where its own title was. In a host's frame (chrome
 // "embedded") they keep their own names and titles, and nothing here is used, unless the host
@@ -26,6 +27,7 @@ export const DATA_TABS = [
   { path: "/relationships", label: "Overview" },
   { path: "/models", label: "Tables" },
   { path: "/exports", label: "Exports" },
+  { path: "/warehouse", label: "Warehouse" },
 ];
 const INTRO = "How the project is built, from raw data to metrics & dashboards";
 
@@ -80,9 +82,9 @@ export function dataTitle(view, path, name = null) {
   if (view.settings.chrome === "full") document.title = [name, tab && tab.label, PLACE].filter(Boolean).join(" · ");
 }
 
-// Where each tab comes from, over the title: Overview, ml.yml, which says what the project is made
-// of; Tables, the dbt project's folder; Exports, the file its saved queries are in. The line's room
-// is kept while that is asked, so the title is in one place on all three. A server that doesn't name
+// Where each tab comes from, over the title: Overview and Warehouse, ml.yml, which says what the
+// project is made of and where it builds; Tables, the dbt project's folder; Exports, the file its saved queries are in. The line's room
+// is kept while that is asked, so the title is in one place on all of them. A server that doesn't name
 // the project's files (a host's) gets no line on any.
 function fileSlot(view, path, found, asked) {
   if (!projectFile(view, "project")) return null;
@@ -90,6 +92,7 @@ function fileSlot(view, path, found, asked) {
   const slot = el("div", { class: "file-slot" });
   const set = (line) => slot.replaceChildren(...[line].filter(Boolean));
   if (path === "/relationships") set(fileLine(view, projectFile(view, "project"), { says: "The file that says what the project is made of", open: { file: "project" } }));
+  else if (path === "/warehouse") set(fileLine(view, projectFile(view, "project"), { says: "The file that says where the project builds", open: { file: "project" } }));
   else if (path === "/models") set(fileLine(view, folder, { says: "The folder the tables are made in" }));
   else {
     const say = ({ file, first }) => set(fileLine(view, file || folder, { says: "Where the exports are defined", open: { export: first } }));
@@ -121,6 +124,11 @@ export function dataHead(view, path) {
   const say = (found) => {
     for (const [tabPath, slot] of slots) if (typeof found[tabPath] === "number") slot.textContent = found[tabPath].toLocaleString("en-US");
   };
+  // Where they don't all fit, the row starts at the one that is lit. Only the row moves, never the page.
+  requestAnimationFrame(() => {
+    const on = row.querySelector(".on");
+    if (on && row.scrollWidth > row.clientWidth) row.scrollLeft += on.getBoundingClientRect().right - row.getBoundingClientRect().right;
+  });
   const asked = counts(view, tabs);
   say(COUNTS.get(view.root).last);
   asked.then(say);

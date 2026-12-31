@@ -217,6 +217,7 @@ def _project_routes(ctx: Context) -> list[BaseRoute]:
         ctx.features[feature] = ctx.local and (method, ctx.api + path) in served
     # Green and red changes by whether up is good: on, by the user's answer to Q-EC1 (round 5).
     ctx.features["changeColors"] = True
+    ctx.features["warehouse"] = True  # Developers > Warehouse; a host says for itself who sees it
     ctx.features["explore"] = importlib.util.find_spec("metric_layer.explore") is not None
     return routes
 

@@ -18,4 +18,5 @@ import "./filters/index.js";
 import "./explore-advanced.js";
 import "./metrics/index.js";
 import "./pages/relationships.js";
+import "./pages/warehouse.js";
 import "./react/index.js";

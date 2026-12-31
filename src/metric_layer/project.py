@@ -334,6 +334,54 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
         fail("profiles", "profiles must be pipeline (dbt reads pipeline/profiles.yml) or generate (ml writes one).")
 
     dbt = _dbt_settings(config.get("dbt"), line_of(config, "dbt"), profiles)
+    configs, default_target = _targets(config, fail)
+    warehouse = configs["local"]
+
+    from . import calendar
+
+    lines = raw_calendar.get("__lines__", {}) if isinstance(raw_calendar, dict) else {}
+    fiscal = calendar.parse(dict(items(raw_calendar)) if raw_calendar else None, CONFIG_FILE, lines)
+
+    resolved: dict[str, Any] = {}
+    if specs:  # resolved last, once everything else in ml.yml is known to be right
+        from . import parts
+
+        lock = root / LOCK_FILE
+        lock_text = lock.read_text(encoding="utf-8") if lock.is_file() else None
+        _, locked = parts.parse_parts(text, lock_text)
+        for spec in specs:
+            part = parts.resolve(root, spec, locked.get(spec.part), os.environ, fetch_parts)
+            resolved[spec.part] = part
+            folders[spec.part] = part.folder
+
+    warehouse_path = warehouse.get("path", DEFAULT_WAREHOUSE)
+    return Project(
+        root=root,
+        name=str(name).strip(),
+        timezone=timezone,
+        pipeline=folders["pipeline"],
+        predictions=folders["predictions"],
+        dashboards=folders["dashboards"],
+        ingestion=folders["ingestion"],
+        queries=folders["queries"],
+        formats_file=root / formats,
+        jobs_file=root / "jobs.yml",
+        target_configs=configs,
+        default_target=default_target,
+        profiles=profiles,
+        warehouse=root / warehouse_path,
+        catalog_file=root / config.get("catalog", "catalog.yml"),
+        plans=root / config.get("plans", "./plans"),
+        calendar=fiscal,
+        parts=resolved,
+        dbt=dbt,
+        title="" if title is None else str(title).strip(),
+    )
+
+
+def _targets(config: dict, fail: Callable[[str, str], None]) -> tuple[dict[str, dict], str]:
+    """ml.yml's warehouse:, targets: and target:, checked: every target's settings as written
+    ("local" is warehouse:), and the default one's name."""
     warehouse = config.get("warehouse")
     if warehouse is None:
         warehouse = {"__line__": line_of(config, "warehouse"), "__lines__": {}}
@@ -378,47 +426,27 @@ def load_project(root: Path, fetch_parts: bool = False) -> Project:
     if not isinstance(default_target, str) or (default_target not in configs and default_target not in NAMED_TARGETS):
         names = sorted({*configs, *NAMED_TARGETS})  # as 2.1 lists them: these always work, set by variables alone
         fail("target", f"No target named {default_target} in ml.yml. Targets: {', '.join(names)}.{suggestion(str(default_target), names)}")
+    return configs, default_target
 
-    from . import calendar
 
-    lines = raw_calendar.get("__lines__", {}) if isinstance(raw_calendar, dict) else {}
-    fiscal = calendar.parse(dict(items(raw_calendar)) if raw_calendar else None, CONFIG_FILE, lines)
+def declared_target(text: str) -> dict:
+    """Where ml.yml says the project builds, from the file's text alone: the default target's
+    {"name", "type", "settings", "line"}. For a host, which reads ml.yml from the repository without
+    the rest of the project. No variable is read, and a Snowflake target set by variables alone has
+    no settings. Raises FileError at the line, as loading the project does."""
+    config = load_yaml(text, CONFIG_FILE)
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        raise FileError(CONFIG_FILE, 1, "ml.yml holds settings, one per line, like name: my-project.")
 
-    resolved: dict[str, Any] = {}
-    if specs:  # resolved last, once everything else in ml.yml is known to be right
-        from . import parts
+    def fail(key: str, message: str) -> None:
+        raise FileError(CONFIG_FILE, line_of(config, key), message)
 
-        lock = root / LOCK_FILE
-        lock_text = lock.read_text(encoding="utf-8") if lock.is_file() else None
-        _, locked = parts.parse_parts(text, lock_text)
-        for spec in specs:
-            part = parts.resolve(root, spec, locked.get(spec.part), os.environ, fetch_parts)
-            resolved[spec.part] = part
-            folders[spec.part] = part.folder
-
-    warehouse_path = warehouse.get("path", DEFAULT_WAREHOUSE)
-    return Project(
-        root=root,
-        name=str(name).strip(),
-        timezone=timezone,
-        pipeline=folders["pipeline"],
-        predictions=folders["predictions"],
-        dashboards=folders["dashboards"],
-        ingestion=folders["ingestion"],
-        queries=folders["queries"],
-        formats_file=root / formats,
-        jobs_file=root / "jobs.yml",
-        target_configs=configs,
-        default_target=default_target,
-        profiles=profiles,
-        warehouse=root / warehouse_path,
-        catalog_file=root / config.get("catalog", "catalog.yml"),
-        plans=root / config.get("plans", "./plans"),
-        calendar=fiscal,
-        parts=resolved,
-        dbt=dbt,
-        title="" if title is None else str(title).strip(),
-    )
+    configs, name = _targets(config, fail)
+    settings = configs.get(name, {"type": name})  # snowflake and dbt_cloud also work with no entry
+    return {"name": name, "type": settings.get("type", "duckdb"), "line": line_of(settings),
+            "settings": {key: plain(value) for key, value in items(settings) if key != "type"}}
 
 
 def _dbt_settings(settings: object, line: int, profiles: str) -> dict:

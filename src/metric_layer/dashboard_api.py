@@ -28,6 +28,7 @@ import importlib
 import inspect
 import json
 import math
+import os
 import re
 import reprlib
 import sys
@@ -318,6 +319,53 @@ def project_info(ws: Workspace, features: dict | None = None, served_target: obj
                    "label": (target or {}).get("label") if isinstance(target, dict) else None,
                    "verb": "Synced" if synced else "Built", "at": built_at},
     }
+
+
+WAREHOUSES = {"duckdb": "DuckDB", "snowflake": "Snowflake", "dbt_cloud": "dbt Cloud"}
+
+
+def warehouse(ws: Workspace, served_target: object | None = None, build_command: str | None = None) -> dict:
+    """Where the project builds and what every number is read from: Developers > Warehouse. What the
+    build recorded (build.json) wins over ml.yml, since the page shows that build; `served_target`
+    adds what only this computer knows (the files, and where each setting came from). Never a secret."""
+    info = _build_info(ws) if is_built(ws) else {}
+    built = info.get("warehouse") if isinstance(info.get("warehouse"), dict) else {}
+    target = info.get("target") if isinstance(info.get("target"), dict) else _target(served_target) or {}
+    kind = built.get("type") or target.get("type") or "duckdb"
+    name = target.get("name") or "local"
+    chosen = "ml.yml"
+    if build_command and "--target" in build_command:  # not the one ml.yml names (devserver/app.py's _build_command)
+        chosen = "ML_TARGET" if os.environ.get("ML_TARGET") == name else "--target"
+    body: dict[str, Any] = {"type": kind, "label": WAREHOUSES.get(kind, kind), "target": name, "chosenBy": chosen,
+                            "builtAt": (info.get("built_at") or _built_at(ws)) if info else None,
+                            "file": None, "bytes": None, "raw": None, "settings": []}
+    if kind == "duckdb":
+        body["bytes"] = _size(_warehouse_file(ws))
+        path, raw = getattr(served_target, "path", None), getattr(served_target, "raw_path", None)
+        if path is not None and raw is not None:  # a bundle's file is the host's own: it has no name here
+            root = raw.parent.parent  # raw_path is always <project>/data/raw.duckdb
+            body["file"] = _from(root, path)
+            if _size(raw) is not None:
+                body["raw"] = {"file": _from(root, raw), "bytes": _size(raw)}
+        return body
+    settings, origins = getattr(served_target, "settings", {}), getattr(served_target, "origins", {})
+    keys = ("host", "environment_id") if kind == "dbt_cloud" else ("account", "database", "schema", "warehouse", "role")
+    for key in keys:
+        value = built.get(key) or settings.get(key)
+        if value:
+            body["settings"].append({"name": key, "value": str(value), "from": origins.get(key)})
+    return body
+
+
+def _size(path: Path | None) -> int | None:
+    try:
+        return path.stat().st_size if path is not None else None
+    except OSError:
+        return None
+
+
+def _from(root: Path, path: Path) -> str:
+    return Path(os.path.relpath(path, root)).as_posix()
 
 
 def _calendar(ws: Workspace) -> dict | None:
@@ -2562,6 +2610,7 @@ _EXPLORES = "metric_layer.explore"
 ROUTES: list[Route] = [
     Route("GET", "/health", None, BOTH),
     Route("GET", "/project", project_info, BOTH),
+    Route("GET", "/warehouse", warehouse, BOTH, "explore"),
     Route("GET", "/dashboards", list_dashboards, BOTH),
     Route("GET", "/dashboards/{name}", describe, BOTH),
     Route("POST", "/dashboards/{name}/blocks/{index}", block, BOTH),
