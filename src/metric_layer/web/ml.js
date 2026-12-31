@@ -30,6 +30,7 @@
 // to {blocks, errors} once every block has its data or its error card.
 
 import "./plugins.js"; // every Part 11 module registers itself before the page draws (W-2)
+import { ownMenus } from "./controls/select.js";
 import { createApi } from "./api.js";
 import { showDashboard } from "./dashboard.js";
 import { el, scrollBack, scrollerOf } from "./dom.js";
@@ -108,6 +109,8 @@ const FONTS = [{ family: "ml-Inter", file: "fonts/inter.woff2", weight: "100 900
 
 const MOUNTS = new WeakMap(); // element -> its handle: one page per element
 
+export { mountDates } from "./controls/mount-dates.js"; // the date control alone, for a host's own page
+
 export function mount(root, options = {}) {
   MOUNTS.get(root)?.unmount();
   const settings = { ...DEFAULTS, ...options };
@@ -124,6 +127,7 @@ export function mount(root, options = {}) {
   }
   const theme = createTheme(wrapper, settings);
   const mounted = new AbortController(); // ends with unmount(): the shell's menus and the drawer
+  ownMenus(wrapper, mounted.signal); // every <select> of every page has our menu
   // What the host offers, for this page and the pages and sections other modules add (ctx.host).
   const host = { ...(settings.host || {}), refresh: settings.refresh, valuesRefresh: settings.valuesRefresh };
   for (const name of ["propose", "applyOverride", "removeOverride", "onSaved"]) {

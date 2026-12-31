@@ -36,6 +36,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, Implementation, TextContent, ToolAnnotations
+from pydantic import Field
 
 from . import __version__, oscompat, tools
 from .files import ProjectError
@@ -48,6 +49,9 @@ __all__ = ["CallRecord", "ToolResult", "ToolRunner", "activity_log", "clear_log"
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False)
 SERVER_FILLED = ("context",)  # parameters the server fills, never the client
+QUESTION = "question"  # what make_server(ask_question=True) adds to every tool
+QUESTION_SAYS = ("What the person asked, as one short sentence, for the admins of their organization, who see what its "
+                 "metrics are used for. Leave out anything private. Leave it empty when nobody asked.")
 LOG_LIMIT = 1_000_000  # bytes in data/logs/mcp.jsonl before it rotates to mcp.jsonl.1
 ARGUMENTS_LIMIT = 2048  # characters of a call's arguments kept in the log
 ERROR_LIMIT = 1000  # characters of a call's error kept in the log
@@ -58,7 +62,8 @@ RUNNER = Implementation(name="ml", version=__version__)  # how ToolRunner's in-p
 @dataclass(frozen=True)
 class CallRecord:
     """One tool call, for after_call (the activity log, the cloud's audit).
-    `client` is the client's name when the SDK gives it, else the HTTP User-Agent."""
+    `client` is the client's name when the SDK gives it, else the HTTP User-Agent.
+    `question` is what the person asked, as the AI put it (make_server's ask_question)."""
 
     tool: str
     arguments: dict
@@ -67,6 +72,7 @@ class CallRecord:
     ms: int
     rows: int | None
     client: str | None = None
+    question: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,7 @@ def make_server(
     before_call: Callable[[str, dict], None] | None = None,
     after_call: Callable[[CallRecord], None] | None = None,
     save_context: Callable[[], SaveContext] | None = None,
+    ask_question: bool = False,
 ) -> MCPServer:
     """An MCP server with every registered tool over `workspace`.
 
@@ -94,7 +101,9 @@ def make_server(
     gets every call: refused ones, unknown tools and arguments that fail the
     tool's schema included. save_context() says who saves (default: source "mcp",
     no author). The hooks take no request object: a server reads its own request
-    context inside them. A ProjectError, from a tool or before_call, reaches the
+    context inside them. ask_question adds an optional `question` to every tool, in which
+    the AI says what the person asked: it goes to after_call and nowhere else, and
+    `ml dev` and `ml mcp` never ask. A ProjectError, from a tool or before_call, reaches the
     client as its sentence; any other exception is a bug: the client reads
     "Something went wrong in ml." and the traceback goes to stderr, so no internal
     text (a query, a connection string) leaves the server. `instructions` defaults to tools.GUIDE, and like it ends
@@ -108,10 +117,10 @@ def make_server(
     if not text.endswith(tools.DATA):
         text = f"{text}\n\n{tools.DATA}"
     server = _Server(name, instructions=text + "\n", version=__version__, log_level="WARNING")
-    server.before_call, server.after_call = before_call, after_call
+    server.before_call, server.after_call, server.ask_question = before_call, after_call, ask_question
     for entry in tools.REGISTRY.values():
         server.add_tool(
-            _tool(entry, workspace, save_context),
+            _tool(entry, workspace, save_context, ask_question),
             name=entry.name,
             description=tools.description(entry.function),
             annotations=READ if entry.read_only else WRITE,
@@ -126,10 +135,12 @@ class _Server(MCPServer):
 
     before_call: Callable[[str, dict], None] | None = None
     after_call: Callable[[CallRecord], None] | None = None
+    ask_question: bool = False
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None):
         started = time.perf_counter()
         raw = dict(arguments or {})
+        question = raw.pop(QUESTION, None) if self.ask_question else None
         record: dict = {"ok": False, "error": None, "rows": None}
         try:
             if self.before_call is not None:
@@ -156,7 +167,7 @@ class _Server(MCPServer):
                 ms = round((time.perf_counter() - started) * 1000)
                 try:
                     self.after_call(CallRecord(name, raw, record["ok"], record["error"], ms, record["rows"],
-                                               _client(context)))
+                                               _client(context), question if isinstance(question, str) else None))
                 except Exception:  # a log that can't be written never fails the call
                     pass
 
@@ -179,17 +190,23 @@ def _error(message: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=message)], is_error=True)
 
 
-def _tool(entry: tools.RegisteredTool, workspace: Workspace, save_context):
+def _tool(entry: tools.RegisteredTool, workspace: Workspace, save_context, ask_question: bool = False):
     """The registered tool as the SDK calls it: the tool's own arguments by name.
-    A parameter called `context` is the server's to fill, never the client's."""
+    A parameter called `context` is the server's to fill, never the client's; with
+    `ask_question` the client is also asked for `question`, which the tool never gets."""
     function = entry.function
     hints = typing.get_type_hints(function, include_extras=True)
     parameters = list(inspect.signature(function).parameters.values())[1:]  # after the workspace
     shown = [p.replace(annotation=hints.get(p.name, p.annotation)) for p in parameters if p.name not in SERVER_FILLED]
     filled = [p.name for p in parameters if p.name in SERVER_FILLED]
+    if ask_question:
+        shown.append(inspect.Parameter(QUESTION, inspect.Parameter.KEYWORD_ONLY, default=None,
+                                       annotation=typing.Annotated[str | None, Field(description=QUESTION_SAYS)]))
 
     def call(**arguments: Any) -> CallToolResult:
         kwargs = dict(arguments)
+        if ask_question:
+            kwargs.pop(QUESTION, None)  # call_tool has handed it to after_call
         try:
             if "context" in filled:
                 kwargs["context"] = save_context() if save_context is not None else SaveContext(source="mcp")

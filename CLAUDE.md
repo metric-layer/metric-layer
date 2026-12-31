@@ -52,7 +52,8 @@ the release steps.
   and is never a star.
 - Use the parts that exist and make no second one. A button is `.primary` (what a page or a card is
   for, and whatever makes something new), `.plain` (any other) or either with `.danger`, and `.small`
-  in a tight place (`web/ml.css`). The hosted service's `Button.tsx` is the same: change both.
+  in a tight place (`web/ml.css`). The hosted service's `Button.tsx` is the same: change both. No
+  menu is the browser's own: `ownMenus()` (`web/controls/select.js`) gives every `<select>` ours.
 - A pick, a filter or a fold must never move the page. Safari moves where Chromium doesn't, so a
   part that is drawn again goes through `steadily()` in `web/dom.js`.
 - Every page says where it comes from at its top left, over the title: its file, or the folder its

@@ -115,6 +115,7 @@ export function presetMenu(presets, { range, onPick, signal, ...about }) {
 
 // dateControl(ctx, options) -> the .control element.
 //   ctx: {api, signal};  options: {range, asOf, presets, units, today, dataRange, file, ahead, onApply({phrase, asOf, range})}
+//   `noAsOf`: the ranges always end today, so the popover offers no "As of".
 //   `ahead`: something on the page has days after today to show (a forecast), so the popover offers "Look ahead".
 export function dateControl(ctx, options) {
   const { range, today, dataRange } = options;
@@ -327,7 +328,7 @@ function openEditor(ctx, button, options, about) {
   const custom = el("div", { class: "date-custom" },
     el("div", { class: "pop-heading" }, "Custom range"),
     rows,
-    el("div", { class: "date-asof" },
+    options.noAsOf ? null : el("div", { class: "date-asof" },
       el("label", { class: "date-asof-label" }, el("span", {}, "As of"), asOfBox),
       el("span", { class: "hint" }, `Empty means today, ${todayText}. Relative ranges resolve as if this day were today.`)));
 

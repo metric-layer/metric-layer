@@ -50,7 +50,7 @@
 .mcp-dot-wait { background: var(--muted, #5b6270); }
 
 /* Connect an AI tool (connect.js): the address, the tools to pick from, and the picked one's steps */
-.mcp-connect { padding: 24px; display: flex; flex-direction: column; gap: 20px; max-width: 820px; border-radius: 16px; }
+.mcp-connect { padding: 24px; display: flex; flex-direction: column; gap: 20px; max-width: var(--mcp-width, 820px); border-radius: 16px; }
 .mcp-connect h3, .mcp-connect p, .mcp-connect ol, .mcp-connect pre { margin: 0; }
 .mcp-connect h3 { font-size: 15px; line-height: 20px; font-weight: 600; }
 .mcp-connect strong { font-weight: 600; color: var(--ink, #14161a); }

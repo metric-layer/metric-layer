@@ -497,7 +497,7 @@ th .key { display: inline-block; vertical-align: middle; }
 .link { min-height: 44px; padding: 0 4px; border: none; background: none; color: var(--accent-ink); font-size: 13px; font-weight: 500; border-radius: 6px; }
 .link:hover { text-decoration: underline; }
 .field { min-height: 44px; padding: 0 10px; font-size: 14px; color: var(--ink); background: var(--card); border: 1px solid var(--control-line); border-radius: 8px; min-width: 0; color-scheme: var(--theme); }
-.ml select.field { appearance: none; -webkit-appearance: none; padding-right: 30px; cursor: pointer; font-weight: 500;
+.ml select:is(.field, .mcp-input) { appearance: none; -webkit-appearance: none; padding-right: 30px; cursor: pointer; font-weight: 500;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.2 L8 9.8 L11.5 6.2' fill='none' stroke='%237c8494' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 9px center; }
 .ml :is(input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -573,6 +573,13 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .menu-note { font: 12px var(--mono); color: var(--muted); }
 .menu-error { display: flex; gap: 6px; align-items: flex-start; flex-basis: 100%; font-size: 12px; font-weight: 400; color: var(--error); white-space: normal; }
 .menu-error svg { flex: none; margin-top: 2px; }
+/* The menu of a <select> (controls/select.js), in the browser's top layer: its place comes from there. */
+.own-menu { position: fixed; inset: auto; margin: 0; width: max-content; max-width: min(420px, calc(100vw - 16px)); padding: 6px; overflow-y: auto; overscroll-behavior: contain; background: var(--raised); border: 1px solid var(--control-line); border-radius: 12px; box-shadow: var(--shadow-pop); color: var(--ink); }
+.own-menu > .menu-item { flex-wrap: nowrap; cursor: pointer; }
+.own-menu > .menu-item.at:not(.on) { background: var(--chip); }
+.own-menu > .menu-item[aria-disabled="true"] { color: var(--faint); cursor: default; }
+/* The date control alone in a host's page (controls/mount-dates.js): at the end of its row, with no label over it. */
+.only-dates .control-label { display: none; }
 
 /* The date popover: the file's presets on the left, the custom editor on the right. */
 .date-pop { width: min(848px, calc(100vw - 16px)); }
@@ -606,6 +613,7 @@ code, .phrase, .name-chip { font-family: var(--mono); font-size: 12px; }
 .date-day-empty svg { flex: none; color: var(--faint); }
 .date-day.unset:not(:focus-within) > .date-day-empty { display: flex; }
 .date-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; }
+.date-fields > .date-day { flex: 1 1 124px; } /* an empty one has no width of its own in Safari */
 .date-row-note { grid-column: 2; padding-bottom: 4px; font-size: 12px; color: var(--muted); }
 .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; flex-basis: 100%; cursor: pointer; }
 .stepper { display: flex; }
