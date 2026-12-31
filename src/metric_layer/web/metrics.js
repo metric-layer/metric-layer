@@ -28,6 +28,7 @@ import { fmt, periodLabel, plural, rangeLabel, share } from "./format.js";
 import { fileLine } from "./fileline.js";
 import { icon } from "./icons.js";
 import { picked as legendPicks } from "./legend.js";
+import { giveWay } from "./motion.js";
 import { ALL, pickRequest, pickText } from "./picks.js";
 import { allowed, explorerControls, metricActions, metricBadges, metricSections, metricsList } from "./registry.js";
 import { href } from "./router.js";
@@ -36,7 +37,7 @@ import { sqlPanel } from "./sql.js";
 import { readStored, storageKey, writeStored } from "./theme.js";
 import { key } from "./tooltip.js";
 import { toast } from "./toast.js";
-import { normal, readUrl, resolveRange, writeUrl } from "./url.js";
+import { isDay, normal, rangePath, readUrl, resolveRange, writeUrl } from "./url.js";
 import { emptyState, errorCard, notes, skeleton } from "./blocks/frame.js";
 import { change as statChange } from "./blocks/stat.js";
 import { timeChart } from "./blocks/timechart.js";
@@ -267,12 +268,17 @@ async function detailPage(main, view, name) {
   // the way back to raw data inside How it's calculated, and the line of stops below the chart.
   // A graph that can't be read leaves the page as it was.
   const flow = inData(view) ? Promise.all([loadGraph(view), lineageStyles(main)]).then(([found]) => found, () => null) : null;
+  // The days the explorer opens on are asked for beside the metric, so its controls are whole from
+  // the first drawing.
+  const day = view.route.query.get("as_of");
+  const early = { path: rangePath(view.route.query.get("dates") || EXPLORE_DATES, isDay(day) ? day : null) };
+  early.answer = view.api.get(early.path);
   // In that frame a name the project doesn't have is said as that, with the way back to the list.
   const asked = view.api.get(`/metrics/${encodeURIComponent(name)}`).catch((error) => {
     if (!inData(view) || error.status !== 404) throw error;
     return { missing: error };
   });
-  const [metric, , graph] = await Promise.all([asked, catalogStyles(main), flow]);
+  const [metric, , graph] = await Promise.all([asked, catalogStyles(main), flow, early.answer.catch(() => null)]);
   if (view.stale()) return;
   if (metric.missing) {
     const all = href(basePath, { page: "metrics" });
@@ -298,7 +304,7 @@ async function detailPage(main, view, name) {
 
   // The explorer and the folded rows talk to each other: a row splits the chart, the chart's
   // menu opens Recent explores, and the explorer's list of them is drawn inside a row.
-  const page = { split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
+  const page = { early, split: () => {}, recents: el("div", { class: "recent-list" }), more: null };
   page.more = drawn(moreCard, metric, view, {
     onSplit: (dimension) => page.split(dimension),
     extras: SECTIONS.map((section) => drawn(section.render, metric, view)).filter(Boolean),
@@ -440,6 +446,19 @@ async function explore(area, view, metric, page = {}) {
   const labelOf = (dimension) => (dimensions.find((each) => each.name === dimension) || {}).label || dimension;
   const grainNow = () => state.grain || info.grain.default;
 
+  // Until the first answer the card has the height it is going to have: a skeleton in place of the
+  // number, of the chart and of the line under it. A pick later on dims what is there instead.
+  const bar = (name) => el("span", { class: `skeleton ${name}` });
+  let waits = [
+    [number, el("div", { class: "doing-wait wait-number" }, bar("wait-value"), bar(metric.predicted ? "wait-key" : "wait-change"), bar("wait-days"))],
+    [result, el("div", { class: "doing-wait" }, by || metric.predicted ? bar("wait-legend") : null, skeleton(),
+      show !== "table" && grainNow() !== "day" ? el("div", { class: "card-foot" }, bar("wait-foot")) : null)],
+  ];
+  const refill = (node, ...parts) => {
+    for (const each of [...node.children]) if (!each.classList.contains("leaving")) each.remove();
+    node.append(...parts);
+  };
+
   // A pick that changes nothing draws the controls again (a filter added and left at All
   // goes away) and asks the server nothing.
   function change(patch, { focus = null, again = false } = {}) {
@@ -480,7 +499,7 @@ async function explore(area, view, metric, page = {}) {
           range = pickedRange.range;
           change({ dates: pickedRange.phrase, asOf: pickedRange.asOf }, { focus: ".control-dates .trigger" });
         },
-      }) : null,
+      }) : el("div", { class: "control control-dates" }, el("span", { class: "control-label" }, "Dates"), bar("wait-dates")),
       options.length > 1 ? grainSwitch({
         options, value: grainNow(), allowed: range && Array.isArray(range.grains) ? range.grains : null,
         rangeLabel: range ? range.label : "This range", onChange: (value) => change({ grain: value }, { focus: ".control-grain .seg.on" }),
@@ -528,7 +547,7 @@ async function explore(area, view, metric, page = {}) {
     title: "Off: the axis fits the numbers, so small changes show" },
   el("span", { class: "switch-track", "aria-hidden": "true" }, el("span", { class: "switch-knob" })), el("span", { class: "switch-text" }, "Start at zero"));
   const options = el("div", { class: "chart-options" }, zeroSwitch);
-  options.hidden = true;
+  options.hidden = show === "table";
   zeroSwitch.addEventListener("click", () => {
     zero = !zero;
     zeroSwitch.setAttribute("aria-checked", String(zero));
@@ -623,7 +642,7 @@ async function explore(area, view, metric, page = {}) {
     if (headline.value != null) value.title = fmt(headline.value, shown);
     const spoken = headline.range || found.range || {};
     const dates = spoken.start == null && spoken.end == null && spoken.label ? spoken.label : rangeLabel(spoken.start, spoken.end, today);
-    number.replaceChildren(...[
+    refill(number, ...[
       value,
       metric.predicted ? el("span", { class: "predicted-key" }, key(null, "dash"), "Predicted") : null,
       headline.compare ? statChange(headline.compare, {
@@ -641,11 +660,11 @@ async function explore(area, view, metric, page = {}) {
   function drawResult() {
     dispose();
     dispose = () => {};
-    options.hidden = true;
+    options.hidden = Boolean(run) || show === "table";
     if (!run) return;
     if (run.error) {
       number.hidden = true;
-      result.replaceChildren(errorCard(run.error, view));
+      refill(result, errorCard(run.error, view));
       return;
     }
     const { found, grain, ms, body } = run;
@@ -656,7 +675,7 @@ async function explore(area, view, metric, page = {}) {
     dispose = () => {
       for (const fn of disposers.splice(0)) fn();
     };
-    result.replaceChildren();
+    refill(result);
     summary.textContent = found.summary || "";
     drawNumber(found, disposers);
     let aside = null;
@@ -714,9 +733,7 @@ async function explore(area, view, metric, page = {}) {
     for (const [dimension, pick] of Object.entries(state.filters)) filters[dimension] = pickRequest(pick);
     if (Object.keys(filters).length) body.filters = filters;
     Object.assign(body, added);
-    result.classList.add("stale");
-    number.classList.add("stale");
-    if (!run) result.replaceChildren(skeleton());
+    if (run) for (const part of [result, number]) part.classList.add("stale");
     const started = performance.now();
     const url = urlFor();
     try {
@@ -743,7 +760,8 @@ async function explore(area, view, metric, page = {}) {
     result.classList.remove("stale");
     number.classList.remove("stale");
     drawMenu();
-    draw();
+    giveWay(waits, draw);
+    waits = [];
     drawRecent();
   }
 
@@ -752,9 +770,10 @@ async function explore(area, view, metric, page = {}) {
     el("div", { class: "card-head" }, el("div", { class: "card-titles" }, title), summary,
       blockMenu({ title: label, label: `More: ${label}`, groups: menu, signal: view.signal })),
     number, el("div", { class: "doing-bar" }, controls, options), result);
-  number.hidden = true;
+  for (const [part, wait] of waits) part.append(wait);
   area.replaceChildren(card);
-  drawMenu();
+  controls.inert = true; // until the days are known
+  drawControls();
   drawRecent();
 
   // The chart is a canvas: a change of theme draws it again.
@@ -780,9 +799,13 @@ async function explore(area, view, metric, page = {}) {
   // by the server: one it refuses is dropped, and said, like every parameter that can't be used.
   const dropped = [...read.dropped];
   try {
-    range = await resolveRange(ctx.api, state, opensOn, dropped, opensOn === EXPLORE_DATES ? `the ${opensOn.replace(/_/g, " ")}` : "the forecast's own days");
+    const { early } = page;
+    const asking = { get: (path) => (early && path === early.path ? early.answer : ctx.api.get(path)) };
+    range = await resolveRange(asking, state, opensOn, dropped, opensOn === EXPLORE_DATES ? `the ${opensOn.replace(/_/g, " ")}` : "the forecast's own days");
   } catch (error) {
     if (error.code === "aborted") return;
+    number.hidden = options.hidden = true;
+    controls.replaceChildren();
     result.replaceChildren(errorCard(error, view));
     for (const text of dropped) toast(view.root, text);
     return;
@@ -792,11 +815,14 @@ async function explore(area, view, metric, page = {}) {
   Object.assign(state, normal(state, info));
   if (urlFor() !== view.path + (view.route.query.toString() ? `?${view.route.query.toString()}` : "")) view.setUrl(urlFor(), { replace: true });
   for (const text of dropped) toast(view.root, text);
+  controls.inert = false;
   drawControls();
   presets(view).then((found) => {
     if (view.stale()) return;
     listed = found;
     if (!controls.querySelector(".pop")) drawControls(); // not under an open popover
   });
-  await load();
+  const first = load();
+  view.placed(first);
+  await first;
 }

@@ -35,12 +35,15 @@ export function isDay(text) {
   return d <= [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
 }
 
+// Where the server resolves a range: a phrase, and the day to look from.
+export const rangePath = (phrase, asOf = null) => `/ranges?phrase=${encodeURIComponent(phrase)}${asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""}`;
+
 // The range for the link's dates and as_of, from the server (GET /ranges). When it refuses
 // them (400), what can't be used is found and let go, with a sentence for a toast: the day
 // first (the same phrase resolves from today), then the phrase. state.dates and state.asOf
 // are cleared as they are dropped. `otherwise` ends the sentence: "the file's default".
 export async function resolveRange(api, state, fallback, dropped, otherwise = "the file's default") {
-  const ask = (phrase, asOf) => api.get(`/ranges?phrase=${encodeURIComponent(phrase)}${asOf ? `&as_of=${encodeURIComponent(asOf)}` : ""}`);
+  const ask = (phrase, asOf) => api.get(rangePath(phrase, asOf));
   const refused = (error) => {
     if (!error || error.status !== 400) throw error;
     return error;

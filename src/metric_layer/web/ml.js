@@ -432,6 +432,13 @@ export function mount(root, options = {}) {
           if (!stale() && settling === call) holds.push(promise);
         },
       },
+      // The page has the height it is going to have, and a part of it is still being read (`promise`):
+      // the reader is put back where they were now, and not when that part is in.
+      placed: (promise) => {
+        if (stale()) return;
+        holds.push(promise);
+        settle();
+      },
       reshow: () => { if (!stale()) show(shown, { keep: true }); },
       // What the host offers, for pages and sections other modules add: a proposal when the
       // host opens them; else the project's own files, where ml dev can write them.

@@ -25,6 +25,23 @@ export function slide(node, from, pseudoElement = undefined) {
   ], { duration: 280, easing: EASE, pseudoElement });
 }
 
+// A part that showed a skeleton (`wait`, a box inside `part`) has its answer, and `draw` fills it
+// under that box. The one fades into the other in the same place, so nothing blinks. `draw` leaves
+// what has the class `leaving` where it is: put back in, the skeleton would start again.
+export function giveWay(parts, draw) {
+  for (const [, wait] of parts) wait.classList.add("leaving");
+  draw();
+  for (const [part, wait] of parts) {
+    if (still()) {
+      wait.remove();
+      continue;
+    }
+    for (const node of part.children) if (node !== wait) node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: "ease-out" });
+    const gone = wait.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, easing: "ease-out", fill: "forwards" });
+    gone.onfinish = () => wait.remove();
+  }
+}
+
 // The turns of one page area. toTop() puts the reader at the top of the page that comes in.
 export function pageTurns(main, toTop) {
   let watcher = null; // sees the next page's first drawing; null when no turn is under way
